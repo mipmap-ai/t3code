@@ -2600,7 +2600,7 @@ export const layerWsRpc = (
             schemaVersion: threads.schemaVersion,
             snapshotSequence,
             projects: enriched.projects,
-            threads: threads.archivedThreads,
+            threads: threads.archivedThreads.filter((thread) => thread.lineage.hidden !== true),
             ...(input.compactShell === true ? { compactShell: true as const } : {}),
             ...(input.compactIds === true ? { idTable: true as const } : {}),
           } as const;

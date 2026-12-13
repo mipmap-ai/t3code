@@ -714,6 +714,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
+        ...(input.hidden === true ? { hidden: true } : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {

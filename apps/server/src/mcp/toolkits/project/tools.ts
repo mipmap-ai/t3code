@@ -172,6 +172,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    hidden: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Hide from sidebars, default lists, and notifications.",
+      }),
+    ),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:

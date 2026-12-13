@@ -15,7 +15,7 @@ const decodeLinkedThreads = Schema.decodeUnknownEffect(IssueLinkedThreadsResult)
 export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
   function* (key: ThreadIssueKey) {
     const sql = yield* SqlClient.SqlClient;
-    // The CASE stops SQLite hoisting the side-chat check out of the link loop,
+    // The CASE stops SQLite hoisting the side-chat and hidden checks out of the link loop,
     // where it would re-parse every thread's payload, not just matching ones.
     const rows = yield* sql<{
       id: string;
@@ -42,6 +42,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
       WHERE t.deleted_at IS NULL
         AND CASE WHEN json_extract(link.value, '$.key') = ${key.key.trim()}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+            AND json_extract(t.payload_json, '$.lineage.hidden') IS NOT 1
           ELSE 0
         END
       ORDER BY "updatedAt" DESC, id ASC

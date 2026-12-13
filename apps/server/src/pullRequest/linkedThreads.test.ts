@@ -78,6 +78,7 @@ it.effect(
           number: 7,
           source: "manual",
         },
+        { id: "hidden", host: "github.com", repository: "acme/web", number: 7, source: "created" },
         {
           id: "dismissed",
           host: "github.com",
@@ -113,6 +114,7 @@ it.effect(
           settledOverride: ["settled", "archived"].includes(fixture.id) ? "settled" : null,
           settledAt: fixture.id === "auto-settled" ? archivedAt : null,
           ...(fixture.id === "side-chat" ? { lineage: { sideChat: true } } : {}),
+          ...(fixture.id === "hidden" ? { lineage: { hidden: true } } : {}),
           pullRequests: [{ ...fixture, linkedAt: createdAt, snapshot: null, stack: null }],
         });
         yield* sql`
@@ -298,4 +300,12 @@ it("signals linked-thread changes only when a linked answer could change", () =>
       event("thread.deleted", { pullRequests: [], deletedAt: now }),
     ),
   ).toBe("changed");
+  expect(
+    makeLinkedThreadsChangeDetector()(
+      event("thread.created", {
+        lineage: { ...base.lineage, hidden: true },
+        pullRequests: [link],
+      }),
+    ),
+  ).toBe(null);
 });

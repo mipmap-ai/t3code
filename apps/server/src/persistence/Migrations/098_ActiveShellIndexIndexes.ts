@@ -16,6 +16,7 @@ export default Effect.gen(function* () {
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.parentThreadId') END,
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.rootThreadId') END,
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.sideChat') END,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.lineage.hidden') END,
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledOverride') END,
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END,
       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.pinnedAt') END,

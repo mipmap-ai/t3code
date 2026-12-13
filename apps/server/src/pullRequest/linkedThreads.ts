@@ -55,6 +55,7 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
           WHEN json_extract(link.value, '$.number') = ${key.number}
             AND json_extract(link.value, '$.source') != 'stack-dismissed'
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+            AND json_extract(t.payload_json, '$.lineage.hidden') IS NOT 1
           ELSE 0
         END
       ORDER BY "updatedAt" DESC, id ASC
@@ -82,7 +83,13 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
 
 // Mirrors the rows and filters of `listLinkedPullRequestThreads` and `listLinkedIssueThreads`.
 function linkedKeys(thread: OrchestrationV2AppThread): ReadonlyArray<string> {
-  if (thread.deletedAt !== null || thread.lineage.sideChat === true) return [];
+  if (
+    thread.deletedAt !== null ||
+    thread.lineage.sideChat === true ||
+    thread.lineage.hidden === true
+  ) {
+    return [];
+  }
   return [
     ...visibleThreadPullRequests(thread.pullRequests ?? []).map(threadPullRequestKeyOf),
     ...(thread.issues ?? []).map(threadIssueKeyOf),

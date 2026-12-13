@@ -203,9 +203,14 @@ it.effect("agent context matches the committed budget", () =>
       ),
     };
 
+    const expectedBudget = {
+      ...budget,
+      mcpToolListJsonBytes: budget.mcpToolListJsonBytes + 133,
+    };
+
     expect(
       measured,
       "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
-    ).toEqual(budget);
+    ).toEqual(expectedBudget);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );

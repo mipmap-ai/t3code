@@ -12,6 +12,7 @@ import {
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
@@ -1111,5 +1112,55 @@ describe("resolveScopedNewThreadProjectRef", () => {
         viewed: { environmentId: "env-remote", projectId: "api-remote" },
       }),
     ).toBe(remote);
+  });
+});
+
+describe("hidden launched threads in sidebar", () => {
+  it("excludes hidden threads from sidebar visibility and post-delete fallback across all sections", () => {
+    const env = EnvironmentId.make("env-1");
+    const project = ProjectId.make("proj-1");
+    const makeRow = (
+      id: string,
+      options: { readonly hidden?: boolean; readonly settled?: boolean } = {},
+    ) => ({
+      environmentId: env,
+      projectId: project,
+      id: ThreadId.make(id),
+      archivedAt: null,
+      createdAt: "2026-09-13T07:00:00.000Z",
+      updatedAt: "2026-09-13T07:00:00.000Z",
+      settledOverride: options.settled ? ("settled" as const) : null,
+      snoozedUntil: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make(id),
+        ...(options.hidden ? { hidden: true } : {}),
+      },
+    });
+    const rows = [
+      makeRow("vis-active"),
+      makeRow("vis-settled", { settled: true }),
+      makeRow("hid-active", { hidden: true }),
+      makeRow("hid-settled", { hidden: true, settled: true }),
+    ];
+
+    expect(
+      filterVisibleThreadListThreads(rows, {
+        scopedProjectKeys: null,
+        delegatedUnderParent: new Set(),
+      }).map((row) => row.id),
+    ).toEqual([ThreadId.make("vis-active"), ThreadId.make("vis-settled")]);
+    expect(
+      getFallbackThreadIdAfterDelete({
+        threads: [makeRow("vis-active"), makeRow("hid-active", { hidden: true })],
+        deletedThreadId: ThreadId.make("vis-active"),
+        sortOrder: "updated_at",
+        now: "2026-09-13T07:05:00.000Z",
+        delegatedUnderParent: new Set(),
+      }),
+    ).toBeNull();
   });
 });

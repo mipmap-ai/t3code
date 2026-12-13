@@ -250,6 +250,7 @@ export function pendingSubagentRequestsByThread(
     }
   };
   for (const child of threads) {
+    if (child.lineage.hidden === true) continue;
     const parentId = child.lineage.parentThreadId;
     if (child.lineage.sideChat === true) {
       const request = sideChatRequest(child);
@@ -560,6 +561,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     >();
     for (const runsIn of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       for (const thread of get(environmentThreadsAtom(runsIn))) {
+        if (thread.lineage.hidden === true) continue;
         const from = thread.delegatedFrom;
         if (from === undefined || from.environmentId === runsIn) continue;
         const task = { runsIn, thread, parentThreadId: from.threadId };

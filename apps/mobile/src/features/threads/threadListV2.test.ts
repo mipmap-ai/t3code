@@ -29,6 +29,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   CommandId,
   EnvironmentId,
+  isListedThreadLineage,
   MessageId,
   OrchestrationV2ThreadShell,
   ProjectId,
@@ -36,6 +37,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { MenuAction } from "@react-native-menu/menu";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
@@ -1590,5 +1592,71 @@ describe("thread multi-select state and bulk action planning", () => {
       "queued",
       "legacy",
     ]);
+  });
+});
+
+describe("hidden launched threads", () => {
+  it("excludes hidden threads from mobile thread list sections and marks them hidden from notifications", () => {
+    const visibleActive = makeThread({
+      id: ThreadId.make("vis-active"),
+      title: "fullsend-ordinary-title",
+    });
+    const visibleSettled = makeThread({
+      id: ThreadId.make("vis-settled"),
+      title: "Visible Settled",
+      settledOverride: "settled",
+    });
+    const hiddenActive = makeThread({
+      id: ThreadId.make("hid-active"),
+      title: "fullsend-build-1",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("hid-active"),
+        hidden: true,
+      },
+    });
+    const hiddenSettled = makeThread({
+      id: ThreadId.make("hid-settled"),
+      title: "fullsend-fix-1",
+      settledOverride: "settled",
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("hid-settled"),
+        hidden: true,
+      },
+    });
+
+    const layout = buildThreadListV2Items({
+      threads: [visibleActive, visibleSettled, hiddenActive, hiddenSettled],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    expect(layout.items.map((item) => [item.thread.id, item.variant] as const)).toEqual([
+      ["vis-active", "card"],
+      ["vis-settled", "slim"],
+    ]);
+    expect(layout.settledCount).toBe(1);
+    expect({
+      visibleListed: isListedThreadLineage(visibleActive.lineage),
+      hiddenListed: isListedThreadLineage(hiddenActive.lineage),
+      visibleSkippedForNotifications: isShownUnderParent(
+        { environmentId, threadId: visibleActive.id },
+        visibleActive.lineage,
+        new Set(),
+      ),
+      hiddenSkippedForNotifications: isShownUnderParent(
+        { environmentId, threadId: hiddenActive.id },
+        hiddenActive.lineage,
+        new Set(),
+      ),
+    }).toEqual({
+      visibleListed: true,
+      hiddenListed: false,
+      visibleSkippedForNotifications: false,
+      hiddenSkippedForNotifications: true,
+    });
   });
 });
