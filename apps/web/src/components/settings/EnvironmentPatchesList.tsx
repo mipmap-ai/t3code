@@ -9,6 +9,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useState } from "react";
 
 import { cn } from "~/lib/utils";
+import { useFeatureEnabled } from "~/featureControls";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { splitPatchDescription } from "./environmentPatches.logic";
@@ -214,6 +215,7 @@ export function LocalEnvironmentRow({
   readonly environment: EnvironmentPresentation;
 }) {
   const m = useMessages();
+  const environmentPatchDetailsEnabled = useFeatureEnabled("environmentPatchDetails");
   const { patchesOpen, setPatchesOpen, expandedPatchIds, togglePatchDetail } =
     useEnvironmentDisclosure(environment.environmentId);
   const descriptor = environment.serverConfig?.environment ?? null;
@@ -240,17 +242,19 @@ export function LocalEnvironmentRow({
               <span className="shrink-0">{descriptor.serverVersion}</span>
             </>
           ) : null}
-          <EnvironmentPatchesToggle
-            panelId={panelId}
-            open={patchesOpen}
-            patchCount={patches.length}
-            showCount={isConnected || descriptor !== null}
-            onToggle={() => setPatchesOpen((open) => !open)}
-          />
+          {environmentPatchDetailsEnabled ? (
+            <EnvironmentPatchesToggle
+              panelId={panelId}
+              open={patchesOpen}
+              patchCount={patches.length}
+              showCount={isConnected || descriptor !== null}
+              onToggle={() => setPatchesOpen((open) => !open)}
+            />
+          ) : null}
         </span>
       }
       detail={
-        patchesOpen ? (
+        environmentPatchDetailsEnabled && patchesOpen ? (
           <div id={panelId} className="mt-2 border-t border-border/50">
             <EnvironmentPatchesList
               environmentLabel={environment.label}

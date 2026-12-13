@@ -377,6 +377,7 @@ import {
   type MusicVisualizerMode,
 } from "./musicVisualizer/musicVisualizerTypes";
 import { useMusicNowPlaying } from "./musicVisualizer/useMusicNowPlaying";
+import { useFeatureEnabled } from "../../featureControls";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -1348,10 +1349,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
+  const musicVisualizerEnabled = useFeatureEnabled("musicVisualizer");
   const [musicVisualizerMode, setMusicVisualizerMode] =
     useState<MusicVisualizerMode>(loadMusicVisualizerMode);
+  const effectiveMusicVisualizerMode: MusicVisualizerMode = musicVisualizerEnabled
+    ? musicVisualizerMode
+    : "off";
   const musicNowPlaying = useMusicNowPlaying(
-    musicVisualizerMode !== "off" && musicVisualizerMode !== "mic",
+    effectiveMusicVisualizerMode !== "off" && effectiveMusicVisualizerMode !== "mic",
   );
   const handleCycleMusicVisualizer = useStableCallback(() => {
     setMusicVisualizerMode((current) => {
@@ -4591,7 +4596,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <div
             ref={composerSurfaceRef}
             data-chat-composer-surface="true"
-            data-music-visualizer-active={musicVisualizerMode !== "off" ? "true" : "false"}
+            data-music-visualizer-active={effectiveMusicVisualizerMode !== "off" ? "true" : "false"}
             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
             className={cn(
               "relative rounded-2xl transition-[background-color] duration-200",
@@ -4601,12 +4606,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               composerProviderState.composerSurfaceClassName,
             )}
           >
-            <ComposerMusicVisualizerBackground
-              mode={musicVisualizerMode}
-              nowPlaying={musicNowPlaying}
-              isDark={resolvedTheme === "dark"}
-              surfaceRef={composerSurfaceRef}
-            />
+            {musicVisualizerEnabled ? (
+              <ComposerMusicVisualizerBackground
+                mode={effectiveMusicVisualizerMode}
+                nowPlaying={musicNowPlaying}
+                isDark={resolvedTheme === "dark"}
+                surfaceRef={composerSurfaceRef}
+              />
+            ) : null}
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
@@ -4701,14 +4708,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               }}
               data-chat-composer-body="true"
               style={
-                musicVisualizerMode !== "off"
+                effectiveMusicVisualizerMode !== "off"
                   ? getMusicVisualizerTextHaloStyle(resolvedTheme === "dark")
                   : undefined
               }
               className={cn(
                 "relative z-10 px-4 pb-2",
                 "pt-3.5 sm:pt-4",
-                musicVisualizerMode !== "off" && "font-medium",
+                effectiveMusicVisualizerMode !== "off" && "font-medium",
                 isComposerCollapsedMobile && "hidden",
               )}
             >
@@ -4855,7 +4862,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               : showProviderUnavailable
                                 ? gt`Enable a provider in Settings to send a message`
                                 : (offeredPromptSuggestion ??
-                                  (musicVisualizerMode !== "off" && musicVisualizerMode !== "mic"
+                                  (effectiveMusicVisualizerMode !== "off" &&
+                                  effectiveMusicVisualizerMode !== "mic"
                                     ? formatMusicNowPlayingPlaceholder(musicNowPlaying)
                                     : null) ??
                                   m(DEFAULT_COMPOSER_PLACEHOLDER))
@@ -4866,9 +4874,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         !projectSelectionRequired &&
                         !showProviderUnavailable &&
                         offeredPromptSuggestion === null ? (
-                          musicVisualizerMode === "mic" ? (
+                          effectiveMusicVisualizerMode === "mic" ? (
                             <ComposerMusicMicPlaceholderIcon />
-                          ) : musicVisualizerMode !== "off" &&
+                          ) : effectiveMusicVisualizerMode !== "off" &&
                             formatMusicNowPlayingPlaceholder(musicNowPlaying) !== null ? (
                             <ComposerMusicNowPlayingIcon source={musicNowPlaying.source} />
                           ) : undefined
@@ -4960,13 +4968,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
-                <div className="me-1.5">
-                  <ComposerMusicVisualizerButton
-                    mode={musicVisualizerMode}
-                    nowPlaying={musicNowPlaying}
-                    onCycle={handleCycleMusicVisualizer}
-                  />
-                </div>
+                {musicVisualizerEnabled ? (
+                  <div className="me-1.5">
+                    <ComposerMusicVisualizerButton
+                      mode={effectiveMusicVisualizerMode}
+                      nowPlaying={musicNowPlaying}
+                      onCycle={handleCycleMusicVisualizer}
+                    />
+                  </div>
+                ) : null}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

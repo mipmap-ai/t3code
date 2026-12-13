@@ -131,6 +131,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
 import "~/state/turnBookmarks";
+import { useFeatureEnabled } from "~/featureControls";
 import { TimelineMinimap } from "./TimelineMinimap";
 import {
   consumeTurnBookmarkReveal,
@@ -762,7 +763,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
-  const formatWorkEndTime = useWorkEndTimeFormat();
+  const workTimestampsEnabled = useFeatureEnabled("workTimestamps");
+  const turnBookmarksEnabled = useFeatureEnabled("turnBookmarks");
+  const formatWorkEndTime = useWorkEndTimeFormat(workTimestampsEnabled);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,
@@ -782,7 +785,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
-    formatWorkEndTime,
+    ...(formatWorkEndTime ? { formatWorkEndTime } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
@@ -849,7 +852,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const runs = useStableHandoffRuns(runsProp);
   const threadBookmarks = useThreadTurnBookmarks(citationThreadRef);
   const bookmarkedMessageIds =
-    threadBookmarks.length === 0
+    !turnBookmarksEnabled || threadBookmarks.length === 0
       ? undefined
       : new Set(threadBookmarks.map((bookmark) => bookmark.messageId));
   const minimapItems = deriveTimelineMinimapItems(rows, bookmarkedMessageIds);
@@ -929,20 +932,21 @@ const ConversationTimeline = memo(function ConversationTimeline({
     consumeTurnBookmarkReveal(bookmarkRevealKey, pending.requestId);
     return "settled";
   });
-  const bookmarkRevealAttemptKey = pendingBookmarkReveal
-    ? [
-        pendingBookmarkReveal.requestId,
-        rows.length,
-        rows[0]?.id ?? "",
-        rows.at(-1)?.id ?? "",
-        restoringThreadPosition ? "1" : "0",
-        syncing ? "1" : "0",
-        detailBehindShell ? "1" : "0",
-        historyControls?.hasMoreHistory ? "1" : "0",
-        historyControls?.loading ? "1" : "0",
-        historyControls?.error != null ? "1" : "0",
-      ].join(":")
-    : null;
+  const bookmarkRevealAttemptKey =
+    turnBookmarksEnabled && pendingBookmarkReveal
+      ? [
+          pendingBookmarkReveal.requestId,
+          rows.length,
+          rows[0]?.id ?? "",
+          rows.at(-1)?.id ?? "",
+          restoringThreadPosition ? "1" : "0",
+          syncing ? "1" : "0",
+          detailBehindShell ? "1" : "0",
+          historyControls?.hasMoreHistory ? "1" : "0",
+          historyControls?.loading ? "1" : "0",
+          historyControls?.error != null ? "1" : "0",
+        ].join(":")
+      : null;
   const restoreReady = restoringThreadPosition && rows.length > 0;
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore

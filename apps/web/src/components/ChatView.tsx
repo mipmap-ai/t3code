@@ -386,6 +386,7 @@ import {
 import { NextNeedsYouLink } from "../supernova/NextNeedsYouLink";
 import { useThreadFilter } from "../supernova/workspaceState";
 import { WorkspaceModeToggle } from "../supernova/WorkspaceModeToggle";
+import { isFeatureEnabled, useFeatureEnabled } from "../featureControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
@@ -1285,8 +1286,10 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const duplicateViewEnabled = useFeatureEnabled("duplicateView");
+  const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
   const [threadFilter] = useThreadFilter();
-  const showNextNeedsYou = !embedded && threadFilter === "needs";
+  const showNextNeedsYou = !embedded && supernovaWorkspaceEnabled && threadFilter === "needs";
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -3293,7 +3296,7 @@ export default function ChatView(props: ChatViewProps) {
         openThreadFind(activeThreadKey);
       },
       "chat.previousBookmark": ({ event }) => {
-        if (!isServerThread || !activeThreadRef) return false;
+        if (!isFeatureEnabled("turnBookmarks") || !isServerThread || !activeThreadRef) return false;
         if (
           selectThreadBookmarks(useTurnBookmarkStore.getState().byThreadKey, activeThreadRef)
             .length === 0
@@ -3315,7 +3318,7 @@ export default function ChatView(props: ChatViewProps) {
         );
       },
       "chat.nextBookmark": ({ event }) => {
-        if (!isServerThread || !activeThreadRef) return false;
+        if (!isFeatureEnabled("turnBookmarks") || !isServerThread || !activeThreadRef) return false;
         if (
           selectThreadBookmarks(useTurnBookmarkStore.getState().byThreadKey, activeThreadRef)
             .length === 0
@@ -4017,7 +4020,7 @@ export default function ChatView(props: ChatViewProps) {
   const panelToggleControls = (
     <>
       {/* The layout toggle shows or hides the main window's sidebar, which a pop-out lacks. */}
-      {embedded || poppedOut ? null : (
+      {embedded || poppedOut || !supernovaWorkspaceEnabled ? null : (
         <WorkspaceModeToggle
           onEnterFocus={() => {
             // The details card opens inline once the sidebar frees the room, so close it there too.
@@ -4850,7 +4853,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
-          onAddDuplicateView={addDuplicateViewSurfaceStable}
+          onAddDuplicateView={duplicateViewEnabled ? addDuplicateViewSurfaceStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}
@@ -4862,7 +4865,9 @@ export default function ChatView(props: ChatViewProps) {
           subagentsStatus={subagentsTabStatus}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
-          duplicateViewAvailable={isServerThread && activeThreadRef !== null}
+          duplicateViewAvailable={
+            duplicateViewEnabled && isServerThread && activeThreadRef !== null
+          }
         >
           {rightPanelContent}
         </ChatRightPanel>

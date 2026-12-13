@@ -15,6 +15,7 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import DuplicateViewPane from "./DuplicateViewPane";
+import { useFeatureEnabled } from "../../featureControls";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -110,6 +111,7 @@ export function RightPanelSurfaceContent(props: {
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   const gt = useGT();
+  const duplicateViewEnabled = useFeatureEnabled("duplicateView");
   if (surface === null) return null;
   switch (surface.kind) {
     case "preview":
@@ -282,12 +284,19 @@ export function RightPanelSurfaceContent(props: {
         />
       );
     case "duplicate":
-      return (
+      return duplicateViewEnabled ? (
         <DuplicateViewPane
           key={surface.id}
           threadRef={threadRef}
           parentPanel={props.sideChatParentPanel}
         />
+      ) : (
+        <div
+          data-testid="duplicate-view-disabled-notice"
+          className="flex h-full items-center justify-center p-6 text-center text-sm text-muted-foreground"
+        >
+          {gt`Duplicate view is turned off in Settings -> Features.`}
+        </div>
       );
     case "linked-thread":
       return (

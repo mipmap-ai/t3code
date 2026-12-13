@@ -3,6 +3,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
+import { useFeatureEnabled } from "~/featureControls";
 import {
   animateSidebarLayoutChanges,
   sidebarMarkerId,
@@ -85,12 +86,14 @@ export function SidebarDragBoundary(props: {
   isDropTarget: boolean;
   activeCount?: number | undefined;
 }) {
-  const showActiveHeader = !props.visible && props.activeCount !== undefined;
+  const stickySectionHeadersEnabled = useFeatureEnabled("stickySectionHeaders");
+  const activeCount = stickySectionHeadersEnabled ? props.activeCount : undefined;
+  const showActiveHeader = !props.visible && activeCount !== undefined;
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      data-active-count={props.activeCount}
+      data-active-count={activeCount}
       className={cn(
         "pointer-events-none relative mx-0.5",
         props.visible ? "-mb-px h-6" : showActiveHeader ? "h-8" : "-mb-px h-0",
@@ -113,7 +116,7 @@ export function SidebarDragBoundary(props: {
               props.isDropTarget ? "bg-primary/50" : "bg-sidebar-foreground/25",
             )}
           />
-          {props.activeCount !== undefined ? (
+          {activeCount !== undefined ? (
             <span
               data-testid="sidebar-active-count"
               className={cn(
@@ -121,7 +124,7 @@ export function SidebarDragBoundary(props: {
                 props.isDropTarget ? "text-primary" : "text-sidebar-foreground/80",
               )}
             >
-              {props.activeCount}
+              {activeCount}
             </span>
           ) : null}
         </div>
@@ -133,7 +136,7 @@ export function SidebarDragBoundary(props: {
           <span className="min-w-0 truncate">{props.label}</span>
           <span aria-hidden className="invisible h-px min-w-2 flex-1 bg-sidebar-border/50" />
           <span data-testid="sidebar-active-count" className="font-normal tabular-nums">
-            {props.activeCount}
+            {activeCount}
           </span>
         </div>
       ) : null}

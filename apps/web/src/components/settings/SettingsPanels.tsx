@@ -4,6 +4,12 @@ import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import {
+  hasModifiedFeatureControls,
+  resetFeatureControls,
+  useFeatureControls,
+  useFeatureEnabled,
+} from "../../featureControls";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
@@ -39,7 +45,12 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
+import {
+  APP_BASE_NAME,
+  APP_VERSION,
+  HOSTED_APP_CHANNEL,
+  HOSTED_APP_CHANNEL_LABEL,
+} from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -498,6 +509,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const messages = useMessages();
   const gt = useGT();
   const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
+  const featureControls = useFeatureControls();
   const {
     theme,
     setTheme,
@@ -518,6 +530,7 @@ export function useSettingsRestore(onRestored?: () => void) {
 
   const changedSettingLabels = [
     ...(hiddenNavigationEntries.length > 0 ? [gt`Navigation entries`] : []),
+    ...(hasModifiedFeatureControls(featureControls) ? [gt`Optional features`] : []),
     ...(theme !== "system" ? [gt`Theme`] : []),
     ...(!followSystem ? [gt`Follow system`] : []),
     ...(themeHalves !== null ? [gt`Theme mix`] : []),
@@ -817,6 +830,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
     setHiddenNavigationEntries([]);
+    resetFeatureControls();
     onRestored?.();
   };
 
@@ -888,6 +902,7 @@ export function GeneralSettingsPanel() {
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
+  const threadTagsEnabled = useFeatureEnabled("threadTags");
   const languageValue = SUPPORTED_LOCALES.includes(settings.language)
     ? settings.language
     : SYSTEM_LANGUAGE;
@@ -1022,66 +1037,68 @@ export function GeneralSettingsPanel() {
             />
           }
         />
-        <SettingsRow
-          {...setting("tag-section-rows")}
-          description={
-            <T>
-              Row size under tag sections. Normal matches each thread's status section; Compact
-              shows one line per thread with a chevron that opens the full card.
-            </T>
-          }
-          resetAction={
-            settings.sidebarTagSectionRows !== DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset tag section rows to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarTagSectionRows: DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.sidebarTagSectionRows}
-              onValueChange={(value) => {
-                if (isSidebarTagSectionRows(value)) {
-                  updateSettings({ sidebarTagSectionRows: value });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-44"
-                aria-label={gt`Tag section rows`}
-                data-testid="settings-tag-section-rows"
+        {threadTagsEnabled ? (
+          <SettingsRow
+            {...setting("tag-section-rows")}
+            description={
+              <T>
+                Row size under tag sections. Normal matches each thread's status section; Compact
+                shows one line per thread with a chevron that opens the full card.
+              </T>
+            }
+            resetAction={
+              settings.sidebarTagSectionRows !== DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset tag section rows to default`}
+                  onClick={() =>
+                    updateSettings({
+                      sidebarTagSectionRows: DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={settings.sidebarTagSectionRows}
+                onValueChange={(value) => {
+                  if (isSidebarTagSectionRows(value)) {
+                    updateSettings({ sidebarTagSectionRows: value });
+                  }
+                }}
               >
-                <SelectValue>
-                  {settings.sidebarTagSectionRows === "compact"
-                    ? gt({ context: "tag section row size" })`Compact`
-                    : gt({ context: "tag section row size" })`Normal`}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem
-                  hideIndicator
-                  value="normal"
-                  data-testid="settings-tag-section-rows-normal"
+                <SelectTrigger
+                  size="sm"
+                  className="w-full sm:w-44"
+                  aria-label={gt`Tag section rows`}
+                  data-testid="settings-tag-section-rows"
                 >
-                  {gt({ context: "tag section row size" })`Normal`}
-                </SelectItem>
-                <SelectItem
-                  hideIndicator
-                  value="compact"
-                  data-testid="settings-tag-section-rows-compact"
-                >
-                  {gt({ context: "tag section row size" })`Compact`}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
+                  <SelectValue>
+                    {settings.sidebarTagSectionRows === "compact"
+                      ? gt({ context: "tag section row size" })`Compact`
+                      : gt({ context: "tag section row size" })`Normal`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem
+                    hideIndicator
+                    value="normal"
+                    data-testid="settings-tag-section-rows-normal"
+                  >
+                    {gt({ context: "tag section row size" })`Normal`}
+                  </SelectItem>
+                  <SelectItem
+                    hideIndicator
+                    value="compact"
+                    data-testid="settings-tag-section-rows-compact"
+                  >
+                    {gt({ context: "tag section row size" })`Compact`}
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       <SettingsSection id="confirmations" title={gt`Confirmations`}>
@@ -2647,6 +2664,10 @@ export function AboutSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="about" title={gt`App`}>
+        <SettingsRow
+          title={gt`Unofficial build`}
+          description={gt`Mipmap Desktop is an unofficial, independent build based on the MIT-licensed T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
+        />
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}
@@ -2701,7 +2722,10 @@ export function AboutSettingsPanel() {
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`.replaceAll(
+                  "T3 Code",
+                  APP_BASE_NAME,
+                )
               : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
@@ -2716,7 +2740,10 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`.replaceAll(
+            "T3 Code",
+            APP_BASE_NAME,
+          )}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

@@ -54,6 +54,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { ThreadBookmarksControl } from "./ThreadBookmarksControl";
+import { useFeatureEnabled } from "../../featureControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -287,6 +288,8 @@ export const ChatHeader = memo(function ChatHeader({
       />
     </>
   ) : null;
+  const threadTagsEnabled = useFeatureEnabled("threadTags");
+  const turnBookmarksEnabled = useFeatureEnabled("turnBookmarks");
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -431,7 +434,7 @@ export const ChatHeader = memo(function ChatHeader({
               <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
-          {renamingTitle === null && isServerThread ? (
+          {renamingTitle === null && isServerThread && threadTagsEnabled ? (
             <ThreadTagsControl
               key={`${activeThreadEnvironmentId}:${activeThreadId}`}
               threadRef={activeThreadRef}
@@ -456,7 +459,7 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
-      {isServerThread ? (
+      {isServerThread && turnBookmarksEnabled ? (
         <ThreadBookmarksControl
           key={scopedThreadKey(activeThreadRef)}
           threadRef={activeThreadRef}

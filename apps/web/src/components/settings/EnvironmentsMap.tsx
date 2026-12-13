@@ -18,6 +18,7 @@ import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { useGT, useMessages, plural, part, n } from "gt-react";
+import { useFeatureEnabled } from "../../featureControls";
 import {
   AppWindowIcon,
   ArrowUpDownIcon,
@@ -1188,9 +1189,10 @@ function environmentStatusText(
   refused: boolean,
   linkCount: number,
   gt: GT,
+  showPatchDetails: boolean,
 ): string {
   const descriptor = environment?.serverConfig?.environment;
-  if (node.enabled && node.phase !== "unsupported" && !refused && descriptor) {
+  if (showPatchDetails && node.enabled && node.phase !== "unsupported" && !refused && descriptor) {
     const patchCount = descriptor.patches?.length ?? 0;
     const patchesText = gt`${plural({ count: patchCount }, { one: part`${{ count: patchCount }} patch`, other: part`${{ count: patchCount }} patches` })}`;
     return `${descriptor.serverVersion} · ${patchesText}`;
@@ -1386,6 +1388,7 @@ const FleetScene = memo(function FleetScene({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const showPatchDetails = useFeatureEnabled("environmentPatchDetails");
   const [hover, setHover] = useState<FleetFocus | null>(null);
   const [roving, setRoving] = useState(FLEET_CLIENT_NODE_ID);
   const [linkDrag, setLinkDrag] = useState<LinkDrag | null>(null);
@@ -2164,6 +2167,7 @@ const FleetScene = memo(function FleetScene({
           routes.length > 0 && routes.every((edge) => edge.state === "refused"),
           links.filter((edge) => edge.from === node.id).length,
           gt,
+          showPatchDetails,
         );
         // The card's state is short; the name carries the reason and what it leaves unknown.
         const connectionStatus = environment ? savedBackendStatus(environment, m).text : status;

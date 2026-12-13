@@ -42,6 +42,7 @@ import {
   EnvironmentPatchesToggle,
   useEnvironmentDisclosure,
 } from "./EnvironmentPatchesList";
+import { useFeatureEnabled } from "../../featureControls";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import {
@@ -182,6 +183,7 @@ export function SavedBackendListRow({
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const environmentId = environment.environmentId;
+  const environmentPatchDetailsEnabled = useFeatureEnabled("environmentPatchDetails");
   const { patchesOpen, setPatchesOpen, expandedPatchIds, togglePatchDetail } =
     useEnvironmentDisclosure(environmentId);
   const unsupported = environment.connection.phase === "unsupported";
@@ -370,13 +372,15 @@ export function SavedBackendListRow({
               )}
             />
           </button>
-          <EnvironmentPatchesToggle
-            panelId={patchesPanelId}
-            open={patchesOpen}
-            patchCount={patches.length}
-            showCount={enabled && (isConnected || descriptor !== null)}
-            onToggle={() => setPatchesOpen((open) => !open)}
-          />
+          {environmentPatchDetailsEnabled ? (
+            <EnvironmentPatchesToggle
+              panelId={patchesPanelId}
+              open={patchesOpen}
+              patchCount={patches.length}
+              showCount={enabled && (isConnected || descriptor !== null)}
+              onToggle={() => setPatchesOpen((open) => !open)}
+            />
+          ) : null}
         </span>
       }
       below={
@@ -425,7 +429,7 @@ export function SavedBackendListRow({
               />
             </div>
           )}
-          {patchesOpen && (
+          {environmentPatchDetailsEnabled && patchesOpen && (
             <div id={patchesPanelId} className="mt-2 border-t border-border/50">
               <EnvironmentPatchesList
                 environmentLabel={environment.label}

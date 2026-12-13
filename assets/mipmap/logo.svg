@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="mipmap-bg" x1="128" y1="64" x2="896" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="mipmap-border" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.06"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="224" fill="url(#mipmap-bg)"/>
+  <rect x="12" y="12" width="1000" height="1000" rx="212" stroke="url(#mipmap-border)" stroke-width="24"/>
+  <g transform="translate(176, 200) scale(10.5)">
+    <path d="M8 52V12H19L32 29L45 12H56V52H46V26L32 42L18 26V52H8Z" fill="#F8FAFC"/>
+    <path d="M29 46H35V52H29V46Z" fill="#38BDF8"/>
+  </g>
+</svg>

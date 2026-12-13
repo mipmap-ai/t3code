@@ -7,6 +7,7 @@ import {
   useLocalStorage,
   writeLocalStorageValue,
 } from "./hooks/useLocalStorage";
+import { isFeatureEnabled } from "./featureControls";
 
 export const NOTIFICATION_CENTER_STORAGE_KEY = "t3code:notification-center:v1";
 const MAX_NOTIFICATION_CENTER_ITEMS = 50;
@@ -346,6 +347,9 @@ function updateStoredNotifications(
 }
 
 export function recordNotificationCenterItem(item: NotificationCenterItem): void {
+  if (!isFeatureEnabled("notificationCenter")) {
+    return;
+  }
   writeLocalStorageValue(
     NOTIFICATION_CENTER_STORAGE_KEY,
     (current) => upsertNotificationCenterItem(current, item),

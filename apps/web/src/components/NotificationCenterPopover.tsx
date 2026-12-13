@@ -19,6 +19,7 @@ import {
 import { memo, useContext, useState } from "react";
 
 import { useNowMinute } from "../hooks/useNowMinute";
+import { useFeatureEnabled } from "../featureControls";
 import type { MessageResolver } from "../i18n/messages";
 import { openSideThread } from "../lib/sideChatPane";
 import { cn } from "../lib/utils";
@@ -276,15 +277,27 @@ const NotificationCenterRow = memo(function NotificationCenterRow({
   );
 });
 
-export const NotificationCenterButton = memo(function NotificationCenterButton({
-  onBackdrop = false,
-  onNavigate,
-  className,
-}: {
+interface NotificationCenterButtonProps {
   readonly onBackdrop?: boolean;
   readonly onNavigate?: () => void;
   readonly className?: string;
-}) {
+}
+
+export const NotificationCenterButton = memo(function NotificationCenterButton(
+  props: NotificationCenterButtonProps,
+) {
+  const notificationCenterEnabled = useFeatureEnabled("notificationCenter");
+  if (!notificationCenterEnabled) {
+    return null;
+  }
+  return <NotificationCenterButtonInner {...props} />;
+});
+
+const NotificationCenterButtonInner = memo(function NotificationCenterButtonInner({
+  onBackdrop = false,
+  onNavigate,
+  className,
+}: NotificationCenterButtonProps) {
   const gt = useGT();
   const navigate = useNavigate();
   const registry = useContext(RegistryContext);

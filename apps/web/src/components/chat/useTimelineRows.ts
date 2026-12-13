@@ -103,11 +103,14 @@ function readWorkEndTimeFormat() {
 }
 
 /** Rebuilt at local midnight, so a turn that ended yesterday gains its date. */
-export function useWorkEndTimeFormat(): WorkEndTimeFormat {
+export function useWorkEndTimeFormat(): WorkEndTimeFormat;
+export function useWorkEndTimeFormat(enabled: true): WorkEndTimeFormat;
+export function useWorkEndTimeFormat(enabled: boolean): WorkEndTimeFormat | undefined;
+export function useWorkEndTimeFormat(enabled = true): WorkEndTimeFormat | undefined {
   const [state, setState] = useState(readWorkEndTimeFormat);
-  const nextDayPassed = useDeadlinePassed(state.nextDayMs);
-  if (nextDayPassed) setState(readWorkEndTimeFormat);
-  return state.format;
+  const nextDayPassed = useDeadlinePassed(enabled ? state.nextDayMs : null);
+  if (enabled && nextDayPassed) setState(readWorkEndTimeFormat);
+  return enabled ? state.format : undefined;
 }
 
 /**

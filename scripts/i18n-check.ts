@@ -113,7 +113,7 @@ for (const { app, ok, output } of perAppResults) {
 
 if (failed) {
   console.error(
-    "\nRun `vp run i18n:generate` for upstream catalogs or `node scripts/i18n-feature-extract.ts <app> <feature>` for feature-owned translations, then translate any new keys in every locale.",
+    "\nRun `pnpm --filter @t3tools/web i18n:generate <feature>` or `pnpm --filter @t3tools/mobile i18n:generate <feature>` (or `node scripts/i18n-feature-extract.ts <app> <feature>`) for feature-owned translations, or `pnpm --filter @t3tools/desktop i18n:generate` for desktop catalogs, then translate any new keys in every locale.",
   );
   process.exitCode = 1;
 } else {

@@ -20,6 +20,7 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 export type SettingsPath =
   | "/settings/projects"
   | "/settings/general"
+  | "/settings/features"
   | "/settings/diagnostics"
   | "/settings/voice"
   | "/settings/appearance"
@@ -105,6 +106,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
   "/settings/projects": msg("Projects"),
   "/settings/general": msg("General"),
+  "/settings/features": msg("Features"),
   "/settings/appearance": msg("Appearance"),
   "/settings/chat": msg("Chat"),
   "/settings/diffs": msg("Diffs & pull requests"),
@@ -149,6 +151,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     headingHidden: true,
     paths: [
       "/settings/general",
+      "/settings/features",
       "/settings/appearance",
       "/settings/chat",
       "/settings/diffs",
@@ -817,6 +820,66 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("benchmarks evals rankings models proxy trust routes ledger sync bans snapshots"),
     ],
+  },
+  {
+    id: "feature-turn-bookmarks",
+    title: msg("Turn bookmarks"),
+    to: "/settings/features",
+    searchTerms: [msg("bookmarks minimap jump popover shortcuts assistant turns")],
+  },
+  {
+    id: "feature-thread-tags",
+    title: msg("Thread tags"),
+    to: "/settings/features",
+    searchTerms: [msg("tags chips sidebar tag sections labels colors")],
+  },
+  {
+    id: "feature-work-timestamps",
+    title: msg("Work timestamps"),
+    to: "/settings/features",
+    searchTerms: [msg("timestamps worked for completion time fold row midnight")],
+  },
+  {
+    id: "feature-sticky-section-headers",
+    title: msg("Sticky section headers"),
+    to: "/settings/features",
+    searchTerms: [msg("sticky headers active section count sidebar")],
+  },
+  {
+    id: "feature-music-visualizer",
+    title: msg("Music visualizer"),
+    to: "/settings/features",
+    searchTerms: [msg("music audio visualizer composer undertow plasma event horizon mic")],
+  },
+  {
+    id: "feature-duplicate-view",
+    title: msg("Duplicate view"),
+    to: "/settings/features",
+    searchTerms: [msg("duplicate view side by side right panel surface split")],
+  },
+  {
+    id: "feature-notification-center",
+    title: msg("Notification center"),
+    to: "/settings/features",
+    searchTerms: [msg("notification center bell unread badge inbox alerts")],
+  },
+  {
+    id: "feature-supernova-workspace",
+    title: msg("Supernova workspace"),
+    to: "/settings/features",
+    searchTerms: [msg("supernova focus studio mode needs you running filters turn review")],
+  },
+  {
+    id: "feature-model-evals-sidebar-pill",
+    title: msg("Model evals sidebar status"),
+    to: "/settings/features",
+    searchTerms: [msg("model evals sidebar pill polling status indicator")],
+  },
+  {
+    id: "feature-environment-patch-details",
+    title: msg("Environment patch details"),
+    to: "/settings/features",
+    searchTerms: [msg("environment patches disclosure map cards installed patches")],
   },
   {
     id: "compact-idle-threads",
@@ -1713,6 +1776,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/diagnostics": "environment",
   "/settings/projects": "project",
   "/settings/general": null,
+  "/settings/features": null,
   "/settings/voice": null,
   "/settings/appearance": null,
   "/settings/chat": null,

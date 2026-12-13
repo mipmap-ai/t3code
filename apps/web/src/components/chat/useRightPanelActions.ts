@@ -18,6 +18,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { readThreadShell } from "../../state/entities";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isFeatureEnabled } from "../../featureControls";
 import { useEffect } from "react";
 import {
   isAtomCommandInterrupted,
@@ -205,13 +206,13 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const addDeviceSurfaceStable = useStableCallback(addDeviceSurface);
   const addDuplicateViewSurface = () => {
-    if (!activeThreadRef || !isServerThread) return;
+    if (!isFeatureEnabled("duplicateView") || !activeThreadRef || !isServerThread) return;
     useRightPanelStore.getState().open(activeThreadRef, "duplicate");
     dockFloatingPreviewInPanel(activeThreadRef);
   };
   const addDuplicateViewSurfaceStable = useStableCallback(addDuplicateViewSurface);
   const toggleDuplicateView = () => {
-    if (!activeThreadRef || !isServerThread) return;
+    if (!isFeatureEnabled("duplicateView") || !activeThreadRef || !isServerThread) return;
     useRightPanelStore.getState().toggle(activeThreadRef, "duplicate");
     dockFloatingPreviewInPanel(activeThreadRef);
   };
@@ -387,6 +388,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       if (!event.repeat) toggleRightPanelMaximized();
     },
     "rightPanel.duplicateView": ({ event }) => {
+      if (!isFeatureEnabled("duplicateView")) return false;
       if (!event.repeat) toggleDuplicateView();
     },
     "threadPanel.toggle": () => toggleThreadPanel(),

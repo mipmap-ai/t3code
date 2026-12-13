@@ -18,6 +18,10 @@ import {
   toI18nFeatureError,
 } from "./lib/i18n-features.ts";
 
+const KNOWN_APPS = ["apps/web", "apps/mobile"] as const;
+const KNOWN_APP_SET: ReadonlySet<string> = new Set(KNOWN_APPS);
+const FEATURE_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
 const extractFeatureTranslations = Effect.fn("i18n.extractFeatureTranslations")(function* (input: {
   readonly app: string;
   readonly feature: string;
@@ -27,8 +31,34 @@ const extractFeatureTranslations = Effect.fn("i18n.extractFeatureTranslations")(
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
+  if (!KNOWN_APP_SET.has(input.app)) {
+    return yield* new I18nFeatureError({
+      detail: `Unknown app root "${input.app}". Expected one of: ${KNOWN_APPS.join(", ")}.`,
+    });
+  }
+
+  if (input.feature.length === 0 || !FEATURE_ID_PATTERN.test(input.feature)) {
+    return yield* new I18nFeatureError({
+      detail: `Invalid feature ID "${input.feature}". Expected lowercase kebab-case matching ${FEATURE_ID_PATTERN.source} with no path separators.`,
+    });
+  }
+
   const root = path.resolve(import.meta.dirname, "..");
   const appDir = path.resolve(root, input.app);
+  if (path.relative(root, appDir) !== input.app) {
+    return yield* new I18nFeatureError({
+      detail: `Invalid app path "${input.app}".`,
+    });
+  }
+
+  const featuresDir = path.resolve(yield* getFeaturesDir(appDir));
+  const featureDir = path.resolve(featuresDir, input.feature);
+  if (path.dirname(featureDir) !== featuresDir || path.basename(featureDir) !== input.feature) {
+    return yield* new I18nFeatureError({
+      detail: `Invalid feature path "${input.feature}".`,
+    });
+  }
+
   const staged = yield* stageComposedCatalogsForGt(appDir);
   const { inputs } = staged;
 
@@ -67,13 +97,14 @@ const extractFeatureTranslations = Effect.fn("i18n.extractFeatureTranslations")(
     catch: toI18nFeatureError,
   });
 
-  const featureDir = path.join(yield* getFeaturesDir(appDir), input.feature);
   let drifted = false;
   for (const locale of inputs.locales) {
     const destPath = path.join(featureDir, `${locale}.json`);
     const nextContent = formatSortedCatalogJson(nextByLocale[locale] ?? {});
-    const prevContent = (yield* fs.exists(destPath)) ? yield* fs.readFileString(destPath) : "";
-    if (prevContent !== nextContent) {
+    const prevNormalized = (yield* fs.exists(destPath))
+      ? formatSortedCatalogJson(yield* readJsonRecord(destPath))
+      : "";
+    if (prevNormalized !== nextContent) {
       drifted = true;
       if (!input.check) {
         yield* fs.makeDirectory(featureDir, { recursive: true });
@@ -98,9 +129,11 @@ const command = Command.make(
   "i18n-feature-extract",
   {
     app: Argument.String("app").pipe(
-      Argument.withDescription("App directory relative to repo root (e.g. apps/web, apps/mobile)."),
+      Argument.withDescription(`App directory relative to repo root (${KNOWN_APPS.join(", ")}).`),
     ),
-    feature: Argument.String("feature").pipe(Argument.withDescription("Feature module ID.")),
+    feature: Argument.String("feature").pipe(
+      Argument.withDescription("Explicit feature module ID (lowercase kebab-case)."),
+    ),
     check: Flag.Boolean("check").pipe(
       Flag.withDefault(false),
       Flag.withDescription("Fail without writing if extracted feature catalogs differ."),

@@ -271,6 +271,7 @@ import {
 import { SidebarThreadFilters } from "../supernova/SidebarThreadFilters";
 import { countThreadFilters, filterSidebarPartition } from "../supernova/workspace.logic";
 import { useThreadFilter } from "../supernova/workspaceState";
+import { useFeatureEnabled } from "../featureControls";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -560,7 +561,9 @@ function useSidebarThreads(input: {
     sortActiveBySend: folderGroups !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
-  const [threadFilter] = useThreadFilter();
+  const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
+  const [storedThreadFilter] = useThreadFilter();
+  const threadFilter = supernovaWorkspaceEnabled ? storedThreadFilter : "all";
   const openThreads = [
     ...fullPartition.pinnedThreads,
     ...fullPartition.activeThreads,
@@ -990,6 +993,8 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
+  const threadTagsEnabled = useFeatureEnabled("threadTags");
+  const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
   const {
     projects,
     serverConfigs,
@@ -3245,8 +3250,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                 : {}),
               canEditTags:
+                threadTagsEnabled &&
                 serverConfigs.get(thread.environmentId)?.environment.capabilities.threadTags ===
-                true,
+                  true,
               supports: {
                 settlement: configLoaded,
                 snooze: configLoaded,
@@ -3700,7 +3706,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
-            {isSearchingThreads ? null : <SidebarThreadFilters counts={filterCounts} />}
+            {isSearchingThreads || !supernovaWorkspaceEnabled ? null : (
+              <SidebarThreadFilters counts={filterCounts} />
+            )}
           </SidebarGroup>
         }
       >
@@ -4319,7 +4327,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </SidebarSortableContext>
             </DndContext>
           ) : null}
-          {!isSearchingThreads ? (
+          {!isSearchingThreads && threadTagsEnabled ? (
             <SidebarTagSections
               sections={tagLayout.tags.map((section) => ({
                 key: section.key,
@@ -4339,14 +4347,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
-      <ThreadTagsPopover
-        threadRef={tagEditor?.threadRef ?? null}
-        open={tagEditor !== null}
-        onOpenChange={(open) => {
-          if (!open) setTagEditor(null);
-        }}
-        anchor={tagEditor?.anchor}
-      />
+      {threadTagsEnabled ? (
+        <ThreadTagsPopover
+          threadRef={tagEditor?.threadRef ?? null}
+          open={tagEditor !== null}
+          onOpenChange={(open) => {
+            if (!open) setTagEditor(null);
+          }}
+          anchor={tagEditor?.anchor}
+        />
+      ) : null}
     </SidebarFolderDrop>
   );
 }

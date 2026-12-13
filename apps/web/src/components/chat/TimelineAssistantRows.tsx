@@ -26,6 +26,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { TurnReview } from "../../supernova/TurnReview";
+import { useFeatureEnabled } from "../../featureControls";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
@@ -60,10 +61,13 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
       : text;
-  const bookmarkHighlighted = useIsTurnBookmarkHighlighted(
-    ctx.bookmarkRevealTargetKey ?? ctx.routeThreadKey,
-    row.message.id,
-  );
+  const turnBookmarksEnabled = useFeatureEnabled("turnBookmarks");
+  const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
+  const bookmarkHighlighted =
+    useIsTurnBookmarkHighlighted(
+      ctx.bookmarkRevealTargetKey ?? ctx.routeThreadKey,
+      row.message.id,
+    ) && turnBookmarksEnabled;
 
   return (
     <>
@@ -116,7 +120,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
-        {(row.showAssistantMeta || row.assistantMetaBelow) &&
+        {supernovaWorkspaceEnabled &&
+        (row.showAssistantMeta || row.assistantMetaBelow) &&
         !row.message.streaming &&
         row.projectedItem?.item.runId ? (
           <TurnReview runId={row.projectedItem.item.runId} />
@@ -264,6 +269,7 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const turnBookmarksEnabled = useFeatureEnabled("turnBookmarks");
   const isBookmarked = useTurnBookmarkStore((state) =>
     ctx.threadRef ? isTurnMessageBookmarked(state.byThreadKey, ctx.threadRef, message.id) : false,
   );
@@ -272,7 +278,7 @@ function AssistantMessageMeta({
     <div
       className={cn(
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible || isBookmarked
+        alwaysVisible || (turnBookmarksEnabled && isBookmarked)
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,
@@ -295,7 +301,7 @@ function AssistantMessageMeta({
       {!copyStreaming && message.text?.trim() && (
         <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
       )}
-      {!message.streaming && ctx.threadRef ? (
+      {!message.streaming && ctx.threadRef && turnBookmarksEnabled ? (
         <AssistantBookmarkButton
           threadRef={ctx.threadRef}
           message={message}
