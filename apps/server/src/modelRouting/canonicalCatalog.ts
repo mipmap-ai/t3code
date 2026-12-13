@@ -1,0 +1,239 @@
+import {
+  MODEL_ROUTING_UNKNOWN,
+  MODEL_SLUG_ALIASES_BY_PROVIDER,
+  ProviderDriverKind,
+  isValidGregorianDate,
+  type ModelRoutingAccessMode,
+  type ModelRoutingCatalogEntry,
+  type ModelRoutingResolvedProviderModel,
+  type ModelRoutingResolvedServedModel,
+} from "@t3tools/contracts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
+
+const BUILTIN_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
+type BuiltinDriver = (typeof BUILTIN_DRIVERS)[number];
+
+const DRIVER_FAMILY: Readonly<Record<BuiltinDriver, string>> = {
+  claudeAgent: "anthropic",
+  codex: "openai",
+  antigravity: "google",
+};
+
+const DRIVER_CAPABILITIES: Readonly<
+  Record<
+    BuiltinDriver,
+    {
+      readonly access: ReadonlyArray<ModelRoutingAccessMode>;
+      readonly structuredOutput: boolean;
+    }
+  >
+> = {
+  claudeAgent: {
+    access: ["read_only", "worktree_write"],
+    structuredOutput: true,
+  },
+  codex: {
+    access: ["read_only", "worktree_write"],
+    structuredOutput: true,
+  },
+  antigravity: {
+    access: ["worktree_write"],
+    structuredOutput: false,
+  },
+};
+
+function collectOfferedModelSlugs(driver: BuiltinDriver): ReadonlyArray<string> {
+  const slugs = new Set<string>();
+  const providerCatalog = BUNDLED_MODEL_MANIFEST.providers?.[driver];
+  if (providerCatalog) {
+    for (const model of providerCatalog.models) {
+      slugs.add(model.slug);
+    }
+  }
+  const current = BUNDLED_MODEL_MANIFEST.currentModels[driver];
+  if (current) {
+    for (const slug of current) {
+      slugs.add(slug);
+    }
+  }
+  const aliases = MODEL_SLUG_ALIASES_BY_PROVIDER[ProviderDriverKind.make(driver)];
+  if (aliases) {
+    for (const target of Object.values(aliases)) {
+      slugs.add(target);
+    }
+  }
+  return [...slugs];
+}
+
+function buildBuiltinCatalogEntries(): ReadonlyArray<ModelRoutingCatalogEntry> {
+  const entries: Array<ModelRoutingCatalogEntry> = [];
+  for (const driver of BUILTIN_DRIVERS) {
+    const family = DRIVER_FAMILY[driver];
+    const caps = DRIVER_CAPABILITIES[driver];
+    const slugs = collectOfferedModelSlugs(driver);
+    for (const slug of slugs) {
+      const base: ModelRoutingCatalogEntry = {
+        driverKind: driver,
+        providerModelId: slug,
+        canonicalModel: slug,
+        family,
+        harnessCapabilities: {
+          access: [...caps.access],
+          structuredOutput: caps.structuredOutput,
+        },
+        rawModelIds: [slug],
+        ...(driver === "claudeAgent" ? { datedSuffixPrefix: `${slug}-` } : {}),
+      };
+      entries.push(base);
+    }
+  }
+  return entries;
+}
+
+export const BUILTIN_CANONICAL_CATALOG_ENTRIES: ReadonlyArray<ModelRoutingCatalogEntry> =
+  buildBuiltinCatalogEntries();
+
+function providerKey(driverKind: string, providerModelId: string): string {
+  return `${driverKind}\0${providerModelId}`;
+}
+
+const EIGHT_ASCII_DIGITS = /^[0-9]{8}$/;
+
+function matchesDatedSuffix(rawModelId: string, datedSuffixPrefix: string): boolean {
+  if (!rawModelId.startsWith(datedSuffixPrefix)) return false;
+  const suffix = rawModelId.slice(datedSuffixPrefix.length);
+  if (!EIGHT_ASCII_DIGITS.test(suffix)) return false;
+  const year = Number(suffix.slice(0, 4));
+  const month = Number(suffix.slice(4, 6));
+  const day = Number(suffix.slice(6, 8));
+  return isValidGregorianDate(year, month, day);
+}
+
+export interface CanonicalCatalog {
+  readonly entries: ReadonlyArray<ModelRoutingCatalogEntry>;
+  readonly resolveProviderModel: (
+    driverKind: string,
+    providerModelId: string,
+  ) => ModelRoutingResolvedProviderModel;
+  readonly resolveServedModel: (rawModelId: string) => ModelRoutingResolvedServedModel;
+}
+
+export function createCanonicalCatalog(
+  additions: ReadonlyArray<ModelRoutingCatalogEntry> = [],
+): CanonicalCatalog {
+  const byProviderKey = new Map<string, ModelRoutingCatalogEntry>();
+  for (const entry of BUILTIN_CANONICAL_CATALOG_ENTRIES) {
+    byProviderKey.set(providerKey(entry.driverKind, entry.providerModelId), entry);
+  }
+  for (const addition of additions) {
+    byProviderKey.set(providerKey(addition.driverKind, addition.providerModelId), addition);
+  }
+
+  const mergedEntries = [...byProviderKey.values()];
+
+  const byRawModelId = new Map<
+    string,
+    { readonly canonicalModel: string; readonly family: string }
+  >();
+  const datedRules: Array<{
+    readonly datedSuffixPrefix: string;
+    readonly canonicalModel: string;
+    readonly family: string;
+  }> = [];
+
+  for (const entry of mergedEntries) {
+    if (entry.rawModelIds) {
+      for (const rawId of entry.rawModelIds) {
+        byRawModelId.set(rawId, {
+          canonicalModel: entry.canonicalModel,
+          family: entry.family,
+        });
+      }
+    }
+    if (entry.datedSuffixPrefix !== undefined) {
+      datedRules.push({
+        datedSuffixPrefix: entry.datedSuffixPrefix,
+        canonicalModel: entry.canonicalModel,
+        family: entry.family,
+      });
+    }
+  }
+
+  // Additions also override any rawModelId or datedSuffixPrefix that a non-overridden built-in declared.
+  for (const addition of additions) {
+    if (addition.rawModelIds) {
+      for (const rawId of addition.rawModelIds) {
+        byRawModelId.set(rawId, {
+          canonicalModel: addition.canonicalModel,
+          family: addition.family,
+        });
+      }
+    }
+  }
+
+  // Prefer additions' dated rules before built-in dated rules.
+  const orderedDatedRules = [
+    ...additions.flatMap((addition) =>
+      addition.datedSuffixPrefix !== undefined
+        ? [
+            {
+              datedSuffixPrefix: addition.datedSuffixPrefix,
+              canonicalModel: addition.canonicalModel,
+              family: addition.family,
+            },
+          ]
+        : [],
+    ),
+    ...datedRules,
+  ];
+
+  return {
+    entries: mergedEntries,
+    resolveProviderModel(
+      driverKind: string,
+      providerModelId: string,
+    ): ModelRoutingResolvedProviderModel {
+      const entry = byProviderKey.get(providerKey(driverKind, providerModelId));
+      if (!entry) {
+        return {
+          mapped: false,
+          canonicalModel: MODEL_ROUTING_UNKNOWN,
+          family: MODEL_ROUTING_UNKNOWN,
+        };
+      }
+      return {
+        mapped: true,
+        canonicalModel: entry.canonicalModel,
+        family: entry.family,
+        harnessCapabilities: {
+          access: [...entry.harnessCapabilities.access],
+          structuredOutput: entry.harnessCapabilities.structuredOutput,
+        },
+      };
+    },
+    resolveServedModel(rawModelId: string): ModelRoutingResolvedServedModel {
+      const exact = byRawModelId.get(rawModelId);
+      if (exact) {
+        return {
+          mapped: true,
+          canonicalModel: exact.canonicalModel,
+          family: exact.family,
+        };
+      }
+      for (const rule of orderedDatedRules) {
+        if (matchesDatedSuffix(rawModelId, rule.datedSuffixPrefix)) {
+          return {
+            mapped: true,
+            canonicalModel: rule.canonicalModel,
+            family: rule.family,
+          };
+        }
+      }
+      return {
+        mapped: false,
+        canonicalModel: MODEL_ROUTING_UNKNOWN,
+        family: MODEL_ROUTING_UNKNOWN,
+      };
+    },
+  };
+}

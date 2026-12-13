@@ -8799,6 +8799,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    const steeredRunId =
+      steerWhenReadyRunId ??
+      (dispatchMode.type === "steer_active" ? dispatchMode.targetRunId : undefined);
+    if (
+      command.enforceModelSelectionMatch === true &&
+      command.modelSelection !== undefined &&
+      steeredRunId !== undefined
+    ) {
+      const targetRun = projection.runs.find((run) => run.id === steeredRunId);
+      if (targetRun !== undefined) {
+        const expected = command.modelSelection;
+        const actual = targetRun.modelSelection;
+        const expectedOptions = expected.options ?? [];
+        const actualOptions = actual.options ?? [];
+        const optionsMatch =
+          actualOptions.length === expectedOptions.length &&
+          expectedOptions.every((entry) =>
+            actualOptions.some(
+              (candidate) => candidate.id === entry.id && candidate.value === entry.value,
+            ),
+          );
+        if (
+          actual.instanceId !== expected.instanceId ||
+          actual.model !== expected.model ||
+          !optionsMatch
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "Active run modelSelection does not match the admitted resolvedRoute.",
+          });
+        }
+      }
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
       yield* dispatchSteerIntoRun({

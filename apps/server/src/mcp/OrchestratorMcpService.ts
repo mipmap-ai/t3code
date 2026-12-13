@@ -5,7 +5,7 @@ import {
   idleCompactionOf,
   isProviderAvailable,
   MessageId,
-  type ModelSelection,
+  ModelSelection,
   NodeId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   TurnItemId,
@@ -94,6 +94,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+
+const decodeAdmittedModelSelection = Schema.decodeUnknownEffect(ModelSelection);
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -4096,6 +4098,26 @@ const make = Effect.gen(function* () {
       yield* assertSendableThread(target.thread, parent?.thread.id);
 
       const mode = input.mode ?? "auto";
+      let admittedModelSelection: ModelSelection | undefined;
+      if (input.resolvedRoute !== undefined) {
+        const resolvedRoute = input.resolvedRoute;
+        const routeOptionEntries = Object.entries(resolvedRoute.options).map(([id, value]) => ({
+          id,
+          value,
+        }));
+        admittedModelSelection = yield* decodeAdmittedModelSelection({
+          instanceId: resolvedRoute.route.providerInstanceId,
+          model: resolvedRoute.route.model,
+          ...(routeOptionEntries.length > 0 ? { options: routeOptionEntries } : {}),
+        }).pipe(
+          Effect.mapError(() =>
+            failure(
+              "invalid_request",
+              "Admitted resolvedRoute could not be bound to a valid modelSelection.",
+            ),
+          ),
+        );
+      }
       const key = yield* requestKey(input.clientRequestId);
       const messageId = stableOperationMessageId({
         scope,
@@ -4119,6 +4141,9 @@ const make = Effect.gen(function* () {
           messageId,
           text: input.message,
           attachments: [],
+          ...(admittedModelSelection === undefined
+            ? {}
+            : { modelSelection: admittedModelSelection, enforceModelSelectionMatch: true }),
           mode,
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),

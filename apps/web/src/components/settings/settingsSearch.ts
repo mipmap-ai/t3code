@@ -29,6 +29,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/model-routing"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -110,6 +111,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
+  "/settings/model-routing": msg("Model Routing"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
@@ -160,6 +162,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/model-routing",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -800,6 +803,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sidebar inactivity days no activity automatically")],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
+  },
+  {
+    id: "model-routing",
+    title: msg("Model Routing"),
+    to: "/settings/model-routing",
+    searchTerms: [
+      msg("benchmarks evals rankings models proxy trust routes ledger sync bans snapshots"),
+    ],
   },
   {
     id: "compact-idle-threads",
@@ -1703,6 +1714,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/model-routing": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/devices": null,

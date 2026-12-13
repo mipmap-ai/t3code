@@ -1,0 +1,222 @@
+import {
+  MODEL_ROUTING_DEGRADED_BELOW_PERCENT,
+  MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT,
+  MODEL_ROUTING_HEALTH_TTL_MS,
+  type ModelRoutingEffectiveHealth,
+  type ModelRoutingHealthReport,
+  type ModelRoutingQuotaWindow,
+  type ModelRoutingRouteId,
+} from "@t3tools/contracts";
+
+import type { CanonicalCatalog } from "./canonicalCatalog.ts";
+
+export type StoredHealth =
+  | {
+      readonly state: "measured";
+      readonly window5h: ModelRoutingQuotaWindow;
+      readonly windowWeekly: ModelRoutingQuotaWindow;
+      readonly measuredAt: number;
+      readonly ttlMs: number;
+    }
+  | (Extract<ModelRoutingHealthReport, { state: "tripped" }> & { readonly reportedAt: number })
+  | { readonly state: "unknown" };
+
+export interface HealthKey {
+  readonly environmentId: string;
+  readonly providerInstanceId: string;
+  readonly canonicalModel: string;
+  readonly accountPoolId: string;
+}
+
+function healthKeyString(key: HealthKey): string {
+  return [key.environmentId, key.providerInstanceId, key.canonicalModel, key.accountPoolId].join(
+    "\0",
+  );
+}
+
+/** Health is keyed by canonical model, so dated snapshots and aliases share one entry. */
+function canonicalizeHealthModel(
+  catalog: CanonicalCatalog,
+  driverKind: string,
+  model: string,
+): string {
+  const provider = catalog.resolveProviderModel(driverKind, model);
+  if (provider.mapped) return provider.canonicalModel;
+  const served = catalog.resolveServedModel(model);
+  return served.mapped ? served.canonicalModel : model;
+}
+
+const UNKNOWN_HEALTH: ModelRoutingEffectiveHealth = {
+  tier: "unknown",
+  usable: true,
+  headroomPercent: null,
+  recoversAt: null,
+  quotaRecovery: false,
+};
+
+function parseTime(value: string | null): number | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function exhaustionHold(
+  stored: Extract<StoredHealth, { state: "measured" }>,
+  now: number,
+): { readonly held: boolean; readonly recoversAt: string | null } {
+  const exhausted = [stored.window5h, stored.windowWeekly].filter(
+    (window) => window.remainingPercent < MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT,
+  );
+  if (exhausted.length === 0) return { held: false, recoversAt: null };
+  let latest: number | null = null;
+  let latestIso: string | null = null;
+  for (const window of exhausted) {
+    const resetsAt = parseTime(window.resetsAt);
+    // A window with no reset time holds until a fresh measurement recovers it.
+    if (resetsAt === null) return { held: true, recoversAt: null };
+    if (latest === null || resetsAt > latest) {
+      latest = resetsAt;
+      latestIso = window.resetsAt;
+    }
+  }
+  return latest !== null && latest > now
+    ? { held: true, recoversAt: latestIso }
+    : { held: false, recoversAt: null };
+}
+
+/**
+ * Exhaustion (< 2%) holds past the 60s TTL until its window resets or a fresh report recovers it;
+ * any other stale measurement decays to `unknown`.
+ */
+export function effectiveHealth(
+  stored: StoredHealth | undefined,
+  now: number,
+  catalog: CanonicalCatalog,
+): ModelRoutingEffectiveHealth {
+  if (stored === undefined || stored.state === "unknown") return UNKNOWN_HEALTH;
+  if (stored.state === "tripped") {
+    if (
+      stored.errorClass === "served_model_uncataloged" &&
+      stored.uncatalogedRawModelId !== undefined &&
+      catalog.resolveServedModel(stored.uncatalogedRawModelId).mapped
+    ) {
+      return UNKNOWN_HEALTH;
+    }
+    const until = parseTime(stored.until);
+    if (stored.errorClass !== "served_model_uncataloged" && until !== null && until <= now) {
+      return UNKNOWN_HEALTH;
+    }
+    return {
+      tier: "tripped",
+      usable: false,
+      headroomPercent: null,
+      recoversAt: stored.errorClass === "served_model_uncataloged" ? null : stored.until,
+      quotaRecovery: stored.errorClass === "quota_exhausted" && stored.until !== null,
+      reason: stored.reason,
+    };
+  }
+  const hold = exhaustionHold(stored, now);
+  const headroom = Math.min(stored.window5h.remainingPercent, stored.windowWeekly.remainingPercent);
+  if (hold.held) {
+    return {
+      tier: "exhausted",
+      usable: false,
+      headroomPercent: headroom,
+      recoversAt: hold.recoversAt,
+      quotaRecovery: hold.recoversAt !== null,
+    };
+  }
+  if (now - stored.measuredAt > stored.ttlMs) return UNKNOWN_HEALTH;
+  if (headroom < MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT) {
+    // The exhausted window has reset, but no fresh measurement has arrived yet.
+    return UNKNOWN_HEALTH;
+  }
+  return {
+    tier: headroom < MODEL_ROUTING_DEGRADED_BELOW_PERCENT ? "degraded" : "healthy",
+    usable: true,
+    headroomPercent: headroom,
+    recoversAt: null,
+    quotaRecovery: false,
+  };
+}
+
+/** Ranks usable health for the solver: healthy (>= 30%) > unknown > degraded (< 30%). */
+export function headroomRank(health: ModelRoutingEffectiveHealth): number {
+  switch (health.tier) {
+    case "healthy":
+      return 100 + (health.headroomPercent ?? 0);
+    case "unknown":
+      return 50;
+    case "degraded":
+      return health.headroomPercent ?? 0;
+    default:
+      return -1;
+  }
+}
+
+export interface RouteHealthStore {
+  readonly report: (
+    route: ModelRoutingRouteId & { readonly driverKind: string },
+    report: ModelRoutingHealthReport,
+    now: number,
+  ) => { readonly key: string; readonly canonicalModel: string };
+  readonly get: (key: HealthKey) => StoredHealth | undefined;
+  readonly effective: (key: HealthKey, now: number) => ModelRoutingEffectiveHealth;
+  readonly clearTrip: (key: HealthKey) => boolean;
+  readonly setCatalog: (catalog: CanonicalCatalog) => void;
+}
+
+export function makeRouteHealthStore(initialCatalog: CanonicalCatalog): RouteHealthStore {
+  const entries = new Map<string, StoredHealth>();
+  let catalog = initialCatalog;
+  return {
+    setCatalog: (next) => {
+      catalog = next;
+    },
+    report: (route, report, now) => {
+      const canonicalModel = canonicalizeHealthModel(catalog, route.driverKind, route.model);
+      const key = healthKeyString({
+        environmentId: route.environmentId,
+        providerInstanceId: route.providerInstanceId,
+        canonicalModel,
+        accountPoolId: route.accountPoolId,
+      });
+      const previous = entries.get(key);
+      if (report.state === "unknown" && previous !== undefined) {
+        const current = effectiveHealth(previous, now, catalog);
+        if (current.tier === "exhausted") {
+          return { key, canonicalModel };
+        }
+      }
+      const stored: StoredHealth =
+        report.state === "measured"
+          ? {
+              state: "measured",
+              window5h: report.window5h,
+              windowWeekly: report.windowWeekly,
+              measuredAt: now,
+              ttlMs: MODEL_ROUTING_HEALTH_TTL_MS,
+            }
+          : report.state === "tripped"
+            ? {
+                ...report,
+                until: report.errorClass === "served_model_uncataloged" ? null : report.until,
+                reportedAt: now,
+              }
+            : { state: "unknown" };
+      entries.set(key, stored);
+      return { key, canonicalModel };
+    },
+    get: (key) => entries.get(healthKeyString(key)),
+    effective: (key, now) => effectiveHealth(entries.get(healthKeyString(key)), now, catalog),
+    clearTrip: (key) => {
+      const k = healthKeyString(key);
+      const existing = entries.get(k);
+      if (existing?.state === "tripped") {
+        entries.delete(k);
+        return true;
+      }
+      return false;
+    },
+  };
+}

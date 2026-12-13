@@ -3,6 +3,7 @@ import {
   clampedPositiveInt,
   NonNegativeInt,
   ModelSelection,
+  ModelRoutingResolvedRouteAdmissionInput,
   TrimmedNonEmptyString,
   ThreadId,
   RunId,
@@ -181,6 +182,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    resolvedRoute: Schema.optional(ModelRoutingResolvedRouteAdmissionInput),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

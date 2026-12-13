@@ -147,6 +147,9 @@ import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
+import * as ModelRoutingLedger from "./modelRouting/ledgerService.ts";
+import * as ModelRoutingHttp from "./modelRouting/http.ts";
+import * as ModelRoutingService from "./modelRouting/service.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
@@ -962,6 +965,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerDesktopReadinessProofRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
+    ModelRoutingHttp.layer,
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
@@ -1401,9 +1405,12 @@ const layerMakeServer = Layer.unwrap(
       layerTailscaleServe,
       layerCloudDesiredLinkReconcile,
       HeapSnapshot.layer,
+      ModelRoutingLedger.layerStartup.pipe(Layer.provide(ModelRoutingLedger.layer)),
     );
 
     return layerServerApplication.pipe(
+      // Model routing for /mcp tools and /api/model-routing; shares the startup sync's ledger.
+      Layer.provide(ModelRoutingService.layerLive),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.

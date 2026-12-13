@@ -3,7 +3,7 @@ import {
   type EnvironmentId,
   linkOriginIsFenced,
   MessageId,
-  type ModelSelection,
+  ModelSelection,
   ThreadId,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -38,6 +38,7 @@ import * as Repositories from "../../../sourceControl/SourceControlRepositorySer
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import { ModelRoutingService } from "../../../modelRouting/service.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
@@ -68,6 +69,36 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const decodeModelSelection = Schema.decodeUnknownEffect(ModelSelection);
+
+function sameRoutingOptions(
+  selectionOptions:
+    | ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>
+    | undefined,
+  routeOptions: Readonly<Record<string, string | boolean>>,
+): boolean {
+  const actual = selectionOptions ?? [];
+  const routeKeys = Object.keys(routeOptions);
+  if (actual.length !== routeKeys.length) return false;
+  for (const entry of actual) {
+    if (routeOptions[entry.id] !== entry.value) return false;
+  }
+  return true;
+}
+
+function matchesResolvedRoute(
+  selection: ModelSelection,
+  resolvedRoute: {
+    readonly route: { readonly providerInstanceId: string; readonly model: string };
+    readonly options: Readonly<Record<string, string | boolean>>;
+  },
+): boolean {
+  return (
+    selection.instanceId === resolvedRoute.route.providerInstanceId &&
+    selection.model === resolvedRoute.route.model &&
+    sameRoutingOptions(selection.options, resolvedRoute.options)
+  );
+}
 
 function projectFailure(error: Project.ProjectServiceError) {
   if (error._tag === "ProjectOperationError") return unavailable();
@@ -335,6 +366,22 @@ const launchesThread = McpToolAccess.startsThreads(
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (input.resolvedRoute !== undefined) {
+        const routing = yield* Effect.serviceOption(ModelRoutingService);
+        if (Option.isNone(routing)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Model routing admission service is unavailable.",
+          });
+        }
+        const admission = yield* routing.value.admit(input.resolvedRoute);
+        if (!admission.admitted) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Resolved route admission refused: ${admission.reasons.join("; ")}`,
+          });
+        }
+      }
       const context = yield* readCaller();
       const { caller } = context;
       // A retry with the same key replays the first launch: the ids derive
@@ -435,9 +482,47 @@ const launchesThread = McpToolAccess.startsThreads(
               ),
             }
           : input.workspaceStrategy;
-      let validatedModelSelection = input.modelSelection;
-      if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
+      let requestedModelSelection = input.modelSelection;
+      if (input.resolvedRoute !== undefined) {
+        if (requestedModelSelection !== undefined) {
+          if (!matchesResolvedRoute(requestedModelSelection, input.resolvedRoute)) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "modelSelection must match the admitted resolvedRoute.",
+            });
+          }
+        } else {
+          const routeOptionEntries = Object.entries(input.resolvedRoute.options).map(
+            ([id, value]) => ({ id, value }),
+          );
+          requestedModelSelection = yield* decodeModelSelection({
+            instanceId: input.resolvedRoute.route.providerInstanceId,
+            model: input.resolvedRoute.route.model,
+            ...(routeOptionEntries.length > 0 ? { options: routeOptionEntries } : {}),
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Admitted resolvedRoute could not be bound to a valid modelSelection: ${error.message}`,
+                }),
+            ),
+          );
+        }
+        if (
+          replaying &&
+          launchedModel !== undefined &&
+          !matchesResolvedRoute(launchedModel, input.resolvedRoute)
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Replayed launch modelSelection does not match the admitted resolvedRoute.",
+          });
+        }
+      }
+      let validatedModelSelection = requestedModelSelection;
+      if (!replaying && requestedModelSelection !== undefined) {
+        const requestedSelection = requestedModelSelection;
         const { instanceId, model } = requestedSelection;
         const registry = yield* ProviderRegistry.ProviderRegistry;
         // The thread runs in this folder, whose own provider config can add models.
@@ -496,6 +581,16 @@ const launchesThread = McpToolAccess.startsThreads(
                   ),
               ),
             );
+        if (
+          input.resolvedRoute !== undefined &&
+          validatedModelSelection !== undefined &&
+          !matchesResolvedRoute(validatedModelSelection, input.resolvedRoute)
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Validated modelSelection does not match the admitted resolvedRoute.",
+          });
+        }
       }
       const projectSettings =
         replaying || project === undefined

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ModelRoutingResolvedRouteAdmissionInput } from "./modelRouting.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -631,6 +632,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+  resolvedRoute: Schema.optional(ModelRoutingResolvedRouteAdmissionInput),
 });
 export type OrchestratorMcpThreadSendInput = typeof OrchestratorMcpThreadSendInput.Type;
 

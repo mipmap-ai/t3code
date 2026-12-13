@@ -1,13 +1,15 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { ModelRoutingService } from "../../../modelRouting/service.ts";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { readCaller, unavailable } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -214,6 +216,47 @@ const handlers = {
       (input) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
+          if (input.resolvedRoute !== undefined) {
+            const routing = yield* Effect.serviceOption(ModelRoutingService);
+            if (Option.isNone(routing)) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Model routing admission service is unavailable.",
+              });
+            }
+            const admission = yield* routing.value.admit(input.resolvedRoute);
+            if (!admission.admitted) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Resolved route admission refused: ${admission.reasons.join("; ")}`,
+              });
+            }
+            const { threads } = yield* readCaller();
+            const target = yield* threads
+              .getThreadShell(input.threadId)
+              .pipe(Effect.mapError(unavailable));
+            if (target === null || target.deletedAt !== null) {
+              return yield* new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "Target thread was not found.",
+              });
+            }
+            const actualOptions = target.modelSelection.options ?? [];
+            const routeOptions = input.resolvedRoute.options;
+            const optionsMatch =
+              actualOptions.length === Object.keys(routeOptions).length &&
+              actualOptions.every((entry) => routeOptions[entry.id] === entry.value);
+            if (
+              target.modelSelection.instanceId !== input.resolvedRoute.route.providerInstanceId ||
+              target.modelSelection.model !== input.resolvedRoute.route.model ||
+              !optionsMatch
+            ) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Target thread modelSelection does not match the admitted resolvedRoute.",
+              });
+            }
+          }
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),
