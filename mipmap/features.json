@@ -277,8 +277,8 @@
       "order": 5,
       "id": "music-visualizer",
       "title": "Music visualizer",
-      "summary": "Turns the composer into a live 32-band visualizer. Undertow sweeps through a wider range, Plasma blends into voice bars that follow the midrange and light up from the center outward on beats, and Event Horizon’s larger liquid metal core expands and contracts at a steady speed on each beat. Pulse grid shows individual bands and falling peaks. Vocal aurora follows your voice in Mic mode. Includes light and dark palettes, album colors, reactive glass controls, smooth transitions, reduced motion and Off. Typing keeps the same brightness and the animation settles when audio stops.",
-      "version": 14,
+      "summary": "Turns the composer into a live 32-band visualizer. Undertow sweeps through a wider range, Plasma blends into voice bars that follow the midrange and light up from the center outward on beats, and Event Horizon follows repeating accents across the frequency range so the liquid metal core reaches full size on the predicted beat. Pulse grid shows individual bands and falling peaks. Vocal aurora follows your voice in Mic mode. Includes light and dark palettes, album colors, reactive glass controls, smooth transitions, reduced motion and Off. Typing keeps the same brightness and the animation settles when audio stops.",
+      "version": 15,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
@@ -297,12 +297,12 @@
         }
       ],
       "source": {
-        "patcherRevision": "35fbccd8f5dd012eb18fcd6cdec282e0c566030e",
+        "patcherRevision": "02461502dcef68621fa82e7dafa131fcfe8a6aab",
         "patchJsonPath": "patches/music-visualizer/patch.json",
-        "patchJsonSha256": "8de8ac59b8bce1adebf28791b2194b8b92921d2135333494a906b4ec18869252",
+        "patchJsonSha256": "e12665dcd2fe5098d61ebb376500fda43161ad74d605f4d950afef1377026232",
         "changesPatchPath": "patches/music-visualizer/changes.patch",
-        "changesPatchSha256": "adab7839a0b00735e8348b4f6faa68a64a47a00b8839132251953e303d9ed20a",
-        "changesPatchBytes": 179696,
+        "changesPatchSha256": "1505999256fef42795c0f138502361f346c9553c2122e1007e3ef2e07ad091bf",
+        "changesPatchBytes": 186926,
         "importedCommit": "642053f7b098694a1b0df4ce846f7a1a432fc03e",
         "importedTree": "5f667810e8f5f119e59d79183affea74969a3930",
         "filesTouchedCount": 23
@@ -908,6 +908,25 @@
           "reason": "Merged tstack-loops sidebar pill into Mipmap's customized SidebarChrome.tsx."
         }
       }
+    },
+    {
+      "patcherRevision": "02461502dcef68621fa82e7dafa131fcfe8a6aab",
+      "shortRevision": "0246150",
+      "indexJsonSha256": "ab66eef858623b5a315bb91747d9df0e4e4b95ab4d314bfd0789ab4138210368",
+      "replayedTree": "945c1b229f8281e7fcd41ab5da1feab52e5318cd",
+      "features": [
+        {
+          "id": "music-visualizer",
+          "fromVersion": 14,
+          "toVersion": 15,
+          "patchJsonSha256": "e12665dcd2fe5098d61ebb376500fda43161ad74d605f4d950afef1377026232",
+          "changesPatchSha256": "1505999256fef42795c0f138502361f346c9553c2122e1007e3ef2e07ad091bf"
+        }
+      ],
+      "updatedPaths": [
+        "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts",
+        "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.ts"
+      ]
     }
   ]
 }

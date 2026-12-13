@@ -187,6 +187,53 @@ describe("musicVisualizerEngine", () => {
     expect(step(19)).toBeCloseTo(rest, 5);
   });
 
+  it.each([30, 60, 120])("anticipates a piano pulse through offbeat chatter at %i fps", (fps) => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS);
+    const period = Math.round(fps * 0.6);
+    const peaks: number[] = [];
+    let previous = 0,
+      rising = false;
+    for (let frame = 0; frame < period * 13; frame++) {
+      const beat = Math.floor(frame / period);
+      const phase = frame % period;
+      bands.fill(0);
+      bands[12 + (beat % 3)] = 0.9 * Math.exp((-phase / fps) * 5);
+      if (beat >= 6 && phase === Math.round(period * 0.36)) bands.fill(0.94, 17, 27);
+      sim.updateFromLiveFft(1 / fps, bands, 0.2, false);
+      const current = sim.response?.horizonPulse ?? 0;
+      if (rising && current < previous && previous > 0.25 && frame - 1 >= 5.5 * period)
+        peaks.push(frame - 1);
+      rising = current > previous;
+      previous = current;
+    }
+    expect(peaks.map((frame) => Math.round(frame / period))).toEqual([6, 7, 8, 9, 10, 11, 12]);
+    for (const frame of peaks)
+      expect(Math.abs(frame - Math.round(frame / period) * period) / fps).toBeLessThan(0.06);
+    bands.fill(0);
+    for (let i = 0; i < fps * 2; i++) {
+      sim.updateFromLiveFft(1 / fps, bands, 0, false);
+      if (i >= fps) expect(sim.response?.horizonPulse).toBe(0);
+    }
+  });
+
+  it("relocks after a tempo change and drops the prediction for reduced motion", () => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS);
+    for (const period of [36, 24]) {
+      for (let i = 0; i < period * 24; i++) {
+        bands.fill(i % period < 3 ? 0.85 : 0.05, 0, 7);
+        sim.updateFromLiveFft(1 / 60, bands, 0.35, false);
+        if (i >= period * 20 && i % period === 0)
+          expect(sim.response?.horizonPulse).toBeGreaterThan(0.75);
+        if (i >= period * 20 && i % period === Math.floor(period / 2))
+          expect(sim.response?.horizonPulse).toBeLessThan(0.25);
+      }
+    }
+    sim.updateFromLiveFft(1 / 60, bands, 0.35, true);
+    expect(sim.response).toBeUndefined();
+  });
+
   it("drives bands, spectral-flux beatPulse, shockwaves, and tempo estimation from live FFT frames", () => {
     const sim = new MusicAudioSim();
     const quiet = new Float32Array(BANDS);

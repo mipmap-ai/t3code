@@ -128,7 +128,139 @@ function horizonRadius(power: number) {
   return radius;
 }
 
+type Accent = { time: number; strength: number };
+
+class HorizonBeat {
+  private readonly accents: Accent[] = [];
+  private clock = 0;
+  private start = 0;
+  private interval = 0;
+  private next = 0;
+  private lastMatch = 0;
+  private lastPeak = -1;
+  private quiet = 0;
+  private strength = 0;
+  private peakStrength = 0;
+  private release = 0.3135;
+
+  // Fit a regular beat grid to recent attacks. Each slot gets at most one vote,
+  // so a cluster of syllables cannot outweigh a sustained rhythmic pattern.
+  private fit() {
+    let best = 0,
+      period = 0,
+      peak = 0,
+      amplitude = 0;
+    if (this.accents.length < 4) return;
+    for (const anchor of this.accents) {
+      if (this.clock - anchor.time > 0.94) continue;
+      for (let step = 70; step <= 171; step++) {
+        const spacing = step * 0.005;
+        if (this.clock - anchor.time > spacing + 0.08) continue;
+        let score = 0,
+          error = 0,
+          count = 0,
+          total = 0;
+        let index = this.accents.length - 1;
+        const slots = Math.min(10, 1 + Math.floor((anchor.time - this.start + 0.07) / spacing));
+        for (let k = 0; k < slots; k++) {
+          const target = anchor.time - k * spacing;
+          while (index >= 0 && (this.accents[index]?.time ?? 0) > target + 0.08) index--;
+          const match = this.accents[index];
+          if (!match) break;
+          const delta = match.time - target;
+          if (Math.abs(delta) > 0.08) continue;
+          const weight = match.strength * (1 - (delta / 0.08) ** 2);
+          score += weight;
+          error += delta * weight;
+          total += match.strength;
+          count++;
+        }
+        if (count < 4 || count < slots * 0.6) continue;
+        // Account for the 33 ms capture cadence and the center of the FFT window.
+        const predicted = anchor.time + error / score - 0.025;
+        const delta = predicted - this.next;
+        const aligned =
+          this.interval &&
+          Math.abs(spacing - this.interval) < 0.035 &&
+          Math.abs(delta - Math.round(delta / this.interval) * this.interval) < 0.09;
+        const quality = (score / Math.sqrt(slots)) * (aligned ? 1.22 : 1);
+        if (quality > best) {
+          best = quality;
+          peak = predicted;
+          amplitude = total / count;
+          period = spacing;
+        }
+      }
+    }
+    if (!period) return;
+    if (this.interval && Math.abs(period - this.interval) < 0.035) {
+      const delta = peak - this.next;
+      const shift = delta - Math.round(delta / this.interval) * this.interval;
+      if (Math.abs(shift) < 0.09) {
+        peak = this.next + shift * 0.45;
+        period = this.interval * 0.65 + period * 0.35;
+      }
+    }
+    // Finish the current reactive stroke before beginning a predicted one.
+    if (!this.interval && peak < this.clock + 0.165) peak += period;
+    this.interval = period;
+    this.lastMatch = this.clock;
+    while (peak < this.clock - 0.08 || peak - this.lastPeak < period * 0.65) peak += period;
+    this.next = peak;
+    this.strength = Math.min(1, 0.25 + amplitude * 0.55);
+  }
+
+  update(dt: number, attack: number, hit: number, audible: boolean) {
+    this.clock += dt;
+    this.quiet = audible ? 0 : this.quiet + dt;
+    if (this.quiet > 0.85) {
+      this.start = this.clock;
+      this.accents.length = 0;
+      this.interval = 0;
+    }
+    while (this.clock - (this.accents[0]?.time ?? this.clock) > 7) this.accents.shift();
+    if (this.interval && this.clock - this.lastMatch > this.interval * 2.2) this.interval = 0;
+    const wasLocked = this.interval > 0;
+    if (attack > 0.33 && audible) {
+      const last = this.accents.at(-1);
+      const strength = Math.min(1.6, attack);
+      if (!last || this.clock - last.time > 0.11) {
+        const accent = { time: this.clock, strength };
+        this.accents.push(accent);
+        this.fit();
+      } else if (strength > last.strength) {
+        last.strength = strength;
+        last.time = this.clock;
+      }
+    }
+    if (wasLocked) {
+      if (
+        this.next - this.clock <= 0.165 &&
+        this.next - this.lastPeak > 0.27 &&
+        this.quiet < 0.18
+      ) {
+        this.lastPeak = this.next;
+        this.peakStrength = this.strength;
+        this.release = Math.min(0.36, this.interval * 0.54);
+        this.next += this.interval;
+      }
+    } else if (hit > 0.24 && this.clock + 0.165 - this.lastPeak >= 0.275) {
+      this.lastPeak = this.clock + 0.165;
+      this.peakStrength = hit;
+      this.release = 0.3135;
+    }
+    if (!wasLocked && this.clock + 0.165 - this.lastPeak < 0.034)
+      this.peakStrength = Math.max(this.peakStrength, hit);
+    const age = this.clock - this.lastPeak;
+    return {
+      phase: Math.max(0, age < 0 ? 1 + age / 0.165 : 1 - age / this.release),
+      strength: this.peakStrength,
+    };
+  }
+}
+
 class MusicResponse {
+  private readonly beat = new HorizonBeat();
   readonly spectrum = new Float32Array(BANDS);
   readonly waves = new BandFilter(0.027);
   private readonly undertow = new BandFilter(0.046);
@@ -186,8 +318,10 @@ class MusicResponse {
     this.average.set(levels);
   }
 
-  update(dt: number, raw: Float32Array, rms: number, levels: Float32Array) {
-    let attack = 0,
+  update(dt: number, raw: Float32Array, rms: number, levels: Float32Array, audible: boolean) {
+    let strongestRise = 0,
+      trebleRise = 0,
+      attack = 0,
       bassRise = 0,
       low = 0;
     const follow = 1 - Math.exp(-dt / 0.68);
@@ -195,10 +329,12 @@ class MusicResponse {
       const input = raw[i] ?? 0;
       const rise = Math.max(0, input - (this.previous[i] ?? 0));
       this.previous[i] = input;
+      strongestRise = Math.max(strongestRise, rise);
       if (i < 7) {
         bassRise += rise / 7;
         low += input / 7;
       } else if (i < 28) attack += rise / 21;
+      else trebleRise += rise / 4;
       const level = levels[i] ?? 0;
       const average = this.average[i] ?? level;
       this.average[i] = average + follow * (level - average);
@@ -226,23 +362,23 @@ class MusicResponse {
     else if (last && last.age < 0.034) last.strength = Math.max(last.strength, hit);
     const restingPower = 0.16 + 0.32 * this.bass;
     const restingRadius = horizonRadius(restingPower);
-    let travel = 0,
-      horizonEnergy = 0;
+    const beat = this.beat.update(
+      dt,
+      Math.max(strongestRise, bassRise * 3.5 + attack * 10 + trebleRise * 3),
+      Math.max(hit, strongestRise > 0.45 ? strongestRise : 0),
+      audible,
+    );
+    const peak = horizonRadius(restingPower + 1.47 * beat.strength);
+    this.radius = restingRadius + (peak - restingRadius) * beat.phase;
+    this.horizonPulse = beat.phase * beat.strength;
     let energy = 0,
       waveEnergy = 0;
     for (const pulse of this.hits) {
-      const phase =
-        pulse.age < 0.165 ? pulse.age / 0.165 : Math.max(0, 1 - (pulse.age - 0.165) / 0.3135);
-      const peak = horizonRadius(restingPower + 1.47 * pulse.strength);
-      travel += ((peak - restingRadius) * phase) ** 4;
-      horizonEnergy += (phase * pulse.strength) ** 4;
       energy += (easedPulse(pulse.age, 0.165, 0.3135) * pulse.strength) ** 4;
       waveEnergy += (easedPulse(pulse.age, 0.105, 0.195) * pulse.strength) ** 4;
       pulse.age += dt;
     }
     if ((this.hits[0]?.age ?? 0) >= 0.51) this.hits.shift();
-    this.radius = restingRadius + travel ** 0.25;
-    this.horizonPulse = horizonEnergy ** 0.25;
     this.pulse = Math.min(1, energy ** 0.25);
     this.wavePulse = waveEnergy ** 0.25;
     for (let i = 0; i < BANDS; i++)
@@ -375,7 +511,7 @@ export class MusicAudioSim {
     this.prevMidAvg = this.midEnergy;
 
     this.response ??= new MusicResponse(liveBands, liveRms, this.smoothedBands);
-    this.response.update(dt, liveBands, liveRms, this.smoothedBands);
+    this.response.update(dt, liveBands, liveRms, this.smoothedBands, isAudible);
     this.recordOnsetAndTempo(bassFlux, midFlux);
     this.updateDynamicEffects(dt, bassFlux, midFlux);
     this.response.updateVoice(dt, liveBands, this.flux);
