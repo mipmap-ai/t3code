@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ai.mipmap.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Mipmap Desktop</name>
+  <summary>Desktop GUI for coding agents (Mipmap Desktop)</summary>
+  <developer id="ai.mipmap">
+    <name>Mipmap</name>
+  </developer>
+  <description>
+    <p>
+      Mipmap Desktop is an isolated desktop build based on the MIT-licensed T3 Code
+      source code with its own profile, home directory, protocol scheme, and bundle identity.
+    </p>
+  </description>
+  <launchable type="desktop-id">ai.mipmap.desktop.desktop</launchable>
+  <icon type="stock">mipmap-desktop</icon>
+  <provides>
+    <binary>mipmap-desktop</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+</component>

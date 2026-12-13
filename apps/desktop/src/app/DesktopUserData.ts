@@ -31,12 +31,27 @@ export class DesktopUserDataInitializationError extends Schema.TaggedError<Deskt
   }
 }
 
+export type UserDataPathResolver = (input: {
+  readonly appDataDirectory: string;
+  readonly isDevelopment: boolean;
+  readonly platform: NodeJS.Platform;
+}) => string;
+
+let customUserDataPathResolver: UserDataPathResolver | undefined;
+
+export function configureUserDataPathResolver(resolver: UserDataPathResolver | undefined): void {
+  customUserDataPathResolver = resolver;
+}
+
 export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPath")(
   function* (input: {
     readonly appDataDirectory: string;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
   }) {
+    if (customUserDataPathResolver !== undefined) {
+      return customUserDataPathResolver(input);
+    }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const names = input.isDevelopment

@@ -2954,6 +2954,86 @@ export function resolveDesktopProductName(version: string): string {
     : (desktopPackageJson.productName ?? "T3 Code");
 }
 
+export function applyShadowPackagingConfig(input: {
+  readonly buildConfig: Record<string, unknown>;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly version: string;
+  readonly repoRoot: string;
+  readonly joinPath: (...segments: ReadonlyArray<string>) => string;
+}): Record<string, unknown> {
+  const updateChannel = resolveDesktopUpdateChannel(input.version);
+  const productName = updateChannel === "nightly" ? "Mipmap Desktop (Nightly)" : "Mipmap Desktop";
+  const next: Record<string, unknown> = {
+    ...input.buildConfig,
+    appId: "ai.mipmap.desktop",
+    productName,
+    artifactName: "Mipmap-Desktop-${version}-${arch}.${ext}",
+    publish: null,
+  };
+
+  if (input.platform === "mac") {
+    const existingMac = next.mac;
+    if (typeof existingMac === "object" && existingMac !== null) {
+      const macRecord: Record<string, unknown> = { ...existingMac };
+      const existingExtendInfo = macRecord.extendInfo;
+      if (typeof existingExtendInfo === "object" && existingExtendInfo !== null) {
+        const extendInfo: Record<string, unknown> = { ...existingExtendInfo };
+        delete extendInfo.CFBundleDocumentTypes;
+        macRecord.extendInfo = extendInfo;
+      }
+      macRecord.protocols = [
+        {
+          name: "Mipmap Desktop",
+          schemes: ["mipmap-desktop", "mipmap-desktop-dev"],
+        },
+      ];
+      next.mac = macRecord;
+    }
+    const existingDmg = next.dmg;
+    if (typeof existingDmg === "object" && existingDmg !== null) {
+      next.dmg = {
+        ...existingDmg,
+        title: `${productName} ${input.version} Installer`,
+      };
+    }
+  }
+
+  if (input.platform === "linux") {
+    const existingLinux = next.linux;
+    if (typeof existingLinux === "object" && existingLinux !== null) {
+      next.linux = {
+        ...existingLinux,
+        executableName: "mipmap-desktop",
+        synopsis: "Desktop GUI for coding agents (Mipmap Desktop)",
+        protocols: [
+          {
+            name: "Mipmap Desktop",
+            schemes: ["mipmap-desktop", "mipmap-desktop-dev"],
+          },
+        ],
+        desktop: {
+          entry: {
+            StartupWMClass: "ai.mipmap.desktop",
+          },
+        },
+      };
+    }
+    delete next.appImage;
+    const existingDeb = next.deb;
+    if (typeof existingDeb === "object" && existingDeb !== null) {
+      next.deb = {
+        ...existingDeb,
+        fpm: [
+          `${input.joinPath(input.repoRoot, "apps/desktop/resources/linux/ai.mipmap.desktop.metainfo.xml")}=/usr/share/metainfo/ai.mipmap.desktop.metainfo.xml`,
+          `${input.joinPath(input.repoRoot, "LICENSE")}=/usr/share/doc/mipmap-desktop/copyright`,
+        ],
+      };
+    }
+  }
+
+  return next;
+}
+
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   platform: typeof BuildPlatform.Type,
   target: string,
@@ -4090,7 +4170,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: "mipmap-desktop",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -4099,27 +4179,33 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      "Mipmap Desktop is an isolated desktop build based on the MIT-licensed T3 Code source code.",
     license: "MIT",
     homepage: "https://t3.codes",
-    author: "T3 Tools",
+    author: "Mipmap",
     main: "apps/desktop/dist-electron/boot.cjs",
-    build: yield* createBuildConfig(
-      options.platform,
-      options.target,
-      appVersion,
-      options.signed,
-      options.mockUpdates,
-      options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
-        ? {
-            entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-          }
-        : undefined,
-      bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
-      options.arch,
-    ),
+    build: applyShadowPackagingConfig({
+      buildConfig: yield* createBuildConfig(
+        options.platform,
+        options.target,
+        appVersion,
+        options.signed,
+        options.mockUpdates,
+        options.mockUpdateServerPort,
+        macPasskeySigning && macEntitlementsPath
+          ? {
+              entitlementsPath: macEntitlementsPath,
+              provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+            }
+          : undefined,
+        bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
+        options.arch,
+      ),
+      platform: options.platform,
+      version: appVersion,
+      repoRoot,
+      joinPath: path.join,
+    }),
     dependencies: stageDependencies,
     devDependencies: {
       electron: electronVersion,

@@ -17,6 +17,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
+import * as Option from "effect/Option";
+
 import * as Electron from "electron";
 
 import * as NetService from "@t3tools/shared/Net";
@@ -36,11 +38,9 @@ import * as ElectronWindow from "./electron/ElectronWindow.ts";
 import * as DesktopApp from "./app/DesktopApp.ts";
 import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
-import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
 import * as DesktopClerk from "./app/DesktopClerk.ts";
 import * as DesktopCustomFrontend from "./app/DesktopCustomFrontend.ts";
-import * as DesktopCliCommand from "./app/DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
 import * as DesktopAssets from "./app/DesktopAssets.ts";
 import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
@@ -66,12 +66,12 @@ import * as DesktopShellEnvironment from "./shell/DesktopShellEnvironment.ts";
 import * as DesktopSshEnvironment from "./ssh/DesktopSshEnvironment.ts";
 import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
-import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
+import * as DesktopUserData from "./app/DesktopUserData.ts";
+import * as ShadowIdentity from "./app/ShadowIdentity.ts";
+import * as ShadowServices from "./app/ShadowServices.ts";
 import * as DesktopTelemetryPublisher from "./telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRendererHistory from "./telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
-import * as DesktopPatchUpdates from "./updates/DesktopPatchUpdates.ts";
-import * as DesktopUpdates from "./updates/DesktopUpdates.ts";
 import * as BrowserImport from "./preview/BrowserImport/BrowserImport.ts";
 import * as LinuxBrowserSecret from "./preview/BrowserImport/LinuxBrowserSecret.ts";
 import * as AppleSpeech from "./speech/AppleSpeech.ts";
@@ -94,6 +94,28 @@ if (process.argv.includes("--version")) {
   Electron.app.exit(0);
 }
 
+const shadowHomeDirectory = NodeOS.homedir();
+ShadowIdentity.sanitizeAmbientT3HomeEnv(process.env, shadowHomeDirectory);
+ElectronProtocol.configureDesktopSchemes({
+  production: ShadowIdentity.SHADOW_PROTOCOL_SCHEME,
+  development: ShadowIdentity.SHADOW_PROTOCOL_SCHEME_DEV,
+});
+DesktopUserData.configureUserDataPathResolver((input) => {
+  const separator = input.platform === "win32" ? "\\" : "/";
+  const joinPath = (first: string, ...segments: string[]) =>
+    [
+      first.replace(/[\\/]+$/u, ""),
+      ...segments.map((segment) => segment.replace(/^[\\/]+/u, "")),
+    ].join(separator);
+  return ShadowIdentity.resolveShadowUserDataPath({
+    appDataDirectory: input.appDataDirectory,
+    homeDirectory: shadowHomeDirectory,
+    isDevelopment: input.isDevelopment,
+    joinPath,
+    t3Home: Option.fromNullishOr(process.env.T3CODE_HOME),
+  });
+});
+
 const layerDesktopEnvironment = Layer.unwrap(
   Effect.gen(function* () {
     const metadata = yield* Effect.service(ElectronApp.ElectronApp).pipe(
@@ -101,9 +123,9 @@ const layerDesktopEnvironment = Layer.unwrap(
     );
     const platform = yield* HostProcess.Platform;
     const processArch = yield* HostProcess.Architecture;
-    return DesktopEnvironment.layer({
+    return ShadowServices.layerDesktopEnvironment({
       dirname: __dirname,
-      homeDirectory: NodeOS.homedir(),
+      homeDirectory: shadowHomeDirectory,
       platform,
       processArch,
       ...metadata,
@@ -152,7 +174,7 @@ const layerDesktopFoundation = Layer.mergeAll(
   DesktopManagedPolicy.layer,
   DesktopState.layer,
   DesktopShutdown.layer,
-  DesktopLegacyLocalStorage.layer,
+  ShadowServices.layerLegacyLocalStorage,
   DesktopAppSettings.layer,
   DesktopClientSettings.layer,
   DesktopConnectionCatalogStore.layer.pipe(Layer.provideMerge(DesktopSavedEnvironments.layer)),
@@ -197,7 +219,7 @@ const layerDesktopAppActivation = DesktopAppActivation.layer.pipe(
 );
 
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
-  Layer.provideMerge(DesktopAppIdentity.layer),
+  Layer.provideMerge(ShadowServices.layerDesktopAppIdentity),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
   Layer.provideMerge(DesktopWslEnvironment.layer),
   Layer.provideMerge(DesktopWslServerTree.layer),
@@ -220,18 +242,16 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopWebLinks.layer,
   DesktopApplicationMenu.layer,
   DesktopLinuxUrlHandler.layer,
-  DesktopCliCommand.layer,
+  ShadowServices.layerDesktopCliCommand,
 ).pipe(
   Layer.provideMerge(DesktopCustomFrontend.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(
-    DesktopUpdates.layer.pipe(
+    ShadowServices.layerDesktopUpdates.pipe(
       Layer.provide(DesktopUpdatePolicy.layer),
       // The same layer as the foundation's, so the policy is still read once.
       Layer.provide(DesktopManagedPolicy.layer),
-      Layer.provideMerge(
-        DesktopPatchUpdates.layer.pipe(Layer.provide(DesktopPatchUpdates.layerPatcherLauncher)),
-      ),
+      Layer.provideMerge(ShadowServices.layerDesktopPatchUpdates),
     ),
   ),
   // Updates closes the same tunnels the SSH IPC opens before quitAndInstall.

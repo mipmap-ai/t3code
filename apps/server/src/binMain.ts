@@ -1,9 +1,14 @@
 import { enableCliCompileCache } from "./cliCompileCache.ts";
+import { sanitizeServerAmbientHome } from "./shadowHome.ts";
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP agents spawn `acp-mcp-bridge` per session and `acp-mcp-call` per tool call, so those fast
 // paths dispatch before the full CLI module graph (seconds of evaluation) loads.
 export async function runCliCommand() {
+  const homeDirectory = process.env.HOME ?? process.env.USERPROFILE;
+  if (homeDirectory !== undefined && homeDirectory.length > 0) {
+    sanitizeServerAmbientHome(process.env, homeDirectory);
+  }
   const command = process.argv[2];
   if (process.argv.length === 3 && (command === "--version" || command === "-v")) {
     // SSH setup probes the installed version; it needs neither the socket guards nor Effect.
