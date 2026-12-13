@@ -14,11 +14,13 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from mipmap.delivery import cli, ultra_feed
+from mipmap.delivery import cli, restart_window, ultra_feed
 from mipmap.delivery.channel import _copy_tree_safe, verify_channel
 from mipmap.delivery.errors import DeliveryError
 from mipmap.delivery.identity import validate_source_tree
-from mipmap.delivery.install import find_running_app_pids, install_status, install_release, rollback_install
+from mipmap.delivery.install import (
+    AppRunningError, find_running_app_pids, install_status, install_release, rollback_install,
+)
 
 ROOT = Path(__file__).resolve().parent
 CHANNEL = ROOT.parent / "local-channel"
@@ -151,11 +153,16 @@ def queue(action, base, prepared):
         return apply(action, pin, head, digest, False)
     runner = LOCAL / "runner"
     copy_client(ROOT, runner, base)
+    try:
+        restart_window.prepare(runner)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Ultra progress window unavailable: {exc}", file=sys.stderr)
+    command = "_restart" if prepared is not None else "_apply"
     jobfile = LOCAL / "on-quit.plist"
     log = LOCAL / "on-quit.log"
     log.write_text("")
     options = dict(Label=LABEL, RunAtLoad=True, KeepAlive=False, WorkingDirectory=str(runner),
-                   ProgramArguments=[sys.executable, "-B", str(runner/"ultra"), "_apply", action, pin, head, digest],
+                   ProgramArguments=[sys.executable, "-B", str(runner/"ultra"), command, action, pin, head, digest],
                    StandardOutPath=str(log), StandardErrorPath=str(log))
     jobfile.write_bytes(plistlib.dumps(options))
     subprocess.run(["launchctl", "bootstrap", domain, str(jobfile)], check=True)
@@ -170,18 +177,32 @@ def queue(action, base, prepared):
     print(f"Queued {action} of {pin}. Quit Ultra normally when ready. Log: {log}")
 
 
-def apply(action, pin, head, digest, reopen):
-    if reopen:
-        print(f"Waiting for Ultra to quit before {action} of {pin}", flush=True)
-        deadline = time.monotonic() + 86400
+def wait_for_quit(window, action, immediate):
+    deadline = time.monotonic() + 86400
+    if immediate:
+        window.start(ROOT, APP, action)
+        window.update("Waiting for Ultra to quit…")
+    while True:
         while pids := find_running_app_pids(APP):
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Update expired after 24 hours. Ultra processes still running: {pids}")
-            time.sleep(3)
+            time.sleep(0.5 if immediate else 3)
+        if not immediate:
+            window.start(ROOT, APP, action)
+            immediate = True
+        window.update("Finishing shutdown…")
         time.sleep(2)
+        if not find_running_app_pids(APP):
+            return
+        window.update("Ultra reopened. Quit Ultra again to continue.")
+
+
+def replace_app(action, pin, head, digest, window):
     if action == "install":
+        window.update("Verifying the update…")
         verify_pin(LOCAL, pin, head, digest)
-        install_release(shadow_root=LOCAL, release_id=pin)
+        install_release(shadow_root=LOCAL, release_id=pin, progress=window.update)
+        window.update("Updating the local installer…")
         with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
             client = LOCAL / "client"
             if client.exists():
@@ -193,20 +214,52 @@ def apply(action, pin, head, digest, reopen):
                     (Path(tmp) / "previous").rename(client)
                 raise
     else:
+        window.update("Checking the previous version…")
         state = install_status(shadow_root=LOCAL)["installedState"] or {}
         if state.get("activeFallbackId") != pin:
             raise SystemExit("Fallback changed. Request rollback again.")
+        window.update("Restoring the previous version…")
         rollback_install(shadow_root=LOCAL, fallback_id=pin)
-    print(f"Completed {action} of {pin}", flush=True)
-    if reopen:
-        subprocess.run(["/usr/bin/open", str(APP)], check=True)
+
+
+def reopen_app():
+    subprocess.run(["/usr/bin/open", str(APP)], check=True, timeout=30)
+    deadline = time.monotonic() + 15
+    while not find_running_app_pids(APP):
+        if time.monotonic() >= deadline:
+            raise DeliveryError("Ultra did not start after the update.")
+        time.sleep(0.5)
+
+
+def apply(action, pin, head, digest, reopen, immediate=False):
+    window = restart_window.RestartWindow()
+    guidance = "The update stopped. Check the log before trying again."
+    try:
+        if reopen:
+            print(f"Waiting for Ultra to quit before {action} of {pin}", flush=True)
+            wait_for_quit(window, action, immediate)
+        replace_app(action, pin, head, digest, window)
+        print(f"Completed {action} of {pin}", flush=True)
+        if reopen:
+            guidance = "The update finished. If Ultra hasn’t opened, open it from Applications."
+            window.update("Reopening Ultra…")
+            reopen_app()
+    except (Exception, SystemExit) as exc:
+        if isinstance(exc, AppRunningError):
+            guidance = "Ultra reopened before the update could finish. Start the update again and leave Ultra closed."
+        if reopen:
+            print(f"Ultra restart failed: {exc}", file=sys.stderr, flush=True)
+            window.error(guidance)
+        raise
+    finally:
+        window.close()
 
 
 def main():
     os.umask(0o077)
     os.chdir(ROOT)
-    if len(sys.argv) == 6 and sys.argv[1] == "_apply" and sys.argv[2] in ("install","rollback"):
-        return apply(*sys.argv[2:], True)
+    if len(sys.argv) == 6 and sys.argv[1] in ("_apply", "_restart") and sys.argv[2] in ("install", "rollback"):
+        return apply(*sys.argv[2:], True, immediate=sys.argv[1] == "_restart")
     if sys.argv[1:2] == ["app-check"] or (len(sys.argv) == 3 and sys.argv[1] in ("app-download", "app-install")):
         try:
             result = ultra_feed.app_action(LOCAL, sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None,

@@ -129,6 +129,10 @@ def find_running_app_pids(
     return tuple(sorted(set(pids)))
 
 
+class AppRunningError(InstallError):
+    """The app was still running at an installation guard."""
+
+
 def assert_app_stopped(
     target_app: Path,
     *,
@@ -137,7 +141,7 @@ def assert_app_stopped(
     checker = find_running_app_pids if process_checker is None else process_checker
     running_pids = checker(target_app)
     if running_pids:
-        raise InstallError(
+        raise AppRunningError(
             f"refusing to modify {target_app}: Ultra is currently running "
             f"(pids={list(running_pids)}); quit Ultra and retry"
         )
@@ -322,6 +326,7 @@ def install_release(
     release_id: str | None = None,
     process_checker: ProcessChecker | None = None,
     codesign_verifier: CodesignVerifier | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> InstallResult:
     """
     Explicitly install a verified local release from <shadow_root>/channel into target_app
@@ -417,8 +422,12 @@ def install_release(
         try:
             staging_dir.mkdir(parents=True, exist_ok=False)
             staged_app = staging_dir / target_resolved.name
+            if progress is not None:
+                progress("Copying the new version…")
             _copy_tree_safe(source_app, staged_app)
 
+            if progress is not None:
+                progress("Checking the copy…")
             staged_identity = verify_app_identity(
                 staged_app,
                 allow_legacy_release=False,
@@ -432,8 +441,9 @@ def install_release(
                 )
             verify_codesign(staged_app)
 
+            if progress is not None:
+                progress("Installing Ultra…")
             assert_app_stopped(target_resolved, process_checker=process_checker)
-
             if had_existing:
                 _atomic_swap_dirs(staged_app, target_resolved)
                 swapped = True
@@ -442,6 +452,8 @@ def install_release(
                 _fsync_dir(target_resolved.parent)
                 moved_fresh = True
 
+            if progress is not None:
+                progress("Verifying the installed app…")
             # Verify installed target after atomic swap/move.
             post_identity = verify_app_identity(
                 target_resolved,
@@ -457,6 +469,8 @@ def install_release(
             verify_codesign(target_resolved)
 
             if swapped:
+                if progress is not None:
+                    progress("Saving the previous version…")
                 stamp = _utc_now_iso().replace(":", "").replace("-", "")
                 fallback_id = f"fallback-{stamp}-{secrets.token_hex(4)}"
                 fallback_digest, _old_identity = _save_fallback_bundle(
