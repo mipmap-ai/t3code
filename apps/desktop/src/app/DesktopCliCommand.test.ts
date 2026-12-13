@@ -257,4 +257,39 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect(inherited.registry).toMatchObject({ path: `${userPath};${launcherDir}`, writes: 1 });
     }),
   );
+
+  it.effect("provides the CLI command service through DesktopCliCommand.layer", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const baseDir = path.join(home, ".t3");
+      yield* fs.makeDirectory(path.join(baseDir, "userdata"), { recursive: true });
+
+      const result = yield* Effect.gen(function* () {
+        const command = yield* DesktopCliCommand.DesktopCliCommand;
+        const before = yield* command.state;
+        const installed = yield* command.install;
+        const after = yield* command.uninstall;
+        return { before, installed, after };
+      }).pipe(
+        Effect.provide(DesktopCliCommand.layer),
+        Effect.provideService(
+          DesktopEnvironment.DesktopEnvironment,
+          environmentFor(path, { home, baseDir }),
+        ),
+        Effect.provideService(HostProcess.Environment, { PATH: "", SHELL: "/bin/zsh" }),
+      );
+
+      expect(result.before).toEqual({
+        supported: true,
+        installedPath: null,
+        onPath: false,
+        launcherPath: null,
+      });
+      expect(result.installed.installedPath).toBe(path.join(home, ".local", "bin", "t3"));
+      expect(result.installed.launcherPath).toBe(path.join(baseDir, "bin", "t3"));
+      expect(result.after.installedPath).toBeNull();
+    }),
+  );
 });

@@ -3865,7 +3865,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   className={cn(
                     "relative flex flex-col gap-px",
                     // Stretching pins the shelves to the bottom; tag sections follow them instead.
-                    sidebarListItems.length > 0 && tagLayout.tags.length === 0 && "flex-1",
+                    sidebarListItems.length > 0 &&
+                      (!threadTagsEnabled || tagLayout.tags.length === 0) &&
+                      "flex-1",
                     actionSweep !== null && "**:pointer-events-none",
                     // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
                     // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.

@@ -1,6 +1,6 @@
 import type { SVGProps } from "react";
 
-export function MipmapMark(props: SVGProps<SVGSVGElement>) {
+export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...props} viewBox="8 12 48 40" xmlns="http://www.w3.org/2000/svg">
       <path
@@ -10,5 +10,3 @@ export function MipmapMark(props: SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
-
-export const T3Wordmark = MipmapMark;
