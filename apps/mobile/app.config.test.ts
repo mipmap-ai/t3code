@@ -247,6 +247,7 @@ it("builds Ultra Play with direct pairing, independent branding and Play-only up
     fallbackToCacheTimeout: 0,
   });
   expect(config.extra?.ultraAndroidPlay).toEqual({ enabled: true });
+  expect(config.plugins).toContain("./plugins/withoutUltraAndroidObserve.cjs");
   expect(config.extra?.androidSelfUpdate).toEqual({ enabled: false });
   expect(config.extra?.relay).toEqual({ url: null });
   expect(config.extra?.clerk).toEqual({ publishableKey: null, jwtTemplate: null });
