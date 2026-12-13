@@ -1,0 +1,18 @@
+{
+  "6ad162f3fbe81be1": ["Auf ", ["environment"], " installierte Patches"],
+  "a72cc8249e887343": "Enthaltene Funktionen ausblenden",
+  "af6aa721e619d73d": "Enthaltene Funktionen",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Patch"],
+        "other": [["count"], " Patches"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Patches",
+  "f28c98ca4ced83d2": "Auf dieser Umgebung sind keine Patches installiert.",
+  "fac2e5e394fb402e": "Verbinden, um installierte Patches anzuzeigen."
+}

@@ -1,0 +1,18 @@
+{
+  "6ad162f3fbe81be1": ["Patches instalados em ", ["environment"]],
+  "a72cc8249e887343": "Ocultar recursos incluídos",
+  "af6aa721e619d73d": "O que está incluído",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " patch"],
+        "other": [["count"], " patches"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Patches",
+  "f28c98ca4ced83d2": "Nenhum patch instalado neste ambiente.",
+  "fac2e5e394fb402e": "Conecte-se para ver os patches instalados."
+}

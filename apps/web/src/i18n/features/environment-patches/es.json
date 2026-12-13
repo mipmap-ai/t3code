@@ -1,0 +1,18 @@
+{
+  "6ad162f3fbe81be1": ["Parches instalados en ", ["environment"]],
+  "a72cc8249e887343": "Ocultar funciones incluidas",
+  "af6aa721e619d73d": "Qué incluye",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " parche"],
+        "other": [["count"], " parches"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Parches",
+  "f28c98ca4ced83d2": "No hay parches instalados en este entorno.",
+  "fac2e5e394fb402e": "Conéctate para ver los parches instalados."
+}

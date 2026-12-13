@@ -1,0 +1,43 @@
+{
+  "1b7c524fccf06537": "Väntar på dig",
+  "41905c776784a67e": "Visa ändringar",
+  "43c3384a20089409": "Fokus",
+  "4471685e1ac421e2": ["Ändringar i ", ["_gt_1"]],
+  "7f021726efde5ab1": [
+    "Nästa · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86080e12f73f5646": "Visa resulterande kod",
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tester godkända"
+  ],
+  "a2dc0d0ea7c0511a": "Arbetslayout",
+  "a65ad03dda72be9a": "Alla",
+  "a9d3e5f88063c2f4": "Visa ändringar",
+  "c26cc4f576ea4c63": "misslyckad",
+  "d8ca360cfa5e87ad": "Studio",
+  "e0843c4aaaf429aa": "Visa trådar",
+  "ed072549762a3d78": "överhoppad",
+  "efcd54fcb1555ad6": "Visa resulterande kod",
+  "f7bdba1bd073d259": "Kopiera resulterande kod",
+  "fcd050d6caff1976": "godkänd",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " misslyckade, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " godkända"
+  ]
+}

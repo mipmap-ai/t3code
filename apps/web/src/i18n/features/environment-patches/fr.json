@@ -1,0 +1,18 @@
+{
+  "6ad162f3fbe81be1": ["Correctifs installés sur ", ["environment"]],
+  "a72cc8249e887343": "Masquer les fonctionnalités incluses",
+  "af6aa721e619d73d": "Contenu inclus",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " correctif"],
+        "other": [["count"], " correctifs"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Correctifs",
+  "f28c98ca4ced83d2": "Aucun correctif installé sur cet environnement.",
+  "fac2e5e394fb402e": "Connectez-vous pour voir les correctifs installés."
+}

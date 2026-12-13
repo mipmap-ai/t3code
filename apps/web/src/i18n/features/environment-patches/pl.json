@@ -1,0 +1,20 @@
+{
+  "6ad162f3fbe81be1": ["Poprawki zainstalowane w ", ["environment"]],
+  "a72cc8249e887343": "Ukryj zawarte funkcje",
+  "af6aa721e619d73d": "Co zawiera",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " poprawki"],
+        "many": [["count"], " poprawek"],
+        "one": [["count"], " poprawka"],
+        "other": [["count"], " poprawki"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Poprawki",
+  "f28c98ca4ced83d2": "W tym środowisku nie zainstalowano żadnych poprawek.",
+  "fac2e5e394fb402e": "Połącz się, aby zobaczyć zainstalowane poprawki."
+}

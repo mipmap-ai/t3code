@@ -1,0 +1,43 @@
+{
+  "1b7c524fccf06537": "Vous attend",
+  "41905c776784a67e": "Afficher les modifications",
+  "43c3384a20089409": "Concentration",
+  "4471685e1ac421e2": ["Modifications de ", ["_gt_1"]],
+  "7f021726efde5ab1": [
+    "Suivant · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86080e12f73f5646": "Voir le code obtenu",
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tests réussis"
+  ],
+  "a2dc0d0ea7c0511a": "Disposition de travail",
+  "a65ad03dda72be9a": "Tous",
+  "a9d3e5f88063c2f4": "Afficher les modifications",
+  "c26cc4f576ea4c63": "échoué",
+  "d8ca360cfa5e87ad": "Studio",
+  "e0843c4aaaf429aa": "Afficher les fils",
+  "ed072549762a3d78": "ignoré",
+  "efcd54fcb1555ad6": "Voir le code obtenu",
+  "f7bdba1bd073d259": "Copier le code obtenu",
+  "fcd050d6caff1976": "réussi",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " échoués, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " réussis"
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "06061088ebfd8216": [
+    "Étape ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "1625ab4d1dddaffb": ["ajouté, version ", ["version"]],
+  "2bb7b38724e0c4a3": "supprimé",
+  "444ab41555e49126": "Mises à jour disponibles",
+  "47f7914370b8a561": ["Appliquer ", ["name"]],
+  "5f3b0301a3f93205": ["Exécuter le parcours ", ["name"]],
+  "6560019f3f6d328c": "Récupérer les sources de T3 Code",
+  "6b1da89bf7daab6e": "Mettre à jour",
+  "91d39f6a872799c8": [
+    "Mettre à jour en ligne de commande : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "92717fbbfdf3bec4": "Enregistrer les correctifs rebasés",
+  "99f1e5f69f28deb9": ["Compiler ", ["name"]],
+  "9cdc0d06877c203d": [
+    "Impossible de lire l’état initial des mises à jour de correctifs après ",
+    ["count"],
+    " tentatives."
+  ],
+  "9ea8943387109c5e": ["Récupérer les sources de T3 Code ", ["version"]],
+  "afa3fe6447bc4509": [
+    "Journal : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "bf09622273c62687": "Récupérer les correctifs",
+  "c2247833a3a58b38": ["Vérifier ", ["name"]],
+  "dc426bf60229ffa3": "Mise à jour avec T3 Patcher…"
+}

@@ -1,0 +1,18 @@
+{
+  "6ad162f3fbe81be1": ["Patches installed on ", ["environment"]],
+  "a72cc8249e887343": "Hide included features",
+  "af6aa721e619d73d": "What’s included",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " patch"],
+        "other": [["count"], " patches"]
+      }
+    ]
+  ],
+  "f182ef95c65c9728": "Patches",
+  "f28c98ca4ced83d2": "No patches installed on this environment.",
+  "fac2e5e394fb402e": "Connect to view installed patches."
+}

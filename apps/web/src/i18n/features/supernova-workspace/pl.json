@@ -1,0 +1,43 @@
+{
+  "1b7c524fccf06537": "Czeka na ciebie",
+  "41905c776784a67e": "Pokaż zmiany",
+  "43c3384a20089409": "Skupienie",
+  "4471685e1ac421e2": ["Zmiany w ", ["_gt_1"]],
+  "7f021726efde5ab1": [
+    "Dalej · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86080e12f73f5646": "Pokaż wynikowy kod",
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " testów zaliczonych"
+  ],
+  "a2dc0d0ea7c0511a": "Układ pracy",
+  "a65ad03dda72be9a": "Wszystkie",
+  "a9d3e5f88063c2f4": "Pokaż zmiany",
+  "c26cc4f576ea4c63": "niezaliczony",
+  "d8ca360cfa5e87ad": "Studio",
+  "e0843c4aaaf429aa": "Pokaż wątki",
+  "ed072549762a3d78": "pominięty",
+  "efcd54fcb1555ad6": "Pokaż wynikowy kod",
+  "f7bdba1bd073d259": "Kopiuj wynikowy kod",
+  "fcd050d6caff1976": "zaliczony",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " niezaliczonych, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " zaliczonych"
+  ]
+}

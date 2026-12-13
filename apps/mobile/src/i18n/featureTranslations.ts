@@ -1,0 +1,138 @@
+type TranslationCatalog = Readonly<Record<string, unknown>>;
+
+interface MobileFeatureCatalogEntry {
+  readonly feature: string;
+  readonly load: Readonly<Record<string, () => TranslationCatalog>>;
+  readonly overrides?: Readonly<Record<string, () => TranslationCatalog>>;
+}
+
+// Metro requires static require() paths. Each custom mobile feature registers its lazy locale
+// loaders here so upstream translations/*.json stay unmodified.
+const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
+  {
+    feature: "notification-center",
+    load: {
+      de: () => require("./features/notification-center/de.json"),
+      es: () => require("./features/notification-center/es.json"),
+      fr: () => require("./features/notification-center/fr.json"),
+      ja: () => require("./features/notification-center/ja.json"),
+      ko: () => require("./features/notification-center/ko.json"),
+      pl: () => require("./features/notification-center/pl.json"),
+      "pt-BR": () => require("./features/notification-center/pt-BR.json"),
+      ru: () => require("./features/notification-center/ru.json"),
+      sv: () => require("./features/notification-center/sv.json"),
+      zh: () => require("./features/notification-center/zh.json"),
+    },
+  },
+  {
+    feature: "picks",
+    load: {
+      de: () => require("./features/picks/de.json"),
+      es: () => require("./features/picks/es.json"),
+      fr: () => require("./features/picks/fr.json"),
+      ja: () => require("./features/picks/ja.json"),
+      ko: () => require("./features/picks/ko.json"),
+      pl: () => require("./features/picks/pl.json"),
+      "pt-BR": () => require("./features/picks/pt-BR.json"),
+      ru: () => require("./features/picks/ru.json"),
+      sv: () => require("./features/picks/sv.json"),
+      zh: () => require("./features/picks/zh.json"),
+    },
+  },
+  {
+    feature: "sticky-section-headers",
+    load: {
+      de: () => require("./features/sticky-section-headers/de.json"),
+      es: () => require("./features/sticky-section-headers/es.json"),
+      fr: () => require("./features/sticky-section-headers/fr.json"),
+      ja: () => require("./features/sticky-section-headers/ja.json"),
+      ko: () => require("./features/sticky-section-headers/ko.json"),
+      pl: () => require("./features/sticky-section-headers/pl.json"),
+      "pt-BR": () => require("./features/sticky-section-headers/pt-BR.json"),
+      ru: () => require("./features/sticky-section-headers/ru.json"),
+      sv: () => require("./features/sticky-section-headers/sv.json"),
+      zh: () => require("./features/sticky-section-headers/zh.json"),
+    },
+  },
+];
+
+function compareStrings(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+export function composeMobileTranslations(
+  locale: string,
+  base: TranslationCatalog,
+  options?: { readonly onWarning?: (message: string) => void },
+): Record<string, unknown> {
+  const composed: Record<string, unknown> = { ...base };
+  const addedOwners = new Map<string, string>();
+  const overrideOwners = new Map<string, string>();
+  const warn =
+    options?.onWarning ??
+    ((message: string) => {
+      console.warn(message);
+    });
+
+  const ordered = [...MOBILE_FEATURE_CATALOGS].sort((left, right) =>
+    compareStrings(left.feature, right.feature),
+  );
+
+  for (const mod of ordered) {
+    const loadEntries = mod.load[locale];
+    const entries = loadEntries ? loadEntries() : {};
+    for (const key of Object.keys(entries).sort(compareStrings)) {
+      if (Object.hasOwn(base, key)) {
+        warn(
+          `Feature translation "${mod.feature}" (${locale}) redefines upstream key "${key}". ` +
+            `Keeping upstream translation; move deliberate overrides into features/${mod.feature}/overrides/${locale}.json.`,
+        );
+        continue;
+      }
+      const existingOwner = addedOwners.get(key);
+      if (existingOwner !== undefined) {
+        warn(
+          `Translation key collision on "${key}" (${locale}) between features "${existingOwner}" and "${mod.feature}". ` +
+            `Keeping "${existingOwner}" translation.`,
+        );
+        continue;
+      }
+      addedOwners.set(key, mod.feature);
+      composed[key] = entries[key];
+    }
+
+    const loadOverrides = mod.overrides?.[locale];
+    if (loadOverrides !== undefined) {
+      const overrides = loadOverrides();
+      for (const key of Object.keys(overrides).sort(compareStrings)) {
+        if (!Object.hasOwn(base, key)) {
+          warn(
+            `Deliberate override in feature "${mod.feature}" (${locale}) targets unknown upstream key "${key}". Ignoring override.`,
+          );
+          continue;
+        }
+        if (Object.hasOwn(entries, key)) {
+          warn(
+            `Feature "${mod.feature}" (${locale}) defines key "${key}" in both entries and overrides. Keeping upstream translation.`,
+          );
+          continue;
+        }
+        const existingOverrideOwner = overrideOwners.get(key);
+        if (existingOverrideOwner !== undefined) {
+          warn(
+            `Deliberate override collision on upstream key "${key}" (${locale}) between features "${existingOverrideOwner}" and "${mod.feature}". ` +
+              `Keeping upstream translation.`,
+          );
+          composed[key] = base[key];
+          continue;
+        }
+        overrideOwners.set(key, mod.feature);
+        composed[key] = overrides[key];
+      }
+    }
+  }
+
+  return composed;
+}

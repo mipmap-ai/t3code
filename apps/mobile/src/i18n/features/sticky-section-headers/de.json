@@ -1,0 +1,12 @@
+{
+  "9a31e58c08c70b10": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiver Thread"],
+        "other": [["count"], " aktive Threads"]
+      }
+    ]
+  ]
+}

@@ -1,43 +1,108 @@
 #!/usr/bin/env node
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot CI check; Node APIs keep it small.
 // Fails when a committed GT catalog drifts from the source: `gt generate --check` would write a
-// different en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
+// different en.json, or a locale catalog's keys differ from en.json, or feature-owned translation
+// modules fail parity, collision, upstream-preservation, explicit-override, or static-registry checks.
+// Needs no GT credentials or network.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+
+import {
+  hasFeatureTranslations,
+  stageComposedCatalogsForGt,
+  verifyStaticFeatureRegistry,
+} from "./lib/i18n-features.ts";
+
 const APPS = ["apps/web", "apps/mobile", "apps/desktop"];
 const root = NodePath.resolve(import.meta.dirname, "..");
+
+const STATIC_REGISTRIES_BY_APP: Readonly<
+  Record<string, ReadonlyArray<{ readonly relativePath: string; readonly constantName: string }>>
+> = {
+  "apps/mobile": [
+    {
+      relativePath: "apps/mobile/src/i18n/featureTranslations.ts",
+      constantName: "MOBILE_FEATURE_CATALOGS",
+    },
+    {
+      relativePath: "apps/mobile-nitro/src/i18n/featureTranslations.ts",
+      constantName: "MOBILE_NITRO_FEATURE_CATALOGS",
+    },
+  ],
+};
+
+function runGtGenerateCheck(
+  appDir: string,
+  configPath?: string,
+): Promise<{ readonly ok: boolean; readonly output: string }> {
+  return new Promise((resolve) => {
+    const args = ["node_modules/gt/bin/main.js", "generate", "--check"];
+    if (configPath !== undefined) {
+      args.push("--config", configPath);
+    }
+    // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
+    const child = NodeChildProcess.spawn(process.execPath, args, {
+      cwd: appDir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error) => {
+      resolve({ ok: false, output: error.message });
+    });
+    child.once("close", (status) => {
+      resolve({ ok: status === 0, output: stdout + stderr });
+    });
+  });
+}
+
 const perAppResults = await Promise.all(
-  APPS.map(
-    (app) =>
-      new Promise<{ readonly app: string; readonly ok: boolean; readonly output: string }>(
-        (resolve) => {
-          // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
-          const child = NodeChildProcess.spawn(
-            process.execPath,
-            ["node_modules/gt/bin/main.js", "generate", "--check"],
-            { cwd: NodePath.join(root, app), stdio: ["ignore", "pipe", "pipe"] },
-          );
-          let stdout = "";
-          let stderr = "";
-          child.stdout.setEncoding("utf8");
-          child.stderr.setEncoding("utf8");
-          child.stdout.on("data", (chunk: string) => {
-            stdout += chunk;
-          });
-          child.stderr.on("data", (chunk: string) => {
-            stderr += chunk;
-          });
-          child.once("error", (error) => {
-            resolve({ app, ok: false, output: error.message });
-          });
-          child.once("close", (status) => {
-            resolve({ app, ok: status === 0, output: stdout + stderr });
-          });
-        },
-      ),
-  ),
+  APPS.map(async (app) => {
+    const appDir = NodePath.join(root, app);
+    try {
+      const hasFeatures = await Effect.runPromise(
+        hasFeatureTranslations(appDir).pipe(Effect.provide(NodeServices.layer)),
+      );
+      if (!hasFeatures) {
+        const result = await runGtGenerateCheck(appDir);
+        return { app, ...result };
+      }
+
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const staged = yield* stageComposedCatalogsForGt(appDir);
+            const registries = STATIC_REGISTRIES_BY_APP[app] ?? [];
+            for (const registry of registries) {
+              yield* verifyStaticFeatureRegistry({
+                registryPath: NodePath.join(root, registry.relativePath),
+                constantName: registry.constantName,
+                inputs: staged.inputs,
+              });
+            }
+            return yield* Effect.promise(() => runGtGenerateCheck(appDir, staged.configPath));
+          }),
+        ).pipe(Effect.provide(NodeServices.layer)),
+      );
+      return { app, ...result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { app, ok: false, output: message };
+    }
+  }),
 );
+
 let failed = false;
 for (const { app, ok, output } of perAppResults) {
   if (!ok) {
@@ -48,7 +113,7 @@ for (const { app, ok, output } of perAppResults) {
 
 if (failed) {
   console.error(
-    "\nRun `vp run i18n:generate` in the app, then translate any new keys in every locale catalog.",
+    "\nRun `vp run i18n:generate` for upstream catalogs or `node scripts/i18n-feature-extract.ts <app> <feature>` for feature-owned translations, then translate any new keys in every locale.",
   );
   process.exitCode = 1;
 } else {

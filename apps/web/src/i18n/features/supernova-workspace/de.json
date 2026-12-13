@@ -1,0 +1,43 @@
+{
+  "1b7c524fccf06537": "Wartet auf dich",
+  "41905c776784a67e": "Änderungen anzeigen",
+  "43c3384a20089409": "Fokus",
+  "4471685e1ac421e2": ["Änderungen an ", ["_gt_1"]],
+  "7f021726efde5ab1": [
+    "Weiter · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86080e12f73f5646": "Ergebnis-Code anzeigen",
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Tests bestanden"
+  ],
+  "a2dc0d0ea7c0511a": "Arbeitslayout",
+  "a65ad03dda72be9a": "Alle",
+  "a9d3e5f88063c2f4": "Änderungen anzeigen",
+  "c26cc4f576ea4c63": "fehlgeschlagen",
+  "d8ca360cfa5e87ad": "Studio",
+  "e0843c4aaaf429aa": "Threads anzeigen",
+  "ed072549762a3d78": "übersprungen",
+  "efcd54fcb1555ad6": "Ergebnis-Code anzeigen",
+  "f7bdba1bd073d259": "Ergebnis-Code kopieren",
+  "fcd050d6caff1976": "bestanden",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " fehlgeschlagen, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " bestanden"
+  ]
+}

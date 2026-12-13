@@ -3,6 +3,7 @@ import { initializeGT, m as gtM, setLocale, type M } from "gt-i18n";
 import { useSyncExternalStore } from "react";
 
 import gtConfig from "../../../mobile/gt.config.json" with { type: "json" };
+import { loadComposedMobileNitroTranslations } from "./featureTranslations";
 
 export type MessageResolver = M;
 
@@ -11,7 +12,9 @@ export const SUPPORTED_LOCALES: ReadonlyArray<string> = [DEFAULT_LOCALE, ...gtCo
 
 // apps/mobile's committed catalogs: apps/mobile's gt.config.json scans this app too, so one
 // `vp run i18n:generate` there keeps both apps' keys. English is the source and loads nothing.
-const CATALOGS: Readonly<Record<string, () => Promise<{ readonly default: unknown }>>> = {
+const CATALOGS: Readonly<
+  Record<string, () => Promise<{ readonly default: Readonly<Record<string, unknown>> }>>
+> = {
   es: () => import("../../../mobile/src/i18n/translations/es.json", { with: { type: "json" } }),
   zh: () => import("../../../mobile/src/i18n/translations/zh.json", { with: { type: "json" } }),
   "pt-BR": () =>
@@ -36,7 +39,7 @@ export function ensureGTInitialized(): Promise<void> {
     locales: [...SUPPORTED_LOCALES],
     loadTranslations: async (locale) => {
       const load = CATALOGS[locale];
-      return load ? (await load()).default : {};
+      return load ? loadComposedMobileNitroTranslations(locale, (await load()).default) : {};
     },
   }).catch((error) => {
     gtInitPromise = undefined;

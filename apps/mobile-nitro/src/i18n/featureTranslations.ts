@@ -1,0 +1,219 @@
+type TranslationCatalog = Readonly<Record<string, unknown>>;
+type JsonModuleLoader = () => Promise<{ readonly default: TranslationCatalog }>;
+
+interface MobileNitroFeatureCatalogEntry {
+  readonly feature: string;
+  readonly load: Readonly<Record<string, JsonModuleLoader>>;
+  readonly overrides?: Readonly<Record<string, JsonModuleLoader>>;
+}
+
+const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntry> = [
+  {
+    feature: "notification-center",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/notification-center/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/notification-center/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/notification-center/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/notification-center/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/notification-center/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/notification-center/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/notification-center/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/notification-center/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/notification-center/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/notification-center/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
+    feature: "picks",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/picks/de.json", { with: { type: "json" } }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/picks/es.json", { with: { type: "json" } }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/picks/fr.json", { with: { type: "json" } }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/picks/ja.json", { with: { type: "json" } }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/picks/ko.json", { with: { type: "json" } }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/picks/pl.json", { with: { type: "json" } }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/picks/pt-BR.json", { with: { type: "json" } }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/picks/ru.json", { with: { type: "json" } }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/picks/sv.json", { with: { type: "json" } }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/picks/zh.json", { with: { type: "json" } }),
+    },
+  },
+  {
+    feature: "sticky-section-headers",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/sticky-section-headers/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+];
+
+function compareStrings(left: string, right: string): number {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+export async function loadComposedMobileNitroTranslations(
+  locale: string,
+  base: TranslationCatalog,
+  options?: { readonly onWarning?: (message: string) => void },
+): Promise<Record<string, unknown>> {
+  const composed: Record<string, unknown> = { ...base };
+  const addedOwners = new Map<string, string>();
+  const overrideOwners = new Map<string, string>();
+  const warn =
+    options?.onWarning ??
+    ((message: string) => {
+      console.warn(message);
+    });
+
+  const ordered = [...MOBILE_NITRO_FEATURE_CATALOGS].sort((left, right) =>
+    compareStrings(left.feature, right.feature),
+  );
+
+  const loaded = await Promise.all(
+    ordered.map(async (mod) => {
+      const loadEntries = mod.load[locale];
+      const loadOverrides = mod.overrides?.[locale];
+      const [entriesModule, overridesModule] = await Promise.all([
+        loadEntries ? loadEntries() : Promise.resolve(undefined),
+        loadOverrides ? loadOverrides() : Promise.resolve(undefined),
+      ]);
+      return {
+        feature: mod.feature,
+        entries: entriesModule?.default ?? {},
+        overrides: overridesModule?.default,
+      };
+    }),
+  );
+
+  for (const mod of loaded) {
+    for (const key of Object.keys(mod.entries).sort(compareStrings)) {
+      if (Object.hasOwn(base, key)) {
+        warn(
+          `Feature translation "${mod.feature}" (${locale}) redefines upstream key "${key}". ` +
+            `Keeping upstream translation; move deliberate overrides into features/${mod.feature}/overrides/${locale}.json.`,
+        );
+        continue;
+      }
+      const existingOwner = addedOwners.get(key);
+      if (existingOwner !== undefined) {
+        warn(
+          `Translation key collision on "${key}" (${locale}) between features "${existingOwner}" and "${mod.feature}". ` +
+            `Keeping "${existingOwner}" translation.`,
+        );
+        continue;
+      }
+      addedOwners.set(key, mod.feature);
+      composed[key] = mod.entries[key];
+    }
+
+    if (mod.overrides !== undefined) {
+      for (const key of Object.keys(mod.overrides).sort(compareStrings)) {
+        if (!Object.hasOwn(base, key)) {
+          warn(
+            `Deliberate override in feature "${mod.feature}" (${locale}) targets unknown upstream key "${key}". Ignoring override.`,
+          );
+          continue;
+        }
+        if (Object.hasOwn(mod.entries, key)) {
+          warn(
+            `Feature "${mod.feature}" (${locale}) defines key "${key}" in both entries and overrides. Keeping upstream translation.`,
+          );
+          continue;
+        }
+        const existingOverrideOwner = overrideOwners.get(key);
+        if (existingOverrideOwner !== undefined) {
+          warn(
+            `Deliberate override collision on upstream key "${key}" (${locale}) between features "${existingOverrideOwner}" and "${mod.feature}". ` +
+              `Keeping upstream translation.`,
+          );
+          composed[key] = base[key];
+          continue;
+        }
+        overrideOwners.set(key, mod.feature);
+        composed[key] = mod.overrides[key];
+      }
+    }
+  }
+
+  return composed;
+}

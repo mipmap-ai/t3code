@@ -1,0 +1,46 @@
+{
+  "06061088ebfd8216": [
+    "Schritt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "1625ab4d1dddaffb": ["hinzugefügt, Version ", ["version"]],
+  "2bb7b38724e0c4a3": "entfernt",
+  "444ab41555e49126": "Updates verfügbar",
+  "47f7914370b8a561": [["name"], " anwenden"],
+  "5f3b0301a3f93205": ["Journey ", ["name"], " ausführen"],
+  "6560019f3f6d328c": "T3-Code-Quellcode abrufen",
+  "6b1da89bf7daab6e": "Aktualisieren",
+  "91d39f6a872799c8": [
+    "Über die Befehlszeile aktualisieren: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "92717fbbfdf3bec4": "Neu aufgesetzte Patches speichern",
+  "99f1e5f69f28deb9": [["name"], " bauen"],
+  "9cdc0d06877c203d": [
+    "Der anfängliche Status der Patch-Updates konnte nach ",
+    ["count"],
+    " Versuchen nicht gelesen werden."
+  ],
+  "9ea8943387109c5e": ["Quellcode von T3 Code ", ["version"], " abrufen"],
+  "afa3fe6447bc4509": [
+    "Protokoll: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "bf09622273c62687": "Patches abrufen",
+  "c2247833a3a58b38": [["name"], " prüfen"],
+  "dc426bf60229ffa3": "Wird mit T3 Patcher aktualisiert…"
+}

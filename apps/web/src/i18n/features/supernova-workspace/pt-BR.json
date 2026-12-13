@@ -1,0 +1,43 @@
+{
+  "1b7c524fccf06537": "Precisa de você",
+  "41905c776784a67e": "Mostrar alterações",
+  "43c3384a20089409": "Foco",
+  "4471685e1ac421e2": ["Alterações em ", ["_gt_1"]],
+  "7f021726efde5ab1": [
+    "Próximo · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "86080e12f73f5646": "Ver o código resultante",
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " testes aprovados"
+  ],
+  "a2dc0d0ea7c0511a": "Layout de trabalho",
+  "a65ad03dda72be9a": "Todos",
+  "a9d3e5f88063c2f4": "Mostrar alterações",
+  "c26cc4f576ea4c63": "falhou",
+  "d8ca360cfa5e87ad": "Estúdio",
+  "e0843c4aaaf429aa": "Mostrar threads",
+  "ed072549762a3d78": "ignorado",
+  "efcd54fcb1555ad6": "Ver o código resultante",
+  "f7bdba1bd073d259": "Copiar o código resultante",
+  "fcd050d6caff1976": "aprovado",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " falharam, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " aprovados"
+  ]
+}

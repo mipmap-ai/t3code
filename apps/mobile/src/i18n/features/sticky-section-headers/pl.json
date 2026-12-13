@@ -1,0 +1,14 @@
+{
+  "9a31e58c08c70b10": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " aktywne wątki"],
+        "many": [["count"], " aktywnych wątków"],
+        "one": [["count"], " aktywny wątek"],
+        "other": [["count"], " aktywnych wątków"]
+      }
+    ]
+  ]
+}
