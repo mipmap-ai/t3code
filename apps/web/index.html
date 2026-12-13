@@ -143,6 +143,24 @@
             Object.keys(palettes),
           ]),
         );
+        // Kept outside BUILT_IN_THEME_PALETTES / RESERVED_THEME_IDS so custom or published
+        // "supernova" themes still override it while fresh Ultra desktop launches paint immediately.
+        const SUPERNOVA_THEME_ID = "supernova";
+        const SUPERNOVA_BOOT_PALETTE = {
+          light: {
+            background: "#f5f7fd",
+            foreground: "#18223b",
+            accent: "#5440bd",
+            chrome: "#eef2fb",
+          },
+          dark: {
+            background: "#070a14",
+            foreground: "#e8edf9",
+            accent: "#a9baff",
+            chrome: "#0b1122",
+          },
+        };
+        const SUPERNOVA_BOOT_MODES = Object.keys(SUPERNOVA_BOOT_PALETTE);
         const RESERVED_THEME_IDS = [
           "system",
           "light",
@@ -235,6 +253,13 @@
 
         try {
           const storedTheme = window.localStorage.getItem("t3code:theme");
+          let isUltraDesktop = false;
+          try {
+            isUltraDesktop = window.desktopBridge?.getAppBranding?.()?.baseName === "Ultra";
+          } catch {}
+          const hasStoredTheme = storedTheme !== null;
+          const effectiveStoredTheme =
+            !hasStoredTheme && isUltraDesktop ? SUPERNOVA_THEME_ID : storedTheme;
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-chat-dark": "t3-chat",
@@ -243,27 +268,37 @@
             "t3-ember": "ember",
             "t3-iris": "iris",
           };
-          const isLegacyT3ChatDark = storedTheme === "t3-chat-dark";
+          const isLegacyT3ChatDark = effectiveStoredTheme === "t3-chat-dark";
           const themeId =
-            storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
+            effectiveStoredTheme === null
+              ? ""
+              : (LEGACY_THEME_IDS[effectiveStoredTheme] ?? effectiveStoredTheme);
           const legacyMode = isLegacyT3ChatDark ? "dark" : null;
           const builtInModes = BUILT_IN_THEME_MODES[themeId] ?? null;
           const customTheme = builtInModes ? null : findCustomTheme(themeId);
+          const fallbackBundledModes =
+            !builtInModes && !customTheme && themeId === SUPERNOVA_THEME_ID
+              ? SUPERNOVA_BOOT_MODES
+              : null;
           const themeModes =
             builtInModes ??
             (customTheme
               ? ["light", "dark"].filter(
                   (mode) => mode === customTheme.appearance || customTheme.variants?.[mode],
                 )
-              : null);
+              : fallbackBundledModes);
           const isKnownTheme =
-            storedTheme === "light" ||
-            storedTheme === "dark" ||
-            storedTheme === "system" ||
+            effectiveStoredTheme === "light" ||
+            effectiveStoredTheme === "dark" ||
+            effectiveStoredTheme === "system" ||
             themeModes !== null;
-          const theme = isKnownTheme && storedTheme ? storedTheme : "system";
+          const theme = isKnownTheme && effectiveStoredTheme ? effectiveStoredTheme : "system";
           const isThemed = isKnownTheme && themeModes !== null;
-          const baseAppearance = customTheme ? customTheme.appearance : "light";
+          const baseAppearance = customTheme
+            ? customTheme.appearance
+            : fallbackBundledModes
+              ? "dark"
+              : "light";
           const systemMode = prefersDark ? "dark" : "light";
           const storedAppearanceMode = window.localStorage.getItem(
             THEME_APPEARANCE_MODE_STORAGE_KEY,
@@ -277,7 +312,7 @@
               ? "system"
               : storedFollowSystem === "false"
                 ? preferenceMode
-                : theme === "system"
+                : !hasStoredTheme || theme === "system"
                   ? "system"
                   : preferenceMode;
           // A valid mix half for the wanted appearance takes over: it decides
@@ -295,13 +330,17 @@
               const halfId = LEGACY_THEME_IDS[candidate] ?? candidate;
               const halfBuiltIn = BUILT_IN_THEME_MODES[halfId] ?? null;
               const halfCustom = halfBuiltIn ? null : findCustomTheme(halfId);
+              const halfBundled =
+                !halfBuiltIn && !halfCustom && halfId === SUPERNOVA_THEME_ID
+                  ? SUPERNOVA_BOOT_MODES
+                  : null;
               const halfModes =
                 halfBuiltIn ??
                 (halfCustom
                   ? ["light", "dark"].filter(
                       (mode) => mode === halfCustom.appearance || halfCustom.variants?.[mode],
                     )
-                  : null);
+                  : halfBundled);
               if (halfModes && halfModes.includes(wantedMode)) {
                 halfThemeId = halfId;
                 halfCustomTheme = halfCustom;
@@ -344,7 +383,10 @@
           // per role rather than dropping the theme.
           const builtInSplash =
             effectiveIsThemed && !effectiveCustomTheme && effectiveThemeMode
-              ? (BUILT_IN_THEME_PALETTES[effectiveThemeId]?.[effectiveThemeMode] ?? null)
+              ? (BUILT_IN_THEME_PALETTES[effectiveThemeId]?.[effectiveThemeMode] ??
+                (effectiveThemeId === SUPERNOVA_THEME_ID
+                  ? SUPERNOVA_BOOT_PALETTE[effectiveThemeMode]
+                  : null))
               : null;
           const fallbackSplash = isDark ? SPLASH_COLORS.dark : SPLASH_COLORS.light;
           const customSplash = customColors
@@ -369,7 +411,8 @@
           }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
-          const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
+          const hasSelection =
+            halfThemeId !== null || (isKnownTheme && effectiveStoredTheme !== null);
           if (hasSelection) {
             document.documentElement.dataset.themeSelected = "true";
           } else {

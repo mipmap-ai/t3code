@@ -96,6 +96,10 @@ if (process.argv.includes("--version")) {
 
 const shadowHomeDirectory = NodeOS.homedir();
 ShadowIdentity.sanitizeAmbientT3HomeEnv(process.env, shadowHomeDirectory);
+if (process.mas) {
+  process.env.T3CODE_DISABLE_AUTO_UPDATE = "1";
+  delete process.env.T3CODE_DESKTOP_MOCK_UPDATES;
+}
 DesktopUserData.configureUserDataPathResolver((input) => {
   const separator = input.platform === "win32" ? "\\" : "/";
   const joinPath = (first: string, ...segments: string[]) =>
