@@ -11,6 +11,18 @@ Object.assign(process.env, repoEnv);
 process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
+if (
+  APP_VARIANT === "production" &&
+  process.env.VITEST === undefined &&
+  repoEnv.T3CODE_ALLOW_UNCONFIGURED_MOBILE !== "1" &&
+  (!repoEnv.T3CODE_RELAY_URL?.trim() ||
+    !repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY?.trim() ||
+    !repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE?.trim())
+) {
+  throw new Error(
+    "Production mobile builds require T3 Connect public configuration (T3CODE_RELAY_URL, T3CODE_CLERK_PUBLISHABLE_KEY, T3CODE_CLERK_JWT_TEMPLATE). Build via t3-patcher (`python3 scripts/patcher.py publish-android` or `apply --platform android|ios`), or set T3CODE_ALLOW_UNCONFIGURED_MOBILE=1.",
+  );
+}
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??

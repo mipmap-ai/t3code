@@ -1,13 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { MessageId, RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  countThreadFilters,
-  filterSidebarPartition,
-  nextThreadNeedingYou,
-  threadNeedsYou,
-} from "./workspace.logic";
+import { countThreadFilters, filterSidebarPartition } from "./workspace.logic";
 
 type Thread = Pick<
   EnvironmentThreadShell,
@@ -33,38 +27,14 @@ const idle: Omit<Thread, "id"> = {
 };
 const approval: Thread = { ...idle, id: "approval", hasPendingApprovals: true };
 const question: Thread = { ...idle, id: "question", hasPendingUserInput: true };
-const failed: Thread = {
-  ...idle,
-  id: "failed",
-  latestRun: {
-    runId: RunId.make("run-1"),
-    status: "failed",
-    requestedAt: null,
-    startedAt: null,
-    completedAt: null,
-    assistantMessageId: MessageId.make("message-1"),
-  },
-};
 const running: Thread = { ...idle, id: "running", remoteWorking: true };
 const done: Thread = { ...idle, id: "done" };
 
-describe("threadNeedsYou", () => {
-  it("counts approvals, questions and failed runs, not running or finished threads", () => {
-    expect([approval, question, failed, running, done].map(threadNeedsYou)).toEqual([
-      true,
-      true,
-      true,
-      false,
-      false,
-    ]);
-  });
-});
-
 describe("countThreadFilters", () => {
-  it("counts every open thread, those needing you, and those running", () => {
-    expect(countThreadFilters([approval, failed, running, done])).toEqual({
-      all: 4,
-      needs: 2,
+  it("counts every open thread, tagged threads, and running threads", () => {
+    expect(countThreadFilters([approval, running, done], 2)).toEqual({
+      all: 3,
+      tags: 2,
       running: 1,
     });
   });
@@ -73,11 +43,11 @@ describe("countThreadFilters", () => {
 describe("filterSidebarPartition", () => {
   const partition = {
     pinnedThreads: [approval],
-    activeThreads: [failed, done],
+    activeThreads: [done],
     workingThreads: [running],
     snoozedThreads: [question],
     settledThreads: [done],
-    visibleThreads: [approval, failed, done, running, question, done],
+    visibleThreads: [approval, done, running, question, done],
     extra: "kept",
   };
 
@@ -85,18 +55,30 @@ describe("filterSidebarPartition", () => {
     expect(filterSidebarPartition(partition, "all")).toEqual(partition);
   });
 
-  it("keeps only open threads that need you, and parks nothing", () => {
-    expect(filterSidebarPartition(partition, "needs")).toEqual({
-      pinnedThreads: [approval],
-      activeThreads: [failed],
+  it("empties status sections for Tags so only tag sections render", () => {
+    expect(filterSidebarPartition(partition, "tags")).toEqual({
+      pinnedThreads: [],
+      activeThreads: [],
       workingThreads: [],
       snoozedThreads: [],
       settledThreads: [],
-      visibleThreads: [approval, failed],
+      visibleThreads: [],
       extra: "kept",
     });
   });
 
+  it("preserves running rows across pinned, active and working sections", () => {
+    const result = filterSidebarPartition(
+      { ...partition, pinnedThreads: [running], activeThreads: [running, done] },
+      "running",
+    );
+    expect(result.visibleThreads).toEqual([
+      ...result.pinnedThreads,
+      ...result.activeThreads,
+      ...result.workingThreads,
+    ]);
+    expect(result.visibleThreads).toHaveLength(3);
+  });
   it("keeps only running threads for Running", () => {
     expect(filterSidebarPartition(partition, "running")).toEqual({
       pinnedThreads: [],
@@ -107,44 +89,5 @@ describe("filterSidebarPartition", () => {
       visibleThreads: [running],
       extra: "kept",
     });
-  });
-});
-
-describe("nextThreadNeedingYou", () => {
-  const open = {
-    archivedAt: null,
-    deletedAt: null,
-    delegatedFrom: null,
-    settledOverride: null,
-    snoozedUntil: null,
-    latestUserMessageAt: null,
-  };
-  const at = (thread: Thread, updatedAt: string) => ({ ...thread, ...open, updatedAt });
-  const now = "2026-12-11T12:00:00.000Z";
-  const keyOf = (thread: { readonly id: string }) => thread.id;
-  const list = [
-    at(done, "2026-12-11T11:59:00.000Z"),
-    at(approval, "2026-12-11T11:58:00.000Z"),
-    at(running, "2026-12-11T11:57:00.000Z"),
-    at(failed, "2026-12-11T11:56:00.000Z"),
-    { ...at(question, "2026-12-11T11:55:00.000Z"), snoozedUntil: "2026-12-12T00:00:00.000Z" },
-    {
-      ...at({ ...approval, id: "settled" }, "2026-12-11T11:54:00.000Z"),
-      settledOverride: "settled" as const,
-    },
-  ];
-
-  it("moves to the next open thread that needs you, latest first, wrapping around", () => {
-    expect([
-      nextThreadNeedingYou(list, "approval", keyOf, now)?.id,
-      nextThreadNeedingYou(list, "failed", keyOf, now)?.id,
-    ]).toEqual(["failed", "approval"]);
-  });
-
-  it("finds nothing for a thread that does not need you or when no other does", () => {
-    expect([
-      nextThreadNeedingYou(list, "done", keyOf, now),
-      nextThreadNeedingYou(list.slice(0, 3), "approval", keyOf, now),
-    ]).toEqual([null, null]);
   });
 });

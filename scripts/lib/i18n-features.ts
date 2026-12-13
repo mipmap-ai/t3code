@@ -224,6 +224,31 @@ export const loadAppTranslationInputs = Effect.fn("i18n.loadAppTranslationInputs
     for (const feature of featureNames) {
       const featureDir = path.join(featuresDir, feature);
       const localeCatalogs = yield* readLocaleDir(featureDir, locales, `feature "${feature}"`);
+      const retiredPath = path.join(featureDir, "retired", "upstream.json");
+      if (yield* fs.exists(retiredPath)) {
+        const retired = yield* readJsonRecord(retiredPath);
+        for (const [key, original] of Object.entries(retired)) {
+          if (
+            typeof original !== "string" ||
+            baseByLocale[gtConfig.defaultLocale]?.[key] !== original
+          ) {
+            return yield* new I18nFeatureError({
+              detail: `Stale retired key ${key} in ${feature}.`,
+            });
+          }
+          for (const locale of locales) {
+            const base = baseByLocale[locale];
+            if (!base || !Object.hasOwn(base, key)) {
+              return yield* new I18nFeatureError({
+                detail: `Missing retired key ${key} in ${locale}.`,
+              });
+            }
+            const next = { ...base };
+            delete next[key];
+            baseByLocale[locale] = next;
+          }
+        }
+      }
       const overridesDir = path.join(featureDir, "overrides");
       if (yield* fs.exists(overridesDir)) {
         const overrides = yield* readLocaleDir(

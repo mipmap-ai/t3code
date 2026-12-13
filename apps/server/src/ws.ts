@@ -24,6 +24,7 @@ import * as PickRequests from "./picks/PickRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
+import { suggestThreadTags } from "./threadTags/ThreadTagSuggester.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -3709,6 +3710,42 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(threadHandoff.cancel(input)),
             Effect.as({}),
+          ),
+        [WS_METHODS.threadTagsSuggest]: (input) =>
+          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                const threadSnapshot = yield* threadManagement
+                  .getThreadSnapshotWindow(input.threadId, {
+                    rowLimit: 24,
+                    userTurnLimit: 6,
+                  })
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (threadSnapshot === null) {
+                  return { suggestions: [], source: "unavailable" as const };
+                }
+                const { thread, messages } = threadSnapshot.projection;
+                const projectShells = yield* projectStore
+                  .listShells()
+                  .pipe(Effect.orElseSucceed(() => []));
+                const project = projectShells.find(
+                  (candidate) => candidate.id === thread.projectId,
+                );
+                return yield* suggestThreadTags(
+                  {
+                    title: thread.title,
+                    projectName: project?.title ?? null,
+                    branch: thread.branch,
+                    existingTags: thread.tags ?? [],
+                    recentMessages: messages.map((message) => ({
+                      role: message.role,
+                      text: message.text,
+                    })),
+                  },
+                  input.availableTags,
+                );
+              }),
+            ),
           ),
         [WS_METHODS.picksList]: (_input) => pickRequests.list,
         [WS_METHODS.picksGet]: (input) => pickRequests.get(input),

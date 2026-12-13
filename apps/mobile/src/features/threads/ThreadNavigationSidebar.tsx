@@ -41,6 +41,13 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
+import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
+import {
+  computeSupernovaFilterCounts,
+  filterThreadsBySupernovaFilter,
+  type SupernovaThreadFilter,
+} from "../supernova/supernovaWorkspace.logic";
+import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
@@ -364,13 +371,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
+  const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
+  const mobileThreadTags = useMobileThreadTagCatalog();
+  const supernovaFilterCounts = useMemo(
+    () => computeSupernovaFilterCounts(launchingThreads),
+    [launchingThreads],
+  );
+  const filteredLaunchingThreads = useMemo(
+    () => filterThreadsBySupernovaFilter(launchingThreads, supernovaFilter, selectedTagKey),
+    [launchingThreads, supernovaFilter, selectedTagKey],
+  );
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: launchingThreads,
+    threads: filteredLaunchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
@@ -806,10 +824,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     </View>
   );
 
+  const supernovaFilterBar =
+    launchingThreads.length > 0 || supernovaFilter !== "all" || selectedTagKey !== null ? (
+      <SupernovaFilterBar
+        filter={supernovaFilter}
+        counts={supernovaFilterCounts}
+        onFilterChange={setSupernovaFilter}
+        tags={mobileThreadTags}
+        selectedTagKey={selectedTagKey}
+        onTagChange={setSelectedTagKey}
+        sidebarSurface
+      />
+    ) : null;
+
   if (Platform.OS === "ios") {
     return (
       <>
         {header}
+        {supernovaFilterBar}
         <View ref={bindContainer} className="flex-1">
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>
@@ -878,6 +910,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
+        {supernovaFilterBar}
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (

@@ -7,9 +7,16 @@ export const BUILT_IN_THEME_IDS = [
   "archduke",
 ] as const;
 
+export const MOBILE_BUILT_IN_THEME_IDS = [...BUILT_IN_THEME_IDS, "supernova"] as const;
+
 export const MOBILE_DEFAULT_THEME_ID = "t3-code";
 
 export const MOBILE_THEME_IDS = [MOBILE_DEFAULT_THEME_ID, ...BUILT_IN_THEME_IDS] as const;
+
+export const MOBILE_PALETTE_THEME_IDS = [
+  MOBILE_DEFAULT_THEME_ID,
+  ...MOBILE_BUILT_IN_THEME_IDS,
+] as const;
 
 /** Reserve appearance keywords, built-ins, and legacy aliases so custom themes cannot capture stored preferences. */
 export const RESERVED_THEME_IDS: ReadonlySet<string> = new Set([
@@ -31,7 +38,9 @@ export const UNPUBLISHABLE_THEME_IDS: ReadonlySet<string> = new Set([
 ]);
 
 export type BuiltInThemeId = (typeof BUILT_IN_THEME_IDS)[number];
+export type MobileBuiltInThemeId = (typeof MOBILE_BUILT_IN_THEME_IDS)[number];
 export type MobileThemeId = (typeof MOBILE_THEME_IDS)[number];
+export type MobilePaletteThemeId = (typeof MOBILE_PALETTE_THEME_IDS)[number];
 export type ThemeAppearance = "light" | "dark";
 
 export const THEME_COLOR_ROLES = [
@@ -1060,6 +1069,144 @@ export const ARCHDUKE_THEME: ThemeDefinition = {
   css: '/* ===== d2-badges final: "Signal badges" (T3 Code 0.1.11 sidebar, CSS only) =====\n   Calm neutral cards on a neutral sidebar. Each card carries a full-height status tab on its\n   left holding a glyph; section headers are chips with the same fill and glyph.\n     Active   green,  solid tab,            check\n     Working  yellow, diagonal-striped tab, filled arrow\n     Snoozed  white,  hollow outlined tab,  moon\n     Settled  red,    banded tab,           cross (and quieter title ink)\n   DOM: one <ul>; section markers are sibling <li>s (sidebar-pinned-divider = start of Active,\n   sidebar-working-header, sidebar-snoozed-header, sidebar-settled-header); thread rows are\n   li[data-thread-item] siblings after their marker. "~" reaches every later section, so the\n   state rules are written in Active, Working, Snoozed, Settled order and each one sets every\n   state variable. */\n\n/* ---- Palette (light) ---- */\n:root {\n  --sb-sidebar: #ebe9e3;\n  --sb-card: #ffffff;\n  --sb-line: #d6d3cb;\n  --sb-ink: #1b1f24;\n  --sb-ink-quiet: #3a414b;\n  --sb-muted: #57606a;\n  --sb-focus: #2563eb;\n  --sb-drop: #7c3aed;\n  --sb-lift: rgba(30, 25, 10, 0.10);\n  --sb-tabw: 22px;\n  --sb-glyph-font: system-ui, -apple-system, "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", sans-serif;\n  --sb-active: #15803d;   --sb-active-on: #ffffff;   --sb-active-strong: #116932;\n  --sb-working: #f6c416;  --sb-working-2: #e7ad00;   --sb-working-on: #2b1d00;  --sb-working-strong: #8a5a00;\n  --sb-snoozed: #ffffff;  --sb-snoozed-on: #414a57;  --sb-snoozed-strong: #5b6472;\n  --sb-settled: #c62828;  --sb-settled-on: #ffffff;  --sb-settled-strong: #a51d1d;\n}\n/* ---- Palette (dark) ---- */\n.dark {\n  --sb-sidebar: #111214;\n  --sb-card: #1e2025;\n  --sb-line: #33363d;\n  --sb-ink: #eef0f3;\n  --sb-ink-quiet: #c5cad3;\n  --sb-muted: #aab1bc;\n  --sb-focus: #7aa2ff;\n  --sb-drop: #b197fc;\n  --sb-lift: rgba(0, 0, 0, 0.45);\n  --sb-active: #34c76b;   --sb-active-on: #04260f;   --sb-active-strong: #5fdc8c;\n  --sb-working: #f5c02e;  --sb-working-2: #dba514;   --sb-working-on: #2b1d00;  --sb-working-strong: #f7d15c;\n  --sb-snoozed: #272a31;  --sb-snoozed-on: #f1f3f6;  --sb-snoozed-strong: #cfd5de;\n  --sb-settled: #c42b2b;  --sb-settled-on: #ffffff;  --sb-settled-strong: #ff7b72;\n}\n\n[data-slot="sidebar-inner"] {\n  background: var(--sb-sidebar) !important;\n  --sidebar: var(--sb-sidebar);\n}\n\n[data-testid="sidebar-pinned-divider"],\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] {\n  --sb-c: var(--sb-active);\n  --sb-tab: var(--sb-active);\n  --sb-hollow: transparent;\n  --sb-on: var(--sb-active-on);\n  --sb-strong: var(--sb-active-strong);\n  --sb-gs: 15px;\n  --sb-row-ink: var(--sb-ink);\n}\n[data-testid="sidebar-working-header"],\n[data-testid="sidebar-working-header"] ~ li[data-thread-item] {\n  --sb-c: var(--sb-working);\n  --sb-tab: repeating-linear-gradient(135deg, var(--sb-working) 0 6px, var(--sb-working-2) 6px 12px);\n  --sb-hollow: transparent;\n  --sb-on: var(--sb-working-on);\n  --sb-strong: var(--sb-working-strong);\n  --sb-gs: 14px;\n  --sb-row-ink: var(--sb-ink);\n}\n[data-testid="sidebar-snoozed-header"],\n[data-testid="sidebar-snoozed-header"] ~ li[data-thread-item] {\n  --sb-c: var(--sb-snoozed-strong);\n  --sb-tab: var(--sb-snoozed);\n  --sb-hollow: var(--sb-snoozed-strong);\n  --sb-on: var(--sb-snoozed-on);\n  --sb-strong: var(--sb-snoozed-strong);\n  --sb-gs: 17px;\n  --sb-row-ink: var(--sb-ink);\n}\n[data-testid="sidebar-settled-header"],\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item] {\n  --sb-c: var(--sb-settled);\n  --sb-tab: repeating-linear-gradient(180deg, var(--sb-settled) 0 8px, color-mix(in oklab, var(--sb-settled) 78%, black) 8px 10px);\n  --sb-hollow: transparent;\n  --sb-on: var(--sb-settled-on);\n  --sb-strong: var(--sb-settled-strong);\n  --sb-gs: 13px;\n  --sb-row-ink: var(--sb-ink-quiet);\n}\n\n/* ---- Row card ---- */\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] {\n  position: relative;\n  isolation: isolate;\n  overflow: hidden;\n  margin: 4px 2px;\n  border: 0;\n  border-radius: 10px;\n  background: var(--sb-card) !important;\n  box-shadow: inset 0 0 0 1px var(--sb-line), 0 1px 2px var(--sb-lift);\n  color: var(--sb-row-ink) !important;\n  --contrast-sidebar-foreground: var(--sb-row-ink);\n  --contrast-foreground: var(--sb-row-ink);\n  --contrast-muted-foreground: var(--sb-muted);\n  --sidebar-row-hover: transparent;\n  --sidebar-row-active: transparent;\n  --sidebar-row-selected: transparent;\n  transition: box-shadow 120ms ease, background-color 120ms ease;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] > div,\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row] {\n  background-color: transparent !important;\n  box-shadow: none !important;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row] {\n  background: transparent !important;\n  opacity: 1 !important;\n  padding-left: var(--sb-tabw) !important;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row] [class*="px-(--sidebar-row-content-inset)"] {\n  padding-left: 6px !important;\n}\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item] {\n  background: color-mix(in oklab, var(--sb-card) 45%, var(--sb-sidebar)) !important;\n  box-shadow: inset 0 0 0 1px var(--sb-line);\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row] .text-primary {\n  color: var(--sb-strong) !important;\n}\n\n/* ---- The status tab ---- */\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]::before {\n  position: absolute;\n  z-index: -1;\n  left: 0; top: 0; bottom: 0;\n  width: var(--sb-tabw);\n  display: flex; align-items: center; justify-content: center;\n  background: var(--sb-tab);\n  box-shadow: inset 0 0 0 2px var(--sb-hollow);\n  border-radius: 10px 0 0 10px;\n  color: var(--sb-on);\n  font-family: var(--sb-glyph-font);\n  font-size: var(--sb-gs);\n  font-weight: 900;\n  line-height: 1;\n  pointer-events: none;\n}\n:root:not(.dark) [data-testid="sidebar-working-header"] ~ li[data-thread-item]:not([data-testid="sidebar-snoozed-header"] ~ *):not([data-testid="sidebar-settled-header"] ~ *)::before {\n  box-shadow: inset -2px 0 0 color-mix(in oklab, var(--sb-working-strong) 70%, transparent);\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]::before { content: "\\2713"; content: "\\2713" / ""; }\n[data-testid="sidebar-working-header"] ~ li[data-thread-item]::before { content: "\\25B6\\FE0E"; content: "\\25B6\\FE0E" / ""; }\n[data-testid="sidebar-snoozed-header"] ~ li[data-thread-item]::before { content: "\\263E"; content: "\\263E" / ""; }\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item]::before { content: "\\2715"; content: "\\2715" / ""; }\n\n/* ---- Hover, open thread, keyboard focus ---- */\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:hover {\n  background: color-mix(in oklab, var(--sb-card), var(--sb-c) 7%) !important;\n  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sb-strong) 55%, var(--sb-line)), 0 3px 10px var(--sb-lift);\n}\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item]:hover {\n  background: color-mix(in oklab, color-mix(in oklab, var(--sb-card) 45%, var(--sb-sidebar)), var(--sb-c) 7%) !important;\n  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sb-strong) 55%, var(--sb-line));\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:has([aria-current]:not([aria-current="false"])) {\n  background: color-mix(in oklab, var(--sb-card), var(--sb-c) 13%) !important;\n  box-shadow: 0 0 0 2px var(--sb-strong), 0 0 0 4px color-mix(in oklab, var(--sb-c) 28%, transparent), 0 6px 16px var(--sb-lift);\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row]:focus-visible {\n  outline: none !important;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:focus-visible,\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:has([data-sidebar-row]:focus-visible) {\n  outline: 2px dashed var(--sb-focus);\n  outline-offset: 1px;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:has([aria-current]:not([aria-current="false"])):is(:focus-visible, :has([data-sidebar-row]:focus-visible)) {\n  outline-offset: 3px;\n  box-shadow: 0 0 0 2px var(--sb-strong), 0 6px 16px var(--sb-lift);\n}\n\n/* ---- Section headers ---- */\n:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]),\nli[data-thread-item] + [data-testid="sidebar-pinned-divider"]:has(> [data-testid="sidebar-active-header-row"]) {\n  margin-top: 8px;\n}\n:is(:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button, [data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"]) {\n  padding-left: 0 !important;\n  color: var(--sb-strong) !important;\n}\n:is(:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button, [data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"]) > span:first-child {\n  display: inline-flex; align-items: center; gap: 6px;\n  flex-shrink: 0;\n  height: 22px;\n  padding: 0 10px 0 8px;\n  border-radius: 6px;\n  background: var(--sb-tab);\n  box-shadow: inset 0 0 0 2px var(--sb-hollow);\n  color: var(--sb-on) !important;\n  font-size: 11px !important;\n  font-weight: 800 !important;\n  letter-spacing: 0.07em;\n  line-height: 1;\n  text-transform: uppercase;\n  white-space: nowrap;\n}\n:is(:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button, [data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"]) > span:first-child::before {\n  font-family: var(--sb-glyph-font);\n  font-size: calc(var(--sb-gs) * 0.76);\n  font-weight: 900;\n  letter-spacing: 0;\n  line-height: 1;\n}\n[data-testid="sidebar-working-header"] > button > span:first-child { background: var(--sb-working); }\n[data-testid="sidebar-settled-header"] > button > span:first-child { background: var(--sb-settled); }\n[data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"] > span:first-child::before { content: "\\2713"; content: "\\2713" / ""; }\n[data-testid="sidebar-working-header"] > button > span:first-child::before { content: "\\25B6\\FE0E"; content: "\\25B6\\FE0E" / ""; }\n[data-testid="sidebar-snoozed-header"] > button > span:first-child::before { content: "\\263E"; content: "\\263E" / ""; }\n[data-testid="sidebar-settled-header"] > button > span:first-child::before { content: "\\2715"; content: "\\2715" / ""; }\n:is(:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button, [data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"]) > span[aria-hidden] {\n  height: 2px !important;\n  border-radius: 1px;\n  background: linear-gradient(90deg, color-mix(in oklab, var(--sb-strong) 60%, transparent), color-mix(in oklab, var(--sb-strong) 12%, transparent)) !important;\n  visibility: visible !important;\n}\n:is(:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button, [data-testid="sidebar-pinned-divider"] > [data-testid="sidebar-active-header-row"]) > span:not([aria-hidden]):not(:first-child) {\n  min-width: 22px;\n  padding: 1px 6px;\n  border-radius: 6px;\n  background: transparent;\n  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sb-strong) 60%, transparent);\n  color: var(--sb-strong) !important;\n  font-size: 11px;\n  font-weight: 800;\n  font-variant-numeric: tabular-nums;\n  text-align: center;\n}\n:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button > svg {\n  color: var(--sb-strong) !important;\n}\n\n/* ---- "Active" header chip fallback (unpatched builds without sidebar-active-header-row) ---- */\n[data-testid="sidebar-pinned-divider"]:not(:has(.sidebar-drag-boundary-label)):not(:has([data-testid="sidebar-active-header-row"])) {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  height: 32px !important;\n  margin-bottom: 0 !important;\n  padding: 0 8px 0 0;\n  background: linear-gradient(90deg, color-mix(in oklab, var(--sb-strong) 60%, transparent), color-mix(in oklab, var(--sb-strong) 12%, transparent)) no-repeat 90px 50% / max(0px, calc(100% - 98px)) 2px;\n}\n[data-testid="sidebar-pinned-divider"]:not(:has(.sidebar-drag-boundary-label)):not(:has([data-testid="sidebar-active-header-row"]))::before {\n  content: "\\2713\\00A0\\00A0Active";\n  display: inline-flex; align-items: center;\n  flex-shrink: 0;\n  height: 22px;\n  padding: 0 10px 0 8px;\n  border-radius: 6px;\n  background: var(--sb-tab);\n  color: var(--sb-on);\n  font-family: var(--sb-glyph-font);\n  font-size: 11px;\n  font-weight: 800;\n  letter-spacing: 0.07em;\n  line-height: 1;\n  text-transform: uppercase;\n  white-space: nowrap;\n}\n\n/* ---- App interaction states ---- */\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] { --sb-base: var(--sb-card); }\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item] { --sb-base: color-mix(in oklab, var(--sb-card) 45%, var(--sb-sidebar)); }\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:has([data-sidebar-row].bg-sidebar-row-selected) {\n  background: color-mix(in oklab, var(--sb-base), var(--sb-focus) 12%) !important;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:has([data-sidebar-row].bg-sidebar-row-selected):hover {\n  background: color-mix(in oklab, var(--sb-base), var(--sb-focus) 18%) !important;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row].bg-sidebar-row-selected {\n  box-shadow: inset 0 0 0 2px var(--sb-focus) !important;\n  border-radius: 10px;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item] [data-sidebar-row][class~="ring-primary/70"] {\n  box-shadow: inset 0 0 0 3px var(--sb-drop) !important;\n  border-radius: 10px;\n}\n[data-testid="sidebar-pinned-divider"] ~ li[data-thread-item]:not(:has([aria-current]:not([aria-current="false"]))):has([data-sidebar-row][class~="ring-primary/70"]) {\n  background: color-mix(in oklab, var(--sb-base), var(--sb-drop) 14%) !important;\n}\n:is([data-testid="sidebar-working-header"], [data-testid="sidebar-snoozed-header"], [data-testid="sidebar-settled-header"]) > button.text-primary {\n  outline: 2px solid var(--sb-focus);\n  outline-offset: 3px;\n  border-radius: 8px;\n  background: color-mix(in oklab, transparent, var(--sb-focus) 10%) !important;\n}\n[data-testid="sidebar-settled-header"] ~ li[data-thread-item]::before {\n  background:\n    linear-gradient(var(--sb-settled), var(--sb-settled)) center / 14px 14px no-repeat,\n    var(--sb-tab);\n}\n',
 };
 
+const SUPERNOVA_DARK_THEME_COLORS: ThemeColors = {
+  canvas: "#070a14",
+  chrome: "#0b1122",
+  toolbar: "#0b1122",
+  toolbarForeground: "#e8edf9",
+  toolbarBorder: "#222c45",
+  toolbarControl: "#131c32",
+  toolbarControlForeground: "#e8edf9",
+  toolbarControlHover: "#1b2645",
+  surface: "#0d1324",
+  surfaceRaised: "#131c32",
+  surfaceOverlay: "#121a2e",
+  text: "#e8edf9",
+  textMuted: "#a5b3cf",
+  border: "#26304a",
+  input: "#2a3552",
+  focus: "#6be3fa",
+  accent: "#a9baff",
+  accentForeground: "#0b1430",
+  secondary: "#151d33",
+  secondaryForeground: "#e8edf9",
+  muted: "#151d33",
+  mutedForeground: "#b2bed7",
+  placeholder: "#a5b3cf",
+  secondaryLabel: "#a5b3cf",
+  iconMuted: "#9fadca",
+  error: "#ff938a",
+  errorForeground: "#ff938a",
+  errorSurface: "#2c1722",
+  warning: "#ffca78",
+  warningForeground: "#ffca78",
+  warningSurface: "#2a2117",
+  update: "#74e4ff",
+  updateForeground: "#0b1430",
+  updateSurface: "#14273c",
+  accentSurface: "#1e2843",
+  accentSurfaceForeground: "#dfe6ff",
+  messageSurface: "#202941",
+  messageForeground: "#e8edf9",
+  messageAction: "#74e4ff",
+  messageActionForeground: "#0b1430",
+  messageActionHover: "#9aebff",
+  codeBackground: "#0c1426",
+  codeForeground: "#dfe6f7",
+  searchMatchBackground: "#2a3a66",
+  searchMatchForeground: "#e8edf9",
+  searchMatchActiveBackground: "#6be3fa",
+  searchMatchActiveForeground: "#0b1430",
+  sidebar: "#0b1122",
+  sidebarForeground: "#e8edf9",
+  sidebarMutedForeground: "#a5b3cf",
+  sidebarControlSurface: "#131c32",
+  sidebarRowHover: "#162039",
+  sidebarRowActive: "#1b2645",
+  sidebarRowSelected: "#1b2645",
+  sidebarBorder: "#222c45",
+  terminalBackground: "#0a0f1e",
+  terminalForeground: "#dfe6f7",
+  terminalCursor: "#6be3fa",
+  terminalSelection: "#2a3a66",
+  terminalScrollbar: "#26304a",
+  terminalScrollbarHover: "#3b4a70",
+};
+
+const SUPERNOVA_LIGHT_THEME_COLORS: ThemeColors = {
+  canvas: "#f5f7fd",
+  chrome: "#eef2fb",
+  toolbar: "#eef2fb",
+  toolbarForeground: "#18223b",
+  toolbarBorder: "#d3dbec",
+  toolbarControl: "#fcfdff",
+  toolbarControlForeground: "#18223b",
+  toolbarControlHover: "#e3e9f8",
+  surface: "#fafbff",
+  surfaceRaised: "#fcfdff",
+  surfaceOverlay: "#fcfdff",
+  text: "#18223b",
+  textMuted: "#495873",
+  border: "#cfd8ea",
+  input: "#d3dbec",
+  focus: "#04647d",
+  accent: "#5440bd",
+  accentForeground: "#ffffff",
+  secondary: "#e8edf8",
+  secondaryForeground: "#18223b",
+  muted: "#e8edf8",
+  mutedForeground: "#495873",
+  placeholder: "#556581",
+  secondaryLabel: "#4f5d78",
+  iconMuted: "#52617c",
+  error: "#b63834",
+  errorForeground: "#b63834",
+  errorSurface: "#fcebec",
+  warning: "#965a04",
+  warningForeground: "#965a04",
+  warningSurface: "#fbf3e4",
+  update: "#006687",
+  updateForeground: "#ffffff",
+  updateSurface: "#e2f2f8",
+  accentSurface: "#e1e8fc",
+  accentSurfaceForeground: "#2a2170",
+  messageSurface: "#e9edfb",
+  messageForeground: "#18223b",
+  messageAction: "#006687",
+  messageActionForeground: "#ffffff",
+  messageActionHover: "#04506a",
+  codeBackground: "#f8faff",
+  codeForeground: "#18223b",
+  searchMatchBackground: "#d8e3fc",
+  searchMatchForeground: "#18223b",
+  searchMatchActiveBackground: "#5440bd",
+  searchMatchActiveForeground: "#ffffff",
+  sidebar: "#eef2fb",
+  sidebarForeground: "#18223b",
+  sidebarMutedForeground: "#4f5d78",
+  sidebarControlSurface: "#fafbff",
+  sidebarRowHover: "#e3e9f8",
+  sidebarRowActive: "#dfe4fb",
+  sidebarRowSelected: "#dfe4fb",
+  sidebarBorder: "#d3dbec",
+  terminalBackground: "#f8faff",
+  terminalForeground: "#18223b",
+  terminalCursor: "#04647d",
+  terminalSelection: "#c9d4f3",
+  terminalScrollbar: "#cfd8ea",
+  terminalScrollbarHover: "#b4c2de",
+};
+
+const SUPERNOVA_THEME: ThemeDefinition = {
+  id: "supernova",
+  label: "Supernova · Parallax",
+  appearance: "dark",
+  colors: SUPERNOVA_DARK_THEME_COLORS,
+  variants: {
+    light: SUPERNOVA_LIGHT_THEME_COLORS,
+  },
+};
+
 export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
   T3_CHAT_THEME,
   GROVE_THEME,
@@ -1067,6 +1214,11 @@ export const BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
   EMBER_THEME,
   IRIS_THEME,
   ARCHDUKE_THEME,
+];
+
+export const MOBILE_BUILT_IN_THEMES: ReadonlyArray<ThemeDefinition> = [
+  ...BUILT_IN_THEMES,
+  SUPERNOVA_THEME,
 ];
 
 export function getThemeColorsForAppearance(

@@ -37,6 +37,10 @@ export function ThreadHeader(props: {
   readonly onOpenFilesInspector: () => void;
   readonly hasSubagents?: boolean;
   readonly onOpenAgentsInspector?: () => void;
+  readonly tagCount?: number;
+  readonly onOpenTags?: () => void;
+  readonly bookmarkCount?: number;
+  readonly onOpenBookmarks?: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -52,6 +56,28 @@ export function ThreadHeader(props: {
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const agentsVisible = props.inspectorMode === "agents" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
+  if (props.onOpenTags) {
+    actions.push({
+      accessibilityLabel: gt`Thread tags`,
+      icon: "tag",
+      selected: (props.tagCount ?? 0) > 0,
+      separateBackground: false,
+      onPress: props.onOpenTags,
+    });
+  }
+  if (props.onOpenBookmarks) {
+    const hasBookmarks = (props.bookmarkCount ?? 0) > 0;
+    actions.push({
+      accessibilityLabel: hasBookmarks
+        ? `${gt`Bookmarks`} (${props.bookmarkCount})`
+        : gt`Bookmarks`,
+      icon: hasBookmarks ? "bookmark.fill" : "bookmark",
+      selected: hasBookmarks,
+      disabled: !hasBookmarks,
+      separateBackground: false,
+      onPress: props.onOpenBookmarks,
+    });
+  }
   if (props.hasSubagents && props.onOpenAgentsInspector) {
     actions.push({
       accessibilityLabel: gt`Agents`,

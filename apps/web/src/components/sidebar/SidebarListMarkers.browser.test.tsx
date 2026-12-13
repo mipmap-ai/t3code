@@ -103,7 +103,11 @@ const LEGACY_SIDEBAR_STATUS_COLORS_CSS = `
 }
 `;
 
-function SidebarHeadersHarness(props: { dragging?: boolean; activeCount?: number }) {
+function SidebarHeadersHarness(props: {
+  dragging?: boolean;
+  activeCount?: number;
+  activeToggle?: { expanded: boolean; onToggle: () => void };
+}) {
   const dragging = props.dragging === true;
   const activeCount = props.activeCount ?? 5;
   return (
@@ -129,6 +133,7 @@ function SidebarHeadersHarness(props: { dragging?: boolean; activeCount?: number
               visible={dragging}
               isDropTarget={false}
               activeCount={activeCount}
+              activeToggle={props.activeToggle}
             />
             <SidebarSectionHeader
               marker="working-header"
@@ -167,6 +172,31 @@ describe("SidebarDragBoundary desktop Active header", () => {
     );
     expect(activeDivider.textContent).toBe("Active7");
     expect(activeCount.textContent).toBe("7");
+  });
+
+  it("renders a collapsible button with aria-expanded when activeToggle is provided", async () => {
+    let toggled = 0;
+    await using screen = await render(
+      <SidebarHeadersHarness
+        activeCount={3}
+        activeToggle={{
+          expanded: true,
+          onToggle: () => {
+            toggled += 1;
+          },
+        }}
+      />,
+    );
+    const activeButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-testid="sidebar-active-header-row"]',
+    );
+    expect(activeButton).not.toBeNull();
+    expect(activeButton?.getAttribute("aria-expanded")).toBe("true");
+    expect(activeButton?.querySelector('[data-testid="sidebar-active-count"]')?.textContent).toBe(
+      "3",
+    );
+    activeButton?.click();
+    expect(toggled).toBe(1);
   });
 
   it("preserves .sidebar-drag-boundary-label geometry and shows the count while dragging", async () => {

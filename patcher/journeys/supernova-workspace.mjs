@@ -205,54 +205,23 @@ try {
       await screenshot("01-review-resulting-code-and-tests");
       await toggle.click();
 
-      step("counting and filtering threads that need you or are running");
+      step("counting and filtering threads by Running and Tags");
       const filterText = async (id) =>
         (await page.getByTestId(`supernova-thread-filter-${id}`).innerText())
           .replace(/\s+/g, " ")
           .trim();
       await page.waitForFunction(
         () =>
-          document.querySelector('[data-testid="supernova-thread-filter-needs"] b')?.textContent ===
-          "2",
+          document.querySelector('[data-testid="supernova-thread-filter-running"] b')
+            ?.textContent === "1",
         undefined,
         { timeout: STEP_TIMEOUT_MS },
       );
       expectEqual(
-        [await filterText("needs"), await filterText("running")],
-        ["Needs you 2", "Running 1"],
+        [await filterText("tags"), await filterText("running")],
+        ["Tags 0", "Running 1"],
         "filter counts",
       );
-      await page.getByTestId("supernova-thread-filter-needs").click();
-      expectEqual(
-        (await sidebarRows(page)).toSorted(),
-        ["Map tile cache", "Refresh fixtures"],
-        "Needs you rows",
-      );
-
-      step("working the queue with Next from the pending approval");
-      await openThread(page, "Refresh fixtures");
-      await page
-        .locator('[data-v2-item-type="approval_request"]')
-        .waitFor({ timeout: STEP_TIMEOUT_MS });
-      const next = page.getByTestId("supernova-next-needs-you");
-      expectEqual((await next.innerText()).trim(), "Next · Map tile cache", "Next link");
-      await screenshot("02-needs-you-approval-next");
-      await next.click();
-      await page.waitForFunction(
-        () =>
-          document
-            .querySelector('[data-testid="sidebar-row-folder"][aria-current="page"]')
-            ?.getAttribute("aria-label")
-            ?.startsWith("Map tile cache"),
-        undefined,
-        { timeout: STEP_TIMEOUT_MS },
-      );
-      expectEqual(
-        (await page.getByTestId("supernova-next-needs-you").innerText()).trim(),
-        "Next · Refresh fixtures",
-        "Next wraps around",
-      );
-      await screenshot("03-needs-you-failure-next");
       await page.getByTestId("supernova-thread-filter-running").click();
       expectEqual(await sidebarRows(page), ["Weather alerts"], "Running rows");
 
@@ -307,11 +276,11 @@ try {
       await screenshot("06-studio-light");
 
       step("the chosen filter survives a reload");
-      await page.getByTestId("supernova-thread-filter-needs").click();
+      await page.getByTestId("supernova-thread-filter-running").click();
       await page.reload();
       await page.getByTestId("supernova-thread-filters").waitFor({ timeout: STEP_TIMEOUT_MS });
       expectEqual(
-        await page.getByTestId("supernova-thread-filter-needs").getAttribute("aria-pressed"),
+        await page.getByTestId("supernova-thread-filter-running").getAttribute("aria-pressed"),
         "true",
         "filter after reload",
       );

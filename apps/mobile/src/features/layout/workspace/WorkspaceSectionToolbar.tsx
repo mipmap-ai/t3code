@@ -1,14 +1,13 @@
-import { useGT, useMessages } from "gt-react-native";
+import { useGT } from "gt-react-native";
 import { useActiveNewTask } from "../../../state/active-new-task";
-import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
+import { useWindowDimensions } from "react-native";
+import { useNavigation } from "@react-navigation/native";
+import { openSettings } from "../../settings/settings-navigation";
+import { nativeSidebarColumnWidth } from "../../../lib/layout";
+import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
+import { useSidebarBar, shortcutIcons } from "./SidebarShortcuts";
 import { Toolbar } from "../../../components/ui/Toolbar";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
-import {
-  NAVIGATION_TAB_ICONS,
-  WORKSPACE_TAB_LABELS,
-  useNavigationTabOrder,
-  useHiddenNavigationTabs,
-} from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -19,43 +18,55 @@ const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 
 export function WorkspaceTabToolbarButtons() {
   const gt = useGT();
-  const m = useMessages();
-  const order = useNavigationTabOrder();
-  const hidden = useHiddenNavigationTabs();
+  const navigation = useNavigation();
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const { width } = useWindowDimensions();
   const workspace = useWorkspaceTabs()!;
   const selectTab = useSelectWorkspaceTab();
-  const selected = selectedNavigationTab(
-    order,
-    workspace.state.selectedTab,
-    workspace.settingsOpen,
-    hidden,
+  const bar = useSidebarBar(
+    (layout.usesSplitView ? nativeSidebarColumnWidth(layout) : width) - 76,
+    workspace.settingsOpen ? "settings" : workspace.state.selectedTab,
   );
+  const selected = bar.active;
   const selectedTint = useControlTheme().colors["--color-primary"];
   return (
     <>
-      {visibleNavigationTabs(order, hidden).map((tab) => (
+      {bar.visible.map((tab) => (
         <Toolbar.Button
           key={tab}
           identifier={`workspace-tab-${tab}`}
-          accessibilityLabel={m(WORKSPACE_TAB_LABELS[tab])}
+          accessibilityLabel={bar.label(tab)}
           icon={
             tab === "pullRequests"
               ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
               : tab === "issues"
                 ? { type: "image", source: ISSUE_ICON, tinted: true }
-                : NAVIGATION_TAB_ICONS[tab]
+                : shortcutIcons[tab]
           }
           tintColor={selected === tab ? selectedTint : undefined}
           onPress={() => selectTab(tab)}
         />
       ))}
-      <Toolbar.Button
-        identifier="workspace-tab-settings"
-        accessibilityLabel={gt`Settings`}
-        icon="gearshape"
-        tintColor={selected === "settings" ? selectedTint : undefined}
-        onPress={() => selectTab("settings")}
-      />
+      {bar.overflow.length ? (
+        <Toolbar.Menu
+          identifier="workspace-tab-more"
+          icon="ellipsis"
+          title={gt`More`}
+          accessibilityLabel={gt`More`}
+        >
+          {bar.overflow.map((tab) => (
+            <Toolbar.MenuAction key={tab} icon={shortcutIcons[tab]} onPress={() => selectTab(tab)}>
+              <Toolbar.Label>{bar.label(tab)}</Toolbar.Label>
+            </Toolbar.MenuAction>
+          ))}
+          <Toolbar.MenuAction
+            icon="slider.horizontal.3"
+            onPress={() => openSettings(navigation, "SettingsAppearance")}
+          >
+            <Toolbar.Label>{gt`Customize sidebar`}</Toolbar.Label>
+          </Toolbar.MenuAction>
+        </Toolbar.Menu>
+      ) : null}
     </>
   );
 }

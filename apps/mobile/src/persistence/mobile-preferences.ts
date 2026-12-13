@@ -132,6 +132,7 @@ const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
+  readonly sidebarOverflow?: readonly string[];
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
@@ -248,6 +249,7 @@ const isPullRequestMergeMethod = Schema.is(PullRequestMergeMethod);
 function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     readAloud?: ReadAloudSettings;
+    sidebarOverflow?: readonly string[];
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
     sharedSlotTab?: "pullRequests" | "issues";
@@ -313,6 +315,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     );
   }
 
+  if (Array.isArray(parsed.sidebarOverflow)) {
+    preferences.sidebarOverflow = parsed.sidebarOverflow.filter(
+      (id): id is string => typeof id === "string",
+    );
+  }
   if (Array.isArray(parsed.navigationTabOrder)) {
     preferences.navigationTabOrder = parsed.navigationTabOrder.filter(
       (tab): tab is string => typeof tab === "string",

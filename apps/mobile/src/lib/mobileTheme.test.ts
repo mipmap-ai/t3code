@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  BUILT_IN_THEME_IDS,
   BUILT_IN_THEMES,
+  MOBILE_BUILT_IN_THEMES,
+  MOBILE_PALETTE_THEME_IDS,
+  RESERVED_THEME_IDS,
   T3_CHAT_THEME,
   T3_CODE_LIGHT_THEME_COLORS,
   T3_CODE_DARK_THEME_COLORS,
-  MOBILE_THEME_IDS,
+  UNPUBLISHABLE_THEME_IDS,
   getThemeColorsForAppearance,
 } from "@t3tools/shared/themePalettes";
 import {
@@ -52,84 +56,90 @@ describe("mobile themes", () => {
     );
   });
 
-  it.each(MOBILE_THEME_IDS)("uses the web color roles for %s in both appearances", (themeId) => {
-    for (const appearance of ["light", "dark"] as const) {
-      const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === themeId);
-      const colors = theme
-        ? getThemeColorsForAppearance(theme, appearance)!
-        : appearance === "dark"
-          ? T3_CODE_DARK_THEME_COLORS
-          : T3_CODE_LIGHT_THEME_COLORS;
-      const variables =
-        themeId === DEFAULT_MOBILE_THEME_ID
-          ? readDefaultMobileThemeVariables(appearance)
-          : getMobileThemeVariables(themeId, appearance);
-      expect(variables["--color-screen"]).toBe(themeColorToNativeColor(colors.canvas));
-      expect(variables["--color-thread-canvas"]).toBe(variables["--color-screen"]);
-      expect(variables["--color-drawer"]).toBe(themeColorToNativeColor(colors.sidebar));
-      expect(variables["--color-thread-hover"]).toBe(
-        themeColorToNativeColor(colors.sidebarRowHover),
-      );
-      expect(variables["--color-card"]).toBe(themeColorToNativeColor(colors.surface));
-      expect(variables["--color-composer-surface"]).toBe(
-        themeColorWithAlpha(variables["--color-grouped-card"], appearance === "dark" ? 0.9 : 0.94),
-      );
-      expect(variables["--color-thread-selected"]).toBe(
-        themeColorToNativeColor(colors.sidebarRowActive),
-      );
-      expect(variables["--color-thread-selected-foreground"]).toBe(
-        themeColorToNativeColor(colors.sidebarForeground),
-      );
-      expect(variables["--color-primary"]).toBe(themeColorToNativeColor(colors.messageAction));
-      if (themeId !== DEFAULT_MOBILE_THEME_ID) {
-        expect(variables["--color-user-bubble"]).toBe(
-          themeColorToNativeColor(colors.messageSurface),
+  it.each(MOBILE_PALETTE_THEME_IDS)(
+    "uses the web color roles for %s in both appearances",
+    (themeId) => {
+      for (const appearance of ["light", "dark"] as const) {
+        const theme = MOBILE_BUILT_IN_THEMES.find((candidate) => candidate.id === themeId);
+        const colors = theme
+          ? getThemeColorsForAppearance(theme, appearance)!
+          : appearance === "dark"
+            ? T3_CODE_DARK_THEME_COLORS
+            : T3_CODE_LIGHT_THEME_COLORS;
+        const variables =
+          themeId === DEFAULT_MOBILE_THEME_ID
+            ? readDefaultMobileThemeVariables(appearance)
+            : getMobileThemeVariables(themeId, appearance);
+        expect(variables["--color-screen"]).toBe(themeColorToNativeColor(colors.canvas));
+        expect(variables["--color-thread-canvas"]).toBe(variables["--color-screen"]);
+        expect(variables["--color-drawer"]).toBe(themeColorToNativeColor(colors.sidebar));
+        expect(variables["--color-thread-hover"]).toBe(
+          themeColorToNativeColor(colors.sidebarRowHover),
         );
-      }
-      expect(
-        contrastRatio(variables["--color-foreground"], variables["--color-screen"]),
-      ).toBeGreaterThanOrEqual(4.5);
-      for (const [foreground, surface] of [
-        ["--color-drawer-foreground", "--color-drawer"],
-        ["--color-drawer-foreground-muted", "--color-drawer"],
-        ["--color-drawer-foreground", "--color-thread-hover"],
-        ["--color-drawer-foreground-muted", "--color-thread-hover"],
-        ["--color-thread-selected-foreground-muted", "--color-thread-selected"],
-        ["--color-primary-foreground", "--color-primary"],
-        ["--color-primary-text", "--color-screen"],
-        ["--color-primary-text", "--color-card"],
-        ["--color-primary-text", "--color-card-alt"],
-        ["--color-primary-text", "--color-sheet-solid"],
-        ["--color-foreground", "--color-sheet-solid"],
-        ["--color-foreground-muted", "--color-sheet-solid"],
-        ["--color-primary-text", "--color-grouped-card"],
-        ["--color-foreground", "--color-grouped-card"],
-        ["--color-foreground-muted", "--color-grouped-card"],
-        ["--color-placeholder", "--color-grouped-card"],
-        ["--color-secondary-foreground", "--color-secondary"],
-        ["--color-user-bubble-foreground", "--color-user-bubble"],
-        ["--color-warning-foreground", "--color-warning"],
-        ["--color-danger-foreground", "--color-danger"],
-        ["--color-md-body", "--color-screen"],
-        ["--color-md-strong", "--color-screen"],
-        ["--color-md-link", "--color-screen"],
-        ["--color-md-code-text", "--color-md-code-bg"],
-      ] as const) {
+        expect(variables["--color-card"]).toBe(themeColorToNativeColor(colors.surface));
+        expect(variables["--color-composer-surface"]).toBe(
+          themeColorWithAlpha(
+            variables["--color-grouped-card"],
+            appearance === "dark" ? 0.9 : 0.94,
+          ),
+        );
+        expect(variables["--color-thread-selected"]).toBe(
+          themeColorToNativeColor(colors.sidebarRowActive),
+        );
+        expect(variables["--color-thread-selected-foreground"]).toBe(
+          themeColorToNativeColor(colors.sidebarForeground),
+        );
+        expect(variables["--color-primary"]).toBe(themeColorToNativeColor(colors.messageAction));
+        if (themeId !== DEFAULT_MOBILE_THEME_ID) {
+          expect(variables["--color-user-bubble"]).toBe(
+            themeColorToNativeColor(colors.messageSurface),
+          );
+        }
         expect(
-          contrastRatio(variables[foreground], variables[surface]),
-          `${appearance}: ${foreground} on ${surface}`,
+          contrastRatio(variables["--color-foreground"], variables["--color-screen"]),
+        ).toBeGreaterThanOrEqual(4.5);
+        for (const [foreground, surface] of [
+          ["--color-drawer-foreground", "--color-drawer"],
+          ["--color-drawer-foreground-muted", "--color-drawer"],
+          ["--color-drawer-foreground", "--color-thread-hover"],
+          ["--color-drawer-foreground-muted", "--color-thread-hover"],
+          ["--color-thread-selected-foreground-muted", "--color-thread-selected"],
+          ["--color-primary-foreground", "--color-primary"],
+          ["--color-primary-text", "--color-screen"],
+          ["--color-primary-text", "--color-card"],
+          ["--color-primary-text", "--color-card-alt"],
+          ["--color-primary-text", "--color-sheet-solid"],
+          ["--color-foreground", "--color-sheet-solid"],
+          ["--color-foreground-muted", "--color-sheet-solid"],
+          ["--color-primary-text", "--color-grouped-card"],
+          ["--color-foreground", "--color-grouped-card"],
+          ["--color-foreground-muted", "--color-grouped-card"],
+          ["--color-placeholder", "--color-grouped-card"],
+          ["--color-secondary-foreground", "--color-secondary"],
+          ["--color-user-bubble-foreground", "--color-user-bubble"],
+          ["--color-warning-foreground", "--color-warning"],
+          ["--color-danger-foreground", "--color-danger"],
+          ["--color-md-body", "--color-screen"],
+          ["--color-md-strong", "--color-screen"],
+          ["--color-md-link", "--color-screen"],
+          ["--color-md-code-text", "--color-md-code-bg"],
+        ] as const) {
+          expect(
+            contrastRatio(variables[foreground], variables[surface]),
+            `${appearance}: ${foreground} on ${surface}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(
+          contrastRatio(
+            variables["--color-thread-selected-foreground"],
+            variables["--color-thread-selected"],
+          ),
         ).toBeGreaterThanOrEqual(4.5);
       }
-      expect(
-        contrastRatio(
-          variables["--color-thread-selected-foreground"],
-          variables["--color-thread-selected"],
-        ),
-      ).toBeGreaterThanOrEqual(4.5);
-    }
-  });
+    },
+  );
 
-  it.each(MOBILE_THEME_IDS)("separates %s filled groups from their sheets", (themeId) => {
+  it.each(MOBILE_PALETTE_THEME_IDS)("separates %s filled groups from their sheets", (themeId) => {
     for (const appearance of ["light", "dark"] as const) {
       const generated = readGeneratedMobileThemeVariables(
         themeId === DEFAULT_MOBILE_THEME_ID ? appearance : `${themeId}-${appearance}`,
@@ -192,6 +202,14 @@ describe("mobile themes", () => {
         ).toBeGreaterThanOrEqual(4.5);
       }
     }
+  });
+
+  it("keeps supernova publishable as a desktop/web environment theme", () => {
+    expect(MOBILE_PALETTE_THEME_IDS).toContain("supernova");
+    expect(BUILT_IN_THEME_IDS).not.toContain("supernova");
+    expect(BUILT_IN_THEMES.some((theme) => theme.id === "supernova")).toBe(false);
+    expect(RESERVED_THEME_IDS.has("supernova")).toBe(false);
+    expect(UNPUBLISHABLE_THEME_IDS.has("supernova")).toBe(false);
   });
 
   it("migrates one theme choice to both appearances and preserves independent choices", () => {

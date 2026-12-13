@@ -9,12 +9,16 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
-import { CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, PlusIcon, TagIcon, XIcon } from "lucide-react";
 import { type ComponentProps, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "../state/entities";
-import { useThreadTagCatalog, useThreadTagCommands } from "../state/threadTags";
+import {
+  useThreadTagCatalog,
+  useThreadTagCommands,
+  useThreadTagSuggestions,
+} from "../state/threadTags";
 import { THREAD_TAG_COLOR_VALUES, useThreadTagColorLabel } from "./threadTagColors";
 import { Popover, PopoverPopup } from "./ui/popover";
 
@@ -73,10 +77,25 @@ function ThreadTagsEditor(props: {
   const { setTag, createTag } = useThreadTagCommands();
   const [query, setQuery] = useState("");
   const [pickedColor, setPickedColor] = useState<ThreadTagColor | null>(null);
-  const threadKeys = new Set((thread?.tags ?? []).map(threadTagKey));
+  const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const threadTagKeysList = (thread?.tags ?? []).map(threadTagKey);
+  const threadKeys = new Set(threadTagKeysList);
+  const { loading: suggestionsLoading, suggestions } = useThreadTagSuggestions(
+    props.threadRef,
+    catalog,
+    threadTagKeysList,
+  );
   const trimmed = query.trim();
   const queryKey = threadTagKey(trimmed);
-  const options = catalog.filter((entry) => queryKey === "" || entry.key.includes(queryKey));
+  const visibleSuggestions =
+    queryKey === "" ? suggestions.filter((entry) => !dismissedKeys.has(entry.key)) : [];
+  const visibleSuggestionKeys = new Set(visibleSuggestions.map((entry) => entry.key));
+  const unappliedSuggestions = visibleSuggestions.filter((entry) => !threadKeys.has(entry.key));
+  const options = catalog.filter(
+    (entry) =>
+      (queryKey === "" && !visibleSuggestionKeys.has(entry.key)) ||
+      (queryKey !== "" && entry.key.includes(queryKey)),
+  );
   const exists = catalog.some((entry) => entry.key === queryKey);
   const newName = trimmed === "" || exists ? null : decodeTagName(trimmed);
   const tooLong = trimmed.length > THREAD_TAG_NAME_MAX_LENGTH;
@@ -86,6 +105,21 @@ function ThreadTagsEditor(props: {
     const name = decodeTagName(label);
     if (name._tag === "None") return;
     void setTag(props.threadRef, name.value, !threadKeys.has(key));
+  };
+  const applyAllSuggested = () => {
+    for (const entry of unappliedSuggestions) {
+      const name = decodeTagName(entry.label);
+      if (name._tag === "Some") {
+        void setTag(props.threadRef, name.value, true);
+      }
+    }
+  };
+  const dismissSuggestion = (key: string) => {
+    setDismissedKeys((current) => {
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
   };
   const create = () => {
     if (newName === null || newName._tag === "None") return;
@@ -123,6 +157,94 @@ function ThreadTagsEditor(props: {
         }}
         className="h-8 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       />
+      {queryKey === "" && (suggestionsLoading || visibleSuggestions.length > 0) ? (
+        <div
+          data-testid="thread-tags-suggested"
+          className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/40 p-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="inline-flex items-center gap-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+              <TagIcon aria-hidden className="size-3 text-primary" />
+              {suggestionsLoading ? gt`Suggesting tags…` : gt`Suggested`}
+            </span>
+            {!suggestionsLoading && unappliedSuggestions.length > 1 ? (
+              <button
+                type="button"
+                data-testid="thread-tags-add-all"
+                onClick={applyAllSuggested}
+                className="cursor-pointer rounded px-1 py-0.5 text-2xs font-medium text-primary hover:bg-accent"
+              >
+                {gt`Add all`}
+              </button>
+            ) : null}
+          </div>
+          {suggestionsLoading ? (
+            <div aria-busy className="flex flex-col gap-1 px-0.5 py-0.5">
+              <div className="h-7 w-full animate-pulse rounded-md bg-muted" />
+              <div className="h-7 w-4/5 animate-pulse rounded-md bg-muted" />
+            </div>
+          ) : (
+            <div role="group" aria-label={gt`Suggested`} className="flex flex-col gap-1">
+              {visibleSuggestions.map((entry) => {
+                const checked = threadKeys.has(entry.key);
+                return (
+                  <div
+                    key={entry.key}
+                    data-testid="thread-tags-suggestion"
+                    data-tag-key={entry.key}
+                    className="flex items-center gap-1 rounded-md bg-background/80 px-1.5 py-1"
+                  >
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={checked}
+                      data-testid="thread-tags-option"
+                      data-tag-key={entry.key}
+                      onClick={() => toggle(entry.label, entry.key)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-none"
+                    >
+                      <ThreadTagDot color={entry.color} className="size-2.5" />
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                        {entry.label}
+                      </span>
+                      <span
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-2xs font-medium",
+                          checked
+                            ? "bg-primary/15 text-primary"
+                            : "bg-muted text-foreground hover:bg-accent",
+                        )}
+                      >
+                        {checked ? (
+                          <>
+                            <CheckIcon aria-hidden className="size-3" />
+                            {gt`Added`}
+                          </>
+                        ) : (
+                          <>
+                            <PlusIcon aria-hidden className="size-3" />
+                            {gt`Add`}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                    {!checked ? (
+                      <button
+                        type="button"
+                        aria-label={gt`Dismiss suggestion ${{ tag: entry.label }}`}
+                        onClick={() => dismissSuggestion(entry.key)}
+                        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <XIcon aria-hidden className="size-3" />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
       {options.length > 0 ? (
         <div role="group" aria-label={gt`Tags`} className="flex max-h-48 flex-col overflow-y-auto">
           {options.map((entry) => {

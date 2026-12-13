@@ -1,10 +1,10 @@
-import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
+import { ShortcutSheet, useSidebarBar } from "./SidebarShortcuts";
 import { requireNativeView } from "expo";
 import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { nativeSidebarColumnWidth } from "../../../lib/layout";
 import { useDeviceType } from "../../../native/native-layout-metrics";
-import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
@@ -34,9 +34,6 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
   const { width: windowWidth } = useWindowDimensions();
-  const order = useNavigationTabOrder();
-  const hidden = useHiddenNavigationTabs();
-  const tabs = [...visibleNavigationTabs(order, hidden), "settings" as const];
   const selectTab = useSelectWorkspaceTab();
   const { colors, colorScheme } = useControlTheme();
   const compose = useWorkspaceCompose();
@@ -54,6 +51,15 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         : layout.usesSplitView
           ? nativeSidebarColumnWidth(layout)
           : windowWidth;
+  const available = width ?? nativeSidebarColumnWidth(layout);
+  const left = compact ? 8 : 0;
+  const right = compact ? 12 + (onCompose ? 0 : 64) : sidebarCompose && !onCompose ? 74 : 0;
+  const maxWidth = layout.variant === "medium" && !sidebarCompose ? 280 : undefined;
+  const bar = useSidebarBar(
+    Math.min(maxWidth ?? available, available - left - right) - (onCompose ? 64 : 0),
+    workspace.settingsOpen ? "settings" : workspace.state.selectedTab,
+  );
+  const { tabs } = bar;
   // UIKit loses accessible names when updating nil-titled items in place.
   const tabBarKey = tabs.join(":");
   return (
@@ -67,15 +73,13 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         ...(width === undefined ? { right: 0 } : { width }),
       }}
     >
+      {bar.open ? (
+        <ShortcutSheet items={bar.overflow} close={() => bar.setOpen(false)} select={selectTab} />
+      ) : null}
       <NativeSidebarTabBar
         key={tabBarKey}
         tabs={tabs}
-        selectedTab={selectedNavigationTab(
-          order,
-          workspace.state.selectedTab,
-          workspace.settingsOpen,
-          hidden,
-        )}
+        selectedTab={bar.active}
         selectedColor={colors["--color-primary"]}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}
@@ -84,15 +88,16 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         onCompose={() => onCompose?.()}
         onSelectionChange={({ nativeEvent }) => {
           const tab = tabs.find((candidate) => candidate === nativeEvent.tab);
-          if (tab) selectTab(tab);
+          if (tab === "more") bar.setOpen(true);
+          else if (tab) selectTab(tab);
         }}
         // Keep the host stable while UIKit updates the bars' intrinsic size and safe area together.
         style={{
           position: "absolute",
           bottom: 0,
-          left: compact ? 8 : 0,
-          maxWidth: layout.variant === "medium" && !sidebarCompose ? 280 : undefined,
-          right: compact ? 12 + (onCompose ? 0 : 64) : sidebarCompose && !onCompose ? 74 : 0,
+          left,
+          maxWidth,
+          right,
           height: 128,
         }}
       />

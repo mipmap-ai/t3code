@@ -3,6 +3,7 @@
 //   T3_PATCHER_APP=<built .app> T3_PATCHER_EVIDENCE=<dir> node patcher/journeys/thread-tags.mjs
 // T3_THREAD_TAGS_THEME=<theme .json> also installs and selects that custom theme.
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -205,6 +206,34 @@ function expectEqual(actual, expected, what) {
   }
 }
 
+// Local deterministic Jev stub so the journey proves the full renderer -> WS RPC -> server
+// ThreadTagSuggester -> HTTP /v1/systemone -> Suggested UI flow without external network flake.
+const jevRequests = [];
+const jevServer = NodeHttp.createServer((req, res) => {
+  if (req.method !== "POST" || req.url !== "/v1/systemone") {
+    res.writeHead(404);
+    res.end();
+    return;
+  }
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    jevRequests.push({ auth: req.headers.authorization, body });
+    const answers = {};
+    for (const [id, question] of Object.entries(body.questions ?? {})) {
+      const text = String(question?.instructions ?? "");
+      const score = text.includes('"Release"') ? 0.92 : text.includes('"Desktop"') ? 0.81 : 0.12;
+      answers[id] = { type: "noul", noul: score };
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ model: "jev-1.14.0", answers }));
+  });
+});
+await new Promise((resolve) => jevServer.listen(0, "127.0.0.1", resolve));
+const jevAddress = jevServer.address();
+const jevBaseUrl = `http://127.0.0.1:${jevAddress.port}`;
+
 try {
   await journey(
     "thread-tags",
@@ -270,14 +299,63 @@ try {
         `thread-tags: tag sections gap ${collapsedGap}px collapsed, ${expandedGap}px expanded`,
       );
 
-      step("adding a tag from the chat header's Add tag popover");
+      step(
+        "verifying automatic Jev tag suggestions and adding a new tag from the chat header's Add tag popover",
+      );
       // The row menu's Tags… opens this same popover; Electron's native menu can't be clicked over CDP.
       const beforeAdd = readThreadRow(SECOND_TITLE);
       await statusRow(page, SECOND_TITLE).locator("[data-sidebar-row]").click();
       await page.getByTestId("thread-tags-add").click();
       const popover = page.getByTestId("thread-tags-popover");
       await popover.waitFor({ timeout: STEP_TIMEOUT_MS });
+      const suggestedBlock = popover.getByTestId("thread-tags-suggested");
+      await suggestedBlock.waitFor({ timeout: STEP_TIMEOUT_MS });
+      await popover
+        .locator('[data-testid="thread-tags-suggestion"][data-tag-key="release"]')
+        .waitFor({ timeout: STEP_TIMEOUT_MS });
+      await popover
+        .locator('[data-testid="thread-tags-suggestion"][data-tag-key="desktop"]')
+        .waitFor({ timeout: STEP_TIMEOUT_MS });
+      expectEqual(
+        await popover.getByTestId("thread-tags-add-all").count(),
+        1,
+        "Add all button shown for 2+ suggested tags",
+      );
+      expectEqual(jevRequests.length >= 1, true, "server called Jev /v1/systemone");
+      expectEqual(jevRequests[0].auth, "Bearer journey-test-key", "Jev bearer auth header");
+      await screenshot("02a-tag-popover-suggested");
+
+      // Apply one suggested tag in-place and confirm the row flips to Added without disappearing.
+      const desktopSuggestion = popover.locator(
+        '[data-testid="thread-tags-suggestion"][data-tag-key="desktop"]',
+      );
+      await desktopSuggestion.locator('[data-testid="thread-tags-option"]').click();
+      await until("Desktop suggestion flips to Added", async () => ({
+        ok:
+          (await desktopSuggestion
+            .locator('[data-testid="thread-tags-option"]')
+            .getAttribute("aria-checked")) === "true",
+      }));
+      await until("Desktop section count increments to 2", async () => {
+        const state = await readTagSections(page);
+        const desktop = state.sections.find((section) => section.key === "desktop");
+        return { ok: desktop?.count === "2", desktop };
+      });
+      await screenshot("02b-tag-popover-suggested-added");
+      // Toggle Desktop back off so the rest of the journey checks the exact seeded counts.
+      await desktopSuggestion.locator('[data-testid="thread-tags-option"]').click();
+      await until("Desktop section count returns to 1", async () => {
+        const state = await readTagSections(page);
+        const desktop = state.sections.find((section) => section.key === "desktop");
+        return { ok: desktop?.count === "1", desktop };
+      });
+
       await popover.getByTestId("thread-tags-search").fill("Perf");
+      expectEqual(
+        await popover.getByTestId("thread-tags-suggested").count(),
+        0,
+        "Suggested block hides while searching/creating a tag",
+      );
       await popover.locator('[data-testid="thread-tags-swatch"][data-tag-color="mint"]').click();
       await screenshot("02-tag-popover-create");
       await popover.getByTestId("thread-tags-create").click();
@@ -415,8 +493,16 @@ try {
       }));
       await screenshot("07-compact-row-expanded");
     },
-    { seed: false, env: { T3CODE_HOME: t3Home } },
+    {
+      seed: false,
+      env: {
+        T3CODE_HOME: t3Home,
+        TYPESAFE_BASE_URL: jevBaseUrl,
+        TYPESAFE_API_KEY: "journey-test-key",
+      },
+    },
   );
 } finally {
+  jevServer.close();
   NodeFS.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -477,6 +477,7 @@ class T3WorkspaceNavigationView(
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
+      "more" -> R.drawable.t3_more
       "threads" -> R.drawable.t3_chats
       "picks" -> R.drawable.t3_picks
       "pullRequests" -> R.drawable.t3_pull_requests

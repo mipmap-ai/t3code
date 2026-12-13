@@ -6,7 +6,16 @@ import assetLinks from "../web/public/.well-known/assetlinks.json";
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () =>
+    Object.fromEntries(
+      [
+        ["APP_VARIANT", process.env.APP_VARIANT],
+        ["T3CODE_ALLOW_UNCONFIGURED_MOBILE", process.env.T3CODE_ALLOW_UNCONFIGURED_MOBILE],
+        ["T3CODE_RELAY_URL", process.env.T3CODE_RELAY_URL],
+        ["EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", process.env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY],
+        ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", process.env.EXPO_PUBLIC_CLERK_JWT_TEMPLATE],
+      ].filter((entry): entry is [string, string] => entry[1] !== undefined),
+    ),
 }));
 
 afterEach(() => {
@@ -42,4 +51,35 @@ it.each([
     { scheme: "https", host, pathPrefix: "/threads/" },
   ]);
   expect(assetLinks.map((link) => link.target.package_name)).toContain(identifier);
+});
+
+it("fails closed on unconfigured production builds outside Vitest unless T3 Connect public config or override is provided", async () => {
+  vi.resetModules();
+  const prevVitest = process.env.VITEST;
+  delete process.env.VITEST;
+  try {
+    vi.stubEnv("APP_VARIANT", "production");
+    vi.stubEnv("T3CODE_ALLOW_UNCONFIGURED_MOBILE", "");
+    vi.stubEnv("T3CODE_RELAY_URL", "");
+    vi.stubEnv("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "");
+    vi.stubEnv("EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "");
+    await expect(import("./app.config.ts")).rejects.toThrow(
+      "Production mobile builds require T3 Connect public configuration",
+    );
+
+    vi.resetModules();
+    vi.stubEnv("T3CODE_RELAY_URL", "https://relay.t3.codes");
+    vi.stubEnv("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_live_Y2xlcmsudDMuY29kZXMk");
+    vi.stubEnv("EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "t3-relay");
+    const configured = (await import("./app.config.ts")).default;
+    expect(configured.extra?.relay).toEqual({ url: "https://relay.t3.codes" });
+    expect(configured.extra?.clerk).toEqual({
+      publishableKey: "pk_live_Y2xlcmsudDMuY29kZXMk",
+      jwtTemplate: "t3-relay",
+    });
+  } finally {
+    if (prevVitest !== undefined) {
+      process.env.VITEST = prevVitest;
+    }
+  }
 });

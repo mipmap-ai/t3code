@@ -126,6 +126,14 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
+import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import {
+  computeSupernovaFilterCounts,
+  filterThreadsBySupernovaFilter,
+  type SupernovaThreadFilter,
+} from "../supernova/supernovaWorkspace.logic";
+import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
@@ -516,13 +524,24 @@ export function HomeScreen(props: HomeScreenProps) {
     useThreadListV2SnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
+  const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
+  const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
+  const mobileThreadTags = useMobileThreadTagCatalog();
+  const supernovaFilterCounts = useMemo(
+    () => computeSupernovaFilterCounts(props.threads),
+    [props.threads],
+  );
+  const filteredThreads = useMemo(
+    () => filterThreadsBySupernovaFilter(props.threads, supernovaFilter, selectedTagKey),
+    [props.threads, supernovaFilter, selectedTagKey],
+  );
   const {
     layout: threadListV2Layout,
     items: threadListV2Items,
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    threads: props.threads,
+    threads: filteredThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -973,6 +992,19 @@ export function HomeScreen(props: HomeScreenProps) {
     </>
   );
 
+  const supernovaFilterBar =
+    props.threads.length > 0 || supernovaFilter !== "all" || selectedTagKey !== null ? (
+      <SupernovaFilterBar
+        filter={supernovaFilter}
+        counts={supernovaFilterCounts}
+        onFilterChange={setSupernovaFilter}
+        tags={mobileThreadTags}
+        selectedTagKey={selectedTagKey}
+        onTagChange={setSelectedTagKey}
+        sidebarSurface={sidebarSurface}
+      />
+    ) : null;
+
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
@@ -1016,6 +1048,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
+          {supernovaFilterBar}
           <View
             className="flex-1 items-center justify-center px-4"
             style={{ paddingBottom: insets.bottom }}
@@ -1031,6 +1064,8 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <View className={containerClassName}>
       <ScreenContent surface="screen">
+        <SupernovaPrismBackdrop />
+        {supernovaFilterBar}
         <View
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}

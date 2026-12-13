@@ -1,4 +1,10 @@
 import * as Dialog from "../../components/ui/Dialog";
+import { useMobileThreadTurnBookmarks } from "../../state/turn-bookmarks";
+import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import { ThreadBookmarksSheet } from "../supernova/ThreadBookmarksSheet";
+import { ThreadTagPills } from "../supernova/ThreadTagPills";
+import { ThreadTagsSheet } from "../supernova/ThreadTagsSheet";
+import { requestThreadMessageJump } from "./threadMessageJump";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -743,6 +749,9 @@ function ThreadRouteContent(
     workspaceMissing: missingWorkspace !== null,
   });
   const gitState = useSelectedThreadGitState();
+  const [tagsSheetOpen, setTagsSheetOpen] = useState(false);
+  const [bookmarksSheetOpen, setBookmarksSheetOpen] = useState(false);
+  const turnBookmarks = useMobileThreadTurnBookmarks(selectedThreadDetailRef);
   const gitActions = useSelectedThreadGitActions();
   const requests = useSelectedThreadRequests();
   useThreadStatusAnnouncements({
@@ -1516,22 +1525,38 @@ function ThreadRouteContent(
       <ThreadScreenBinding
         header={
           props.inspectorPresentation ? null : (
-            <ThreadRouteHeader
-              title={selectedThread.title}
-              project={selectedThreadProject}
-              statusLabel={threadStatusLabel}
-              statusAccent={syncingMessages}
-              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
-              originLabel={headerOriginLabel}
-              gitControls={threadGitControlProps}
-              hasThreadCwd={selectedThreadCwd !== null}
-              cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
-              inspectorMode={inspectorMode}
-              onOpenFilesInspector={handleOpenFilesInspector}
-              hasSubagents={hasSubagents}
-              onOpenAgentsInspector={handleOpenAgentsInspector}
-              onReturnToThread={props.onReturnToThread}
-            />
+            <View style={{ overflow: "hidden" }}>
+              <SupernovaPrismBackdrop placement="header" />
+              <ThreadRouteHeader
+                title={selectedThread.title}
+                project={selectedThreadProject}
+                statusLabel={threadStatusLabel}
+                statusAccent={syncingMessages}
+                environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+                originLabel={headerOriginLabel}
+                gitControls={threadGitControlProps}
+                hasThreadCwd={selectedThreadCwd !== null}
+                cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+                inspectorMode={inspectorMode}
+                onOpenFilesInspector={handleOpenFilesInspector}
+                hasSubagents={hasSubagents}
+                onOpenAgentsInspector={handleOpenAgentsInspector}
+                onReturnToThread={props.onReturnToThread}
+                tagCount={selectedThread.tags?.length ?? 0}
+                onOpenTags={() => setTagsSheetOpen(true)}
+                bookmarkCount={turnBookmarks.bookmarks.length}
+                onOpenBookmarks={() => setBookmarksSheetOpen(true)}
+              />
+              {selectedThread.tags && selectedThread.tags.length > 0 ? (
+                <View className="border-b border-border/60 bg-header px-4 pb-2 pt-0.5">
+                  <ThreadTagPills
+                    maxVisible={6}
+                    onPress={() => setTagsSheetOpen(true)}
+                    tags={selectedThread.tags}
+                  />
+                </View>
+              ) : null}
+            </View>
           )
         }
         canOperateThread={canOperateThread}
@@ -1627,6 +1652,25 @@ function ThreadRouteContent(
         onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
         onSubmitUserInput={requests.onSubmitUserInput}
         onDismissUserInput={requests.onDismissUserInput}
+      />
+      <ThreadTagsSheet
+        visible={tagsSheetOpen}
+        onClose={() => setTagsSheetOpen(false)}
+        threadRef={selectedThreadDetailRef}
+        threadTags={selectedThread.tags ?? []}
+      />
+      <ThreadBookmarksSheet
+        visible={bookmarksSheetOpen}
+        onClose={() => setBookmarksSheetOpen(false)}
+        bookmarks={turnBookmarks.bookmarks}
+        onJumpToBookmark={(messageId) => {
+          requestThreadMessageJump(
+            scopedThreadKey(selectedThread.environmentId, selectedThread.id),
+            messageId,
+          );
+        }}
+        onRemoveBookmark={(messageId) => void turnBookmarks.removeBookmark(messageId)}
+        onClearBookmarks={() => void turnBookmarks.clearBookmarks()}
       />
     </>
   );

@@ -85,6 +85,7 @@ export function SidebarDragBoundary(props: {
   visible: boolean;
   isDropTarget: boolean;
   activeCount?: number | undefined;
+  activeToggle?: { expanded: boolean; onToggle: () => void } | undefined;
 }) {
   const stickySectionHeadersEnabled = useFeatureEnabled("stickySectionHeaders");
   const activeCount = stickySectionHeadersEnabled ? props.activeCount : undefined;
@@ -95,8 +96,12 @@ export function SidebarDragBoundary(props: {
       data-testid={`sidebar-${props.marker}`}
       data-active-count={activeCount}
       className={cn(
-        "pointer-events-none relative mx-0.5",
-        props.visible ? "-mb-px h-6" : showActiveHeader ? "h-8" : "-mb-px h-0",
+        "relative mx-0.5",
+        props.visible
+          ? "pointer-events-none -mb-px h-6"
+          : showActiveHeader
+            ? "h-8"
+            : "pointer-events-none -mb-px h-0",
       )}
     >
       {props.visible ? (
@@ -129,16 +134,33 @@ export function SidebarDragBoundary(props: {
           ) : null}
         </div>
       ) : showActiveHeader ? (
-        <div
-          data-testid="sidebar-active-header-row"
-          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground"
-        >
-          <span className="min-w-0 truncate">{props.label}</span>
-          <span aria-hidden className="invisible h-px min-w-2 flex-1 bg-sidebar-border/50" />
-          <span data-testid="sidebar-active-count" className="font-normal tabular-nums">
-            {activeCount}
-          </span>
-        </div>
+        props.activeToggle ? (
+          <CollapsibleSectionHeader
+            data-sidebar-row="shelf:active"
+            onClick={props.activeToggle.onToggle}
+            expanded={props.activeToggle.expanded}
+            tone={props.isDropTarget ? "accent" : "muted"}
+            data-testid="sidebar-active-header-row"
+            accessory={
+              <span data-testid="sidebar-active-count" className="font-normal tabular-nums">
+                {activeCount}
+              </span>
+            }
+          >
+            {props.label}
+          </CollapsibleSectionHeader>
+        ) : (
+          <div
+            data-testid="sidebar-active-header-row"
+            className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground"
+          >
+            <span className="min-w-0 truncate">{props.label}</span>
+            <span aria-hidden className="invisible h-px min-w-2 flex-1 bg-sidebar-border/50" />
+            <span data-testid="sidebar-active-count" className="font-normal tabular-nums">
+              {activeCount}
+            </span>
+          </div>
+        )
       ) : null}
     </SortableSidebarMarker>
   );

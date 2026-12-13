@@ -30,12 +30,6 @@ export function SidebarNavigationSettings() {
     <SettingsRow
       {...setting("navigation-entries")}
       devicePreference
-      description={
-        <T>
-          Choose which links appear in the sidebar. Settings always stays visible. Saved on this
-          device.
-        </T>
-      }
       resetAction={
         hidden.length > 0 ? (
           <SettingResetButton

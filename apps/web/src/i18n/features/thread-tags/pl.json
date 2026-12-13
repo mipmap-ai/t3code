@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Odrzuć sugestię ", ["tag"]],
   "095b6a20f369c814": "Kompaktowe",
+  "148fcf561d690127": "Dodaj wszystkie",
   "21e4eefcc1f8255d": ["Nazwy tagów mogą mieć najwyżej ", ["max"], " znaków."],
   "239e08b0c835151f": "Normalne",
   "31c7c4bab4449e00": "Ukryj szczegóły wątku",
@@ -19,7 +21,9 @@
   "db91bc6eb48f856b": "Przywróć domyślne wiersze w sekcjach tagów",
   "dee307739383ca27": "Rozmiar wierszy w sekcjach tagów. Normalne odpowiadają sekcji statusu wątku; Kompaktowe pokazują jedną linię na wątek ze strzałką, która otwiera pełną kartę.",
   "e519cded8e88706b": "Różowy",
+  "e7c5095532619ab5": "Sugerowane",
   "efe54c2c321cb771": "Wyszukaj lub utwórz tag",
   "f21d45ec91393382": "Pomarańczowy",
-  "f2a942cdc4d493ab": "Żółty"
+  "f2a942cdc4d493ab": "Żółty",
+  "f34c9c4419d3c2c0": "Sugerowanie tagów…"
 }

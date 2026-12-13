@@ -14,7 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useAdaptiveWorkspaceLayout } from "../features/layout/AdaptiveWorkspaceLayout";
 import { useSidebarWorkspaceTabs } from "../features/layout/workspace/useSystemWorkspaceTabBar";
-import { useAndroidFloatingTabs } from "../features/settings/appearance/AppearancePreferencesProvider";
+import {
+  useAndroidFloatingTabs,
+  useAppearancePreferences,
+} from "../features/settings/appearance/AppearancePreferencesProvider";
 import { compactEditorInsets } from "../features/threads/compactEditorInsets";
 import {
   useDeviceType,
@@ -25,6 +28,7 @@ import type { ScaledTextRole } from "../features/settings/appearance/useScaledTe
 import { MOBILE_TYPOGRAPHY } from "../lib/typography";
 import { useUniwindTheme } from "../lib/useUniwindTheme";
 import { GlassSurface } from "./ui/GlassSurface";
+import { SupernovaPrismBorder } from "../features/supernova/SupernovaPrismArt";
 
 const COLLAPSED_EDITOR_DEFAULT_INSET = 6;
 // iOS puts line-height slack above glyphs. DM Sans's lowercase midline is
@@ -181,6 +185,13 @@ export function ComposerSurface(props: {
   readonly tone?: "warning";
 }) {
   const colors = useUniwindTheme();
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  const isSupernova = themeId === "supernova";
+  const composerSurfaceColor = isSupernova
+    ? themeAppearance === "dark"
+      ? "#151E34"
+      : "#FCFDFF"
+    : colors["--color-composer-surface"];
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
   const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
@@ -215,13 +226,17 @@ export function ComposerSurface(props: {
     >
       <AnimatedGlassSurface
         chrome="none"
-        fallbackColor={colors["--color-composer-surface"]}
-        fallbackClassName="border border-composer-border"
-        glassEffectStyle="regular"
+        fallbackColor={composerSurfaceColor}
+        fallbackClassName={isSupernova ? undefined : "border border-composer-border"}
+        glassEffectStyle={isSupernova ? "none" : "regular"}
         pointerEvents="none"
-        tintColor="transparent"
+        tintColor={isSupernova ? composerSurfaceColor : "transparent"}
         layout={layoutTransition}
-        style={[{ position: "absolute", inset: 0 }, animatedShapeStyle]}
+        style={[
+          { position: "absolute", inset: 0 },
+          isSupernova ? { backgroundColor: composerSurfaceColor } : undefined,
+          animatedShapeStyle,
+        ]}
       >
         {null}
       </AnimatedGlassSurface>
@@ -233,6 +248,7 @@ export function ComposerSurface(props: {
       >
         {props.children}
       </Animated.View>
+      <SupernovaPrismBorder radius={targetBorderRadius || 26} />
     </Animated.View>
   );
 }
