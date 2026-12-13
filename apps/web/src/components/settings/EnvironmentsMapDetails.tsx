@@ -701,12 +701,9 @@ function AddLinkedMachine({
   const connect = async () => {
     if (!localLink) return manual();
     setBusy(true);
-    try {
-      const result = await add();
-      if (result.type !== "connected") manual();
-    } finally {
-      setBusy(false);
-    }
+    const result = await add().catch(() => null);
+    setBusy(false);
+    if (result?.type !== "connected") manual();
   };
   return (
     <Button size="xs" variant="outline" disabled={busy} onClick={() => void connect()}>

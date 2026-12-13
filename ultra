@@ -31,6 +31,8 @@ def updates(version):
     refs = git("ls-remote", "--tags", "--refs", "upstream", "refs/tags/v*")
     versions = [tuple(map(int, v.split("."))) for v in re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", refs, re.M)]
     current = tuple(map(int, version.split(".")))
+    if not versions:
+        raise SystemExit("No stable upstream tags were returned.")
     latest = max(versions)
     print(f"Ultra source {git('rev-parse', '--short', 'HEAD')}")
     print(f"Upstream base {version}, latest stable {'.'.join(map(str, latest))}")
@@ -42,7 +44,7 @@ def updates(version):
 
 
 def request(action):
-    head = validate_source_tree(ROOT).head_commit
+    head = validate_source_tree(ROOT).head_commit if action == "install" else "-"
     status = install_status(shadow_root=CHANNEL)
     installed = status["installedState"] or {}
     if action == "install":
@@ -78,11 +80,14 @@ def request(action):
 def apply(action, pin, head, reopen):
     if reopen:
         print(f"Waiting for Ultra to quit before {action} of {pin}", flush=True)
-        while find_running_app_pids(APP):
-            time.sleep(2)
+        deadline = time.monotonic() + 86400
+        while pids := find_running_app_pids(APP):
+            if time.monotonic() >= deadline:
+                raise SystemExit(f"Update expired after 24 hours. Ultra processes still running: {pids}")
+            time.sleep(3)
         time.sleep(2)
-    validate_source_tree(ROOT, expected_head_commit=head)
     if action == "install":
+        validate_source_tree(ROOT, expected_head_commit=head)
         release = verify_channel(shadow_root=CHANNEL)
         if (release["releaseId"], release["repoHead"]) != (pin, head):
             raise SystemExit("Staged release changed. Request installation again.")

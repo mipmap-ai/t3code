@@ -124,7 +124,7 @@ def find_running_app_pids(
         if pid == self_pid:
             continue
         args_str = parts[1]
-        if any(prefix in args_str for prefix in prefixes):
+        if any(args_str.startswith((prefix, "/bin/sh " + prefix)) for prefix in prefixes):
             pids.append(pid)
     return tuple(sorted(set(pids)))
 
