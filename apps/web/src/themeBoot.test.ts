@@ -13,6 +13,7 @@ import {
   GROVE_THEME,
   IRIS_THEME,
   OCEAN_THEME,
+  SUPERNOVA_THEME,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
   THEME_FOLLOW_SYSTEM_STORAGE_KEY,
   toCanonicalThemeColor,
@@ -39,6 +40,7 @@ function runBootScript(options: {
   storage?: Record<string, string>;
   storageThrows?: boolean;
   prefersDark: boolean;
+  desktopBaseName?: string;
 }): BootResult {
   const classes = new Set<string>();
   const bootVariables: Record<string, string> = {};
@@ -79,6 +81,17 @@ function runBootScript(options: {
       },
     },
     matchMedia: () => ({ matches: options.prefersDark }),
+    ...(options.desktopBaseName !== undefined
+      ? {
+          desktopBridge: {
+            getAppBranding: () => ({
+              baseName: options.desktopBaseName,
+              displayName: options.desktopBaseName,
+              stageLabel: null,
+            }),
+          },
+        }
+      : {}),
   };
 
   const fakeCss = {
@@ -229,5 +242,82 @@ describe("index.html boot script", () => {
         expect(boot.metaContent).toBe(colors!.chrome);
       }
     }
+  });
+
+  it("defaults fresh Ultra desktop profiles to Supernova following preferred dark and light", () => {
+    for (const mode of ["dark", "light"] as const) {
+      const colors = getThemeColorsForMode(SUPERNOVA_THEME, mode);
+      expect(colors).not.toBeNull();
+      const boot = runBootScript({
+        storage: {},
+        prefersDark: mode === "dark",
+        desktopBaseName: "Ultra",
+      });
+      expect(boot.themeId).toBe("supernova");
+      expect(boot.themeSelected).toBe("true");
+      expect(boot.isDark).toBe(mode === "dark");
+      expect(boot.bootVariables["--boot-background"]).toBe(colors!.canvas);
+      expect(boot.bootVariables["--boot-foreground"]).toBe(colors!.text);
+      expect(boot.bootVariables["--boot-accent"]).toBe(colors!.accent);
+      expect(boot.backgroundColor).toBe(colors!.chrome);
+      expect(boot.metaContent).toBe(colors!.chrome);
+    }
+  });
+
+  it("respects explicit appearance mode on fresh Ultra desktop profiles", () => {
+    const lightOnDarkOs = runBootScript({
+      storage: { [THEME_APPEARANCE_MODE_STORAGE_KEY]: "light" },
+      prefersDark: true,
+      desktopBaseName: "Ultra",
+    });
+    expect(lightOnDarkOs.themeId).toBe("supernova");
+    expect(lightOnDarkOs.isDark).toBe(false);
+    expect(lightOnDarkOs.backgroundColor).toBe("#eef2fb");
+
+    const darkOnLightOs = runBootScript({
+      storage: { [THEME_APPEARANCE_MODE_STORAGE_KEY]: "dark" },
+      prefersDark: false,
+      desktopBaseName: "Ultra",
+    });
+    expect(darkOnLightOs.themeId).toBe("supernova");
+    expect(darkOnLightOs.isDark).toBe(true);
+    expect(darkOnLightOs.backgroundColor).toBe("#0b1122");
+  });
+
+  it("keeps explicit existing choices and stock resets on Ultra desktop", () => {
+    const explicitTheme = runBootScript({
+      storage: { [THEME_STORAGE_KEY]: "ocean" },
+      prefersDark: true,
+      desktopBaseName: "Ultra",
+    });
+    expect(explicitTheme.themeId).toBe("ocean");
+
+    for (const stock of ["system", "light", "dark"] as const) {
+      const stockReset = runBootScript({
+        storage: { [THEME_STORAGE_KEY]: stock },
+        prefersDark: true,
+        desktopBaseName: "Ultra",
+      });
+      expect(stockReset.themeId).toBeUndefined();
+      expect(stockReset.isDark).toBe(stock !== "light");
+      expect(stockReset.backgroundColor).toBe(stock === "light" ? "#ffffff" : "#000000");
+    }
+  });
+
+  it("keeps non-Ultra desktop and web profiles on stock default", () => {
+    const t3Desktop = runBootScript({
+      storage: {},
+      prefersDark: true,
+      desktopBaseName: "T3 Code",
+    });
+    expect(t3Desktop.themeId).toBeUndefined();
+    expect(t3Desktop.themeSelected).toBeUndefined();
+
+    const web = runBootScript({
+      storage: {},
+      prefersDark: true,
+    });
+    expect(web.themeId).toBeUndefined();
+    expect(web.themeSelected).toBeUndefined();
   });
 });

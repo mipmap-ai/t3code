@@ -3,6 +3,7 @@ import type { DesktopBridge } from "@t3tools/contracts";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
+import { isUltraDesktop, SUPERNOVA_THEME_ID } from "../supernova/supernovaTheme";
 import {
   applyThemePalette,
   CUSTOM_THEMES_STORAGE_KEY,
@@ -143,6 +144,19 @@ function getSystemDark() {
   );
 }
 
+function getFreshProfileDefaultTheme(): Theme {
+  return isUltraDesktop() ? SUPERNOVA_THEME_ID : DEFAULT_THEME_SNAPSHOT.theme;
+}
+
+function hasStoredThemePreference(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 function readStoredFollowSystem(theme: Theme): boolean {
   if (typeof window === "undefined") return theme === "system";
 
@@ -152,6 +166,7 @@ function readStoredFollowSystem(theme: Theme): boolean {
     if (raw === "false") return false;
   } catch {}
 
+  if (!hasStoredThemePreference()) return true;
   return theme === "system";
 }
 
@@ -196,7 +211,10 @@ export function readThemePreference(): Theme {
       cause,
     });
   }
-  if (raw !== null && isKnownThemePreference(raw)) {
+  if (raw === null) {
+    return getFreshProfileDefaultTheme();
+  }
+  if (isKnownThemePreference(raw)) {
     return canonicalThemePreference(raw);
   }
   return DEFAULT_THEME_SNAPSHOT.theme;

@@ -28,6 +28,7 @@ import {
   GROVE_THEME,
   IRIS_THEME,
   OCEAN_THEME,
+  SUPERNOVA_THEME,
 } from "../../themePalette";
 import {
   AlertDialog,
@@ -814,6 +815,25 @@ export function ThemeLibrary({
           />
         );
       })}
+      {!customThemes.some((candidate) => candidate.id === SUPERNOVA_THEME.id) &&
+      !environmentThemes.some((candidate) => candidate.id === SUPERNOVA_THEME.id) ? (
+        <ThemeLibraryCard
+          activeModes={pickedModesFor(SUPERNOVA_THEME.id)}
+          isActive={false}
+          key={SUPERNOVA_THEME.id}
+          onDuplicate={() =>
+            openThemeEditor({
+              editingThemeId: null,
+              seedThemeId: SUPERNOVA_THEME.id,
+              seedName: gt`${{ label: SUPERNOVA_THEME.label }} copy`,
+              initialAppearance,
+            })
+          }
+          onUse={() => persistTheme(SUPERNOVA_THEME.id)}
+          onUseMode={handlePairPick(SUPERNOVA_THEME.id)}
+          theme={getThemeCardDefinition(SUPERNOVA_THEME)}
+        />
+      ) : null}
       {environmentThemes
         .filter(
           // Saved themes win id resolution; show only their card to avoid duplicate keys.

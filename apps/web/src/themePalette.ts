@@ -37,6 +37,7 @@ import { appAtomRegistry, subscribeAtomChanges } from "./rpc/atomRegistry";
 import { applyThemeBackground } from "./themeBackground";
 import { applyThemeCss } from "./themeCss";
 import { themeServerEnvironmentThemesAtom } from "./state/server";
+import { SUPERNOVA_THEME } from "./supernova/supernovaTheme";
 
 export {
   ARCHDUKE_THEME,
@@ -44,6 +45,7 @@ export {
   GROVE_THEME,
   IRIS_THEME,
   OCEAN_THEME,
+  SUPERNOVA_THEME,
   T3_CHAT_THEME,
   THEME_COLOR_ROLES,
 };
@@ -1291,7 +1293,7 @@ export function getThemeDefinition(theme: ThemePreference): ThemeDefinition | nu
     BUILT_IN_THEME_DEFINITIONS.find((definition) => definition.id === themeId) ??
     getCustomThemes().find((definition) => definition.id === themeId) ??
     getEnvironmentThemes().find((definition) => definition.id === themeId) ??
-    null
+    (themeId === SUPERNOVA_THEME.id ? SUPERNOVA_THEME : null)
   );
 }
 
