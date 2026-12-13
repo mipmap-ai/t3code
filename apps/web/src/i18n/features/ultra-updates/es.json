@@ -1,0 +1,42 @@
+{
+  "0ad09847661afded": ["Actualización de ", ["app"], " lista para instalar"],
+  "25f42b9f6002de67": ["Versión actual de ", ["app"], "."],
+  "2ce397f19e6dcac9": ["Actualización de ", ["app"], " lista para descargar"],
+  "314f877205d0ee98": [
+    "Actualización de ",
+    ["app"],
+    " ",
+    ["version"],
+    " descargada. Haz clic para reiniciar e instalar."
+  ],
+  "35685ad189cec2f1": ["Buscando actualizaciones de ", ["app"], "…"],
+  "4554782a8d9b8be9": [
+    "Actualización de ",
+    ["app"],
+    " descargada. Haz clic para reiniciar e instalar."
+  ],
+  "5b1c65f060cd8c62": ["Actualización de ", ["app"], " lista para instalar."],
+  "725e0a06a745fff8": ["Actualización de ", ["app"], " disponible."],
+  "a124c95b136cd4f5": [
+    "Descargando actualización de ",
+    ["app"],
+    ". Las compilaciones activas pueden tardar varios minutos."
+  ],
+  "b07e621c75b306fb": [["app"], " está actualizado."],
+  "b48cd32a8f05cca7": ["Buscar actualizaciones de ", ["app"]],
+  "b4b39db8e07da14f": ["Actualización de ", ["app"], " ", ["version"], " lista para descargar"],
+  "b72cf1b5bd44650c": ["Descargando actualización de ", ["app"]],
+  "c3c19ff7892b42f9": ["Actualización de ", ["app"], " disponible"],
+  "ce1ad81a143587b7": ["Descargando actualización de ", ["app"], " (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " se actualiza solo desde el canal de lanzamiento de ",
+    ["app"],
+    " y no puede cambiar a T3 Code Stable ni Nightly estándar. Cuando hay una versión superior de T3 Code disponible, es posible que la compilación de ",
+    ["app"],
+    " siga pendiente, y las compilaciones activas pueden tardar varios minutos. Los servidores remotos de T3 Code conectados siguen en canales estándar hasta la versión de ",
+    ["app"],
+    "."
+  ],
+  "ffe4240b421f79ff": ["Actualización de ", ["app"], " descargada"]
+}

@@ -1,0 +1,42 @@
+{
+  "0ad09847661afded": ["Aktualizacja ", ["app"], " gotowa do instalacji"],
+  "25f42b9f6002de67": ["Bieżąca wersja ", ["app"], "."],
+  "2ce397f19e6dcac9": ["Aktualizacja ", ["app"], " gotowa do pobrania"],
+  "314f877205d0ee98": [
+    "Pobrano aktualizację ",
+    ["app"],
+    " ",
+    ["version"],
+    ". Kliknij, aby uruchomić ponownie i zainstalować."
+  ],
+  "35685ad189cec2f1": ["Sprawdzanie aktualizacji ", ["app"], "…"],
+  "4554782a8d9b8be9": [
+    "Pobrano aktualizację ",
+    ["app"],
+    ". Kliknij, aby uruchomić ponownie i zainstalować."
+  ],
+  "5b1c65f060cd8c62": ["Aktualizacja ", ["app"], " gotowa do instalacji."],
+  "725e0a06a745fff8": ["Dostępna jest aktualizacja ", ["app"], "."],
+  "a124c95b136cd4f5": [
+    "Pobieranie aktualizacji ",
+    ["app"],
+    ". Aktywne kompilacje mogą potrwać kilka minut."
+  ],
+  "b07e621c75b306fb": [["app"], " jest aktualny."],
+  "b48cd32a8f05cca7": ["Sprawdź aktualizacje ", ["app"]],
+  "b4b39db8e07da14f": ["Aktualizacja ", ["app"], " ", ["version"], " gotowa do pobrania"],
+  "b72cf1b5bd44650c": ["Pobieranie aktualizacji ", ["app"]],
+  "c3c19ff7892b42f9": ["Dostępna aktualizacja ", ["app"]],
+  "ce1ad81a143587b7": ["Pobieranie aktualizacji ", ["app"], " (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " aktualizuje się wyłącznie z kanału wydań ",
+    ["app"],
+    " i nie można przełączyć go na standardowe wydania T3 Code Stable ani Nightly. Gdy dostępna jest nowsza wersja nadrzędna T3 Code, kompilacja ",
+    ["app"],
+    " może nadal oczekiwać, a aktywne kompilacje mogą potrwać kilka minut. Połączone zdalne serwery T3 Code pozostają na standardowych kanałach do wersji ",
+    ["app"],
+    "."
+  ],
+  "ffe4240b421f79ff": ["Pobrano aktualizację ", ["app"]]
+}

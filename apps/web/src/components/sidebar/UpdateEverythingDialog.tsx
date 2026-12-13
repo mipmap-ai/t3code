@@ -5,6 +5,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, Var } from "gt-react";
 import { Fragment, type RefObject, useRef } from "react";
 
+import { APP_BASE_NAME } from "~/branding";
 import { environmentThreadShells } from "~/state/threads";
 import {
   AlertDialog,
@@ -166,7 +167,7 @@ function UpdateEverythingDialogContent({
               </T>
             ) : (
               <>
-                T3 Code <span className="font-mono text-xs">{version}</span>
+                {APP_BASE_NAME} <span className="font-mono text-xs">{version}</span>
               </>
             )}
             {version !== null && providerCount > 0 ? " · " : null}
@@ -206,7 +207,7 @@ function UpdateEverythingDialogContent({
                   <span role="columnheader">
                     <T>Machine</T>
                   </span>
-                  <span role="columnheader">T3 Code</span>
+                  <span role="columnheader">{serversOnly ? "T3 Code" : APP_BASE_NAME}</span>
                   <span role="columnheader">
                     <T>Providers</T>
                   </span>

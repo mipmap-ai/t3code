@@ -7,6 +7,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
+  getDesktopUpdateStatusMessage,
 } from "../desktopUpdate.logic";
 import type { MessageResolver } from "../../i18n/messages";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -69,6 +70,7 @@ export function SidebarUpdateReleaseNotes({
   const gt = useGT();
   const m = useMessages();
   const version = getDesktopUpdateDownloadedVersion(state);
+  const statusMessage = getDesktopUpdateStatusMessage(state);
   const releasedAt = state.releaseNotes.find(
     (releaseNote) => releaseNote.version === version,
   )?.releasedAt;
@@ -81,6 +83,9 @@ export function SidebarUpdateReleaseNotes({
           <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
             {releasedAt ? `${version} · ${formatReleaseAge(releasedAt, m)}` : version}
           </div>
+        ) : null}
+        {statusMessage ? (
+          <div className="mt-1 text-xs leading-4 text-muted-foreground">{statusMessage}</div>
         ) : null}
       </div>
       <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto px-1 pt-3 pb-1">

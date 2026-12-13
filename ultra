@@ -14,7 +14,7 @@ import sys
 import time
 
 sys.dont_write_bytecode = True
-from mipmap.delivery import cli
+from mipmap.delivery import cli, ultra_feed
 from mipmap.delivery.channel import _copy_tree_safe, verify_channel
 from mipmap.delivery.errors import DeliveryError
 from mipmap.delivery.identity import validate_source_tree
@@ -47,8 +47,8 @@ def updates(version):
         print(f"Published Ultra branch {remote.split()[0][:10]}")
 
 
-def stage_local(release):
-    source = CHANNEL / "channel"
+def stage_local(release, channel):
+    source = channel / "channel"
     with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
         staged = Path(tmp) / "channel"
         staged.mkdir()
@@ -69,19 +69,52 @@ def verify_pin(root, pin, head, digest):
         raise SystemExit("Staged release changed. Request installation again.")
 
 
-def request(action):
+def copy_client(source, destination, base, revision=None):
+    with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
+        staged = Path(tmp) / "client"
+        modules = staged / "mipmap/delivery"
+        modules.mkdir(parents=True)
+        if revision is None:
+            for path in (source / "mipmap/delivery").glob("*.py"):
+                shutil.copyfile(path, modules / path.name)
+            shutil.copyfile(source / "ultra", staged / "ultra")
+        else:
+            mirror = base / "ultra-feed.git"
+            files = ultra_feed.git(mirror, "ls-tree", "--name-only", revision + ":mipmap/delivery")
+            paths = ["ultra", *("mipmap/delivery/" + name for name in files.splitlines()
+                                 if re.fullmatch(r"[a-zA-Z0-9_]+\.py", name))]
+            if "mipmap/delivery/ultra_feed.py" not in paths:
+                raise DeliveryError("The published release lacks the Ultra updater.")
+            for name in paths:
+                data = subprocess.check_output(["/usr/bin/git", "show", f"{revision}:{name}"], cwd=mirror)
+                (staged / name).write_bytes(data)
+        (staged / "mipmap/__init__.py").touch()
+        (staged / "base").write_text(str(base))
+        if destination.exists():
+            destination.rename(Path(tmp) / "previous")
+        staged.rename(destination)
+
+
+def request(action, base=ROOT.parent, prepared=None):
     LOCAL.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (LOCAL / "request.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return queue(action)
+        return queue(action, base, prepared)
 
 
-def queue(action):
-    head = validate_source_tree(ROOT).head_commit if action == "install" else "-"
+def queue(action, base, prepared):
+    channel = base / "local-channel"
+    head = "-"
     status = install_status(shadow_root=LOCAL)
     installed = status["installedState"] or {}
     if action == "install":
-        release = verify_channel(shadow_root=CHANNEL)
+        if prepared is None:
+            head = validate_source_tree(ROOT).head_commit
+        else:
+            head = prepared["commit"]
+        release = verify_channel(shadow_root=channel)
+        if prepared and (release["releaseId"], release["bundleSha256"]) != (prepared["release"], prepared["digest"]):
+            raise SystemExit("The staged release changed.")
         if release["repoHead"] != head:
             raise SystemExit("Build and verify this commit before installing it.")
         if release["bundleSha256"] == installed.get("activeBundleSha256"):
@@ -93,30 +126,31 @@ def queue(action):
             raise SystemExit("No installed fallback is available.")
     domain = f"gui/{os.getuid()}"
     service = f"{domain}/{LABEL}"
-    job = subprocess.run(["launchctl", "print", service], capture_output=True, text=True)
-    if job.returncode == 0:
-        if re.search(r"^\s*pid = \d+", job.stdout, re.M):
+    jobs = subprocess.check_output(["launchctl", "list"], text=True)
+    job = next((line.split() for line in jobs.splitlines() if line.split()[-1:] == [LABEL]), None)
+    if job:
+        if job[0] != "-":
             raise SystemExit("An Ultra update is already waiting. Use ./ultra status.")
         subprocess.run(["launchctl", "bootout", service], check=True)
     digest = "-"
     if action == "install":
         digest = release["bundleSha256"]
-        stage_local(release)
-        validate_source_tree(ROOT, expected_head_commit=head)
+        revisions = LOCAL / "revisions"
+        revisions.mkdir(exist_ok=True)
+        previous = installed.get("activeBundleSha256")
+        if previous and not (revisions / previous).exists() and (LOCAL / "channel").exists():
+            prior = verify_channel(shadow_root=LOCAL)
+            if prior["bundleSha256"] == previous:
+                (revisions / previous).write_text(json.dumps(dict(commit=prior["repoHead"])))
+        stage_local(release, channel)
+        if prepared is None:
+            validate_source_tree(ROOT, expected_head_commit=head)
+        (revisions / digest).write_text(json.dumps(dict(commit=head)))
+        copy_client(ROOT, LOCAL / "next-client", base, head if prepared else None)
     if not find_running_app_pids(APP):
         return apply(action, pin, head, digest, False)
     runner = LOCAL / "runner"
-    with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
-        staged = Path(tmp) / "runner"
-        modules = staged / "mipmap/delivery"
-        modules.mkdir(parents=True)
-        for path in (ROOT / "mipmap/delivery").glob("*.py"):
-            shutil.copyfile(path, modules / path.name)
-        (staged / "mipmap/__init__.py").touch()
-        shutil.copyfile(ROOT / "ultra", staged / "ultra")
-        if runner.exists():
-            runner.rename(Path(tmp) / "previous")
-        staged.rename(runner)
+    copy_client(ROOT, runner, base)
     jobfile = LOCAL / "on-quit.plist"
     log = LOCAL / "on-quit.log"
     log.write_text("")
@@ -131,6 +165,8 @@ def queue(action):
         time.sleep(0.1)
     else:
         raise SystemExit(f"Could not confirm updater startup. Check ./ultra status and {log}")
+    if prepared is not None:
+        return
     print(f"Queued {action} of {pin}. Quit Ultra normally when ready. Log: {log}")
 
 
@@ -146,6 +182,16 @@ def apply(action, pin, head, digest, reopen):
     if action == "install":
         verify_pin(LOCAL, pin, head, digest)
         install_release(shadow_root=LOCAL, release_id=pin)
+        with tempfile.TemporaryDirectory(dir=LOCAL) as tmp:
+            client = LOCAL / "client"
+            if client.exists():
+                client.rename(Path(tmp) / "previous")
+            try:
+                (LOCAL / "next-client").rename(client)
+            except OSError:
+                if (Path(tmp) / "previous").exists():
+                    (Path(tmp) / "previous").rename(client)
+                raise
     else:
         state = install_status(shadow_root=LOCAL)["installedState"] or {}
         if state.get("activeFallbackId") != pin:
@@ -161,6 +207,14 @@ def main():
     os.chdir(ROOT)
     if len(sys.argv) == 6 and sys.argv[1] == "_apply" and sys.argv[2] in ("install","rollback"):
         return apply(*sys.argv[2:], True)
+    if sys.argv[1:2] == ["app-check"] or (len(sys.argv) == 3 and sys.argv[1] in ("app-download", "app-install")):
+        try:
+            result = ultra_feed.app_action(LOCAL, sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None,
+                                           lambda base, saved: request("install", base, saved))
+        except (OSError, ValueError, KeyError, DeliveryError, subprocess.SubprocessError) as exc:
+            raise SystemExit(str(exc) if isinstance(exc, DeliveryError) else "Ultra update failed. Check the source volume, network and release logs.") from exc
+        print(json.dumps(result))
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["updates","plan","build","verify","status","install","rollback"])
     action = parser.parse_args().action

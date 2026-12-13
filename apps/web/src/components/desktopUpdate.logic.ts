@@ -7,8 +7,24 @@ import type {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { msg } from "gt-react";
 
+import { APP_BASE_NAME } from "../branding";
 import { m, type MessageResolver } from "../i18n/messages";
 import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
+
+export function isUltraDesktopBranding(baseName: string = APP_BASE_NAME): boolean {
+  return baseName === "Ultra";
+}
+
+export function getDesktopUpdateStatusMessage(
+  state: Pick<DesktopUpdateState, "message"> | null,
+): string | null {
+  const message = state?.message?.trim();
+  return message ? message : null;
+}
+
+function appendStatusMessage(summary: string, statusMessage: string | null): string {
+  return statusMessage ? `${summary}\n${statusMessage}` : summary;
+}
 
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
 
@@ -95,20 +111,20 @@ export function getArm64IntelBuildWarningDescription(
       msg(
         "This Mac has Apple Silicon, but T3 Code is still running the Intel build under Rosetta. Download the available update to switch to the native Apple Silicon build.",
       ),
-    );
+    ).replaceAll("T3 Code", APP_BASE_NAME);
   }
   if (action === "install") {
     return resolve(
       msg(
         "This Mac has Apple Silicon, but T3 Code is still running the Intel build under Rosetta. Restart to install the downloaded Apple Silicon build.",
       ),
-    );
+    ).replaceAll("T3 Code", APP_BASE_NAME);
   }
   return resolve(
     msg(
       "This Mac has Apple Silicon, but T3 Code is still running the Intel build under Rosetta. The next app update will replace it with the native Apple Silicon build.",
     ),
-  );
+  ).replaceAll("T3 Code", APP_BASE_NAME);
 }
 
 export function getDesktopUpdateButtonTooltip(
@@ -133,15 +149,30 @@ export function getDesktopUpdateButtonTooltip(
       msg`Download failed for ${{ version: state.availableVersion }}. Click to retry.`,
     );
   }
+  const statusMessage = getDesktopUpdateStatusMessage(state);
   if (state.status === "available") {
-    return state.availableVersion === null
-      ? resolve(msg("Update available ready to download"))
-      : resolve(msg`Update ${{ version: state.availableVersion }} ready to download`);
+    if (!isUltraDesktopBranding() && state.availableVersion !== null) {
+      return resolve(msg`Update ${{ version: state.availableVersion }} ready to download`);
+    }
+    const summary =
+      state.availableVersion === null
+        ? resolve(msg`${{ app: APP_BASE_NAME }} update ready to download`)
+        : resolve(
+            msg`${{ app: APP_BASE_NAME }} update ${{ version: state.availableVersion }} ready to download`,
+          );
+    return appendStatusMessage(summary, statusMessage);
   }
   if (state.status === "downloading") {
-    return typeof state.downloadPercent === "number"
-      ? resolve(msg`Downloading update (${{ percent: Math.floor(state.downloadPercent) }}%)`)
-      : resolve(msg("Downloading update"));
+    if (!isUltraDesktopBranding() && typeof state.downloadPercent === "number") {
+      return resolve(msg`Downloading update (${{ percent: Math.floor(state.downloadPercent) }}%)`);
+    }
+    const summary =
+      typeof state.downloadPercent === "number"
+        ? resolve(
+            msg`Downloading ${{ app: APP_BASE_NAME }} update (${{ percent: Math.floor(state.downloadPercent) }}%)`,
+          )
+        : resolve(msg`Downloading ${{ app: APP_BASE_NAME }} update`);
+    return appendStatusMessage(summary, statusMessage);
   }
   if (state.status === "downloaded") {
     if (state.errorContext === "install" && state.downloadedVersion) {
@@ -150,9 +181,19 @@ export function getDesktopUpdateButtonTooltip(
       );
     }
     const version = state.downloadedVersion ?? state.availableVersion;
-    return version === null
-      ? resolve(msg("Update ready downloaded. Click to restart and install."))
-      : resolve(msg`Update ${{ version }} downloaded. Click to restart and install.`);
+    const summary =
+      version === null
+        ? resolve(msg`${{ app: APP_BASE_NAME }} update downloaded. Click to restart and install.`)
+        : resolve(
+            msg`${{ app: APP_BASE_NAME }} update ${{ version }} downloaded. Click to restart and install.`,
+          );
+    return appendStatusMessage(summary, statusMessage);
+  }
+  if (state.status === "checking") {
+    return appendStatusMessage(
+      resolve(msg`Checking for ${{ app: APP_BASE_NAME }} updates…`),
+      statusMessage,
+    );
   }
   if (state.status === "error") {
     if (state.errorContext === "install" && state.downloadedVersion) {
@@ -181,10 +222,17 @@ export function getDesktopUpdateButtonTooltip(
   }
   // The updater discards every release of the other track, so "up to date" would be false here.
   const buildChannel = desktopUpdateChannelOf(state.currentVersion);
-  if (state.status === "up-to-date" && buildChannel !== state.channel) {
+  if (
+    !isUltraDesktopBranding() &&
+    state.status === "up-to-date" &&
+    buildChannel !== state.channel
+  ) {
     return resolve(
       msg`This ${{ build: channelSwitchLabel(buildChannel, resolve) }} build ignores ${{ track: channelSwitchLabel(state.channel, resolve) }} releases. Review the update track in Settings to finish the switch.`,
     );
+  }
+  if (statusMessage) {
+    return statusMessage;
   }
   return resolve(msg("Up to date"));
 }
@@ -198,8 +246,12 @@ export function getDesktopUpdateCardTitle(
     state.errorContext === null &&
     state.notAppliedVersion !== getDesktopUpdateDownloadedVersion(state)
   ) {
-    if (state.status === "available") return resolve(msg("Update ready to download"));
-    if (state.status === "downloaded") return resolve(msg("Update ready to install"));
+    if (state.status === "available") {
+      return resolve(msg`${{ app: APP_BASE_NAME }} update ready to download`);
+    }
+    if (state.status === "downloaded") {
+      return resolve(msg`${{ app: APP_BASE_NAME }} update ready to install`);
+    }
   }
   return getDesktopUpdateButtonTooltip(state, resolve);
 }
@@ -209,17 +261,19 @@ export function getDesktopUpdateInstallConfirmationMessage(
   resolve: MessageResolver = m,
 ): string {
   const version = state.downloadedVersion ?? state.availableVersion;
-  return version
-    ? resolve(
-        msg`Install update ${{ version }} and restart T3 Code?
+  return (
+    version
+      ? resolve(
+          msg`Install update ${{ version }} and restart T3 Code?
 
 Any running tasks will be interrupted. Make sure you're ready before continuing.`,
-      )
-    : resolve(
-        msg(
-          "Install update and restart T3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
-        ),
-      );
+        )
+      : resolve(
+          msg(
+            "Install update and restart T3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
+          ),
+        )
+  ).replaceAll("T3 Code", APP_BASE_NAME);
 }
 
 export function getDesktopUpdateActionError(result: DesktopUpdateActionResult): string | null {
@@ -291,8 +345,11 @@ export function getDesktopUpdateIdleTooltip(
     return { title: resolve(msg("Updates unavailable")), detail: disabledReason };
   }
   return {
-    title: resolve(msg("Check for updates")),
-    // A failed check leaves no offer to show, so the idle button says why.
-    detail: state?.status === "error" ? getDesktopUpdateButtonTooltip(state, resolve) : null,
+    title: resolve(msg`Check for ${{ app: APP_BASE_NAME }} updates`),
+    // Surface check errors or backend status details (such as Ultra revision or pending builds).
+    detail:
+      state?.status === "error"
+        ? getDesktopUpdateButtonTooltip(state, resolve)
+        : getDesktopUpdateStatusMessage(state),
   };
 }

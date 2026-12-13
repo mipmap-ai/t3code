@@ -11,6 +11,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { ChildProcessSpawner } from "effect/process";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -20,7 +21,9 @@ import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopPatchUpdates from "../updates/DesktopPatchUpdates.ts";
+import * as DesktopUpdatePolicy from "../updates/DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
+import * as UltraDesktopUpdates from "../updates/UltraDesktopUpdates.ts";
 import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
@@ -423,17 +426,33 @@ export const layerDesktopPatchUpdates = Layer.unwrap(
 
 /**
  * Shadow DesktopUpdates: disabled by default with zero official updater contact; delegates
- * to upstream DesktopUpdates with the loopback-only ElectronUpdater guard only when
- * `T3CODE_DESKTOP_MOCK_UPDATES` is explicitly enabled.
+ * to upstream DesktopUpdates with the loopback-only ElectronUpdater guard when
+ * `T3CODE_DESKTOP_MOCK_UPDATES` is enabled, or to `UltraDesktopUpdates` on eligible
+ * packaged production `/Applications/Ultra.app` macOS installs with the regular profile.
  */
 export const layerDesktopUpdates = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* DesktopConfig.DesktopConfig;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
+    const fileSystem = yield* FileSystem.FileSystem;
 
     if (config.mockUpdates) {
       return DesktopUpdates.layer.pipe(Layer.provide(layerShadowElectronUpdater));
+    }
+
+    const ultraEligible = yield* UltraDesktopUpdates.isProductionUltraMacUpdateEligible({
+      config,
+      environment,
+      policy,
+      fileSystem,
+    });
+    if (ultraEligible) {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      return UltraDesktopUpdates.layer.pipe(
+        Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+      );
     }
 
     const disabledState = makeDisabledUpdateState(environment);

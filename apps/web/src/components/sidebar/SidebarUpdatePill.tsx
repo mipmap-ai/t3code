@@ -6,6 +6,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { APP_BASE_NAME } from "../../branding";
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
@@ -24,6 +25,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateStatusMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
   resolveDesktopUpdateButtonAction,
@@ -272,19 +274,25 @@ function SidebarUpdateControl() {
     isDownloading,
     showCheckIcon,
   });
+  const statusMessage = getDesktopUpdateStatusMessage(state);
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
-      : null;
+      : showCheckIcon && statusMessage
+        ? {
+            title: gt`Checking for ${{ app: APP_BASE_NAME }} updates…`,
+            detail: statusMessage,
+          }
+        : null;
   const tooltip = runsEverything
     ? everything.summary
     : showUpdateDetails
       ? state
         ? getDesktopUpdateButtonTooltip(state, messages)
-        : gt`Update available`
+        : gt`${{ app: APP_BASE_NAME }} update available`
       : showCheckIcon
-        ? gt`Checking for updates…`
-        : (idleTooltip?.title ?? gt`Check for updates`);
+        ? gt`Checking for ${{ app: APP_BASE_NAME }} updates…`
+        : (idleTooltip?.title ?? gt`Check for ${{ app: APP_BASE_NAME }} updates`);
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -434,6 +442,9 @@ function SidebarUpdateControl() {
     );
   };
 
+  const everythingNotes =
+    localUpdateVersion !== null && statusMessage ? [statusMessage] : undefined;
+
   const confirmDialog = (
     <UpdateEverythingDialog
       open={isConfirmingEverything}
@@ -444,6 +455,7 @@ function SidebarUpdateControl() {
       rows={everything.rows}
       restarts={everything.restarts}
       checking={providerCheck === "dialog"}
+      {...(everythingNotes ? { notes: everythingNotes } : {})}
       onConfirm={() => void runEverything()}
     />
   );
@@ -507,7 +519,7 @@ function SidebarUpdateControl() {
           }
           aria-disabled={isInteractionDisabled || undefined}
           className={cn(
-            "inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
+            "relative inline-flex size-8 items-center justify-center rounded-full outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset",
             isInteractionDisabled ? "cursor-not-allowed" : "cursor-pointer",
             showUpdateIconState
               ? cn(
@@ -546,6 +558,13 @@ function SidebarUpdateControl() {
           }}
         >
           {statusIcon}
+          {state?.upstreamPending && !showUpdateDetails && !showCheckIcon ? (
+            <span
+              aria-hidden="true"
+              data-upstream-pending=""
+              className="absolute right-0.5 top-0.5 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+            />
+          ) : null}
         </button>
       );
 

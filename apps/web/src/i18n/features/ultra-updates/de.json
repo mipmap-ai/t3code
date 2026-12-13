@@ -1,0 +1,39 @@
+{
+  "0ad09847661afded": [["app"], "-Update zur Installation bereit"],
+  "25f42b9f6002de67": ["Aktuelle Version von ", ["app"], "."],
+  "2ce397f19e6dcac9": [["app"], "-Update zum Herunterladen bereit"],
+  "314f877205d0ee98": [
+    ["app"],
+    "-Update ",
+    ["version"],
+    " heruntergeladen. Zum Neustarten und Installieren klicken."
+  ],
+  "35685ad189cec2f1": ["Suche nach ", ["app"], "-Updates…"],
+  "4554782a8d9b8be9": [
+    ["app"],
+    "-Update heruntergeladen. Zum Neustarten und Installieren klicken."
+  ],
+  "5b1c65f060cd8c62": [["app"], "-Update zur Installation bereit."],
+  "725e0a06a745fff8": [["app"], "-Update verfügbar."],
+  "a124c95b136cd4f5": [
+    ["app"],
+    "-Update wird heruntergeladen. Aktive Builds können mehrere Minuten dauern."
+  ],
+  "b07e621c75b306fb": [["app"], " ist auf dem neuesten Stand."],
+  "b48cd32a8f05cca7": ["Nach ", ["app"], "-Updates suchen"],
+  "b4b39db8e07da14f": [["app"], "-Update ", ["version"], " zum Herunterladen bereit"],
+  "b72cf1b5bd44650c": [["app"], "-Update wird heruntergeladen"],
+  "c3c19ff7892b42f9": [["app"], "-Update verfügbar"],
+  "ce1ad81a143587b7": [["app"], "-Update wird heruntergeladen (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " aktualisiert sich ausschließlich über den ",
+    ["app"],
+    "-Release-Kanal und kann nicht zu regulärem T3 Code Stable oder Nightly wechseln. Wenn eine neuere Upstream-Version von T3 Code verfügbar ist, steht ein ",
+    ["app"],
+    "-Build möglicherweise noch aus, und aktive Builds können mehrere Minuten dauern. Verbundene Remote-Server von T3 Code bleiben bis zur Version von ",
+    ["app"],
+    " auf regulären Kanälen."
+  ],
+  "ffe4240b421f79ff": [["app"], "-Update heruntergeladen"]
+}
