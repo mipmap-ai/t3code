@@ -207,3 +207,12 @@ describe("mobile dependency graph", () => {
     expect(findCycles(graph)).toEqual([]);
   });
 });
+
+it("keeps expo-observe out of eager imports for builds without an EAS project", () => {
+  const eagerImporters = collectSourceFiles(SOURCE_ROOT).filter((file) =>
+    parseImports(NodeFS.readFileSync(file, "utf8")).some(
+      ({ specifier, isDynamic }) => specifier === "expo-observe" && !isDynamic,
+    ),
+  );
+  expect(eagerImporters).toEqual([]);
+});
