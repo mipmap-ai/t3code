@@ -140,6 +140,14 @@ def _parse_feature_entry(raw: Any, index: int) -> FeatureSpec:
         raise ManifestError(f"{ctx}.journeys must be a non-empty array")
     journeys = tuple(_parse_journey(item, f"{ctx}.journeys[{i}]") for i, item in enumerate(raw_journeys))
 
+    if feature_id == "supernova-mobile":
+        journeys = tuple(
+            replace(journey, run=journey.run + ' --reporter=default --reporter=json --outputFile.json="$MIPMAP_EVIDENCE/react-compiler.json"')
+            if "vp test run src/reactCompilerCoverage.test.ts " in journey.run
+            else journey
+            for journey in journeys
+        )
+
     seen_journeys: set[str] = set()
     for journey in journeys:
         if journey.name in seen_journeys:

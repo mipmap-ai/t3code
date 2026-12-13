@@ -39,6 +39,12 @@ def _resolve_reference_repo() -> Path:
 
 
 class FeaturesAdapterTests(unittest.TestCase):
+    def test_mobile_compiler_emits_a_journey_artifact(self) -> None:
+        catalog = load_feature_catalog(_resolve_reference_repo(), expected_feature_count=None)
+        mobile = next(f for f in catalog.features if f.id == "supernova-mobile")
+        self.assertIn('--outputFile.json="$MIPMAP_EVIDENCE/react-compiler.json"', mobile.journeys[0].run)
+        self.assertIn("ThreadBookmarksSheet", mobile.journeys[0].run)
+
     def test_loads_valid_15_feature_catalog(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
             repo = Path(tmp) / "repo"
