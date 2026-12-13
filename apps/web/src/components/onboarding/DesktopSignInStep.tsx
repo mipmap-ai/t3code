@@ -40,8 +40,7 @@ function hasEnvironment(clerk: object): clerk is Pick<Clerk, "__internal_environ
 function availableMethods(clerk: object): SignInMethod[] {
   const settings = hasEnvironment(clerk) ? clerk.__internal_environment?.userSettings : undefined;
   if (!settings) return [];
-  const social =
-    window.location.protocol === "t3code:" ? [] : settings.authenticatableSocialStrategies;
+  const social = settings.authenticatableSocialStrategies;
   const firstFactor = (attribute: "email_address" | "passkey") =>
     settings.attributes[attribute]?.enabled === true &&
     settings.attributes[attribute].used_for_first_factor;

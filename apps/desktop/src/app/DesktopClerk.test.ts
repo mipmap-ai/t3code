@@ -167,10 +167,10 @@ describe("DesktopClerk", () => {
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
       ]);
       assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
-      assert.equal(
-        createClerkBridgeMock.mock.calls[0]?.[0]?.renderer !== undefined,
-        platform !== "darwin" || isDevelopment,
-      );
+      assert.deepEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.renderer, {
+        scheme: isDevelopment ? "t3code-dev" : "t3code",
+        host: "app",
+      });
     },
   );
 

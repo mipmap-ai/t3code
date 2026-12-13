@@ -11,15 +11,7 @@ export function useT3ConnectAuthPrompt() {
       retryClerkLoad();
       return;
     }
-    const props = resolveClerkSignInProps(window.location.href, isElectron);
-    clerk.openSignIn(
-      isElectron && window.location.protocol === "t3code:"
-        ? {
-            ...props,
-            appearance: { elements: { socialButtonsRoot: "hidden", dividerRow: "hidden" } },
-          }
-        : props,
-    );
+    clerk.openSignIn(resolveClerkSignInProps(window.location.href, isElectron));
   };
   return { openAuthPrompt };
 }

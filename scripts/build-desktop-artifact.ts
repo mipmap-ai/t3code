@@ -2984,7 +2984,7 @@ export function applyShadowPackagingConfig(input: {
       macRecord.protocols = [
         {
           name: "Ultra",
-          schemes: ["mipmap-desktop", "mipmap-desktop-dev"],
+          schemes: ["mipmap-desktop", "mipmap-desktop-dev", "t3code"],
         },
       ];
       next.mac = macRecord;
