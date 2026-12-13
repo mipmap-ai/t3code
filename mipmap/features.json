@@ -26,9 +26,7 @@
       {
         "path": "AGENTS.md",
         "conflictType": "content",
-        "resolvedPaths": [
-          "AGENTS.md"
-        ],
+        "resolvedPaths": ["AGENTS.md"],
         "resolvedBlobs": {
           "AGENTS.md": "5051cd924122d8bc2c316fe6d7f91f649db36909"
         },
@@ -37,12 +35,8 @@
       {
         "path": "docs/operations/development.md",
         "conflictType": "modify/delete",
-        "resolvedPaths": [
-          "docs/operations/00_development.md"
-        ],
-        "removedPaths": [
-          "docs/operations/development.md"
-        ],
+        "resolvedPaths": ["docs/operations/00_development.md"],
+        "removedPaths": ["docs/operations/development.md"],
         "resolvedBlobs": {
           "docs/operations/00_development.md": "b4190f1b22b4fc66c6b29ed58e7d0a57fa280f09"
         },
