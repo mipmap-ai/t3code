@@ -858,10 +858,109 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const detachStaleSessionsAfterRun = Effect.fn(
+    "orchestrationV2.threadManagement.detachStaleSessionsAfterRun",
+  )(function* (threadId: ThreadId, moveCommandId: CommandId) {
+    const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
+    const initial = yield* orchestrator.getThreadRecords(threadId, ["runs", "providerSessions"], {
+      turnItemTypes: [],
+    });
+    const staleSessionIds = new Set(
+      initial.providerSessions
+        .filter((session) => session.status !== "stopped" && session.status !== "error")
+        .map((session) => session.id),
+    );
+    if (staleSessionIds.size === 0) return;
+
+    // The move's own turn finishes first, and so does any background work it left running in
+    // the previous workspace: detaching ends it, so the session stays until it drains.
+    const tryDetach = Effect.gen(function* () {
+      const records = yield* orchestrator.getThreadRecords(
+        threadId,
+        ["runs", "providerSessions", "providerThreads"],
+        { turnItemTypes: [] },
+      );
+      if (records.thread.deletedAt !== null) return true;
+      const stillLive = records.providerSessions.filter(
+        (session) =>
+          staleSessionIds.has(session.id) &&
+          session.status !== "stopped" &&
+          session.status !== "error",
+      );
+      if (stillLive.length === 0) return true;
+      if (
+        records.runs.some(
+          (run) =>
+            run.status === "preparing" ||
+            run.status === "starting" ||
+            run.status === "running" ||
+            run.status === "waiting",
+        )
+      ) {
+        return false;
+      }
+      for (const session of stillLive) {
+        if (
+          yield* ProviderSessionManager.sessionHasBackgroundWork(
+            sessions,
+            session,
+            records.providerThreads,
+          )
+        ) {
+          return false;
+        }
+      }
+      for (const session of stillLive) {
+        yield* orchestrator
+          .dispatch({
+            type: "provider-session.detach",
+            commandId: CommandId.make(`server:project-move-detach:${moveCommandId}:${session.id}`),
+            threadId,
+            providerSessionId: session.id,
+            reason: "Project changed.",
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+      return true;
+    });
+
+    yield* Stream.merge(
+      // Background work can end without a projected event, so look again now and then.
+      Stream.tick(Duration.seconds(10)),
+      orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" ||
+              stored.event.type === "provider-thread.updated" ||
+              stored.event.type === "provider-session.updated",
+          ),
+        ),
+    ).pipe(
+      Stream.mapEffect(() => tryDetach),
+      Stream.filter((done) => done),
+      Stream.runHead,
+      Effect.timeoutOption(Duration.millis(SETTLE_AFTER_RUN_WAIT_MS)),
+    );
+  });
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
+      Effect.tap((result) =>
+        command.type === "thread.project.move" &&
+        !result.replayed &&
+        result.storedEvents.some((stored) => stored.event.type === "thread.metadata-updated") &&
+        !result.storedEvents.some((stored) => stored.event.type === "provider-session.detached")
+          ? detachStaleSessionsAfterRun(command.threadId, command.commandId).pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(layerScope),
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -1154,9 +1253,27 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
+    yield* getProjectThreadRecords(input, []);
+    // Once the wait has bound to the thread, keep following its run even if the thread moves
+    // to another project mid-turn; deletion still ends the wait as not found.
+    const readWaitedRecords = <K extends ProjectionRecordField>(
+      fields: ReadonlyArray<K>,
+      filter?: ProjectionRecordFilter,
+    ) =>
+      ensureProjectionTranscript(input.threadId).pipe(
+        Effect.andThen(orchestrator.getThreadRecords(input.threadId, fields, filter)),
+        Effect.mapError(loadError),
+        Effect.filterOrFail(
+          (records) => records.thread.deletedAt === null,
+          () =>
+            new ThreadManagementThreadNotFoundError({
+              projectId: input.projectId,
+              threadId: input.threadId,
+            }),
+        ),
+      );
     const readRunsWith = (runIds: ReadonlyArray<RunId> | undefined) =>
-      getProjectThreadRecords(
-        input,
+      readWaitedRecords(
         ["runs"],
         runIds === undefined ? undefined : { runIds, includeRestartContinuations: true },
       ).pipe(Effect.map(({ runs }) => runs));
@@ -1170,7 +1287,7 @@ const make = Effect.gen(function* () {
       const runs = yield* readRunsWith(input.runId === undefined ? undefined : [input.runId]);
       const requested = runs.find((candidate) => candidate.id === input.runId);
       if (requested === undefined || requested.status !== "cancelled") return runs;
-      const { messages } = yield* getProjectThreadRecords(input, ["messages"], {
+      const { messages } = yield* readWaitedRecords(["messages"], {
         messageIds: [requested.userMessageId],
       });
       const movedTo = messages[0]?.runId;
@@ -1227,11 +1344,10 @@ const make = Effect.gen(function* () {
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const delegatedWorkResult = Effect.gen(function* () {
-      const all = yield* getProjectThreadRecords(
-        input,
-        ["runs", "messages", "subagents", "providerThreads"],
-        { messageRoles: ["user"], monitorNotificationsOnly: true },
-      );
+      const all = yield* readWaitedRecords(["runs", "messages", "subagents", "providerThreads"], {
+        messageRoles: ["user"],
+        monitorNotificationsOnly: true,
+      });
       // A run's work is its own tasks and the wakes they lead to, not what a message sent to the
       // thread after it started: that would hold it until the whole queue drains. A later run
       // counts when it continues a counted run or wakes for one. Notifications without a source
@@ -1242,7 +1358,7 @@ const make = Effect.gen(function* () {
       const laterMessages =
         laterRuns.length === 0
           ? []
-          : (yield* getProjectThreadRecords(input, ["messages"], {
+          : (yield* readWaitedRecords(["messages"], {
               messageRoles: ["user"],
               messageRunIds: laterRuns.map((run) => run.id),
             })).messages;

@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -275,6 +276,35 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadMoveTool = Tool.make("t3_thread_move", {
+  ...commandTool,
+  description:
+    "Move a thread into another project. Omit `threadId` for this thread. Keeps id, title, and history; workspace becomes its old worktree there if it still exists, else the destination project's root.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    threadId: Schema.optional(ThreadId),
+    projectId: ProjectId,
+    clientRequestId: Schema.optional(TrimmedNonEmptyString),
+  }),
+  success: Schema.Struct({
+    threadId: ThreadId,
+    projectId: ProjectId,
+    previousProjectId: ProjectId,
+    workspaceRoot: Schema.String,
+    sequence: NonNegativeInt,
+    link: Schema.optional(Schema.String),
+  }),
+  dependencies: [
+    ...commandTool.dependencies,
+    ProjectService.ProjectService,
+    ScheduledTaskService.ScheduledTaskService,
+  ],
+})
+  .annotate(Tool.Title, "Move a thread to another project")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -282,6 +312,7 @@ export const ThreadToolkit = Toolkit.make(
   ThreadTransferTool,
   ThreadOrganizeTool,
   ThreadGroupTool,
+  ThreadMoveTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

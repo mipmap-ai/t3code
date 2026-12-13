@@ -200,6 +200,7 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
     delete: () => Effect.die("ScheduledTaskService.delete is unused in this test"),
     deleteForThread: () => Effect.die("unused in this test"),
     moveThreadTasks: () => Effect.die("unused in this test"),
+    announceThreadMoves: Effect.die("unused in this test"),
     runNow: () => Effect.die("ScheduledTaskService.runNow is unused in this test"),
     rotateWebhookToken: () => Effect.die("unused in this test"),
     listWebhookDeliveries: () => Effect.die("unused in this test"),

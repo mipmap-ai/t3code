@@ -225,7 +225,10 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
-import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
+import {
+  ProviderSessionManagerV2,
+  sessionHasBackgroundWork as providerSessionHasBackgroundWork,
+} from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
 import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 import { isRuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
@@ -262,6 +265,7 @@ export class OrchestratorDispatchError extends Schema.TaggedError<OrchestratorDi
     commandId: CommandId,
     commandType: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    retryable: Schema.optional(Schema.Boolean),
   },
 ) {
   override get message(): string {
@@ -762,6 +766,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.title.regeneration.complete":
     case "thread.workspace.move":
     case "thread.project.adopt-folder":
+    case "thread.project.move":
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
@@ -1999,34 +2004,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return withId;
       });
 
-  // Detaching kills background work running inside the provider process.
-  // Probe even with an empty roster: Claude's native subagents never reach
-  // pendingBackgroundTasks. Sessions shared across threads probe per thread.
-  const sessionHasBackgroundWork = Effect.fn("Orchestrator.sessionHasBackgroundWork")(function* (
+  const sessionHasBackgroundWork = (
     detaching: OrchestrationV2ThreadProjection["providerSessions"][number],
     providerThreads: OrchestrationV2ThreadProjection["providerThreads"],
-  ) {
-    const session = yield* providerSessions
-      .get(detaching.id)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    if (Option.isNone(session)) return false;
-    const runtime = session.value;
-    const probes =
-      !detaching.capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
-      runtime.hasPendingBackgroundWork !== undefined
-        ? [runtime.hasPendingBackgroundWork]
-        : providerThreads.flatMap((providerThread) =>
-            providerThread.providerSessionId === detaching.id &&
-            runtime.hasPendingBackgroundWorkForThread !== undefined
-              ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
-              : [],
-          );
-    for (const probe of probes) {
-      // A failed probe cannot confirm that the work ended.
-      if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
-    }
-    return false;
-  });
+  ) => providerSessionHasBackgroundWork(providerSessions, detaching, providerThreads);
 
   // Runs in every command transaction; avoid reading thousands of finished leaf nodes.
   const readCommandProjection = (
@@ -4971,6 +4952,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
       });
     }
+    if (
+      command.type === "thread.metadata.update" &&
+      command.expectedProjectId !== undefined &&
+      command.expectedProjectId !== thread.projectId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} moved to another project before the metadata update could be applied.`,
+      });
+    }
     if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
       const records = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"])
@@ -6658,6 +6650,262 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
     });
   });
+
+  // A checkout's git directory: its .git folder, or where its .git file points.
+  const gitDirOf = Effect.fn("orchestrationV2.gitDirOf")(function* (checkout: string) {
+    const dotGit = path.join(checkout, ".git");
+    const pointer = yield* fileSystem.readFileString(dotGit).pipe(Effect.option);
+    const target = Option.isSome(pointer)
+      ? /^gitdir:\s*(.+)$/m.exec(pointer.value)?.[1]?.trim()
+      : dotGit;
+    if (target === undefined) return Option.none<string>();
+    return yield* fileSystem.realPath(path.resolve(checkout, target)).pipe(Effect.option);
+  });
+  // Like git, look in the folder and then each parent for the checkout it belongs to.
+  const checkoutOf = Effect.fn("orchestrationV2.checkoutOf")(function* (folder: string) {
+    let current = path.resolve(folder);
+    while (true) {
+      const gitDir = yield* gitDirOf(current);
+      if (Option.isSome(gitDir)) return Option.some({ top: current, gitDir: gitDir.value });
+      const parent = path.dirname(current);
+      if (parent === current) return Option.none<{ top: string; gitDir: string }>();
+      current = parent;
+    }
+  });
+  // A linked worktree's git directory names the repository's shared one in its commondir file.
+  const commonDirOf = Effect.fn("orchestrationV2.commonDirOf")(function* (gitDir: string) {
+    const commonDir = yield* fileSystem
+      .readFileString(path.join(gitDir, "commondir"))
+      .pipe(Effect.option);
+    if (Option.isNone(commonDir)) return Option.some(gitDir);
+    return yield* fileSystem
+      .realPath(path.resolve(gitDir, commonDir.value.trim()))
+      .pipe(Effect.option);
+  });
+  // A worktree is restored only while it is still a checkout of the project's repository; the
+  // result is the branch checked out there now, or null when its HEAD is detached.
+  const restorableBranch = Effect.fn("orchestrationV2.restorableBranch")(function* (
+    worktreePath: string,
+    workspaceRoot: string,
+  ) {
+    const saved = yield* fileSystem.stat(worktreePath).pipe(Effect.option);
+    if (Option.isNone(saved) || saved.value.type !== "Directory")
+      return Option.none<string | null>();
+    const worktree = yield* checkoutOf(worktreePath);
+    const root = yield* checkoutOf(workspaceRoot);
+    if (Option.isNone(worktree) || Option.isNone(root)) return Option.none<string | null>();
+    const worktreeGitDir = worktree.value.gitDir;
+    const worktreeCommon = yield* commonDirOf(worktreeGitDir);
+    const rootCommon = yield* commonDirOf(root.value.gitDir);
+    if (
+      Option.isNone(worktreeCommon) ||
+      Option.isNone(rootCommon) ||
+      worktreeCommon.value !== rootCommon.value ||
+      !worktreeGitDir.startsWith(`${path.join(rootCommon.value, "worktrees")}${path.sep}`)
+    ) {
+      return Option.none<string | null>();
+    }
+    // The registration must still point back at this checkout, not one moved into its place.
+    const backlink = yield* fileSystem
+      .readFileString(path.join(worktreeGitDir, "gitdir"))
+      .pipe(Effect.option);
+    if (Option.isNone(backlink)) return Option.none<string | null>();
+    const registered = yield* fileSystem
+      .realPath(path.resolve(worktreeGitDir, backlink.value.trim()))
+      .pipe(Effect.option);
+    const own = yield* fileSystem
+      .realPath(path.join(worktree.value.top, ".git"))
+      .pipe(Effect.option);
+    if (Option.isNone(registered) || Option.isNone(own) || registered.value !== own.value) {
+      return Option.none<string | null>();
+    }
+    const head = yield* fileSystem
+      .readFileString(path.join(worktreeGitDir, "HEAD"))
+      .pipe(Effect.option);
+    if (Option.isNone(head)) return Option.none<string | null>();
+    return Option.some(/^ref:\s*refs\/heads\/(\S+)/m.exec(head.value)?.[1] ?? null);
+  });
+
+  const dispatchThreadProjectMove = Effect.fn("orchestrationV2.dispatch.threadProjectMove")(
+    function* (
+      command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.project.move" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const reject = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} ${cause}`,
+        });
+      const projection = yield* projectionStore
+        .getThreadRecords(command.threadId, ["runs", "providerSessions", "providerThreads"], {
+          turnItemTypes: [],
+          omitSettledSubagentRecords: true,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      const thread = projection.thread;
+      if (thread.deletedAt !== null) return yield* reject("is deleted.");
+      yield* refuseAboveDispatchModeLimit(command, command.threadId, thread);
+      const target = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+      if (Option.isNone(target) || target.value.deletedAt !== null) {
+        return yield* reject(`cannot move to missing project ${command.projectId}.`);
+      }
+      if (thread.projectId === command.projectId) {
+        return;
+      }
+      // Allow-list: every run on the thread must be terminal or fully running with an open
+      // provider session; any startup, queued, waiting, or future status rejects the move.
+      const providerThreadById = new Map(
+        projection.providerThreads.map((providerThread) => [providerThread.id, providerThread]),
+      );
+      const openSessionIds = new Set(
+        projection.providerSessions
+          .filter(
+            (session) =>
+              session.status === "ready" ||
+              session.status === "running" ||
+              session.status === "waiting",
+          )
+          .map((session) => session.id),
+      );
+      const isTerminalMoveRun = (status: OrchestrationV2Run["status"]): boolean =>
+        status === "completed" ||
+        status === "failed" ||
+        status === "cancelled" ||
+        status === "interrupted" ||
+        status === "rolled_back";
+      const hasLiveOpenProviderSession = (run: OrchestrationV2Run): Effect.Effect<boolean> => {
+        if (run.providerThreadId === null) return Effect.succeed(false);
+        const providerThread = providerThreadById.get(run.providerThreadId);
+        if (
+          providerThread === undefined ||
+          providerThread.providerSessionId === null ||
+          !openSessionIds.has(providerThread.providerSessionId)
+        ) {
+          return Effect.succeed(false);
+        }
+        return providerSessions.isLive(providerThread.providerSessionId);
+      };
+      let blockingRun: OrchestrationV2Run | undefined;
+      for (const run of projection.runs) {
+        if (isTerminalMoveRun(run.status)) continue;
+        if (run.status === "running" && (yield* hasLiveOpenProviderSession(run))) continue;
+        blockingRun = run;
+        break;
+      }
+      if (blockingRun !== undefined) {
+        const state =
+          blockingRun.status === "running" ? "starting its provider session" : blockingRun.status;
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} cannot move while a run is ${state}. Retry once the run has started or finished.`,
+          retryable: true,
+        });
+      }
+      const activeRun = projection.runs.some((run) => run.status === "running");
+      const liveSessions = projection.providerSessions.filter(
+        (session) => session.status !== "stopped" && session.status !== "error",
+      );
+      if (!activeRun) {
+        for (const session of liveSessions) {
+          if (yield* sessionHasBackgroundWork(session, projection.providerThreads)) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause:
+                "The current session is still running background agents or commands, and moving this thread would end them. Wait for them to finish, or press Stop, then try again.",
+              retryable: true,
+            });
+          }
+        }
+      }
+      const saved = thread.projectWorkspaces ?? [];
+      const candidate = saved.find((entry) => entry.projectId === command.projectId);
+      const branch =
+        candidate === undefined
+          ? Option.none<string | null>()
+          : yield* restorableBranch(candidate.worktreePath, target.value.workspaceRoot);
+      const restored =
+        candidate !== undefined && Option.isSome(branch)
+          ? { worktreePath: candidate.worktreePath, branch: branch.value }
+          : undefined;
+      const projectWorkspaces = [
+        ...saved.filter(
+          (entry) => entry.projectId !== command.projectId && entry.projectId !== thread.projectId,
+        ),
+        ...(thread.worktreePath === null
+          ? []
+          : [
+              {
+                projectId: thread.projectId,
+                worktreePath: thread.worktreePath,
+                branch: thread.branch,
+              },
+            ]),
+      ];
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )<Extract<OrchestrationV2DomainEvent, { readonly type: "thread.metadata-updated" }>>({
+        type: "thread.metadata-updated",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        previousProjectId: thread.projectId,
+        occurredAt: now,
+        payload: {
+          ...thread,
+          projectId: command.projectId,
+          worktreePath: restored?.worktreePath ?? null,
+          branch: restored?.branch ?? null,
+          projectWorkspaces,
+          updatedAt: now,
+        },
+      });
+      // Detach idle sessions immediately; an active turn finishes first and detaches at turn end.
+      if (!activeRun && liveSessions.length > 0) {
+        yield* Effect.forEach(
+          liveSessions,
+          (session) =>
+            Effect.gen(function* () {
+              yield* emit(
+                events,
+                command,
+              )({
+                type: "provider-session.detached",
+                threadId: command.threadId,
+                driver: session.driver,
+                providerInstanceId: session.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  providerSessionId: session.id,
+                  detachedAt: now,
+                  reason: "Project changed.",
+                },
+              });
+              const pendingEffect = {
+                id: `effect:${command.commandId}:provider-session.detach:${session.id}`,
+                commandId: command.commandId,
+                threadId: command.threadId,
+                request: {
+                  type: "provider-session.detach",
+                  providerSessionId: session.id,
+                  detail: "Project changed.",
+                },
+              } satisfies PendingOrchestrationEffectV2;
+              yield* Ref.update(effects, (existing) => [...existing, pendingEffect]);
+            }),
+          { concurrency: 1, discard: true },
+        );
+      }
+    },
+  );
 
   // A turn keeps the modes it started with, so a thread lowered since can hold a broader one.
   // A turn that recorded none is taken as unrestricted.
@@ -18485,6 +18733,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "thread.project.move":
+        yield* dispatchThreadProjectMove(command, events, effects);
+        break;
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
@@ -18946,6 +19197,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
+          // Moving a thread to the project it already belongs to is a no-op.
+          command.type === "thread.project.move" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({
@@ -18956,12 +19209,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes or an open question the user can change; a recorded rejection
-          // would block the retry.
+          // Refusals depend on modes or transient run state the caller can retry once changed;
+          // a recorded rejection would permanently block a retry with the same clientRequestId.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            (cause._tag === "OrchestratorDispatchError" && cause.retryable === true)
           ) {
             return yield* cause;
           }

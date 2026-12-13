@@ -590,6 +590,16 @@ export const OrchestrationV2AppThread = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(GitRefName),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  /** Worktrees the thread left behind when it moved out of a project, so moving back restores them. */
+  projectWorkspaces: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        projectId: ProjectId,
+        worktreePath: TrimmedNonEmptyString,
+        branch: Schema.NullOr(GitRefName),
+      }),
+    ),
+  ),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
   branchPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -2454,7 +2464,6 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.tool-overrides-updated",
       "thread.visited",
       "thread.marked-unread",
-      "thread.metadata-updated",
       "thread.pull-request-synced",
       "thread.issue-synced",
       "thread.runtime-mode-updated",
@@ -2463,6 +2472,12 @@ export const OrchestrationV2DomainEvent = Schema.Union([
       "thread.provider-switched",
       "thread.guest-share-updated",
     ]),
+    payload: OrchestrationV2AppThread,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.metadata-updated"),
+    previousProjectId: Schema.optional(ProjectId),
     payload: OrchestrationV2AppThread,
   }),
   Schema.Struct({
@@ -3577,13 +3592,18 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
       "thread.marked-unread",
       "thread.pull-request-synced",
       "thread.issue-synced",
-      "thread.metadata-updated",
       "thread.runtime-mode-updated",
       "thread.interaction-mode-updated",
       "thread.model-selection-updated",
       "thread.provider-switched",
       "thread.guest-share-updated",
     ]),
+    payload: OrchestrationV2AppThreadJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.metadata-updated"),
+    previousProjectId: Schema.optional(ProjectId),
     payload: OrchestrationV2AppThreadJson,
   }),
   Schema.Struct({
@@ -3910,6 +3930,8 @@ export const OrchestrationV2Command = Schema.Union([
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
+    /** Reject unless the thread still belongs to this project. */
+    expectedProjectId: Schema.optional(ProjectId),
     /** A message queued in the same commit, so a workspace change cannot settle the thread first. */
     continuation: Schema.optional(Schema.Struct({ messageId: MessageId, text: Schema.String })),
     /** Reject unless no message or run has landed on this thread. */
@@ -4321,6 +4343,13 @@ const OrchestrationV2InternalCommand = Schema.Union([
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
     type: Schema.Literal("thread.project.adopt-folder"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+  }),
+  /** Moves a thread to another project and points its workspace at the destination project's root. */
+  Schema.Struct({
+    type: Schema.Literal("thread.project.move"),
     commandId: CommandId,
     threadId: ThreadId,
     projectId: ProjectId,

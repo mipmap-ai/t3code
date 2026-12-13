@@ -1018,6 +1018,8 @@ const make = Effect.gen(function* () {
             threadId,
             branch: recordedBranch,
             worktreePath,
+            // A thread moved during preparation keeps the new project's workspace.
+            expectedProjectId: input.projectId,
           })
           .pipe(
             Effect.mapError(mapError(input, "update-thread", threadId)),
@@ -1339,6 +1341,7 @@ const make = Effect.gen(function* () {
                   type: "thread.metadata.update",
                   commandId: CommandId.make(`${input.commandId}:cancel-workspace`),
                   threadId,
+                  expectedProjectId: input.projectId,
                   expectedWorktreePath: workspaceRecorded ? removedPath : null,
                   worktreePath: null,
                   branch: null,

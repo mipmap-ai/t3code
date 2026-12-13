@@ -361,6 +361,48 @@ export class ProviderSessionManagerV2 extends Context.Service<
   ProviderSessionManagerV2Shape
 >()("t3/orchestration-v2/ProviderSessionManager/ProviderSessionManagerV2") {}
 
+/** Whether two paths name one workspace; a provider may record its real path instead. */
+export const sameWorkspace = Effect.fn("ProviderSessionManager.sameWorkspace")(function* (
+  fileSystem: FileSystem.FileSystem,
+  left: string,
+  right: string,
+) {
+  if (left === right) return true;
+  const real = (candidate: string) =>
+    fileSystem.realPath(candidate).pipe(Effect.orElseSucceed(() => candidate));
+  return (yield* real(left)) === (yield* real(right));
+});
+
+// Detaching kills background work running inside the provider process.
+// Probe even with an empty roster: Claude's native subagents never reach
+// pendingBackgroundTasks. Sessions shared across threads probe per thread.
+export const sessionHasBackgroundWork = Effect.fn(
+  "ProviderSessionManager.sessionHasBackgroundWork",
+)(function* (
+  manager: ProviderSessionManagerV2Shape,
+  detaching: OrchestrationV2ProviderSession,
+  providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>,
+) {
+  const session = yield* manager.get(detaching.id).pipe(Effect.orElseSucceed(() => Option.none()));
+  if (Option.isNone(session)) return false;
+  const runtime = session.value;
+  const probes =
+    !detaching.capabilities.sessions.supportsMultipleProviderThreadsPerSession &&
+    runtime.hasPendingBackgroundWork !== undefined
+      ? [runtime.hasPendingBackgroundWork]
+      : providerThreads.flatMap((providerThread) =>
+          providerThread.providerSessionId === detaching.id &&
+          runtime.hasPendingBackgroundWorkForThread !== undefined
+            ? [runtime.hasPendingBackgroundWorkForThread(providerThread)]
+            : [],
+        );
+  for (const probe of probes) {
+    // A failed probe cannot confirm that the work ended.
+    if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
+  }
+  return false;
+});
+
 interface LiveSessionEntry {
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
@@ -2676,6 +2718,49 @@ export const layerWithOptions = (
         },
       );
 
+      const releaseForWorkspaceChange = Effect.fn(
+        "ProviderSessionManager.releaseForWorkspaceChange",
+      )(function* (entry: LiveSessionEntry, cwd: string | null) {
+        if (
+          entry.supportsMultipleProviderThreads ||
+          entry.busyTurns.size > 0 ||
+          cwd === null ||
+          (yield* sameWorkspace(fileSystem, entry.runtime.providerSession.cwd, cwd))
+        ) {
+          return;
+        }
+        const providerSessionId = entry.runtime.providerSessionId;
+        const generation = entry.idleGeneration;
+        const hasPendingWork =
+          entry.runtime.hasPendingBackgroundWork === undefined
+            ? false
+            : yield* entry.runtime.hasPendingBackgroundWork.pipe(
+                Effect.catchCause(() => Effect.succeed(true)),
+              );
+        if (!hasPendingWork) {
+          yield* releaseEntry({
+            providerSessionId,
+            reason: "manual_shutdown",
+            detail: "Project changed; reopening the provider session.",
+            onlyIfIdleGeneration: generation,
+          }).pipe(logReleaseFailure(providerSessionId));
+        }
+        // A session still draining work in the previous workspace must not take the next turn there.
+        const remaining = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
+        if (
+          remaining !== undefined &&
+          remaining.busyTurns.size === 0 &&
+          !(yield* sameWorkspace(fileSystem, remaining.runtime.providerSession.cwd, cwd))
+        ) {
+          return yield* new ProviderSessionOpenError({
+            instanceId: entry.runtime.instanceId,
+            providerSessionId,
+            cause:
+              "This thread's workspace changed while its session in the previous workspace is still running background agents or commands. Wait for them to finish, or press Stop, then send the message again.",
+          });
+        }
+      });
+
       const observeActivity = (
         providerSessionId: ProviderSessionId,
         activity: Effect.Effect<void, ProviderSessionActivityError>,
@@ -3522,6 +3607,8 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
+              const live = (yield* Ref.get(sessions)).get(key);
+              if (live !== undefined) yield* releaseForWorkspaceChange(live, cwd);
               const existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,

@@ -1500,6 +1500,14 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      const workspaceChanged =
+        existingSessionProjection !== undefined &&
+        resolvedRuntimePolicy.cwd !== null &&
+        !(yield* ProviderSessionManager.sameWorkspace(
+          fileSystem,
+          path.resolve(existingSessionProjection.cwd),
+          path.resolve(resolvedRuntimePolicy.cwd),
+        ));
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1507,7 +1515,7 @@ export const layer: Layer.Layer<
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
+          ...(existingSessionProjection === undefined || workspaceChanged
             ? {}
             : { resumeFromSession: existingSessionProjection }),
           ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread

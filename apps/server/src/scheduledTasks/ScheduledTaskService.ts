@@ -311,6 +311,8 @@ export class ScheduledTaskService extends Context.Service<
       readonly threadIds: ReadonlyArray<ThreadId>;
       readonly projectId: ProjectId;
     }) => Effect.Effect<void, ScheduledTaskError>;
+    /** Tells list subscribers that tasks followed their threads to another project. */
+    readonly announceThreadMoves: Effect.Effect<void>;
     /** The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged. */
     readonly runNow: (
       input: ScheduledTaskRunNowInput,
@@ -3010,6 +3012,7 @@ export const layer = Layer.effect(
       delete: deleteTask,
       deleteForThread,
       moveThreadTasks,
+      announceThreadMoves: notifyChanged,
       runNow,
       rotateWebhookToken,
       listWebhookDeliveries,

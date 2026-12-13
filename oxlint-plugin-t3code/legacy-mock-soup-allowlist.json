@@ -234,6 +234,7 @@
   "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
   "apps/server/src/mcp/toolkits/project/handlers.test.ts",
   "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
+  "apps/server/src/mcp/toolkits/thread/move.test.ts",
   "apps/server/src/mcp/toolkits/workflow/handlers.test.ts",
   "apps/server/src/mcp/toolkits/worktree/handlers.test.ts",
   "apps/server/src/mcpApps/McpAppRequests.test.ts",

@@ -2990,6 +2990,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 deleted_at = excluded.deleted_at,
                 payload_json = excluded.payload_json
             `;
+              // Bound schedule tasks follow a moved thread in the commit that moves it.
+              if (event.type === "thread.metadata-updated") {
+                yield* sql`
+                  UPDATE scheduled_tasks SET project_id = ${event.payload.projectId}
+                  WHERE thread_id = ${event.payload.id} AND project_id != ${event.payload.projectId}
+                `;
+              }
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
                 const fork = event.payload.forkedFrom;

@@ -266,25 +266,45 @@ const make = Effect.gen(function* () {
       const environment = elsewhere(turn.environment);
       if (environment !== undefined) return yield* linked.result(turn, environment, options);
       const threadId = ThreadId.make(turn.threadId);
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(failed("Could not read the thread")));
-      if (shell === null) {
-        return yield* new WorkflowAgentError({
-          reason: `Thread ${turn.threadId} no longer exists.`,
-        });
-      }
+      // The agent can move its thread to another project, so each wait reads where it is now.
+      const waitInCurrentProject = Effect.fn("WorkflowAgentThreads.waitInCurrentProject")(
+        function* (
+          reason: string,
+          input: Omit<ThreadManagement.ThreadManagementWaitInput, "projectId">,
+        ) {
+          let waitedIn: ProjectId | undefined;
+          while (true) {
+            const shell = yield* threads
+              .getThreadShell(threadId)
+              .pipe(Effect.mapError(failed("Could not read the thread")));
+            if (shell === null || shell.projectId === waitedIn) {
+              return yield* new WorkflowAgentError({
+                reason: `Thread ${turn.threadId} no longer exists.`,
+              });
+            }
+            waitedIn = shell.projectId;
+            const waited = yield* threads
+              .waitForThread({ ...input, projectId: shell.projectId })
+              .pipe(
+                Effect.asSome,
+                // Moved between the read and the wait: wait again where it went.
+                Effect.catchTags({
+                  ThreadManagementThreadNotFoundError: () => Effect.succeedNone,
+                }),
+                Effect.mapError(failed(reason)),
+              );
+            if (Option.isSome(waited)) return waited.value;
+          }
+        },
+      );
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
       let quietSince = -1;
       while (true) {
-        const waited = yield* threads
-          .waitForThread({
-            projectId: shell.projectId,
-            threadId,
-            runId: turn.turnId as RunId,
-            timeoutMs: Duration.toMillis(WAIT_SLICE),
-          })
-          .pipe(Effect.mapError(failed("Could not wait for the turn")));
+        const waited = yield* waitInCurrentProject("Could not wait for the turn", {
+          threadId,
+          runId: turn.turnId as RunId,
+          timeoutMs: Duration.toMillis(WAIT_SLICE),
+        });
         let run = waited.run;
         if (waited.timedOut || run === null) continue;
         // The agent may have ended its turn to wait for something that will wake it.
@@ -295,26 +315,23 @@ const make = Effect.gen(function* () {
           candidate.output === undefined;
         while (owes(run)) {
           if (quiet === undefined) break;
-          const owed: ThreadManagement.ThreadManagementWaitResult = yield* threads
-            .waitForThread({
-              projectId: shell.projectId,
+          const owed: ThreadManagement.ThreadManagementWaitResult = yield* waitInCurrentProject(
+            "Could not wait for the turn's result",
+            {
               threadId,
               runId: run.id,
               untilOutput: true,
               timeoutMs: Duration.toMillis(quiet),
-            })
-            .pipe(Effect.mapError(failed("Could not wait for the turn's result")));
+            },
+          );
           if (owed.run === null) break;
           run = owed.run;
           if (!owed.timedOut) continue;
           // Quiet is counted from the thread's last turn, so one under way is waited out first.
-          const latest = yield* threads
-            .waitForThread({
-              projectId: shell.projectId,
-              threadId,
-              timeoutMs: Duration.toMillis(WAIT_SLICE),
-            })
-            .pipe(Effect.mapError(failed("Could not wait for the thread")));
+          const latest = yield* waitInCurrentProject("Could not wait for the thread", {
+            threadId,
+            timeoutMs: Duration.toMillis(WAIT_SLICE),
+          });
           if (latest.run === null || latest.run.id === run.id) break;
           if (!latest.timedOut && latest.run.ordinal <= quietSince) break;
           quietSince = latest.timedOut ? quietSince : latest.run.ordinal;

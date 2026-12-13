@@ -1,5 +1,5 @@
 import {
-  type CommandId,
+  CommandId,
   type ProviderUserInputAnswers,
   type RuntimeRequestId,
   ThreadId,
@@ -21,10 +21,12 @@ import {
   newCommandId,
   readCaller,
   readThread,
+  threadNotFound,
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -568,6 +570,80 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         )
         .pipe(Effect.mapError(dispatchFailure));
       return { sequence: result.sequence };
+    }),
+  ),
+  t3_thread_move: writesThread((input) =>
+    Effect.gen(function* () {
+      const { scope, threads, projection } = yield* readThread(input.threadId);
+      const projects = yield* ProjectService.ProjectService;
+      const targetOption = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.mapError(unavailable));
+      if (Option.isNone(targetOption) || targetOption.value.deletedAt !== null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Project ${input.projectId} was not found.`,
+        });
+      }
+      const targetProject = targetOption.value;
+      const threadId = projection.thread.id;
+      const commandId =
+        input.clientRequestId === undefined
+          ? yield* newCommandId()
+          : CommandId.make(
+              [
+                "command",
+                "mcp",
+                encodeURIComponent(scope.requestNamespace),
+                "thread-move",
+                encodeURIComponent(threadId),
+                encodeURIComponent(targetProject.id),
+                encodeURIComponent(input.clientRequestId),
+              ].join(":"),
+            );
+      const result = yield* threads
+        .dispatch({
+          type: "thread.project.move",
+          commandId,
+          threadId,
+          projectId: targetProject.id,
+        })
+        .pipe(Effect.mapError(dispatchFailure));
+      const movedEvent = result.storedEvents.find(
+        (stored) => stored.event.type === "thread.metadata-updated",
+      );
+      if (result.replayed) {
+        const current = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+        if (current === null || current.deletedAt !== null) {
+          return yield* threadNotFound(threads, scope, threadId, "The thread was not found.");
+        }
+        if (current.projectId !== targetProject.id) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `This move request already ran earlier; thread ${threadId} is now in project ${current.projectId}. Use a new clientRequestId to move it again.`,
+          });
+        }
+      }
+      if (result.replayed || movedEvent !== undefined) {
+        // The move's commit already pointed the thread's schedule tasks at the new project.
+        const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+        yield* scheduledTasks.announceThreadMoves.pipe(Effect.ignoreCause({ log: true }));
+      }
+      const previousProjectId =
+        movedEvent?.event.type === "thread.metadata-updated" &&
+        movedEvent.event.previousProjectId !== undefined
+          ? movedEvent.event.previousProjectId
+          : targetProject.id;
+      const landed = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      const worktreePath = landed?.projectId === targetProject.id ? landed.worktreePath : null;
+      return {
+        threadId,
+        projectId: targetProject.id,
+        previousProjectId,
+        workspaceRoot: worktreePath ?? targetProject.workspaceRoot,
+        sequence: result.sequence,
+        link: McpInvocationContext.threadLinkFor(scope, threadId, projection.thread.title),
+      };
     }),
   ),
 });
