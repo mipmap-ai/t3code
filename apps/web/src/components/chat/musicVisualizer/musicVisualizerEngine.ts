@@ -112,6 +112,22 @@ class BandFilter {
   }
 }
 
+// The shader maps the visible rim back to unit radius. Interpolate in screen space
+// because a linear change in lens power would slow the rim near its peak.
+function lensFalloff(radius: number) {
+  return Math.exp((-radius * radius) / 6.8) - 0.012;
+}
+
+function horizonRadius(power: number) {
+  let radius = 1;
+  for (let i = 0; i < 4; i++) {
+    const falloff = lensFalloff(radius);
+    const slope = 1 + (power * (falloff + 0.012) * radius) / 3.4;
+    radius -= (radius - 1 - power * falloff) / slope;
+  }
+  return radius;
+}
+
 class MusicResponse {
   readonly spectrum = new Float32Array(BANDS);
   readonly waves = new BandFilter(0.027);
@@ -121,7 +137,9 @@ class MusicResponse {
   private readonly previous = new Float32Array(BANDS);
   private previousRms = 0;
   private readonly hits: { age: number; strength: number }[] = [];
-  bass = 0;
+  private bass = 0;
+  horizonPulse = 0;
+  radius = 1;
   pulse = 0;
   wavePulse = 0;
 
@@ -169,14 +187,25 @@ class MusicResponse {
     const last = this.hits.at(-1);
     if (hit > 0.24 && (!last || last.age >= 0.275)) this.hits.push({ age: 0, strength: hit });
     else if (last && last.age < 0.034) last.strength = Math.max(last.strength, hit);
+    const restingPower = 0.16 + 0.32 * this.bass;
+    const restingRadius = horizonRadius(restingPower);
+    let travel = 0,
+      horizonEnergy = 0;
     let energy = 0,
       waveEnergy = 0;
     for (const pulse of this.hits) {
+      const phase =
+        pulse.age < 0.165 ? pulse.age / 0.165 : Math.max(0, 1 - (pulse.age - 0.165) / 0.3135);
+      const peak = horizonRadius(restingPower + 1.47 * pulse.strength);
+      travel += ((peak - restingRadius) * phase) ** 4;
+      horizonEnergy += (phase * pulse.strength) ** 4;
       energy += (easedPulse(pulse.age, 0.165, 0.3135) * pulse.strength) ** 4;
       waveEnergy += (easedPulse(pulse.age, 0.105, 0.195) * pulse.strength) ** 4;
       pulse.age += dt;
     }
     if ((this.hits[0]?.age ?? 0) >= 0.48) this.hits.shift();
+    this.radius = restingRadius + travel ** 0.25;
+    this.horizonPulse = horizonEnergy ** 0.25;
     this.pulse = Math.min(1, energy ** 0.25);
     this.wavePulse = waveEnergy ** 0.25;
     for (let i = 0; i < BANDS; i++)
@@ -210,7 +239,7 @@ export class MusicAudioSim {
   response: MusicResponse | undefined;
 
   get lensPower() {
-    if (this.response) return 0.16 + 0.32 * this.response.bass + 1.47 * this.response.pulse;
+    if (this.response) return (this.response.radius - 1) / lensFalloff(this.response.radius);
     return 1.16 * this.beatEnergy + 0.31 * this.beatPulse;
   }
 
@@ -589,7 +618,8 @@ function glint(c: CanvasRenderingContext2D, x: number, y: number, r: number) {
 
 function renderAura({ ctx: c, width: w, height: h, sim, isDark }: VisualizerRenderContext) {
   const t = sim.simTime;
-  const r = Math.min(w * 0.13, h * 0.22225, 68) * (1 + 0.46 * sim.lensPower);
+  const r =
+    Math.min(w * 0.13, h * 0.22225, 68) * (sim.response?.radius ?? 1 + 0.46 * sim.lensPower);
   c.translate(w * 0.57, h * 0.51);
   c.rotate(isDark ? -0.105 + 0.034 * Math.sin(t * 0.65) : -0.13 + 0.075 * Math.sin(t * 0.9));
   if (!isDark) {

@@ -246,7 +246,7 @@ function createRenderer() {
     gl.uniform1i(light, isDark ? 0 : 1);
     gl.uniform1f(time, sim.simTime);
     gl.uniform1f(flow, sim.gasPhase);
-    gl.uniform1f(kick, sim.response?.pulse ?? sim.beatPulse);
+    gl.uniform1f(kick, sim.response?.horizonPulse ?? sim.beatPulse);
     gl.uniform1f(power, sim.lensPower);
     gl.uniform1f(tilt, (Math.PI / 10) * Math.sin((sim.simTime * Math.PI) / 80 - 0.77));
     gl.drawArrays(gl.TRIANGLES, 0, 3);

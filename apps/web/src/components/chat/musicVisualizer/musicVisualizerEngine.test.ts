@@ -166,6 +166,27 @@ describe("musicVisualizerEngine", () => {
     expect(sim.response).toBeUndefined();
   });
 
+  it("moves the visible Event Horizon rim linearly on both legs while Spectrum stays eased", () => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS).fill(1, 0, 7);
+    function step(frames: number) {
+      for (let i = 0; i < frames; i++) sim.updateFromLiveFft(0.00825, bands, 1, false);
+      let radius = 1;
+      for (let i = 0; i < 64; i++)
+        radius = 1 + sim.lensPower * (Math.exp((-radius * radius) / 6.8) - 0.012);
+      return radius;
+    }
+    const rest = step(400);
+    bands.fill(0.9, 7, 28);
+    const quarter = step(6);
+    expect(sim.response?.pulse).toBeCloseTo(0.15625, 5);
+    const peak = step(15);
+    const halfwayBack = step(19);
+    expect(quarter).toBeCloseTo(rest + (peak - rest) * 0.25, 5);
+    expect(halfwayBack).toBeCloseTo((rest + peak) / 2, 5);
+    expect(step(19)).toBeCloseTo(rest, 5);
+  });
+
   it("drives bands, spectral-flux beatPulse, shockwaves, and tempo estimation from live FFT frames", () => {
     const sim = new MusicAudioSim();
     const quiet = new Float32Array(BANDS);

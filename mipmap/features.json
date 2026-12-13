@@ -277,8 +277,8 @@
       "order": 5,
       "id": "music-visualizer",
       "title": "Music visualizer",
-      "summary": "Turns the composer into a live 32-band visualizer. Undertow sweeps through a wider range, Plasma rises and falls faster, and Event Horizon’s larger liquid metal core pulses smoothly even under sustained bass. Pulse grid shows individual bands and falling peaks. Vocal aurora follows your voice in Mic mode. Includes light and dark palettes, album colors, reactive glass controls, smooth transitions, reduced motion and Off. Typing keeps the same brightness and the animation settles when audio stops.",
-      "version": 12,
+      "summary": "Turns the composer into a live 32-band visualizer. Undertow sweeps through a wider range, Plasma rises and falls faster, and Event Horizon’s larger liquid metal core expands and contracts at a steady speed on each beat. Pulse grid shows individual bands and falling peaks. Vocal aurora follows your voice in Mic mode. Includes light and dark palettes, album colors, reactive glass controls, smooth transitions, reduced motion and Off. Typing keeps the same brightness and the animation settles when audio stops.",
+      "version": 13,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
@@ -297,12 +297,12 @@
         }
       ],
       "source": {
-        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patcherRevision": "ba18f1a61ecf613b681248cfe6380af1b7acf338",
         "patchJsonPath": "patches/music-visualizer/patch.json",
-        "patchJsonSha256": "16b25c87060a833a0d8dfdcaa32bff7a344fbae6ffabc1cf8195f6b87a6aa1b4",
+        "patchJsonSha256": "2ec99a41df61afe8a526ea190629ce80bdb8ba72b7992b8d3530721dc3f079db",
         "changesPatchPath": "patches/music-visualizer/changes.patch",
-        "changesPatchSha256": "c41921b262f200a2b4c9fd173cd75d7f11ee16a81d5f837ecfd36f6f88ec42a3",
-        "changesPatchBytes": 170851,
+        "changesPatchSha256": "b119cf3a4a78815f5dca16a60e71d37b7a5fc4daae4753f95cac6357f112d39e",
+        "changesPatchBytes": 172915,
         "importedCommit": "642053f7b098694a1b0df4ce846f7a1a432fc03e",
         "importedTree": "5f667810e8f5f119e59d79183affea74969a3930",
         "filesTouchedCount": 23
@@ -754,6 +754,28 @@
         "importedTree": "c240ad5a0307ae1c936a17ca623a25324bda1f6e",
         "filesTouchedCount": 18
       }
+    }
+  ],
+  "refreshes": [
+    {
+      "patcherRevision": "ba18f1a61ecf613b681248cfe6380af1b7acf338",
+      "shortRevision": "ba18f1a",
+      "indexJsonSha256": "620d51655691c74f37ecde04eea294cf9e33b34ffeca00468b7a05cac1c8081c",
+      "replayedTree": "7c087cb9a83312933339f895597b67c480f75ead",
+      "features": [
+        {
+          "id": "music-visualizer",
+          "fromVersion": 12,
+          "toVersion": 13,
+          "patchJsonSha256": "2ec99a41df61afe8a526ea190629ce80bdb8ba72b7992b8d3530721dc3f079db",
+          "changesPatchSha256": "b119cf3a4a78815f5dca16a60e71d37b7a5fc4daae4753f95cac6357f112d39e"
+        }
+      ],
+      "updatedPaths": [
+        "apps/web/src/components/chat/musicVisualizer/eventHorizon.ts",
+        "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts",
+        "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.ts"
+      ]
     }
   ]
 }
