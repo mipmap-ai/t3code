@@ -96,10 +96,6 @@ if (process.argv.includes("--version")) {
 
 const shadowHomeDirectory = NodeOS.homedir();
 ShadowIdentity.sanitizeAmbientT3HomeEnv(process.env, shadowHomeDirectory);
-ElectronProtocol.configureDesktopSchemes({
-  production: ShadowIdentity.SHADOW_PROTOCOL_SCHEME,
-  development: ShadowIdentity.SHADOW_PROTOCOL_SCHEME_DEV,
-});
 DesktopUserData.configureUserDataPathResolver((input) => {
   const separator = input.platform === "win32" ? "\\" : "/";
   const joinPath = (first: string, ...segments: string[]) =>
@@ -281,7 +277,17 @@ const layerDesktopRuntime = layerDesktopClerk.pipe(
   Layer.flatMap((clerkContext) =>
     layerDesktopApplicationRuntime.pipe(Layer.provideMerge(Layer.succeedContext(clerkContext))),
   ),
-  Layer.provideMerge(DesktopPreReadyPlatform.layer),
+  Layer.provideMerge(
+    Layer.unwrap(
+      Effect.map(HostProcess.Platform, (platform) => {
+        ElectronProtocol.configureDesktopSchemes({
+          production: platform === "darwin" ? "t3code" : ShadowIdentity.SHADOW_PROTOCOL_SCHEME,
+          development: ShadowIdentity.SHADOW_PROTOCOL_SCHEME_DEV,
+        });
+        return DesktopPreReadyPlatform.layer;
+      }),
+    ),
+  ),
 );
 
 DesktopApp.program.pipe(Effect.provide(layerDesktopRuntime), NodeRuntime.runMain);
