@@ -22,7 +22,7 @@ from mipmap.delivery.install import find_running_app_pids, install_status, insta
 
 ROOT = Path(__file__).resolve().parent
 CHANNEL = ROOT.parent / "local-channel"
-LOCAL = Path.home() / "Library/Application Support/UltraUpdater"
+LOCAL = Path.home() / ".ultra-updater"
 APP = Path("/Applications/Ultra.app")
 LABEL = "ai.mipmap.ultra.local-update"
 
