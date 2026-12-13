@@ -1,3 +1,5 @@
+export const ULTRA_APPLICATION_ID = "ai.mipmap.ultra";
+
 export type MobileStageLabel = "Dev" | "Nightly";
 
 export function resolveMobileStageLabel(appVariant: unknown): MobileStageLabel | null {

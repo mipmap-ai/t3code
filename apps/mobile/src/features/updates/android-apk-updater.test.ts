@@ -4,6 +4,7 @@ import {
   type AndroidApkReleaseManifest,
   type AndroidApkUpdaterNativeModule,
   type AndroidApkUpdateDeps,
+  allowsAndroidApkUpdater,
   checkForAndroidApkUpdateWith,
   downloadAndInstallAndroidApkWith,
   formatDownloadProgress,
@@ -106,6 +107,24 @@ describe("android-apk-updater flow", () => {
       ...overrides,
     };
   }
+
+  it("keeps Ultra Play off the APK feed and installer while preserving stock Android", async () => {
+    expect(allowsAndroidApkUpdater("android", "com.t3tools.t3code")).toBe(true);
+    expect(allowsAndroidApkUpdater("ios", "ai.mipmap.ultra")).toBe(false);
+    const deps = makeDeps({
+      getManifestUrl: () => "https://example.com/manifest.json",
+      getNativeModule: () =>
+        allowsAndroidApkUpdater("android", "ai.mipmap.ultra") ? createNativeModule() : null,
+    });
+    expect(await checkForAndroidApkUpdateWith({ deps })).toBeNull();
+    expect(
+      await downloadAndInstallAndroidApkWith(
+        { versionCode: 3, versionName: "1.0.1", apkUrl: "https://example.com/update.apk" },
+        { deps },
+      ),
+    ).toBe(false);
+    expect(getAndroidApkUpdateSnapshot().state).toBe("idle");
+  });
 
   it("reports current when installed build is up to date", async () => {
     const nativeModule = createNativeModule();

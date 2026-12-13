@@ -11,6 +11,7 @@ import {
   type AndroidApkUpdateDeps,
   type AndroidApkUpdaterNativeModule,
   type AndroidApkUpdateSnapshot,
+  allowsAndroidApkUpdater,
   checkForAndroidApkUpdateWith,
   DEFAULT_ANDROID_UPDATE_MANIFEST_URL,
   downloadAndInstallAndroidApkWith,
@@ -50,7 +51,7 @@ function getDefaultManifestUrl(): string | null {
 }
 
 function getNativeApkUpdaterModule(): AndroidApkUpdaterNativeModule | null {
-  if (Platform.OS !== "android") return null;
+  if (!allowsAndroidApkUpdater(Platform.OS, Application.applicationId)) return null;
   return requireOptionalNativeModule<AndroidApkUpdaterNativeModule>("T3ApkUpdater");
 }
 

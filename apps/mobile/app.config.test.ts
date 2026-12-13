@@ -16,6 +16,14 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         ["EXPO_PUBLIC_CLERK_JWT_TEMPLATE", process.env.EXPO_PUBLIC_CLERK_JWT_TEMPLATE],
         ["T3CODE_IOS_PERSONAL_TEAM", process.env.T3CODE_IOS_PERSONAL_TEAM],
         ["T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", process.env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID],
+        ["ULTRA_ANDROID_PLAY", process.env.ULTRA_ANDROID_PLAY],
+        ["ULTRA_ANDROID_VERSION_CODE", process.env.ULTRA_ANDROID_VERSION_CODE],
+        ["T3CODE_ANDROID_GOOGLE_SERVICES_FILE", process.env.T3CODE_ANDROID_GOOGLE_SERVICES_FILE],
+        [
+          "EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID",
+          process.env.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
+        ],
+        ["EXPO_PUBLIC_OTLP_TRACES_TOKEN", process.env.EXPO_PUBLIC_OTLP_TRACES_TOKEN],
         ["ULTRA_IOS_TESTFLIGHT", process.env.ULTRA_IOS_TESTFLIGHT],
         ["ULTRA_IOS_BUNDLE_ID", process.env.ULTRA_IOS_BUNDLE_ID],
         ["ULTRA_IOS_TEAM_ID", process.env.ULTRA_IOS_TEAM_ID],
@@ -204,4 +212,79 @@ it("fails closed on invalid Ultra iOS TestFlight combinations and parameters", a
   await expect(import("./app.config.ts")).rejects.toThrow(
     "ULTRA_IOS_BUILD_NUMBER must match CFBundleVersion format",
   );
+});
+
+it("builds Ultra Play with direct pairing, independent branding and Play-only updates", async () => {
+  vi.stubEnv("ULTRA_ANDROID_PLAY", "1");
+  vi.stubEnv("T3CODE_ANDROID_VERSION_CODE", "811");
+  vi.stubEnv("T3CODE_ANDROID_GOOGLE_SERVICES_FILE", "stock-services.json");
+  vi.stubEnv("T3CODE_ANDROID_UPDATE_MANIFEST_URL", "https://example.org/updates.json");
+  vi.stubEnv("T3CODE_RELAY_URL", "https://relay.example.org");
+  vi.stubEnv("EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY", "ignored");
+  vi.stubEnv("EXPO_PUBLIC_CLERK_JWT_TEMPLATE", "ignored");
+  vi.stubEnv("EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID", "ignored");
+  vi.stubEnv("EXPO_PUBLIC_OTLP_TRACES_TOKEN", "ignored");
+  const config = await loadConfig(undefined);
+  expect(config.name).toBe("Ultra");
+  expect(config.scheme).toBe("ultra");
+  expect(config.slug).toBe("ultra");
+  expect(config.version).toBe("1.0.0");
+  expect(config.owner).toBeUndefined();
+  expect(config.platforms).toEqual(["android"]);
+  expect(config.android?.package).toBe("ai.mipmap.ultra");
+  expect(config.android?.versionCode).toBe(1);
+  expect(config.android?.intentFilters).toEqual([]);
+  expect(config.android?.adaptiveIcon?.foregroundImage).toBe(
+    "../../assets/mipmap/mipmap-universal-1024.png",
+  );
+  expect(config.android?.googleServicesFile).toBeUndefined();
+  expect(config.android?.blockedPermissions).toContain(
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+  );
+  expect(config.updates).toEqual({
+    enabled: false,
+    checkAutomatically: "NEVER",
+    fallbackToCacheTimeout: 0,
+  });
+  expect(config.extra?.ultraAndroidPlay).toEqual({ enabled: true });
+  expect(config.extra?.androidSelfUpdate).toEqual({ enabled: false });
+  expect(config.extra?.relay).toEqual({ url: null });
+  expect(config.extra?.clerk).toEqual({ publishableKey: null, jwtTemplate: null });
+  expect(config.extra?.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID).toBeUndefined();
+  expect(config.extra?.observability).toEqual({
+    tracesUrl: null,
+    tracesDataset: null,
+    tracesToken: null,
+  });
+  expect(config.extra?.eas).toEqual({ observe: { endpointUrl: "https://observe.invalid" } });
+});
+
+it("accepts a Play version code without requiring a configured cloud account", async () => {
+  vi.stubEnv("ULTRA_ANDROID_PLAY", "1");
+  vi.stubEnv("ULTRA_ANDROID_VERSION_CODE", "42");
+  vi.stubEnv("VITEST", undefined);
+  vi.stubEnv("T3CODE_ALLOW_UNCONFIGURED_MOBILE", undefined);
+  vi.stubEnv("T3CODE_RELAY_URL", undefined);
+  const config = await loadConfig("production");
+  expect(config.android?.versionCode).toBe(42);
+});
+
+it.each(["", "0", "-1", "1.5", "2100000001"])(
+  "rejects invalid Play version code %j",
+  async (code) => {
+    vi.stubEnv("ULTRA_ANDROID_PLAY", "1");
+    vi.stubEnv("ULTRA_ANDROID_VERSION_CODE", code);
+    await expect(loadConfig("production")).rejects.toThrow("ULTRA_ANDROID_VERSION_CODE");
+  },
+);
+
+it("rejects mixed Android Play and development, preview or iOS profiles", async () => {
+  vi.stubEnv("ULTRA_ANDROID_PLAY", "1");
+  await expect(loadConfig("development")).rejects.toThrow("ULTRA_ANDROID_PLAY");
+  await expect(loadConfig("preview")).rejects.toThrow("ULTRA_ANDROID_PLAY");
+  vi.stubEnv("ULTRA_IOS_TESTFLIGHT", "1");
+  await expect(loadConfig("production")).rejects.toThrow("ULTRA_ANDROID_PLAY");
+  vi.stubEnv("ULTRA_IOS_TESTFLIGHT", undefined);
+  vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
+  await expect(loadConfig("production")).rejects.toThrow("ULTRA_ANDROID_PLAY");
 });

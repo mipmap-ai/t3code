@@ -8,9 +8,10 @@ import {
   type MobileThemeIds,
 } from "@t3tools/shared/mobileTheme";
 
-export const ULTRA_IOS_DEFAULT_THEME_ID = "supernova" satisfies MobileThemeId;
+import { ULTRA_APPLICATION_ID } from "./mobileBranding";
 
-const ULTRA_IOS_BUNDLE_ID = "ai.mipmap.ultra";
+export const ULTRA_DEFAULT_THEME_ID = "supernova" satisfies MobileThemeId;
+
 const ULTRA_IOS_URL_SCHEME = "ultra";
 const ULTRA_IOS_SLUG = "ultra";
 
@@ -20,6 +21,7 @@ export interface MobileThemeProfileContext {
     | {
         readonly scheme?: string | readonly string[] | null | undefined;
         readonly slug?: string | null | undefined;
+        readonly android?: { readonly package?: string | null | undefined } | null | undefined;
         readonly ios?:
           | {
               readonly bundleIdentifier?: string | null | undefined;
@@ -57,12 +59,16 @@ export function isUltraIosThemeProfile(context: MobileThemeProfileContext): bool
     isUltraIosTestFlightEnabled(expoConfig.extra) ||
     hasUltraUrlScheme(expoConfig.scheme) ||
     expoConfig.slug === ULTRA_IOS_SLUG ||
-    expoConfig.ios?.bundleIdentifier === ULTRA_IOS_BUNDLE_ID
+    expoConfig.ios?.bundleIdentifier === ULTRA_APPLICATION_ID
   );
 }
 
 export function resolveDefaultMobileThemeId(context: MobileThemeProfileContext): MobileThemeId {
-  return isUltraIosThemeProfile(context) ? ULTRA_IOS_DEFAULT_THEME_ID : DEFAULT_MOBILE_THEME_ID;
+  const isUltraAndroid =
+    context.platform === "android" && context.expoConfig?.android?.package === ULTRA_APPLICATION_ID;
+  return isUltraAndroid || isUltraIosThemeProfile(context)
+    ? ULTRA_DEFAULT_THEME_ID
+    : DEFAULT_MOBILE_THEME_ID;
 }
 
 function normalizeMobileThemeIdWithDefault(

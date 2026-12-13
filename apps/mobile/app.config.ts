@@ -11,8 +11,25 @@ Object.assign(process.env, repoEnv);
 process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
+const isUltraAndroidPlayBuild = repoEnv.ULTRA_ANDROID_PLAY === "1";
+const isUltraIosTestFlightBuild = repoEnv.ULTRA_IOS_TESTFLIGHT === "1";
+const isUltraBuild = isUltraAndroidPlayBuild || isUltraIosTestFlightBuild;
+const ultraAndroidVersionCode = parsePositiveInteger(repoEnv.ULTRA_ANDROID_VERSION_CODE ?? "1");
+if (isUltraAndroidPlayBuild) {
+  if (
+    APP_VARIANT !== "production" ||
+    isUltraIosTestFlightBuild ||
+    repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1"
+  ) {
+    throw new Error("ULTRA_ANDROID_PLAY=1 requires production without iOS build flags.");
+  }
+  if (ultraAndroidVersionCode === undefined || ultraAndroidVersionCode > 2_100_000_000) {
+    throw new Error("ULTRA_ANDROID_VERSION_CODE must be an integer between 1 and 2100000000.");
+  }
+}
 if (
   APP_VARIANT === "production" &&
+  !isUltraAndroidPlayBuild &&
   process.env.VITEST === undefined &&
   repoEnv.T3CODE_ALLOW_UNCONFIGURED_MOBILE !== "1" &&
   (!repoEnv.T3CODE_RELAY_URL?.trim() ||
@@ -24,19 +41,18 @@ if (
   );
 }
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
-const isUltraIosTestFlightBuild = repoEnv.ULTRA_IOS_TESTFLIGHT === "1";
 const ULTRA_IOS_ASC_APP_ID = "6846850178";
 const ULTRA_IOS_DEFAULT_BUNDLE_ID = "ai.mipmap.ultra";
-const ULTRA_IOS_DISPLAY_NAME = "Ultra";
+const ULTRA_DISPLAY_NAME = "Ultra";
 const ULTRA_IOS_LISTING_NAME = "Ultra Code";
-const ULTRA_IOS_URL_SCHEME = "ultra";
+const ULTRA_URL_SCHEME = "ultra";
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
 const IOS_BUILD_NUMBER_PATTERN = /^[0-9]+(?:\.[0-9]+){0,2}$/;
 const ASSOCIATED_DOMAIN_PATTERN = /^[a-z0-9-]+:[A-Za-z0-9.-]+(?::\d+)?$/;
 
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
-  (isUltraIosTestFlightBuild || APP_VARIANT === "development" ? "appVersion" : "fingerprint");
+  (isUltraBuild || APP_VARIANT === "development" ? "appVersion" : "fingerprint");
 
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
@@ -83,9 +99,10 @@ const ultraIosAppleSignIn = repoEnv.ULTRA_IOS_APPLE_SIGN_IN !== "0";
 
 // Compiled into the native project. Without a relay, Observe's native side could dispatch to
 // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
-const observeEndpointUrl = repoEnv.T3CODE_RELAY_URL?.trim()
-  ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
-  : "https://observe.invalid";
+const observeEndpointUrl =
+  !isUltraAndroidPlayBuild && repoEnv.T3CODE_RELAY_URL?.trim()
+    ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
+    : "https://observe.invalid";
 
 const fromRepoRoot = (relativePath: string) => `../../${relativePath}`;
 const androidAdaptiveForeground = "./assets/android-icon-foreground.png";
@@ -181,9 +198,9 @@ const iosBundleIdentifier = isUltraIosTestFlightBuild
   : isIosPersonalTeamBuild
     ? personalTeamBundleIdentifier!
     : variant.iosBundleIdentifier;
-const appDisplayName = isUltraIosTestFlightBuild ? ULTRA_IOS_DISPLAY_NAME : variant.appName;
-const brandDisplayName = isUltraIosTestFlightBuild ? ULTRA_IOS_DISPLAY_NAME : "T3 Code";
-const appScheme = isUltraIosTestFlightBuild ? ULTRA_IOS_URL_SCHEME : variant.scheme;
+const appDisplayName = isUltraBuild ? ULTRA_DISPLAY_NAME : variant.appName;
+const brandDisplayName = isUltraBuild ? ULTRA_DISPLAY_NAME : "T3 Code";
+const appScheme = isUltraBuild ? ULTRA_URL_SCHEME : variant.scheme;
 const iosAppleTeamId = isUltraIosTestFlightBuild ? ultraIosTeamId : "ARK85ZXQ4Z";
 const iosAssociatedDomains = isUltraIosTestFlightBuild
   ? ultraIosAssociatedDomains.length > 0
@@ -195,9 +212,14 @@ const iosAssociatedDomains = isUltraIosTestFlightBuild
       `applinks:${HOSTED_APP_HOST}`,
     ];
 const iosIconAsset = isUltraIosTestFlightBuild ? RELEASE_ASSETS.appIcon : variant.assets.iosIcon;
-const appVersion = isUltraIosTestFlightBuild
-  ? repoEnv.ULTRA_IOS_VERSION?.trim() || "1.0.0"
-  : (repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0");
+const androidIcon = isUltraAndroidPlayBuild
+  ? fromRepoRoot(BRAND_ASSET_PATHS.productionLinuxIconPng)
+  : variant.assets.androidAdaptiveForeground;
+const appVersion = isUltraAndroidPlayBuild
+  ? "1.0.0"
+  : isUltraIosTestFlightBuild
+    ? repoEnv.ULTRA_IOS_VERSION?.trim() || "1.0.0"
+    : (repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0");
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -316,8 +338,8 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 
 const config: ExpoConfig = {
   name: appDisplayName,
-  slug: isUltraIosTestFlightBuild ? "ultra" : "t3-code",
-  platforms: ["ios", "android"],
+  slug: isUltraBuild ? "ultra" : "t3-code",
+  platforms: isUltraAndroidPlayBuild ? ["android"] : ["ios", "android"],
   scheme: appScheme,
   version: appVersion,
   runtimeVersion: {
@@ -327,7 +349,7 @@ const config: ExpoConfig = {
   orientation: "portrait",
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
-  updates: isUltraIosTestFlightBuild
+  updates: isUltraBuild
     ? {
         enabled: false,
         checkAutomatically: "NEVER",
@@ -386,11 +408,13 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: variant.androidPackage,
-    ...(parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) !== undefined
-      ? { versionCode: parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) }
-      : {}),
-    ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
+    package: isUltraAndroidPlayBuild ? "ai.mipmap.ultra" : variant.androidPackage,
+    ...(isUltraAndroidPlayBuild
+      ? { versionCode: ultraAndroidVersionCode }
+      : parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) !== undefined
+        ? { versionCode: parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) }
+        : {}),
+    ...(!isUltraAndroidPlayBuild && repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
     adaptiveIcon: {
@@ -398,21 +422,26 @@ const config: ExpoConfig = {
       ...(variant.assets.androidAdaptiveBackgroundImage
         ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
         : {}),
-      foregroundImage: variant.assets.androidAdaptiveForeground,
-      monochromeImage: variant.assets.androidMonochromeIcon,
+      foregroundImage: androidIcon,
+      ...(isUltraAndroidPlayBuild ? {} : { monochromeImage: variant.assets.androidMonochromeIcon }),
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
     // expo-sensors declares this for its pedometer, which the app does not use.
-    blockedPermissions: ["android.permission.ACTIVITY_RECOGNITION"],
-    intentFilters: [
-      {
-        action: "VIEW",
-        autoVerify: true,
-        data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
-        category: ["BROWSABLE", "DEFAULT"],
-      },
+    blockedPermissions: [
+      "android.permission.ACTIVITY_RECOGNITION",
+      ...(isUltraAndroidPlayBuild ? ["android.permission.REQUEST_INSTALL_PACKAGES"] : []),
     ],
+    intentFilters: isUltraAndroidPlayBuild
+      ? []
+      : [
+          {
+            action: "VIEW",
+            autoVerify: true,
+            data: [{ scheme: "https", host: HOSTED_APP_HOST, pathPrefix: "/threads/" }],
+            category: ["BROWSABLE", "DEFAULT"],
+          },
+        ],
   },
   web: {
     favicon: variant.assets.appIcon,
@@ -472,7 +501,7 @@ const config: ExpoConfig = {
     [
       "expo-notifications",
       {
-        icon: variant.assets.androidNotificationIcon,
+        ...(isUltraAndroidPlayBuild ? {} : { icon: variant.assets.androidNotificationIcon }),
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
@@ -491,7 +520,7 @@ const config: ExpoConfig = {
       {
         androidIcons: {
           shortcut_icon: {
-            foregroundImage: variant.assets.androidAdaptiveForeground,
+            foregroundImage: androidIcon,
             backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
             ...(variant.assets.androidAdaptiveBackgroundImage
               ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
@@ -576,24 +605,41 @@ const config: ExpoConfig = {
   extra: {
     appVariant: APP_VARIANT,
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
+    ...(isUltraAndroidPlayBuild ? { ultraAndroidPlay: { enabled: true } } : {}),
     relay: {
-      url: repoEnv.T3CODE_RELAY_URL ?? null,
+      url: isUltraAndroidPlayBuild ? null : (repoEnv.T3CODE_RELAY_URL ?? null),
     },
     clerk: {
-      publishableKey: repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null,
-      jwtTemplate: repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null,
+      publishableKey: isUltraAndroidPlayBuild
+        ? null
+        : (repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null),
+      jwtTemplate: isUltraAndroidPlayBuild
+        ? null
+        : (repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null),
     },
     // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
-    EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
+    EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: isUltraAndroidPlayBuild
+      ? undefined
+      : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
+    EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: isUltraAndroidPlayBuild
+      ? undefined
+      : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
+    EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: isUltraAndroidPlayBuild
+      ? undefined
+      : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
+    EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: isUltraAndroidPlayBuild
+      ? undefined
+      : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
     observability: {
-      tracesUrl: repoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces",
-      tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
-      tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
+      tracesUrl: isUltraAndroidPlayBuild
+        ? null
+        : (repoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces"),
+      tracesDataset: isUltraAndroidPlayBuild
+        ? null
+        : (repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null),
+      tracesToken: isUltraAndroidPlayBuild ? null : (repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null),
     },
-    eas: isUltraIosTestFlightBuild
+    eas: isUltraBuild
       ? {
           observe: { endpointUrl: observeEndpointUrl },
         }
@@ -607,17 +653,19 @@ const config: ExpoConfig = {
             enabled: true,
             ascAppId: ULTRA_IOS_ASC_APP_ID,
             listingName: ULTRA_IOS_LISTING_NAME,
-            displayName: ULTRA_IOS_DISPLAY_NAME,
+            displayName: ULTRA_DISPLAY_NAME,
           },
         }
       : {}),
-    androidSelfUpdate: {
-      manifestUrl:
-        process.env.T3CODE_ANDROID_UPDATE_MANIFEST_URL?.trim() ||
-        "https://github.com/BrettHamlin/t3-patcher/releases/download/android-latest/android-release.json",
-    },
+    androidSelfUpdate: isUltraAndroidPlayBuild
+      ? { enabled: false }
+      : {
+          manifestUrl:
+            process.env.T3CODE_ANDROID_UPDATE_MANIFEST_URL?.trim() ||
+            "https://github.com/BrettHamlin/t3-patcher/releases/download/android-latest/android-release.json",
+        },
   },
-  ...(isUltraIosTestFlightBuild ? {} : { owner: "pingdotgg" }),
+  ...(isUltraBuild ? {} : { owner: "pingdotgg" }),
   experiments: {
     // Metro only runs babel-plugin-react-compiler when this is set; see src/reactCompilerCoverage.test.ts.
     reactCompiler: true,
