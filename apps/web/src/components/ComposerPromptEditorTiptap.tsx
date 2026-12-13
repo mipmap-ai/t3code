@@ -211,6 +211,7 @@ export interface ComposerPromptEditorProps {
   workspaceUnavailable?: boolean;
   placeholder: string;
   /** Rendered after the placeholder text, such as a key hint. */
+  placeholderPrefix?: ReactNode;
   placeholderSuffix?: ReactNode;
   ariaLabel?: string | undefined;
   suggestionListId?: string | undefined;
@@ -1254,6 +1255,7 @@ function ComposerPromptEditorTiptapInner(
     containerClassName,
     className,
     placeholderClassName,
+    placeholderPrefix,
     placeholderSuffix,
     onChange,
     onVisibleSelectionChange,
@@ -2457,10 +2459,11 @@ function ComposerPromptEditorTiptapInner(
               <div
                 dir="auto"
                 className={cn(
-                  "pointer-events-none relative col-start-1 row-start-1 text-start leading-relaxed text-placeholder",
+                  "pointer-events-none relative col-start-1 row-start-1 text-start leading-relaxed text-placeholder in-data-[music-visualizer-active=true]:font-medium in-data-[music-visualizer-active=true]:text-foreground/90",
                   placeholderClassName,
                 )}
               >
+                {placeholderPrefix}
                 {placeholder}
                 {placeholderSuffix}
               </div>

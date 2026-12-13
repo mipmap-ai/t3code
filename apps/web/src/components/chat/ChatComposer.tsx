@@ -362,6 +362,21 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import {
+  ComposerMusicMicPlaceholderIcon,
+  ComposerMusicNowPlayingIcon,
+  ComposerMusicVisualizerBackground,
+  ComposerMusicVisualizerButton,
+  formatMusicNowPlayingPlaceholder,
+  getMusicVisualizerTextHaloStyle,
+} from "./musicVisualizer/ComposerMusicVisualizer";
+import {
+  loadMusicVisualizerMode,
+  nextMusicVisualizerMode,
+  saveMusicVisualizerMode,
+  type MusicVisualizerMode,
+} from "./musicVisualizer/musicVisualizerTypes";
+import { useMusicNowPlaying } from "./musicVisualizer/useMusicNowPlaying";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -1333,6 +1348,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
+  const [musicVisualizerMode, setMusicVisualizerMode] =
+    useState<MusicVisualizerMode>(loadMusicVisualizerMode);
+  const musicNowPlaying = useMusicNowPlaying(
+    musicVisualizerMode !== "off" && musicVisualizerMode !== "mic",
+  );
+  const handleCycleMusicVisualizer = useStableCallback(() => {
+    setMusicVisualizerMode((current) => {
+      const next = nextMusicVisualizerMode(current);
+      saveMusicVisualizerMode(next);
+      return next;
+    });
+  });
   const providerInputRejectedRef = useRef(false);
   const composerSelectLockRef = useRef(false);
   const composerMenuItemsRef = useRef<ComposerCommandItem[]>([]);
@@ -4564,15 +4591,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <div
             ref={composerSurfaceRef}
             data-chat-composer-surface="true"
+            data-music-visualizer-active={musicVisualizerMode !== "off" ? "true" : "false"}
             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
             className={cn(
-              "rounded-2xl transition-[background-color] duration-200",
+              "relative rounded-2xl transition-[background-color] duration-200",
               "in-data-[thread-context-over]:bg-accent/45 in-data-[thread-context-over]:ring-1 in-data-[thread-context-over]:ring-inset in-data-[thread-context-over]:ring-primary/70",
               isDragOverComposer ? "bg-accent/45 ring-1 ring-inset ring-primary/70" : null,
               projectSelectionRequired ? "opacity-75" : null,
               composerProviderState.composerSurfaceClassName,
             )}
           >
+            <ComposerMusicVisualizerBackground
+              mode={musicVisualizerMode}
+              nowPlaying={musicNowPlaying}
+              isDark={resolvedTheme === "dark"}
+              surfaceRef={composerSurfaceRef}
+            />
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
                 <button
@@ -4666,9 +4700,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 };
               }}
               data-chat-composer-body="true"
+              style={
+                musicVisualizerMode !== "off"
+                  ? getMusicVisualizerTextHaloStyle(resolvedTheme === "dark")
+                  : undefined
+              }
               className={cn(
-                "relative px-4 pb-2",
+                "relative z-10 px-4 pb-2",
                 "pt-3.5 sm:pt-4",
+                musicVisualizerMode !== "off" && "font-medium",
                 isComposerCollapsedMobile && "hidden",
               )}
             >
@@ -4814,7 +4854,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Choose a project above to start a thread`
                               : showProviderUnavailable
                                 ? gt`Enable a provider in Settings to send a message`
-                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : (offeredPromptSuggestion ??
+                                  (musicVisualizerMode !== "off" && musicVisualizerMode !== "mic"
+                                    ? formatMusicNowPlayingPlaceholder(musicNowPlaying)
+                                    : null) ??
+                                  m(DEFAULT_COMPOSER_PLACEHOLDER))
+                      }
+                      placeholderPrefix={
+                        !isComposerApprovalState &&
+                        !activePendingProgress &&
+                        !projectSelectionRequired &&
+                        !showProviderUnavailable &&
+                        offeredPromptSuggestion === null ? (
+                          musicVisualizerMode === "mic" ? (
+                            <ComposerMusicMicPlaceholderIcon />
+                          ) : musicVisualizerMode !== "off" &&
+                            formatMusicNowPlayingPlaceholder(musicNowPlaying) !== null ? (
+                            <ComposerMusicNowPlayingIcon source={musicNowPlaying.source} />
+                          ) : undefined
+                        ) : undefined
                       }
                       placeholderSuffix={
                         offeredPromptSuggestion !== null ? (
@@ -4894,7 +4952,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "relative z-10 flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
@@ -4902,6 +4960,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                <div className="me-1.5">
+                  <ComposerMusicVisualizerButton
+                    mode={musicVisualizerMode}
+                    nowPlaying={musicNowPlaying}
+                    onCycle={handleCycleMusicVisualizer}
+                  />
+                </div>
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

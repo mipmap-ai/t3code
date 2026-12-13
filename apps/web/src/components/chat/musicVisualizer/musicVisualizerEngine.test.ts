@@ -1,0 +1,254 @@
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  BANDS,
+  MusicAudioSim,
+  cubicEaseInOut,
+  renderVisualizerMode,
+  sampleBand,
+  samplePalette,
+  tempoPeakGravity,
+  tempoReleaseTauSec,
+} from "./musicVisualizerEngine";
+import {
+  DEFAULT_NOW_PLAYING,
+  MUSIC_VISUALIZER_MODES,
+  type MusicVisualizerMode,
+  nextMusicVisualizerMode,
+} from "./musicVisualizerTypes";
+import { extractVoiceBands } from "./useMusicMicStream";
+
+function makeMockCanvasCtx() {
+  const gradientStops: string[] = [];
+  const makeGradient = () => ({
+    addColorStop: (_offset: number, color: string) => {
+      gradientStops.push(color);
+    },
+  });
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    translate: vi.fn(),
+    rotate: vi.fn(),
+    scale: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    bezierCurveTo: vi.fn(),
+    quadraticCurveTo: vi.fn(),
+    arc: vi.fn(),
+    ellipse: vi.fn(),
+    roundRect: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    fillRect: vi.fn(),
+    clearRect: vi.fn(),
+    createLinearGradient: vi.fn(makeGradient),
+    createRadialGradient: vi.fn(makeGradient),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineCap: "butt",
+    shadowColor: "",
+    shadowBlur: 0,
+    globalAlpha: 1,
+    globalCompositeOperation: "source-over",
+  } as unknown as CanvasRenderingContext2D;
+  return { ctx, gradientStops };
+}
+
+describe("musicVisualizerEngine", () => {
+  it("cycles through all 5 visual modes plus off and wraps cleanly", () => {
+    const visited: MusicVisualizerMode[] = [];
+    let current: MusicVisualizerMode = MUSIC_VISUALIZER_MODES[0];
+    for (let i = 0; i <= MUSIC_VISUALIZER_MODES.length; i++) {
+      visited.push(current);
+      current = nextMusicVisualizerMode(current);
+    }
+    expect(visited).toEqual(["spectrum", "waves", "aura", "matrix", "mic", "off", "spectrum"]);
+  });
+
+  it("ping-pongs the curated palette without crossing neutral RGB grey", () => {
+    for (const isDark of [false, true]) {
+      for (let i = 0; i <= 100; i++) {
+        const [r, g, b] = samplePalette(i / 100, isDark);
+        const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+        expect(chroma).toBeGreaterThan(75);
+      }
+    }
+  });
+
+  it("interpolates bands smoothly via cosine interpolation", () => {
+    const arr = new Float32Array(BANDS);
+    arr[0] = 0.2;
+    arr[BANDS - 1] = 0.8;
+    expect(sampleBand(arr, 0)).toBeCloseTo(0.2, 5);
+    expect(sampleBand(arr, 1)).toBeCloseTo(0.8, 5);
+    expect(cubicEaseInOut(0)).toBe(0);
+    expect(cubicEaseInOut(0.5)).toBe(0.5);
+    expect(cubicEaseInOut(1)).toBe(1);
+  });
+
+  it("scales release decay and peak gravity with BPM tempo", () => {
+    expect(tempoReleaseTauSec(150)).toBeLessThan(tempoReleaseTauSec(80));
+    expect(tempoPeakGravity(150)).toBeGreaterThan(tempoPeakGravity(80));
+  });
+
+  it("produces refresh-rate independent playMix and settles cleanly when paused", () => {
+    const playing = { ...DEFAULT_NOW_PLAYING, playing: true, tempoBpm: 122, energy: 0.95 };
+    const sim60 = new MusicAudioSim();
+    const sim120 = new MusicAudioSim();
+    for (let i = 0; i < 60; i++) sim60.update(1 / 60, playing, false);
+    for (let i = 0; i < 120; i++) sim120.update(1 / 120, playing, false);
+
+    expect(Math.abs(sim60.playMix - sim120.playMix)).toBeLessThan(0.02);
+    expect(sim60.beatEnergy).toBeGreaterThan(0.05);
+    expect(sim60.isSettled(true, false, 1)).toBe(false);
+
+    // Pause and let settle over 3 seconds.
+    const paused = { ...playing, playing: false };
+    for (let i = 0; i < 180; i++) sim60.update(1 / 60, paused, false);
+    expect(sim60.isSettled(false, false, 1)).toBe(true);
+  });
+
+  it("produces a static calm composition under prefers-reduced-motion", () => {
+    const sim = new MusicAudioSim();
+    const playing = { ...DEFAULT_NOW_PLAYING, playing: true };
+    sim.update(0.016, playing, true);
+    const snapA = Array.from(sim.levels);
+    sim.update(0.016, playing, true);
+    const snapB = Array.from(sim.levels);
+    expect(snapA).toEqual(snapB);
+    expect(sim.isSettled(true, true, 1)).toBe(true);
+  });
+
+  it("integrates disk speed independently of bass and freezes it for reduced motion", () => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS).fill(0.42);
+    sim.playMix = 1;
+    sim.estimatedBpm = 100;
+    for (let i = 0; i < 60; i++) sim.updateFromLiveFft(1 / 60, bands, 0.4, false);
+    expect(sim.gasPhase).toBeCloseTo(0.375, 5);
+    expect(sim.filmHeight).toBeGreaterThan(0);
+    sim.estimatedBpm = 150;
+    sim.updateFromLiveFft(0.04, bands, 0.4, false);
+    expect(sim.gasPhase).toBeCloseTo(0.3975, 5);
+    const phase = sim.gasPhase;
+    sim.updateFromLiveFft(0.04, bands, 0.4, true);
+    expect(sim.gasPhase).toEqual(phase);
+  });
+
+  it("eases through a midrange attack over saturated bass and settles without retriggering", () => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS).fill(1, 0, 7);
+    function tick(count: number) {
+      for (let i = 0; i < count; i++) sim.updateFromLiveFft(0.015, bands, 1, false);
+    }
+    tick(120);
+    const resting = sim.lensPower;
+    const previous = sim.response?.spectrum[12] ?? 0;
+    bands.fill(0.9, 7, 28);
+    tick(1);
+    expect(sim.lensPower).toBeCloseTo(resting, 4);
+    tick(7);
+    expect(sim.response?.wavePulse).toBeCloseTo(1);
+    expect(sim.response?.pulse).toBeLessThan(1);
+    expect(sim.response?.spectrum[12]).toBeGreaterThan(previous);
+    tick(4);
+    expect(sim.lensPower).toBeCloseTo(resting + 1.47, 4);
+    tick(9);
+    expect(sim.response?.wavePulse).toBeCloseTo(0);
+    expect(sim.response?.pulse).toBeGreaterThan(0.5);
+    tick(45);
+    expect(sim.lensPower).toBeCloseTo(resting, 4);
+    sim.updateFromLiveFft(0.015, bands, 1, true);
+    expect(sim.response).toBeUndefined();
+  });
+
+  it("drives bands, spectral-flux beatPulse, shockwaves, and tempo estimation from live FFT frames", () => {
+    const sim = new MusicAudioSim();
+    const quiet = new Float32Array(BANDS);
+    const kick = new Float32Array(BANDS);
+    for (let i = 0; i < 6; i++) kick[i] = 0.92;
+    for (let i = 10; i < 18; i++) kick[i] = 0.65;
+
+    // Simulate 150 BPM kick pulses (every 0.4s) over ~2 seconds, ending on a kick hit.
+    for (let step = 0; step <= 122; step++) {
+      const isKick = step % 24 < 3;
+      sim.updateFromLiveFft(1 / 60, isKick ? kick : quiet, isKick ? 0.72 : 0.02, false);
+    }
+
+    expect(sim.beatEnergy).toBeGreaterThan(0.4);
+    expect(sim.playMix).toBeGreaterThan(0.3);
+    expect(sim.estimatedBpm).toBeGreaterThan(122);
+    expect(sim.shockwaves.length).toBeGreaterThan(0);
+  });
+
+  it("punches in on a bass drop, releases under sustained bass and resets on reduced motion", () => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS);
+    for (let i = 0; i < 30; i++) sim.updateFromLiveFft(1 / 60, bands, 0.02, false);
+    bands.fill(0.9, 0, 7);
+    sim.updateFromLiveFft(1 / 60, bands, 0.5, false);
+    expect(sim.drop).toBe(1);
+    for (let i = 0; i < 120; i++) sim.updateFromLiveFft(1 / 60, bands, 0.5, false);
+    expect(sim.drop).toBeLessThan(0.001);
+    sim.applyReducedMotionStatic(true);
+    expect([sim.drop, sim.shockwaves.length]).toEqual([0, 0]);
+  });
+
+  it("extracts 32 logarithmic vocal bands from Web Audio AnalyserNode FFT bytes", () => {
+    const freqBytes = new Uint8Array(512);
+    // Inject strong energy around 300-900 Hz (48 kHz / 1024 = 46.875 Hz per bin -> bins 6..20).
+    for (let i = 6; i <= 20; i++) freqBytes[i] = 220;
+    const out = new Float32Array(BANDS);
+    const rms = extractVoiceBands(freqBytes, 48_000, 1024, out);
+
+    expect(rms).toBeGreaterThan(0.2);
+    expect(out[10]!).toBeGreaterThan(0.5);
+    expect(out[31]!).toBe(0);
+  });
+
+  it("moves the four EQ designs with the audio input even at a fixed animation time", () => {
+    const sim = new MusicAudioSim();
+    sim.playMix = 1;
+    function geometry(mode: MusicVisualizerMode, level: number) {
+      sim.levels.fill(level);
+      sim.peaks.fill(level);
+      sim.smoothedBands.fill(level);
+      const { ctx } = makeMockCanvasCtx();
+      renderVisualizerMode(mode, { ctx, width: 196, height: 80, safeTop: 28, isDark: true, sim });
+      return [
+        vi.mocked(ctx.bezierCurveTo).mock.calls,
+        vi.mocked(ctx.lineTo).mock.calls,
+        vi.mocked(ctx.fillRect).mock.calls,
+      ];
+    }
+    for (const mode of MUSIC_VISUALIZER_MODES) {
+      if (mode === "off" || mode === "aura") continue;
+      expect(geometry(mode, 0.85)).not.toEqual(geometry(mode, 0.1));
+    }
+  });
+
+  it("renders all 6 modes cleanly in Light and Dark themes without rgba(0,0,0,0) haze stops", () => {
+    const sim = new MusicAudioSim();
+    const playing = { ...DEFAULT_NOW_PLAYING, playing: true, tempoBpm: 122, energy: 0.95 };
+    for (let i = 0; i < 30; i++) sim.update(1 / 60, playing, false);
+
+    for (const mode of ["spectrum", "waves", "aura", "matrix", "mic", "off"] as const) {
+      for (const isDark of [false, true]) {
+        const { ctx, gradientStops } = makeMockCanvasCtx();
+        renderVisualizerMode(mode, {
+          ctx,
+          width: 640,
+          height: 128,
+          safeTop: 52,
+          isDark,
+          sim,
+        });
+        expect(gradientStops).not.toContain("rgba(0,0,0,0)");
+      }
+    }
+  });
+});

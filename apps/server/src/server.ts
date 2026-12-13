@@ -149,6 +149,7 @@ import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ModelRoutingLedger from "./modelRouting/ledgerService.ts";
 import * as ModelRoutingHttp from "./modelRouting/http.ts";
+import * as MusicVisualizerHttp from "./musicVisualizer/http.ts";
 import * as ModelRoutingService from "./modelRouting/service.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
@@ -966,6 +967,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ModelRoutingHttp.layer,
+    MusicVisualizerHttp.layer,
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
