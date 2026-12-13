@@ -231,6 +231,59 @@ describe("musicVisualizerEngine", () => {
     expect(out[31]!).toBe(0);
   });
 
+  it.each([30, 60, 120])("sweeps out once per attack at %i fps and releases in silence", (fps) => {
+    const sim = new MusicAudioSim();
+    const bands = new Float32Array(BANDS);
+    const step = () => sim.updateFromLiveFft(1 / fps, bands, bands[12] ?? 0, false);
+    step();
+    bands.fill(0.95, 10, 24);
+    for (let i = 0; i < fps / 5; i++) step();
+    const response = sim.response;
+    if (!response) throw new Error("Missing live audio response");
+    expect(response.voice).toBeGreaterThan(0.9);
+    expect(response.barLight(0.3)).toBeGreaterThan(0.85);
+    expect(response.barLight(0.7)).toBeCloseTo(response.barLight(0.3));
+    expect(response.barLight(0.5)).toBeLessThan(0.01);
+    for (let i = 0; i < fps / 5; i++) step();
+    expect(response.barLight(0.9)).toBeGreaterThan(0.8);
+    expect(response.barLight(0.7)).toBeLessThan(0.01);
+    for (let i = 0; i < fps; i++) step();
+    expect(response.barLight(0.9)).toBe(0);
+    bands.fill(0);
+    for (let i = 0; i < fps; i++) step();
+    expect(response.voice).toBeLessThan(0.001);
+    sim.applyReducedMotionStatic(true);
+    expect(sim.response).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    "lights existing Waves bars without changing their geometry (dark %s)",
+    (isDark) => {
+      const sim = new MusicAudioSim();
+      const bands = new Float32Array(BANDS);
+      sim.updateFromLiveFft(1 / 60, bands, 0, false);
+      bands.fill(0.9, 10, 24);
+      for (let i = 0; i < 12; i++) sim.updateFromLiveFft(1 / 60, bands, 0.8, false);
+      function draw() {
+        const { ctx } = makeMockCanvasCtx();
+        const lit: number[] = [];
+        vi.mocked(ctx.fillRect).mockImplementation((_x, _y, width, height) => {
+          if (typeof ctx.fillStyle === "string" && ctx.fillStyle.startsWith("rgb(")) {
+            expect(width).toBe(1.15);
+            lit.push(height);
+          }
+        });
+        renderVisualizerMode("waves", { ctx, width: 640, height: 128, safeTop: 40, isDark, sim });
+        return { lit, rects: vi.mocked(ctx.fillRect).mock.calls };
+      }
+      const active = draw();
+      expect(new Set(active.lit).size).toBeGreaterThan(4);
+      if (!sim.response) throw new Error("Missing live audio response");
+      vi.spyOn(sim.response, "barLight").mockReturnValue(0);
+      expect(draw()).toEqual({ lit: [], rects: active.rects });
+    },
+  );
+
   it("moves the four EQ designs with the audio input even at a fixed animation time", () => {
     const sim = new MusicAudioSim();
     sim.playMix = 1;

@@ -142,6 +142,43 @@ class MusicResponse {
   radius = 1;
   pulse = 0;
   wavePulse = 0;
+  readonly voiceBands = new Float32Array(BANDS);
+  voice = 0;
+  private voiceMean = 0.55;
+
+  updateVoice(dt: number, raw: Float32Array, flux: number) {
+    let energy = 0;
+    const attack = 1 - Math.exp(-dt / 0.01955);
+    const release = 1 - Math.exp(-dt / 0.08854);
+    for (let i = 10; i < 24; i++) {
+      const value = raw[i] ?? 0;
+      energy += value / 14;
+      const previous = this.voiceBands[i] ?? 0;
+      this.voiceBands[i] = previous + (value - previous) * (value > previous ? attack : release);
+    }
+    this.voiceMean += (energy - this.voiceMean) * (1 - Math.exp(-dt / 0.652));
+    const target = Math.min(
+      1,
+      Math.max(0, 0.56 * energy + (energy - this.voiceMean) * 3.1 + 0.19 * flux),
+    );
+    this.voice +=
+      (target - this.voice) * (1 - Math.exp(-dt / (target > this.voice ? 0.037 : 0.1015)));
+  }
+
+  barLight(position: number) {
+    const distance = Math.abs(2 * position - 1);
+    let power = 0;
+    for (const hit of this.hits) {
+      const phase = hit.age / 0.51;
+      const delta = distance - phase;
+      const front = Math.exp(-0.5 * (delta / (delta < 0 ? 0.096 : 0.038)) ** 2);
+      power = Math.max(
+        power,
+        front * Math.min(1, phase * 16, (1 - phase) * 5) * (0.68 + 0.32 * hit.strength),
+      );
+    }
+    return 0.95 * power;
+  }
 
   constructor(raw: Float32Array, rms: number, levels: Float32Array) {
     this.previous.set(raw.subarray(0, BANDS));
@@ -203,7 +240,7 @@ class MusicResponse {
       waveEnergy += (easedPulse(pulse.age, 0.105, 0.195) * pulse.strength) ** 4;
       pulse.age += dt;
     }
-    if ((this.hits[0]?.age ?? 0) >= 0.48) this.hits.shift();
+    if ((this.hits[0]?.age ?? 0) >= 0.51) this.hits.shift();
     this.radius = restingRadius + travel ** 0.25;
     this.horizonPulse = horizonEnergy ** 0.25;
     this.pulse = Math.min(1, energy ** 0.25);
@@ -341,6 +378,7 @@ export class MusicAudioSim {
     this.response.update(dt, liveBands, liveRms, this.smoothedBands);
     this.recordOnsetAndTempo(bassFlux, midFlux);
     this.updateDynamicEffects(dt, bassFlux, midFlux);
+    this.response.updateVoice(dt, liveBands, this.flux);
   }
 
   private recordOnsetAndTempo(bassFlux: number, midFlux: number): void {
@@ -928,6 +966,26 @@ function renderBands(
   function plasma() {
     const bands = s.response?.waves.levels ?? s.smoothedBands;
     const pulse = s.response?.wavePulse ?? s.beatPulse;
+    const response = s.response;
+    const blend = response ? 0.8 * s.playMix : 0;
+    const voice = response?.voice ?? 0;
+    const width = 0.22 + 0.06 * blend;
+    const focus = (f: number) => Math.exp(-Math.pow(Math.abs(f - 0.5) / width, 3.6));
+    const center = (f: number) => h * (0.5 + 0.022 * sin(13 * f - time * 1.45));
+    const gain = 0.52 + 0.48 * voice;
+    const throat = (f: number, j: number, u: number) => {
+      const a = (f - 0.5) / (0.52 + blend * 0.09),
+        p = time * (1.44 + j * 0.19) + j * 1.78;
+      const phase = (u + 1) * PI + p;
+      const lobe =
+        sin(13 * a + p + 0.63 * sin(phase + 7 * a)) * 0.7 +
+        0.41 * sin(17 * a + p * 0.54 + phase) +
+        0.19 * cos(31 * a - p + (u + 1));
+      const vowel = sampleBand(bands, 0.32 + Math.abs(a) * 0.65);
+      const end = Math.max(0, cos(PI * a)) ** 1.8;
+      return center(f) + h * end * (0.018 + 0.19 * voice + 0.073 * vowel) * lobe;
+    };
+
     c.globalCompositeOperation = "source-over";
     c.globalAlpha = 1;
     c.fillStyle = dark ? "#090319" : "#fff8f7";
@@ -937,7 +995,7 @@ function renderBands(
       ? ["#7620ff", "#ec1075", "#ff4614", "#ffb020"]
       : ["#4410ba", "#ba007f", "#fb2253", "#f55300"];
     const n = Math.ceil(w / 3),
-      paths: [number, number, number][] = [];
+      paths: [number, number, number, number][] = [];
     for (let i = 0; i <= n; i++) {
       const f = i / n,
         d = Math.abs(2 * f - 1),
@@ -950,14 +1008,14 @@ function renderBands(
           0.074 * sin(9 * f - time * 0.83) +
           0.053 * cos(16 * f + time * 0.91) +
           0.135 * pulse * sin(22 * f - 3 * time));
-      paths.push([f, spine, a]);
+      paths.push([f, spine, a, focus(f) * Math.min(1, blend * (0.72 + 0.57 * voice))]);
     }
     for (const [j, col] of palette.entries()) {
       const p = time * (1.08 + j * 0.16) + j * 1.84;
       function wave(i: number, u: number) {
         const point = paths[i];
         if (!point) return h / 2;
-        const [f, spine, a] = point,
+        const [f, spine, a, weight] = point,
           phase = 12 * f - p + 0.84 * sin(8 * f + time * 0.7) + u * 0.9;
         const raw =
           spine +
@@ -966,9 +1024,10 @@ function renderBands(
               0.43 * cos(21 * f + p * 0.7 + u) +
               0.64 * u * cos(phase * 0.73 + u) +
               0.1 * sin(44 * f + u * 3 - p));
-        const offset = raw / h - 0.5;
+        const merged = weight === 0 ? raw : raw + (throat(f, j, u) - raw) * weight;
+        const offset = merged / h - 0.5;
         const magnitude = Math.abs(offset);
-        if (magnitude < 0.325) return raw;
+        if (magnitude < 0.325) return merged;
         const reach = 0.325 + 0.17 * Math.tanh((magnitude - 0.325) / 0.17);
         return h * (0.5 + Math.sign(offset) * reach);
       }
@@ -990,6 +1049,48 @@ function renderBands(
           y = wave(idx, pt.depth * 2 - 1) + (pt.angle / tau - 0.5) * h * 0.54;
         if (pt.size > 0.9) wash(x, y, 7, col, 0.51);
         drawParticle(x, y, 0.32 + pt.size * 1.03, dark && pt.size > 0.9 ? "#fffde6" : col, 0.8);
+      }
+    }
+    if (response && blend > 0) {
+      const g = c.createLinearGradient(w * 0.25, 0, w * 0.75, 0);
+      g.addColorStop(0, dark ? "#62a2ff" : "#4633ce");
+      g.addColorStop(0.5, dark ? "#bceeff" : "#671eb7");
+      g.addColorStop(1, dark ? "#ff9bdc" : "#c2126b");
+      const count = Math.max(1, Math.round((w * 0.46) / 2));
+      for (let k = 0; k < count; k++) {
+        const a = k / count,
+          f = 0.27 + a * 0.46,
+          x = f * w;
+        const band = sampleBand(response.voiceBands, 0.29 + Math.abs(a - 0.5) * 0.81);
+        const env = sin(a * PI) ** 1.65;
+        const v =
+          h * env * (0.012 + 0.26 * band + 0.067 * voice) * (0.22 + 0.78 * noiseAt(k + 512));
+        const mid = center(f);
+        c.fillStyle = g;
+        c.globalAlpha = Math.min(1, blend * gain * (0.51 + 0.44 * noiseAt(k + 14)) * env ** 0.38);
+        const light = response.barLight(a);
+        if (light > 0.003) {
+          c.globalCompositeOperation = "source-over";
+          c.globalAlpha += light * (1 - c.globalAlpha);
+          c.fillStyle = dark
+            ? "rgb(" + Math.round(54 + 201 * light) + " 255 255)"
+            : "rgb(" + Math.round(45 + 205 * light) + " " + Math.round(52 + 201 * light) + " 255)";
+        }
+        c.fillRect(x, mid - v, 1.15, 2 * v + 0.45);
+        if (light > 0.003) c.globalCompositeOperation = dark ? "lighter" : "source-over";
+      }
+      for (let j = 0; j < 4; j++) {
+        c.beginPath();
+        for (let k = 0; k <= count; k++) {
+          const a = k / count,
+            f = 0.26 + 0.48 * a;
+          c.lineTo(w * f, center(f) + sin(a * PI) ** 2 * (throat(f, j, 0) - center(f)) * 0.74);
+        }
+        stroke(
+          dark ? (["#59eaff", "#9a8cff", "#ff61cf", "#ffe198"][j] ?? g) : g,
+          Math.min(0.88, blend * 0.8) * gain,
+          1,
+        );
       }
     }
   }
