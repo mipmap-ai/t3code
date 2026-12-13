@@ -9,8 +9,8 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
-import type { EnvironmentPresentation } from "~/state/environments";
-import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
+import { usePrimaryEnvironmentId, type EnvironmentPresentation } from "~/state/environments";
+import { usePairLinkedEnvironment, type AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { peerLinkEnvironment } from "~/state/peerLinks";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -673,6 +673,49 @@ function LinkList({
   );
 }
 
+function AddLinkedMachine({
+  node,
+  incoming,
+  onAddEnvironment,
+}: {
+  readonly node: Extract<FleetNode, { kind: "target" }>;
+  readonly incoming: ReadonlyArray<FleetLinkEdge>;
+  readonly onAddEnvironment: FleetDetailsProps["onAddEnvironment"];
+}) {
+  const gt = useGT();
+  const primary = usePrimaryEnvironmentId();
+  const [busy, setBusy] = useState(false);
+  const localLink = incoming.find(
+    (edge) =>
+      edge.sourceEnvironmentId === primary &&
+      edge.link.access === "full-access" &&
+      edge.health.kind === "reachable",
+  );
+  const manual = () =>
+    onAddEnvironment({ environmentId: node.environmentId, label: node.label, host: node.address });
+  const add = usePairLinkedEnvironment({
+    viaEnvironmentId: primary ?? node.environmentId,
+    environmentId: node.environmentId,
+    label: node.label,
+  });
+  const connect = async () => {
+    if (!localLink) return manual();
+    setBusy(true);
+    try {
+      const result = await add();
+      if (result.type !== "connected") manual();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button size="xs" variant="outline" disabled={busy} onClick={() => void connect()}>
+      <PlusIcon className="size-3" />
+      {gt`Add environment`}
+    </Button>
+  );
+}
+
 function NodeDetails({
   node,
   graph,
@@ -740,20 +783,7 @@ function NodeDetails({
       <div className={SECTION}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <Heading detail={gt`Known only through a link`}>{node.label}</Heading>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              onAddEnvironment({
-                environmentId: node.environmentId,
-                label: node.label,
-                host: node.address,
-              })
-            }
-          >
-            <PlusIcon className="size-3" />
-            {gt`Add environment`}
-          </Button>
+          <AddLinkedMachine node={node} incoming={incoming} onAddEnvironment={onAddEnvironment} />
         </div>
         {/* A machine known only through its links is its links, so each one is shown in full. */}
         <div className="space-y-4">
