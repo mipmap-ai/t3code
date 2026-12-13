@@ -23709,5 +23709,46 @@
   "d8c91b9d8fccf2d7": "Ta bort picks",
   "01bbf965fd409b44": "Svaret kunde inte sparas.",
   "4ffa270ae9f660d3": "Anteckningarna är för långa för att skickas. Korta ner dem och tryck på Skicka val igen.",
-  "5a326344603dc2e7": "Valen kunde inte slutföras."
+  "5a326344603dc2e7": "Valen kunde inte slutföras.",
+  "7f021726efde5ab1": [
+    "Nästa · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Visa trådar",
+  "a65ad03dda72be9a": "Alla",
+  "1b7c524fccf06537": "Väntar på dig",
+  "4471685e1ac421e2": ["Ändringar i ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "Visa resulterande kod",
+  "86080e12f73f5646": "Visa resulterande kod",
+  "a9d3e5f88063c2f4": "Visa ändringar",
+  "41905c776784a67e": "Visa ändringar",
+  "f7bdba1bd073d259": "Kopiera resulterande kod",
+  "fcd050d6caff1976": "godkänd",
+  "c26cc4f576ea4c63": "misslyckad",
+  "ed072549762a3d78": "överhoppad",
+  "a2dc0d0ea7c0511a": "Arbetslayout",
+  "d8ca360cfa5e87ad": "Studio",
+  "43c3384a20089409": "Fokus",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " misslyckade, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " godkända"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tester godkända"
+  ]
 }

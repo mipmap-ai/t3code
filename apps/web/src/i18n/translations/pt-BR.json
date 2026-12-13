@@ -23882,5 +23882,46 @@
   "d8c91b9d8fccf2d7": "Excluir picks",
   "01bbf965fd409b44": "Não foi possível salvar a resposta.",
   "4ffa270ae9f660d3": "As notas são longas demais para enviar. Encurte algumas e pressione Enviar escolhas novamente.",
-  "5a326344603dc2e7": "Não foi possível concluir as escolhas."
+  "5a326344603dc2e7": "Não foi possível concluir as escolhas.",
+  "7f021726efde5ab1": [
+    "Próximo · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Mostrar threads",
+  "a65ad03dda72be9a": "Todos",
+  "1b7c524fccf06537": "Precisa de você",
+  "4471685e1ac421e2": ["Alterações em ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "Ver o código resultante",
+  "86080e12f73f5646": "Ver o código resultante",
+  "a9d3e5f88063c2f4": "Mostrar alterações",
+  "41905c776784a67e": "Mostrar alterações",
+  "f7bdba1bd073d259": "Copiar o código resultante",
+  "fcd050d6caff1976": "aprovado",
+  "c26cc4f576ea4c63": "falhou",
+  "ed072549762a3d78": "ignorado",
+  "a2dc0d0ea7c0511a": "Layout de trabalho",
+  "d8ca360cfa5e87ad": "Estúdio",
+  "43c3384a20089409": "Foco",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " falharam, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " aprovados"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " testes aprovados"
+  ]
 }

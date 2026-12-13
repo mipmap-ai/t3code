@@ -377,6 +377,9 @@ import {
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
+import { NextNeedsYouLink } from "../supernova/NextNeedsYouLink";
+import { useThreadFilter } from "../supernova/workspaceState";
+import { WorkspaceModeToggle } from "../supernova/WorkspaceModeToggle";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
 import { NoActiveThreadState } from "./NoActiveThreadState";
@@ -1276,6 +1279,8 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const [threadFilter] = useThreadFilter();
+  const showNextNeedsYou = !embedded && threadFilter === "needs";
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -3789,6 +3794,7 @@ export default function ChatView(props: ChatViewProps) {
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
+    !showNextNeedsYou &&
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -3796,6 +3802,7 @@ export default function ChatView(props: ChatViewProps) {
     !hasQueuedTurns &&
     missingWorkspace === null ? null : (
       <>
+        {showNextNeedsYou ? <NextNeedsYouLink threadKey={activeThreadKey} /> : null}
         {pendingHandoff === null ? null : (
           <div className="chat-content-lane">
             <HandoffRow
@@ -3958,10 +3965,26 @@ export default function ChatView(props: ChatViewProps) {
     "rightPanel.toggleMaximized",
   );
   const panelToggleControls = (
-    <PanelLayoutControls
-      {...panelToggleControlProps}
-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
-    />
+    <>
+      {/* The layout toggle shows or hides the main window's sidebar, which a pop-out lacks. */}
+      {embedded || poppedOut ? null : (
+        <WorkspaceModeToggle
+          onEnterFocus={() => {
+            // The details card opens inline once the sidebar frees the room, so close it there too.
+            if (activeThreadRef) {
+              const panels = useRightPanelStore.getState();
+              panels.setThreadPanelOpen(activeThreadRef, "inline", false);
+              panels.setThreadPanelOpen(activeThreadRef, "popover", false);
+            }
+            if (rightPanelOpen) toggleRightPanelStable();
+          }}
+        />
+      )}
+      <PanelLayoutControls
+        {...panelToggleControlProps}
+        showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+      />
+    </>
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
   const panelLayoutControls = (

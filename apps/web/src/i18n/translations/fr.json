@@ -23986,5 +23986,46 @@
   "d8c91b9d8fccf2d7": "Supprimer les picks",
   "01bbf965fd409b44": "Impossible d’enregistrer la réponse.",
   "4ffa270ae9f660d3": "Les notes sont trop longues pour être envoyées. Raccourcissez-les puis cliquez à nouveau sur Envoyer les choix.",
-  "5a326344603dc2e7": "Impossible de finaliser les choix."
+  "5a326344603dc2e7": "Impossible de finaliser les choix.",
+  "7f021726efde5ab1": [
+    "Suivant · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Afficher les fils",
+  "a65ad03dda72be9a": "Tous",
+  "1b7c524fccf06537": "Vous attend",
+  "4471685e1ac421e2": ["Modifications de ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "Voir le code obtenu",
+  "86080e12f73f5646": "Voir le code obtenu",
+  "a9d3e5f88063c2f4": "Afficher les modifications",
+  "41905c776784a67e": "Afficher les modifications",
+  "f7bdba1bd073d259": "Copier le code obtenu",
+  "fcd050d6caff1976": "réussi",
+  "c26cc4f576ea4c63": "échoué",
+  "ed072549762a3d78": "ignoré",
+  "a2dc0d0ea7c0511a": "Disposition de travail",
+  "d8ca360cfa5e87ad": "Studio",
+  "43c3384a20089409": "Concentration",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " échoués, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " réussis"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tests réussis"
+  ]
 }

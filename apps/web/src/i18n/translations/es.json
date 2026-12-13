@@ -23874,5 +23874,46 @@
   "d8c91b9d8fccf2d7": "Eliminar picks",
   "01bbf965fd409b44": "No se pudo guardar la respuesta.",
   "4ffa270ae9f660d3": "Las notas son demasiado largas para enviarlas. Acorta algunas y vuelve a pulsar Enviar selecciones.",
-  "5a326344603dc2e7": "No se pudieron finalizar las selecciones."
+  "5a326344603dc2e7": "No se pudieron finalizar las selecciones.",
+  "7f021726efde5ab1": [
+    "Siguiente · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Mostrar hilos",
+  "a65ad03dda72be9a": "Todos",
+  "1b7c524fccf06537": "Te necesita",
+  "4471685e1ac421e2": ["Cambios en ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "Ver el código resultante",
+  "86080e12f73f5646": "Ver el código resultante",
+  "a9d3e5f88063c2f4": "Mostrar cambios",
+  "41905c776784a67e": "Mostrar cambios",
+  "f7bdba1bd073d259": "Copiar el código resultante",
+  "fcd050d6caff1976": "superada",
+  "c26cc4f576ea4c63": "fallida",
+  "ed072549762a3d78": "omitida",
+  "a2dc0d0ea7c0511a": "Diseño de trabajo",
+  "d8ca360cfa5e87ad": "Estudio",
+  "43c3384a20089409": "Enfoque",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " fallidas, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " superadas"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pruebas superadas"
+  ]
 }

@@ -25528,5 +25528,46 @@
   "d8c91b9d8fccf2d7": "Usuń wybory",
   "01bbf965fd409b44": "Nie udało się zapisać odpowiedzi.",
   "4ffa270ae9f660d3": "Notatki są zbyt długie do wysłania. Skróć część z nich i kliknij Wyślij wybory ponownie.",
-  "5a326344603dc2e7": "Nie udało się zakończyć wyborów."
+  "5a326344603dc2e7": "Nie udało się zakończyć wyborów.",
+  "7f021726efde5ab1": [
+    "Dalej · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Pokaż wątki",
+  "a65ad03dda72be9a": "Wszystkie",
+  "1b7c524fccf06537": "Czeka na ciebie",
+  "4471685e1ac421e2": ["Zmiany w ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "Pokaż wynikowy kod",
+  "86080e12f73f5646": "Pokaż wynikowy kod",
+  "a9d3e5f88063c2f4": "Pokaż zmiany",
+  "41905c776784a67e": "Pokaż zmiany",
+  "f7bdba1bd073d259": "Kopiuj wynikowy kod",
+  "fcd050d6caff1976": "zaliczony",
+  "c26cc4f576ea4c63": "niezaliczony",
+  "ed072549762a3d78": "pominięty",
+  "a2dc0d0ea7c0511a": "Układ pracy",
+  "d8ca360cfa5e87ad": "Studio",
+  "43c3384a20089409": "Skupienie",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " niezaliczonych, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " zaliczonych"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " testów zaliczonych"
+  ]
 }

@@ -320,6 +320,7 @@ function ThemeLibraryCard({
               </div>
             ) : (
               <ThemePreviewCircles
+                themeId={theme.id}
                 label={theme.label}
                 activeModes={activeModes}
                 onSelectMode={onUseMode}

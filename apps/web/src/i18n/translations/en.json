@@ -23572,5 +23572,46 @@
   "d8c91b9d8fccf2d7": "Delete picks",
   "01bbf965fd409b44": "The answer could not be saved.",
   "4ffa270ae9f660d3": "The notes are too long to send. Shorten some and press Send picks again.",
-  "5a326344603dc2e7": "The picks could not be finished."
+  "5a326344603dc2e7": "The picks could not be finished.",
+  "7f021726efde5ab1": [
+    "Next · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "e0843c4aaaf429aa": "Show threads",
+  "a65ad03dda72be9a": "All",
+  "1b7c524fccf06537": "Needs you",
+  "4471685e1ac421e2": ["Changes to ", ["_gt_1"]],
+  "efcd54fcb1555ad6": "View resulting code",
+  "86080e12f73f5646": "View resulting code",
+  "a9d3e5f88063c2f4": "Show changes",
+  "41905c776784a67e": "Show changes",
+  "f7bdba1bd073d259": "Copy resulting code",
+  "fcd050d6caff1976": "passed",
+  "c26cc4f576ea4c63": "failed",
+  "ed072549762a3d78": "skipped",
+  "a2dc0d0ea7c0511a": "Working layout",
+  "d8ca360cfa5e87ad": "Studio",
+  "43c3384a20089409": "Focus",
+  "fe47bae3bd937794": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " failed, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " passed"
+  ],
+  "9dac74931735e977": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tests passed"
+  ]
 }

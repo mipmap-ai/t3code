@@ -268,6 +268,9 @@ import {
   SidebarThreadGroup,
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
+import { SidebarThreadFilters } from "../supernova/SidebarThreadFilters";
+import { countThreadFilters, filterSidebarPartition } from "../supernova/workspace.logic";
+import { useThreadFilter } from "../supernova/workspaceState";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -538,7 +541,7 @@ function useSidebarThreads(input: {
       ? settledTail.count
       : THREAD_LIST_SETTLED_INITIAL_COUNT;
 
-  const partition = partitionSidebarThreads({
+  const fullPartition = partitionSidebarThreads({
     threads,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -549,6 +552,14 @@ function useSidebarThreads(input: {
     sortActiveBySend: folderGroups !== null,
     clockKey: `${nowMinute}:${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
+  const [threadFilter] = useThreadFilter();
+  const openThreads = [
+    ...fullPartition.pinnedThreads,
+    ...fullPartition.activeThreads,
+    ...fullPartition.workingThreads,
+  ];
+  const filterCounts = countThreadFilters(openThreads);
+  const partition = filterSidebarPartition(fullPartition, threadFilter);
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -629,14 +640,16 @@ function useSidebarThreads(input: {
     for (const thread of list) sectionByThreadKey.set(threadShellKey(thread), section);
   }
   return {
+    filterCounts,
     ...partition,
     threads,
+    // Search reaches every thread, whatever the filter shows.
     searchableThreads: [
-      ...pinnedThreads,
-      ...activeThreads,
-      ...workingThreads,
-      ...snoozedThreads,
-      ...settledThreads,
+      ...fullPartition.pinnedThreads,
+      ...fullPartition.activeThreads,
+      ...fullPartition.workingThreads,
+      ...fullPartition.snoozedThreads,
+      ...fullPartition.settledThreads,
     ],
     settledVisibleCount,
     settledCount,
@@ -1346,6 +1359,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
 
   const {
+    filterCounts,
     pinnedThreads,
     draggableThreadKeys,
     activeThreads,
@@ -3550,6 +3564,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            {isSearchingThreads ? null : <SidebarThreadFilters counts={filterCounts} />}
           </SidebarGroup>
         }
       >

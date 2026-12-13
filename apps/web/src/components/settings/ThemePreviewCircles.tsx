@@ -12,6 +12,8 @@ import {
   type ThemeAppearance,
   type ThemeDefinition,
 } from "../../themePalette";
+import prismLight from "../../supernova/prism-light.svg?url";
+import prismDark from "../../supernova/prism-dark.svg?url";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const THEME_PREVIEW_ROLES = [
@@ -150,11 +152,13 @@ export function ThemePreviewCircle({
 }
 
 export function ThemePreviewCircles({
+  themeId,
   label,
   activeModes,
   onSelectMode,
   previews,
 }: {
+  themeId: string;
   label: string;
   activeModes: ReadonlyArray<ThemeMode>;
   onSelectMode: (mode: ThemeMode) => void;
@@ -187,7 +191,15 @@ export function ThemePreviewCircles({
                 }}
                 type="button"
               >
-                <ThemePreviewCircle colors={preview.colors} mode={mode} />
+                {themeId === "supernova" ? (
+                  <img
+                    alt=""
+                    className="size-14 rounded-full border-2 border-background"
+                    src={mode === "light" ? prismLight : prismDark}
+                  />
+                ) : (
+                  <ThemePreviewCircle colors={preview.colors} mode={mode} />
+                )}
                 {isPicked ? (
                   <>
                     <span
