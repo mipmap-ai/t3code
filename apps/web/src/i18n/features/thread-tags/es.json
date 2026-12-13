@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Descartar sugerencia ", ["tag"]],
   "095b6a20f369c814": "Compacto",
+  "148fcf561d690127": "Añadir todas",
   "21e4eefcc1f8255d": [
     "Los nombres de etiqueta pueden tener como máximo ",
     ["max"],
@@ -23,7 +25,9 @@
   "db91bc6eb48f856b": "Restablecer filas en secciones de etiquetas",
   "dee307739383ca27": "Tamaño de fila en las secciones de etiquetas. Normal coincide con la sección de estado de cada hilo; Compacto muestra una línea por hilo con un chevrón que abre la tarjeta completa.",
   "e519cded8e88706b": "Rosa",
+  "e7c5095532619ab5": "Sugeridas",
   "efe54c2c321cb771": "Buscar o crear una etiqueta",
   "f21d45ec91393382": "Naranja",
-  "f2a942cdc4d493ab": "Amarillo"
+  "f2a942cdc4d493ab": "Amarillo",
+  "f34c9c4419d3c2c0": "Sugiriendo etiquetas…"
 }

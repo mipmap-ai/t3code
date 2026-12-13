@@ -9,6 +9,7 @@ import json
 import pathlib
 import re
 import shlex
+import subprocess
 import sys
 from collections import defaultdict
 from typing import Any
@@ -70,12 +71,38 @@ IMPORT_RE = re.compile(r"""(?:from|import)\s+["']([^"']+)["']""")
 CODE_SUFFIXES = {".ts", ".tsx", ".js", ".mjs", ".cjs"}
 
 
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def sha256_file(path: pathlib.Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _read_patcher_file(
+    patcher_root: pathlib.Path,
+    rel_path: str,
+    patcher_ref: str | None,
+) -> bytes:
+    if patcher_ref is None:
+        full = patcher_root / rel_path
+        if not full.is_file():
+            raise FileNotFoundError(f"Missing patcher file: {full}")
+        return full.read_bytes()
+    res = subprocess.run(
+        ["git", "-C", str(patcher_root), "show", f"{patcher_ref}:{rel_path}"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        raise FileNotFoundError(f"Missing {patcher_ref}:{rel_path} in {patcher_root}: {err}")
+    return res.stdout
 
 
 def _unquote_git_path(raw: str) -> str:
@@ -247,16 +274,13 @@ def discover_direct_import_deps(
 def build_ownership_map(
     patcher_root: pathlib.Path,
     source_repo: pathlib.Path | None = None,
+    patcher_ref: str | None = None,
 ) -> dict[str, Any]:
-    patches_dir = patcher_root / "patches"
-    index_path = patches_dir / "index.json"
-    if not index_path.is_file():
-        raise FileNotFoundError(f"Missing patch index: {index_path}")
-
-    index_data = json.loads(index_path.read_text(encoding="utf-8"))
+    index_bytes = _read_patcher_file(patcher_root, "patches/index.json", patcher_ref)
+    index_data = json.loads(index_bytes.decode("utf-8"))
     patch_entries = index_data.get("patches", [])
     if not isinstance(patch_entries, list) or not patch_entries:
-        raise ValueError(f"No patches listed in {index_path}")
+        raise ValueError(f"No patches listed in patches/index.json at {patcher_root}")
 
     features: dict[str, dict[str, Any]] = {}
     path_to_owners: dict[str, set[str]] = defaultdict(set)
@@ -264,16 +288,28 @@ def build_ownership_map(
 
     for entry in patch_entries:
         fid = entry["id"]
-        patch_json_path = patches_dir / fid / "patch.json"
-        diff_path = patches_dir / fid / "changes.patch"
-        if not patch_json_path.is_file():
-            raise FileNotFoundError(f"Missing patch manifest: {patch_json_path}")
-        if not diff_path.is_file():
-            raise FileNotFoundError(f"Missing baseline diff: {diff_path}")
+        patch_json_rel = f"patches/{fid}/patch.json"
+        diff_rel = f"patches/{fid}/changes.patch"
+        patch_json_bytes = _read_patcher_file(patcher_root, patch_json_rel, patcher_ref)
+        diff_bytes = _read_patcher_file(patcher_root, diff_rel, patcher_ref)
 
-        manifest = json.loads(patch_json_path.read_text(encoding="utf-8"))
-        diff_text = diff_path.read_text(encoding="utf-8", errors="replace")
+        manifest = json.loads(patch_json_bytes.decode("utf-8"))
+        diff_text = diff_bytes.decode("utf-8", errors="replace")
         owned_paths, added_paths = parse_patch_diff_paths(diff_text)
+
+        # Include native per-feature split translation catalogs so routine i18n edits stay targeted.
+        if source_repo is not None and source_repo.is_dir():
+            native_i18n_paths: set[str] = set()
+            for app_name in ("web", "mobile"):
+                feat_i18n_dir = source_repo / "apps" / app_name / "src" / "i18n" / "features" / fid
+                if feat_i18n_dir.is_dir():
+                    for json_file in sorted(feat_i18n_dir.glob("*.json")):
+                        if json_file.is_file():
+                            native_i18n_paths.add(json_file.relative_to(source_repo).as_posix())
+            if native_i18n_paths:
+                owned_paths = sorted(set(owned_paths) | native_i18n_paths)
+                added_paths = sorted(set(added_paths) | native_i18n_paths)
+
         added_by_feature[fid] = added_paths
 
         for rel in owned_paths:
@@ -319,10 +355,10 @@ def build_ownership_map(
             "checks": checks_out,
             "releaseJourneyCount": len(journeys),
             "provenance": {
-                "patchJsonPath": f"patches/{fid}/patch.json",
-                "patchJsonSha256": sha256_file(patch_json_path),
-                "changesPatchPath": f"patches/{fid}/changes.patch",
-                "changesPatchSha256": sha256_file(diff_path),
+                "patchJsonPath": patch_json_rel,
+                "patchJsonSha256": sha256_bytes(patch_json_bytes),
+                "changesPatchPath": diff_rel,
+                "changesPatchSha256": sha256_bytes(diff_bytes),
             },
         }
 
@@ -348,7 +384,7 @@ def build_ownership_map(
         "generatedBy": "mipmap/dev/generate_ownership_map.py",
         "provenance": {
             "indexJsonPath": "patches/index.json",
-            "indexJsonSha256": sha256_file(index_path),
+            "indexJsonSha256": sha256_bytes(index_bytes),
             "featureCount": len(features),
             "trackedPathCount": len(sorted_path_to_owners),
             "sharedPathCount": len(shared_paths),
@@ -374,6 +410,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Explicit read-only path to t3-patcher repository containing patches/.",
     )
     parser.add_argument(
+        "--patcher-ref",
+        type=str,
+        default=None,
+        help="Optional git ref/commit in --patcher-root to read patches/ from without checkout.",
+    )
+    parser.add_argument(
         "--source-repo",
         type=pathlib.Path,
         default=DEFAULT_SOURCE_REPO,
@@ -393,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     source_repo = args.source_repo if args.source_repo and args.source_repo.is_dir() else None
-    ownership_map = build_ownership_map(args.patcher_root, source_repo)
+    ownership_map = build_ownership_map(args.patcher_root, source_repo, patcher_ref=args.patcher_ref)
     rendered = json.dumps(ownership_map, indent=2, sort_keys=False) + "\n"
 
     if args.check:

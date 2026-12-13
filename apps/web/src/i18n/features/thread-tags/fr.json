@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Ignorer la suggestion ", ["tag"]],
   "095b6a20f369c814": "Compact",
+  "148fcf561d690127": "Tout ajouter",
   "21e4eefcc1f8255d": ["Les noms d’étiquette sont limités à ", ["max"], " caractères."],
   "239e08b0c835151f": "Normal",
   "31c7c4bab4449e00": "Masquer les détails du fil",
@@ -19,7 +21,9 @@
   "db91bc6eb48f856b": "Réinitialiser les lignes des sections d’étiquettes",
   "dee307739383ca27": "Taille des lignes sous les sections d’étiquettes. Normal reprend la section de statut de chaque fil ; Compact affiche une ligne par fil avec un chevron qui ouvre la carte complète.",
   "e519cded8e88706b": "Rose",
+  "e7c5095532619ab5": "Suggérés",
   "efe54c2c321cb771": "Rechercher ou créer une étiquette",
   "f21d45ec91393382": "Orange",
-  "f2a942cdc4d493ab": "Jaune"
+  "f2a942cdc4d493ab": "Jaune",
+  "f34c9c4419d3c2c0": "Suggestion de tags…"
 }

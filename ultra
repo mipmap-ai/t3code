@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Local Ultra actions. Only explicit install and rollback requests touch Applications."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+from mipmap.delivery import cli
+from mipmap.delivery.channel import verify_channel
+from mipmap.delivery.errors import DeliveryError
+from mipmap.delivery.identity import validate_source_tree
+from mipmap.delivery.install import find_running_app_pids, install_status, install_release, rollback_install
+
+ROOT = Path(__file__).resolve().parent
+CHANNEL = ROOT.parent / "local-channel"
+APP = Path("/Applications/Ultra.app")
+LABEL = "ai.mipmap.ultra.local-update"
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, timeout=60, text=True).strip()
+
+
+def updates(version):
+    refs = git("ls-remote", "--tags", "--refs", "upstream", "refs/tags/v*")
+    versions = [tuple(map(int, v.split("."))) for v in re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", refs, re.M)]
+    current = tuple(map(int, version.split(".")))
+    if not versions:
+        raise SystemExit("No stable upstream tags were returned.")
+    latest = max(versions)
+    print(f"Ultra source {git('rev-parse', '--short', 'HEAD')}")
+    print(f"Upstream base {version}, latest stable {'.'.join(map(str, latest))}")
+    if latest > current:
+        print("A stable upgrade is available. Merge the upstream tag on a feature branch and verify it before release.")
+    remote = git("ls-remote", "origin", "refs/heads/ultra")
+    if remote:
+        print(f"Published Ultra branch {remote.split()[0][:10]}")
+
+
+def request(action):
+    head = validate_source_tree(ROOT).head_commit if action == "install" else "-"
+    status = install_status(shadow_root=CHANNEL)
+    installed = status["installedState"] or {}
+    if action == "install":
+        release = verify_channel(shadow_root=CHANNEL)
+        if release["repoHead"] != head:
+            raise SystemExit("Build and verify this commit before installing it.")
+        if release["bundleSha256"] == installed.get("activeBundleSha256"):
+            raise SystemExit("Already installed.")
+        pin = release["releaseId"]
+    else:
+        pin = installed.get("activeFallbackId")
+        if not pin:
+            raise SystemExit("No installed fallback is available.")
+    if not find_running_app_pids(APP):
+        return apply(action, pin, head, False)
+    domain = f"gui/{os.getuid()}"
+    service = f"{domain}/{LABEL}"
+    job = subprocess.run(["launchctl", "print", service], capture_output=True, text=True)
+    if job.returncode == 0:
+        if re.search(r"^\s*pid = \d+", job.stdout, re.M):
+            raise SystemExit("An Ultra update is already waiting. Use ./ultra status.")
+        subprocess.run(["launchctl", "bootout", service], check=True)
+    jobfile = CHANNEL / "on-quit.plist"
+    log = CHANNEL / "on-quit.log"
+    options = dict(Label=LABEL, RunAtLoad=True, KeepAlive=False, WorkingDirectory=str(ROOT),
+                   ProgramArguments=[sys.executable, "-B", str(ROOT/"ultra"), "_apply", action, pin, head],
+                   StandardOutPath=str(log), StandardErrorPath=str(log))
+    jobfile.write_bytes(plistlib.dumps(options))
+    subprocess.run(["launchctl", "bootstrap", domain, str(jobfile)], check=True)
+    print(f"Queued {action} of {pin}. Quit Ultra normally when ready. Log: {log}")
+
+
+def apply(action, pin, head, reopen):
+    if reopen:
+        print(f"Waiting for Ultra to quit before {action} of {pin}", flush=True)
+        deadline = time.monotonic() + 86400
+        while pids := find_running_app_pids(APP):
+            if time.monotonic() >= deadline:
+                raise SystemExit(f"Update expired after 24 hours. Ultra processes still running: {pids}")
+            time.sleep(3)
+        time.sleep(2)
+    if action == "install":
+        validate_source_tree(ROOT, expected_head_commit=head)
+        release = verify_channel(shadow_root=CHANNEL)
+        if (release["releaseId"], release["repoHead"]) != (pin, head):
+            raise SystemExit("Staged release changed. Request installation again.")
+        install_release(shadow_root=CHANNEL, release_id=pin)
+    else:
+        state = install_status(shadow_root=CHANNEL)["installedState"] or {}
+        if state.get("activeFallbackId") != pin:
+            raise SystemExit("Fallback changed. Request rollback again.")
+        rollback_install(shadow_root=CHANNEL, fallback_id=pin)
+    print(f"Completed {action} of {pin}", flush=True)
+    if reopen:
+        subprocess.run(["/usr/bin/open", str(APP)], check=True)
+
+
+def main():
+    os.umask(0o077)
+    os.chdir(ROOT)
+    if len(sys.argv) == 5 and sys.argv[1] == "_apply" and sys.argv[2] in ("install","rollback"):
+        return apply(*sys.argv[2:], True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["updates","plan","build","verify","status","install","rollback"])
+    action = parser.parse_args().action
+    version = json.loads((ROOT / "mipmap/features.json").read_text())["bases"]["upstream"]["version"]
+    if action == "updates":
+        return updates(version)
+    if action in ("install", "rollback"):
+        return request(action)
+    if action == "status":
+        print(json.dumps(install_status(shadow_root=CHANNEL), indent=2))
+        subprocess.run(["launchctl", "list", LABEL], stderr=subprocess.DEVNULL)
+    args = ["run" if action == "build" else action, "--shadow-root", str(CHANNEL)]
+    if action in ("build", "plan"):
+        args += ["--repo-root", str(ROOT), "--build-version", version, "--public-connect", "--verify-workers", "3"]
+        if action == "plan":
+            args += ["--allow-dirty"]
+    return cli.main(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, DeliveryError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

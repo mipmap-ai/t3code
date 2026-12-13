@@ -1,15 +1,7 @@
 {
-  "1b7c524fccf06537": "Vous attend",
   "41905c776784a67e": "Afficher les modifications",
   "43c3384a20089409": "Concentration",
   "4471685e1ac421e2": ["Modifications de ", ["_gt_1"]],
-  "7f021726efde5ab1": [
-    "Suivant · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "86080e12f73f5646": "Voir le code obtenu",
   "9dac74931735e977": [
     {
@@ -27,6 +19,7 @@
   "ed072549762a3d78": "ignoré",
   "efcd54fcb1555ad6": "Voir le code obtenu",
   "f7bdba1bd073d259": "Copier le code obtenu",
+  "fc05d4fb26dd6f1a": "Tags",
   "fcd050d6caff1976": "réussi",
   "fe47bae3bd937794": [
     {

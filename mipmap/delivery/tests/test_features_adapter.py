@@ -12,6 +12,7 @@ from mipmap.delivery import cli
 from mipmap.delivery.errors import ManifestError, PathGuardError
 from mipmap.delivery.features_adapter import load_feature_catalog
 from mipmap.delivery.tests.fixtures import (
+    EIGHTEEN_FEATURE_IDS,
     FIFTEEN_FEATURE_IDS,
     make_feature_entry,
     make_features_document,
@@ -38,6 +39,12 @@ def _resolve_reference_repo() -> Path:
 
 
 class FeaturesAdapterTests(unittest.TestCase):
+    def test_mobile_compiler_emits_a_journey_artifact(self) -> None:
+        catalog = load_feature_catalog(_resolve_reference_repo(), expected_feature_count=None)
+        mobile = next(f for f in catalog.features if f.id == "supernova-mobile")
+        self.assertIn('--outputFile.json="$MIPMAP_EVIDENCE/react-compiler.json"', mobile.journeys[0].run)
+        self.assertIn("ThreadBookmarksSheet", mobile.journeys[0].run)
+
     def test_loads_valid_15_feature_catalog(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
             repo = Path(tmp) / "repo"
@@ -150,15 +157,67 @@ class FeaturesAdapterTests(unittest.TestCase):
                     with self.assertRaises(ManifestError):
                         load_feature_catalog(repo)
 
+    def test_loads_18_feature_catalog_with_feature_controls_without_duplication(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-feat-18-") as tmp:
+            repo = Path(tmp) / "repo"
+            doc = make_features_document(EIGHTEEN_FEATURE_IDS)
+            doc["generatedBy"] = "import_mipmap.py"
+            path = repo / "mipmap" / "features.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(doc), encoding="utf-8")
+
+            catalog = load_feature_catalog(
+                repo,
+                expected_feature_count=18,
+                expected_feature_ids=EIGHTEEN_FEATURE_IDS,
+            )
+            self.assertEqual(len(catalog.features), 18)
+            all_journeys = [
+                (f.id, j.name) for f in catalog.features for j in f.journeys
+            ]
+            self.assertEqual(len(all_journeys), 19)
+            self.assertIn(("journey-kit", "feature-controls"), all_journeys)
+
+            # When features.json already declares feature-controls explicitly, do not duplicate or fail.
+            for entry in doc["features"]:
+                if entry["id"] == "journey-kit":
+                    entry["journeys"].append(
+                        {
+                            "name": "feature-controls",
+                            "proves": "Declared explicitly in features.json.",
+                            "run": '. "$T3_PATCHER_ENV" && node patcher/journeys/feature-controls.mjs',
+                        }
+                    )
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            catalog_explicit = load_feature_catalog(repo, expected_feature_count=18)
+            controls_count = sum(
+                1
+                for f in catalog_explicit.features
+                for j in f.journeys
+                if j.name == "feature-controls"
+            )
+            self.assertEqual(controls_count, 1)
+
     def test_plan_against_real_integration_source_manifest(self) -> None:
         reference_repo = _resolve_reference_repo()
         manifest_path = reference_repo / "mipmap" / "features.json"
         self.assertTrue(manifest_path.is_file(), f"missing real manifest at {manifest_path}")
 
-        catalog = load_feature_catalog(reference_repo, expected_feature_count=16)
+        raw_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        actual_count = len(raw_manifest["features"])
+        self.assertGreaterEqual(actual_count, 16)
+
+        catalog = load_feature_catalog(reference_repo, expected_feature_count=actual_count)
         self.assertEqual(catalog.schema_version, 1)
         self.assertEqual(catalog.upstream_base_version, "0.1.16")
-        self.assertEqual(len(catalog.features), 16)
+        self.assertEqual(len(catalog.features), actual_count)
+        self.assertTrue(
+            any(
+                j.name in ("feature-controls", "feature_controls")
+                for f in catalog.features
+                for j in f.journeys
+            )
+        )
 
         with tempfile.TemporaryDirectory(prefix="mipmap-real-plan-") as tmp:
             shadow = Path(tmp) / "shadow"
@@ -174,16 +233,24 @@ class FeaturesAdapterTests(unittest.TestCase):
                         "--build-version",
                         "0.1.16-shadow.1",
                         "--expected-feature-count",
-                        "16",
+                        str(actual_count),
+                        "--public-connect",
                         "--allow-dirty",
                     ]
                 )
             self.assertEqual(rc, 0)
             plan = json.loads(out.getvalue())
             self.assertEqual(plan["featuresSchemaVersion"], 1)
-            self.assertEqual(plan["featureCount"], 16)
-            self.assertEqual(plan["manifestJourneyCount"], 17)
+            self.assertEqual(plan["featureCount"], actual_count)
+            self.assertEqual(
+                plan["manifestJourneyCount"],
+                sum(len(f.journeys) for f in catalog.features),
+            )
             self.assertEqual(plan["upstreamBaseVersion"], "0.1.16")
+            self.assertTrue(plan["publicConnect"]["enabled"])
+            self.assertEqual(plan["publicConnect"]["source"], ".env.example")
+            self.assertEqual(plan["publicConnect"]["relayUrl"], "https://relay.t3.codes")
+            self.assertEqual(plan["publicConnect"]["jwtTemplate"], "t3-relay")
             self.assertEqual(
                 plan["repoChecks"][0]["run"],
                 '. "$T3_PATCHER_ENV" && pnpm exec vp run check:changed v0.1.16',

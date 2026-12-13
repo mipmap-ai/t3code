@@ -359,8 +359,8 @@
       "order": 7,
       "id": "patch-updates",
       "title": "Patch updates",
-      "summary": "On a desktop build made by T3 Patcher (with <T3 home>/userdata/patcher/installed.json), the sidebar's update pill reads the feed of every patch repository that's on (the patcher's feeds.json, else the record's feeds, else its feed), in order: the first's version wins a patch two list, and a feed it can't read (or a repository with none) leaves out the later ones too, failing the check when it is the first; with no feed to check, earlier offers are cleared and offers newer versions of installed patches, brand-new published patches (enabled by default unless turned off in stack.json), and new T3 Code versions; Update runs the patcher's update command (rebuild with every enabled patch, check, install, relaunch) instead of electron-updater, showing its steps live. On Android builds, checks the published android-release.json manifest on launch, on foreground resume, and from Settings → About, streams and SHA-256 verifies the APK natively via T3ApkUpdater, and launches Android's system package installer for in-place upgrades. T3CODE_PATCH_UPDATE_FEED replaces the desktop feeds with one, T3CODE_UPDATE_STARTUP_DELAY_MS overrides the startup poll delay in tests and journeys, T3CODE_ANDROID_VERSION_CODE sets Android versionCode, and T3CODE_ANDROID_UPDATE_MANIFEST_URL overrides the Android release manifest URL.",
-      "version": 11,
+      "summary": "On a desktop build made by T3 Patcher (with <T3 home>/userdata/patcher/installed.json), the sidebar's update pill reads the feed of every patch repository that's on (the patcher's feeds.json, else the record's feeds, else its feed), in order: the first's version wins a patch two list, and a feed it can't read (or a repository with none) leaves out the later ones too, failing the check when it is the first; with no feed to check, earlier offers are cleared and offers newer versions of installed patches, brand-new published patches (enabled by default unless turned off in stack.json), and new T3 Code versions; Update runs the patcher's update command (rebuild with every enabled patch, check, install, relaunch) instead of electron-updater, showing its steps live. On Android builds, checks the published android-release.json manifest on launch, on foreground resume, and from Settings → About, streams and SHA-256 verifies the APK natively via T3ApkUpdater, and launches Android's system package installer for in-place upgrades. Production mobile app.config.ts fails closed unless T3 Connect public configuration (T3CODE_RELAY_URL, T3CODE_CLERK_PUBLISHABLE_KEY, T3CODE_CLERK_JWT_TEMPLATE) or T3CODE_ALLOW_UNCONFIGURED_MOBILE=1 is set. T3CODE_PATCH_UPDATE_FEED replaces the desktop feeds with one, T3CODE_UPDATE_STARTUP_DELAY_MS overrides the startup poll delay in tests and journeys, T3CODE_ANDROID_VERSION_CODE sets Android versionCode, and T3CODE_ANDROID_UPDATE_MANIFEST_URL overrides the Android release manifest URL.",
+      "version": 12,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
@@ -391,15 +391,15 @@
         }
       ],
       "source": {
-        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patcherRevision": "881efd3c48aab82b9aab129a490d9fd1d06ff3b4",
         "patchJsonPath": "patches/patch-updates/patch.json",
-        "patchJsonSha256": "e6ed10b127dc4c5c084c6947b95aa635c63feab1c0278cb783ab33543d66d27a",
+        "patchJsonSha256": "7e8b73322243af437ab6e4eecab90ca548465c297a79901d4b6e73bf95c46809",
         "changesPatchPath": "patches/patch-updates/changes.patch",
-        "changesPatchSha256": "cf6af1119a98eb5c1cfba1b76fdd52344a38bf98da2db5942d350e0d0d10d21e",
-        "changesPatchBytes": 192602,
+        "changesPatchSha256": "c83240417928460d302225a481a6865c9ec5a0d4f6c5238f6b7b9fdab755cdbe",
+        "changesPatchBytes": 196033,
         "importedCommit": "0948087ad9229537a1943bac0a2230699af6f8ec",
         "importedTree": "27e01dc3a2f081be7b8499796c4fcfdc2a66d197",
-        "filesTouchedCount": 47
+        "filesTouchedCount": 48
       }
     },
     {
@@ -457,8 +457,8 @@
       "order": 9,
       "id": "sticky-section-headers",
       "title": "Sticky section headers",
-      "summary": "Adds sticky section headers for Active, Working, Snoozed, and Settled thread groups in the mobile thread list (both Expo mobile and mobile-nitro) with green Active and red Settled status dots and tinted count pills, pinned scroll offsets, and localized active-thread counts, renders the desktop Active section header row and thread count matching Working, Snoozed, and Settled, and includes Archduke as a built-in stock theme with its light/dark palettes, sidebar colors, and Signal Badges sidebar CSS.",
-      "version": 3,
+      "summary": "Adds sticky section headers for Active, Working, Snoozed, and Settled thread groups in the mobile thread list (both Expo mobile and mobile-nitro) with green Active and red Settled status dots and tinted count pills, pinned scroll offsets, and localized active-thread counts, renders the collapsible desktop Active section header row and thread count matching Working, Snoozed, and Settled, and includes Archduke as a built-in stock theme with its light/dark palettes, sidebar colors, and Signal Badges sidebar CSS.",
+      "version": 4,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
@@ -489,12 +489,12 @@
         }
       ],
       "source": {
-        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patcherRevision": "dff2ad9b973a869b0bf74ad8247465512b3f76af",
         "patchJsonPath": "patches/sticky-section-headers/patch.json",
-        "patchJsonSha256": "6d64f8828cfb5919bbcfbaafb8968ab937d0ba3eec02dc364cce3db343878841",
+        "patchJsonSha256": "91bf79f372cc3fadf418997dfe2053ae57df7975b9fbaa963caa0aa518995f41",
         "changesPatchPath": "patches/sticky-section-headers/changes.patch",
-        "changesPatchSha256": "ee04d30e7f8118a1fa04465b72b1aa95fd9b69d22568fc6926724d9daae3ff24",
-        "changesPatchBytes": 115645,
+        "changesPatchSha256": "d3b89cdb442c25732bb2ca1176f5625f5e2a8b5d78846b52397ff7bf245d1f27",
+        "changesPatchBytes": 121996,
         "importedCommit": "c303f6d339cb28e11db66858ca31bb0ab07044b3",
         "importedTree": "cef2d692358f65677c2174575bf21f18705b47b9",
         "filesTouchedCount": 35
@@ -504,9 +504,9 @@
       "order": 10,
       "id": "supernova-workspace",
       "title": "Supernova workspace",
-      "summary": "Adds a Studio / Focus switch beside the chat panel toggles (Focus hides the sidebar and the thread details and right panels and sets larger reading type; switching never remounts the conversation, so the draft and scroll position stay put, and opening the sidebar any other way reads as Studio), All / Needs you / Running filters with live counts under the sidebar search (Needs you: pending approvals or questions and failed runs; Running: working threads; the choice persists, search still reaches every thread), a 'Next · <thread>' link in the conversation footer that walks the open threads needing you while Needs you is on, and under each finished turn's answer the turn's real file edits inline with a toggle between the diff and the resulting code (copyable) plus each test command's result (XCTest, Swift Testing, Vitest/Jest, pytest, cargo, go) with expandable cases, read from the turn's file_change and command_execution items. Web and desktop only; includes the Supernova · Parallax theme with light and dark Appearance previews. Installing it keeps your current theme selected.",
-      "version": 3,
       "themePreset": "supernova",
+      "summary": "Adds a Studio / Focus switch beside the chat panel toggles (Focus hides the sidebar and the thread details and right panels and sets larger reading type; switching never remounts the conversation, so the draft and scroll position stay put, and opening the sidebar any other way reads as Studio), All / Tags / Running filters with live counts under the sidebar search (Tags: shows only tag headers and their threads; Running: shows only the Working header and its running threads; the choice persists, search still reaches every thread), and under each finished turn’s answer the turn’s real file edits inline with a toggle between the diff and the resulting code (copyable) plus each test command’s result (XCTest, Swift Testing, Vitest/Jest, pytest, cargo, go) with expandable cases, read from the turn’s file_change and command_execution items. Web and desktop only; includes the Supernova · Parallax theme with light and dark Appearance previews. Installing it keeps your current theme selected.",
+      "version": 4,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
@@ -528,20 +528,20 @@
       "journeys": [
         {
           "name": "supernova_workspace",
-          "proves": "A fixture ACP agent leaves a reviewed edit with a test run, a pending approval, a failed run, a running turn and a long answer in the built desktop app's folder sidebar; the owner sees the turn's diff lines inline, switches to the resulting code and back, expands the three passing test cases, sees Needs you 2 and Running 1, filters Needs you to the approval and the failure, follows Next from the approval to the failure and sees it wrap back, filters Running to the working thread, types a draft and scrolls a long answer, switches to Focus (sidebar collapsed, reading type, draft and scroll kept) in dark and light and back to Studio (sidebar restored, draft and scroll kept), and finds the Needs you filter still chosen after a reload.",
+          "proves": "A fixture ACP agent leaves a reviewed edit with a test run, a running turn and a long answer in the built desktop app’s folder sidebar; the owner sees the turn’s diff lines inline, switches to the resulting code and back, expands the three passing test cases, sees Tags 0 and Running 1, filters Running to the working thread, types a draft and scrolls a long answer, switches to Focus (sidebar collapsed, reading type, draft and scroll kept) in dark and light and back to Studio (sidebar restored, draft and scroll kept), and finds the Running filter still chosen after a reload.",
           "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/supernova-workspace.mjs"
         }
       ],
       "source": {
-        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patcherRevision": "dff2ad9b973a869b0bf74ad8247465512b3f76af",
         "patchJsonPath": "patches/supernova-workspace/patch.json",
-        "patchJsonSha256": "acff67329a19aa91ae471c0fcda741e0972e8464dedd45c5dd7298f102947846",
+        "patchJsonSha256": "f8dbf890033ffc1e302fa42338f89dda5e446b1637b8a0dfc0fc90f731fcff60",
         "changesPatchPath": "patches/supernova-workspace/changes.patch",
-        "changesPatchSha256": "4ed540902f0b416b24f723feed8372cb550eab200ae38cc2b5e5144aa63fdc1e",
-        "changesPatchBytes": 104869,
+        "changesPatchSha256": "5892d5df359008236a2cf082d602af90ae06a876411cadc2296cbcedcdffb55a",
+        "changesPatchBytes": 98419,
         "importedCommit": "b54376e9384f29e10e01e59400362f9ec6ac35b2",
         "importedTree": "f70727e1888b352897570159ab4e30cde8c1458c",
-        "filesTouchedCount": 32
+        "filesTouchedCount": 31
       }
     },
     {
@@ -583,16 +583,16 @@
       "order": 12,
       "id": "thread-tags",
       "title": "Thread tags",
-      "summary": "Tag threads and see one collapsible section per tag below the desktop sidebar's status sections, with tag chips and an Add tag popover in the chat header and Tags… in the thread menu. Tags live on the server's thread (thread.tag.set, matched ignoring case, bumping updatedAt) and tag colors in each environment's server settings, so every client and linked environment sees the same tags and colors; sections merge by name across environments. Settings → Sidebar adds Tag section rows: Normal / Compact, where Compact rows expand in place.",
-      "version": 2,
+      "summary": "Tag threads and see one collapsible section per tag below the desktop sidebar's status sections, with tag chips, an Add tag popover in the chat header, Tags… in the thread menu, and automatic TypeSafe Jev tag suggestions (threadTags.suggest) in both the desktop popover and mobile sheet. Tags live on the server's thread (thread.tag.set, matched ignoring case, bumping updatedAt) and tag colors in each environment's server settings, so every client and linked environment sees the same tags and colors; sections merge by name across environments. Settings → Sidebar adds Tag section rows: Normal / Compact, where Compact rows expand in place.",
+      "version": 4,
       "base": {
         "version": "0.1.16",
         "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
       },
       "checks": [
         {
-          "name": "thread tag names, colors, server settings merge, sidebar tag grouping (examples and property), menu and settings search",
-          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest packages/contracts/src/threadTags.test.ts packages/shared/src/threadTagColors.test.ts apps/web/src/components/sidebar/threadTagSections.logic.test.ts apps/web/src/components/threadActionMenu.tags.test.ts apps/web/src/components/settings/settingsSearch.test.ts"
+          "name": "thread tag names, colors, Jev tag suggester, server settings merge, sidebar tag grouping (examples and property), menu and settings search",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/threadTags/ThreadTagSuggester.test.ts packages/contracts/src/threadTags.test.ts packages/shared/src/threadTagColors.test.ts apps/web/src/components/sidebar/threadTagSections.logic.test.ts apps/web/src/components/threadActionMenu.tags.test.ts apps/web/src/components/settings/settingsSearch.test.ts"
         },
         {
           "name": "thread.tag.set orchestration (case-insensitive, bumps updatedAt)",
@@ -606,20 +606,20 @@
       "journeys": [
         {
           "name": "thread_tags",
-          "proves": "Launches the built app with seeded tagged threads (Release on two active and one settled thread, merged ignoring case; Desktop on one) and verifies tag sections sit directly below the status sections (first tag header within one section gap of the last status element, with Settled collapsed and expanded) with correct counts, colors from server settings and --sidebar-tag-color, and a tagged thread shows in both its status section and each tag section; creates a Perf tag with a chosen color from the chat header's Add tag popover (the same popover as the row menu's Tags…), confirms the new section, the JSON array at payload_json $.tags, a bumped updated_at in orchestration_v2_projection_threads, and the color in server settings; reloads and sees the same sections and colors; removes the last Perf tag from its header chip and the section disappears; switches Settings → Tag section rows to Compact, sees every tag row slim while status sections keep cards, expands one with its chevron, and the expansion follows the thread and survives collapsing the section.",
+          "proves": "Launches the built app with seeded tagged threads (Release on two active and one settled thread, merged ignoring case; Desktop on one) and a local Jev /v1/systemone stub; verifies tag sections sit directly below the status sections (first tag header within one section gap of the last status element, with Settled collapsed and expanded) with correct counts, colors from server settings and --sidebar-tag-color, and a tagged thread shows in both its status section and each tag section; opens the chat header's Add tag popover and proves automatic Jev tag suggestions (Release and Desktop with Add all), applies Desktop in-place (flips to Added and updates the sidebar count), and confirms suggestions hide when typing; creates a Perf tag with a chosen color from the same popover, confirms the new section, the JSON array at payload_json $.tags, a bumped updated_at in orchestration_v2_projection_threads, and the color in server settings; reloads and sees the same sections and colors; removes the last Perf tag from its header chip and the section disappears; switches Settings → Tag section rows to Compact, sees every tag row slim while status sections keep cards, expands one with its chevron, and the expansion follows the thread and survives collapsing the section.",
           "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/thread-tags.mjs"
         }
       ],
       "source": {
-        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patcherRevision": "b8221fa71ac7d643a7fcbfd8dc90d015e6d3cf30",
         "patchJsonPath": "patches/thread-tags/patch.json",
-        "patchJsonSha256": "e67bd58d78346d5708be52bce925dcfbb531575f0520702ef9f3bd5bf1963efb",
+        "patchJsonSha256": "e084e063a368ed2cba378785a5254b6483ac7cb96bed134e21f163a80d9d6450",
         "changesPatchPath": "patches/thread-tags/changes.patch",
-        "changesPatchSha256": "7b9606b56b82ce63e268887b9e579c0c6f2bc9291cdc10a5e521a336544daa83",
-        "changesPatchBytes": 130722,
+        "changesPatchSha256": "59fed2a7cfafdadb0c4a902c4261c6cf53e4865d7129e97293e36b7a85161da7",
+        "changesPatchBytes": 194003,
         "importedCommit": "2d5fe9acb0ab66bbc22d876737e4b16a3536a3fe",
         "importedTree": "5d56731813b237a42a5c0464bc1c636d9b66c82d",
-        "filesTouchedCount": 41
+        "filesTouchedCount": 60
       }
     },
     {
@@ -796,6 +796,86 @@
         "addedInRefreshRevision": "9f3f4e0d3af012467b745b11344dcdd1caf05083",
         "filesTouchedCount": 31
       }
+    },
+    {
+      "order": 17,
+      "id": "supernova-mobile",
+      "title": "Supernova mobile (tags & bookmarks)",
+      "summary": "Brings the Supernova · Parallax theme (First Light light & Afterglow dark with Prism arc previews and tinted status bands for Active, Working, Snoozed and Settled), the All / Needs you / Running + Tag filter bar, server-synced mobile thread tags (colored tag pills on rows and chat headers plus a tag editor sheet with 6-color picker), and server-synced mobile turn bookmarks (per-turn bookmark button and header jump sheet) to the native mobile app across folded and unfolded layouts, keeping supernova publishable as an environment theme on desktop and web.",
+      "version": 2,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "mobile supernova theme, filters, thread tags and turn bookmarks",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/supernova/ src/lib/mobileTheme.test.ts src/lib/nativeTheme.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "supernova_mobile",
+          "proves": "Verifies React Compiler coverage and zero bailouts across every Supernova mobile screen, filter bar, tag sheet, bookmark sheet, and state hook.",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/reactCompilerCoverage.test.ts -t \"SupernovaFilterBar|ThreadTagsSheet|ThreadBookmarksSheet|ThreadTagPills|thread-tags|turn-bookmarks|HomeScreen|ThreadHeader|ThreadRouteScreen|ThreadFeed\""
+        }
+      ],
+      "source": {
+        "patcherRevision": "9c42b3a1f95575f4fb79c5bfe1d4a7955fc267d2",
+        "patchJsonPath": "patches/supernova-mobile/patch.json",
+        "patchJsonSha256": "563841b23d5a4a3da7636d99c1e98390ca8ea19d62f15ac9589f043f46875a08",
+        "changesPatchPath": "patches/supernova-mobile/changes.patch",
+        "changesPatchSha256": "3ee35c9c6649ef689573aa42c948ce84b4ade9b308bb7e7eaf98d14c6a864bb8",
+        "changesPatchBytes": 1616229,
+        "addedInRefreshRevision": "c3ac3d9dc416f9b52aec9cb30fb2d0b7d68eada7",
+        "filesTouchedCount": 46
+      }
+    },
+    {
+      "order": 18,
+      "id": "workspace-shortcuts",
+      "title": "Sidebar shortcuts",
+      "summary": "Move shortcuts that do not fit into More. Drag desktop shortcuts directly in the sidebar, or use Settings → Appearance → Sidebar shortcuts to reorder and toggle them on desktop and mobile. Shortcuts switched off stay available in More.",
+      "version": 1,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "Sidebar shortcut capacity, desktop ordering and mobile overflow",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/sidebar/SidebarShortcuts.browser.test.tsx packages/client-runtime/src/navigationEntries.test.ts"
+        },
+        {
+          "name": "Mobile shortcut order and preference persistence",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/layout/workspace/navigation-tab-order.test.ts src/lib/storage.test.ts"
+        },
+        {
+          "name": "Sidebar shortcut translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "workspace_shortcuts",
+          "proves": "Reorders desktop shortcuts in the footer and Appearance, disables Picks, reloads and opens Picks from More.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/workspace-shortcuts.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "1a72bbf18b5ed1eddff813a67c07ea91bc944cf3",
+        "patchJsonPath": "patches/workspace-shortcuts/patch.json",
+        "patchJsonSha256": "55df814bd9331a48af9006577cd438739fe89113086741253ea69173b8cdef3f",
+        "changesPatchPath": "patches/workspace-shortcuts/changes.patch",
+        "changesPatchSha256": "9d369235ad681bc10efb35418fce48bbc1206bb29ff0c3fbc30231e7178a2835",
+        "changesPatchBytes": 85142,
+        "addedInRefreshRevision": "1a72bbf18b5ed1eddff813a67c07ea91bc944cf3",
+        "filesTouchedCount": 43
+      }
     }
   ],
   "refreshes": [
@@ -926,6 +1006,435 @@
       "updatedPaths": [
         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts",
         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.ts"
+      ]
+    },
+    {
+      "patcherRevision": "c3ac3d9dc416f9b52aec9cb30fb2d0b7d68eada7",
+      "shortRevision": "c3ac3d9",
+      "indexJsonSha256": "374959c7b987c45b8a192cd3262ded5788e5bd5c4c8adb5df2a10098bebae129",
+      "features": [
+        {
+          "id": "supernova-mobile",
+          "action": "add",
+          "fromVersion": null,
+          "toVersion": 1,
+          "patchJsonSha256": "cde3f67168be28a75278765dbcb2754509f29153bd41b740aff87de61ab67e06",
+          "changesPatchSha256": "d82c5aaf0652a7996f777519db0562c7c9f56a609f0bc8b13faeee7efcdfccd8"
+        }
+      ],
+      "movedTranslations": {
+        "apps/mobile/src/i18n/translations/de.json": "apps/mobile/src/i18n/features/supernova-mobile/de.json",
+        "apps/mobile/src/i18n/translations/en.json": "apps/mobile/src/i18n/features/supernova-mobile/en.json",
+        "apps/mobile/src/i18n/translations/es.json": "apps/mobile/src/i18n/features/supernova-mobile/es.json",
+        "apps/mobile/src/i18n/translations/fr.json": "apps/mobile/src/i18n/features/supernova-mobile/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json": "apps/mobile/src/i18n/features/supernova-mobile/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json": "apps/mobile/src/i18n/features/supernova-mobile/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json": "apps/mobile/src/i18n/features/supernova-mobile/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json": "apps/mobile/src/i18n/features/supernova-mobile/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json": "apps/mobile/src/i18n/features/supernova-mobile/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json": "apps/mobile/src/i18n/features/supernova-mobile/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json": "apps/mobile/src/i18n/features/supernova-mobile/zh.json"
+      },
+      "replayedTree": "c27ba411486c6d85be38bac30cb46516b6925ae0",
+      "updatedPaths": [
+        "apps/mobile/generated-uniwind-theme-names.json",
+        "apps/mobile/generated-uniwind-themes.css",
+        "apps/mobile/src/components/ComposerSurface.tsx",
+        "apps/mobile/src/components/ui/AppSymbol.android.tsx",
+        "apps/mobile/src/features/home/HomeScreen.tsx",
+        "apps/mobile/src/features/layout/WorkspaceEmptyDetail.tsx",
+        "apps/mobile/src/features/settings/appearance/sections/ThemeAppearanceSection.tsx",
+        "apps/mobile/src/features/supernova/SupernovaFilterBar.tsx",
+        "apps/mobile/src/features/supernova/SupernovaPrismArt.tsx",
+        "apps/mobile/src/features/supernova/ThreadBookmarksSheet.tsx",
+        "apps/mobile/src/features/supernova/ThreadTagPills.tsx",
+        "apps/mobile/src/features/supernova/ThreadTagsSheet.tsx",
+        "apps/mobile/src/features/supernova/mobileThreadTags.logic.test.ts",
+        "apps/mobile/src/features/supernova/mobileThreadTags.logic.ts",
+        "apps/mobile/src/features/supernova/mobileTurnBookmarks.logic.test.ts",
+        "apps/mobile/src/features/supernova/mobileTurnBookmarks.logic.ts",
+        "apps/mobile/src/features/supernova/prismArtData.ts",
+        "apps/mobile/src/features/supernova/supernovaWorkspace.logic.test.ts",
+        "apps/mobile/src/features/supernova/supernovaWorkspace.logic.ts",
+        "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+        "apps/mobile/src/features/threads/ThreadFeed.tsx",
+        "apps/mobile/src/features/threads/ThreadHeader.tsx",
+        "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
+        "apps/mobile/src/features/threads/ThreadRouteScreen.tsx",
+        "apps/mobile/src/features/threads/thread-list-v2-items.tsx",
+        "apps/mobile/src/i18n/translations/de.json",
+        "apps/mobile/src/i18n/translations/en.json",
+        "apps/mobile/src/i18n/translations/es.json",
+        "apps/mobile/src/i18n/translations/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json",
+        "apps/mobile/src/native/EnrichedMarkdownText.tsx",
+        "apps/mobile/src/native/SelectableMarkdownText.types.ts",
+        "apps/mobile/src/state/thread-tags.ts",
+        "apps/mobile/src/state/turn-bookmarks.ts",
+        "apps/mobile/uniwind-types.d.ts",
+        "packages/shared/src/themePalettes.ts"
+      ]
+    },
+    {
+      "patcherRevision": "dff2ad9b973a869b0bf74ad8247465512b3f76af",
+      "shortRevision": "dff2ad9",
+      "indexJsonSha256": "665d997839236629de2891e15b88ff3cfe96aa12dbf3d1a898008140b3eba66e",
+      "features": [
+        {
+          "id": "sticky-section-headers",
+          "fromVersion": 3,
+          "toVersion": 4,
+          "patchJsonSha256": "91bf79f372cc3fadf418997dfe2053ae57df7975b9fbaa963caa0aa518995f41",
+          "changesPatchSha256": "d3b89cdb442c25732bb2ca1176f5625f5e2a8b5d78846b52397ff7bf245d1f27"
+        },
+        {
+          "id": "supernova-workspace",
+          "fromVersion": 3,
+          "toVersion": 4,
+          "patchJsonSha256": "f8dbf890033ffc1e302fa42338f89dda5e446b1637b8a0dfc0fc90f731fcff60",
+          "changesPatchSha256": "5892d5df359008236a2cf082d602af90ae06a876411cadc2296cbcedcdffb55a"
+        },
+        {
+          "id": "thread-tags",
+          "fromVersion": 2,
+          "toVersion": 3,
+          "patchJsonSha256": "62ec65f1ac8110de876f4a5fd50d1834005a16d425ad459f6473f6bc5cd22376",
+          "changesPatchSha256": "c5d84a27789a5bd558a2e4b433b515613c17f50fb6bf90075ec9700551c80a82"
+        }
+      ],
+      "movedTranslations": {
+        "apps/web/src/i18n/translations/de.json": "apps/web/src/i18n/features/supernova-workspace/de.json",
+        "apps/web/src/i18n/translations/en.json": "apps/web/src/i18n/features/supernova-workspace/en.json",
+        "apps/web/src/i18n/translations/es.json": "apps/web/src/i18n/features/supernova-workspace/es.json",
+        "apps/web/src/i18n/translations/fr.json": "apps/web/src/i18n/features/supernova-workspace/fr.json",
+        "apps/web/src/i18n/translations/ja.json": "apps/web/src/i18n/features/supernova-workspace/ja.json",
+        "apps/web/src/i18n/translations/ko.json": "apps/web/src/i18n/features/supernova-workspace/ko.json",
+        "apps/web/src/i18n/translations/pl.json": "apps/web/src/i18n/features/supernova-workspace/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json": "apps/web/src/i18n/features/supernova-workspace/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json": "apps/web/src/i18n/features/supernova-workspace/ru.json",
+        "apps/web/src/i18n/translations/sv.json": "apps/web/src/i18n/features/supernova-workspace/sv.json",
+        "apps/web/src/i18n/translations/zh.json": "apps/web/src/i18n/features/supernova-workspace/zh.json"
+      },
+      "replayedTree": "9f585b6dcb30b09dd1720e739de56e3cc6baf37e",
+      "updatedPaths": [
+        "apps/web/src/components/ChatView.tsx",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/sidebar/SidebarListMarkers.browser.test.tsx",
+        "apps/web/src/components/sidebar/SidebarListMarkers.tsx",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json",
+        "apps/web/src/supernova/NextNeedsYouLink.tsx",
+        "apps/web/src/supernova/SidebarThreadFilters.tsx",
+        "apps/web/src/supernova/workspace.logic.test.ts",
+        "apps/web/src/supernova/workspace.logic.ts",
+        "patcher/journeys/supernova-workspace.mjs"
+      ],
+      "mergedPaths": {
+        "apps/web/src/components/ChatView.tsx": {
+          "replayedBlob": "5fdd319f045bb00e539c72f527a91af441dc24b8",
+          "nativeBlob": "025c49c266df11e60ad823ba0b4c07c6866b8f83",
+          "nativeSha256": "1230ecd6a157b8d6cda7512f1e981eba63876ef2671343d18bfe9d14070a6217",
+          "preMergeBlob": "6d7a49d8edc2d3b8edd82f2074021ef97e74a91c",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        },
+        "apps/web/src/components/Sidebar.tsx": {
+          "replayedBlob": "ade3eeb22dcf714192b65fe82b06b02b0df38880",
+          "nativeBlob": "3f0baeab7976764485a74e1445e9b4887d1cd8ba",
+          "nativeSha256": "f6a538bdf6380e2caf9cef389a050350d5ba5ecfed92d4af4f7fd2914443efd8",
+          "preMergeBlob": "9f85cabdaaf6551fb1847f68a3a3f08999c2b5d2",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        },
+        "apps/web/src/components/sidebar/SidebarListMarkers.tsx": {
+          "replayedBlob": "1d191168151d89fd811260452a1c9748b97f209e",
+          "nativeBlob": "89369fc85812c0bd023cf76ebad8267db4d1e73b",
+          "nativeSha256": "607c3ec901563c987695d34c80861d4d3719fbca81d71b3d340b109d6c47daa0",
+          "preMergeBlob": "a9c7d935004d7935609ccc3436ebb1c43afa0843",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        },
+        "apps/web/src/supernova/SidebarThreadFilters.tsx": {
+          "replayedBlob": "3d5edb7c329748314c5efff61ef32fcb7e989f43",
+          "nativeBlob": "429b53158e358fd09c328ff83e9587b0292404d9",
+          "nativeSha256": "35be595481ff2741fa52799931db02737f42233447ee3dd507c0abdf504856f2",
+          "preMergeBlob": "1d081b2b33743c728b15c4afb509bde521da476a",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        },
+        "apps/web/src/supernova/workspace.logic.test.ts": {
+          "replayedBlob": "03fecdbc48ae6bbc96043ebb2c9fccf64d9d8a56",
+          "nativeBlob": "caf5dfe0bf146a85f47bab83f597bb5bdfdf87ec",
+          "nativeSha256": "5de37a8ad9cbe6595f28d20e9ef3c77de3fdd4b4f2d0b7e74b74d4eb04a437b4",
+          "preMergeBlob": "845085a9c71f302fa3eef9667e57dc4070de136d",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        }
+      }
+    },
+    {
+      "patcherRevision": "881efd3c48aab82b9aab129a490d9fd1d06ff3b4",
+      "shortRevision": "881efd3",
+      "indexJsonSha256": "1253365950cf0524b258d3d80bfcc39dfa66d73b59b647d019494d1258f23c99",
+      "features": [
+        {
+          "id": "patch-updates",
+          "fromVersion": 11,
+          "toVersion": 12,
+          "patchJsonSha256": "7e8b73322243af437ab6e4eecab90ca548465c297a79901d4b6e73bf95c46809",
+          "changesPatchSha256": "c83240417928460d302225a481a6865c9ec5a0d4f6c5238f6b7b9fdab755cdbe"
+        }
+      ],
+      "replayedTree": "34320ae4f3a2cf301f3727c4f2d21ddf4a09647b",
+      "updatedPaths": ["apps/mobile/app.config.test.ts", "apps/mobile/app.config.ts"]
+    },
+    {
+      "patcherRevision": "1a72bbf18b5ed1eddff813a67c07ea91bc944cf3",
+      "shortRevision": "1a72bbf",
+      "indexJsonSha256": "6427fe5609e54ba6ac2ebbd5099f708aab36430c83736f28b0a8a37fba617716",
+      "features": [
+        {
+          "id": "workspace-shortcuts",
+          "action": "add",
+          "fromVersion": null,
+          "toVersion": 1,
+          "patchJsonSha256": "55df814bd9331a48af9006577cd438739fe89113086741253ea69173b8cdef3f",
+          "changesPatchSha256": "9d369235ad681bc10efb35418fce48bbc1206bb29ff0c3fbc30231e7178a2835"
+        }
+      ],
+      "movedTranslations": {
+        "apps/mobile/src/i18n/translations/de.json": "apps/mobile/src/i18n/features/workspace-shortcuts/de.json",
+        "apps/mobile/src/i18n/translations/en.json": "apps/mobile/src/i18n/features/workspace-shortcuts/en.json",
+        "apps/mobile/src/i18n/translations/es.json": "apps/mobile/src/i18n/features/workspace-shortcuts/es.json",
+        "apps/mobile/src/i18n/translations/fr.json": "apps/mobile/src/i18n/features/workspace-shortcuts/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json": "apps/mobile/src/i18n/features/workspace-shortcuts/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json": "apps/mobile/src/i18n/features/workspace-shortcuts/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json": "apps/mobile/src/i18n/features/workspace-shortcuts/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json": "apps/mobile/src/i18n/features/workspace-shortcuts/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json": "apps/mobile/src/i18n/features/workspace-shortcuts/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json": "apps/mobile/src/i18n/features/workspace-shortcuts/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json": "apps/mobile/src/i18n/features/workspace-shortcuts/zh.json",
+        "apps/web/src/i18n/translations/de.json": "apps/web/src/i18n/features/workspace-shortcuts/de.json",
+        "apps/web/src/i18n/translations/en.json": "apps/web/src/i18n/features/workspace-shortcuts/en.json",
+        "apps/web/src/i18n/translations/es.json": "apps/web/src/i18n/features/workspace-shortcuts/es.json",
+        "apps/web/src/i18n/translations/fr.json": "apps/web/src/i18n/features/workspace-shortcuts/fr.json",
+        "apps/web/src/i18n/translations/ja.json": "apps/web/src/i18n/features/workspace-shortcuts/ja.json",
+        "apps/web/src/i18n/translations/ko.json": "apps/web/src/i18n/features/workspace-shortcuts/ko.json",
+        "apps/web/src/i18n/translations/pl.json": "apps/web/src/i18n/features/workspace-shortcuts/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json": "apps/web/src/i18n/features/workspace-shortcuts/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json": "apps/web/src/i18n/features/workspace-shortcuts/ru.json",
+        "apps/web/src/i18n/translations/sv.json": "apps/web/src/i18n/features/workspace-shortcuts/sv.json",
+        "apps/web/src/i18n/translations/zh.json": "apps/web/src/i18n/features/workspace-shortcuts/zh.json"
+      },
+      "replayedTree": "53a10f846f92b85ba019d2d1d8c541bef0dd70b6",
+      "updatedPaths": [
+        "apps/mobile/modules/t3-native-controls/android/src/main/java/expo/modules/t3nativecontrols/T3WorkspaceNavigationModule.kt",
+        "apps/mobile/modules/t3-native-controls/android/src/main/res/drawable/t3_more.xml",
+        "apps/mobile/modules/t3-native-controls/ios/T3SidebarTabBarView.swift",
+        "apps/mobile/src/features/layout/workspace/AndroidWorkspaceNavigation.android.tsx",
+        "apps/mobile/src/features/layout/workspace/SidebarShortcuts.tsx",
+        "apps/mobile/src/features/layout/workspace/WorkspaceSectionToolbar.tsx",
+        "apps/mobile/src/features/layout/workspace/WorkspaceTabDock.ios.tsx",
+        "apps/mobile/src/features/settings/SettingsAppearanceRouteScreen.tsx",
+        "apps/mobile/src/features/settings/SidebarShortcutSettings.tsx",
+        "apps/mobile/src/i18n/translations/de.json",
+        "apps/mobile/src/i18n/translations/en.json",
+        "apps/mobile/src/i18n/translations/es.json",
+        "apps/mobile/src/i18n/translations/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json",
+        "apps/mobile/src/lib/storage.test.ts",
+        "apps/mobile/src/persistence/mobile-preferences.ts",
+        "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
+        "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+        "apps/web/src/components/settings/settingsSearch.ts",
+        "apps/web/src/components/sidebar/SidebarChrome.tsx",
+        "apps/web/src/components/sidebar/SidebarShortcuts.browser.test.tsx",
+        "apps/web/src/components/sidebar/SidebarShortcuts.tsx",
+        "apps/web/src/components/sidebar/shortcutLayout.ts",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json",
+        "packages/client-runtime/src/navigationEntries.test.ts",
+        "packages/client-runtime/src/navigationEntries.ts",
+        "patcher/journeys/workspace-shortcuts.mjs"
+      ],
+      "mergedPaths": {
+        "apps/web/src/components/settings/settingsSearch.ts": {
+          "replayedBlob": "b7a0b32768e206da1830433c1520dfd2e6b9ca95",
+          "nativeBlob": "c78703025f0ef050ae9dd902f9a75a2f7d54e21c",
+          "nativeSha256": "a0d91768872f3b2fc89834f0412768e887f3a02cac77553037e6230dfddd2455",
+          "preMergeBlob": "3a52730057a13dfd5f5724648032d192ede2fbd7",
+          "reason": "Preserve Ultra feature controls and filter behavior."
+        },
+        "apps/web/src/components/sidebar/SidebarChrome.tsx": {
+          "replayedBlob": "eb64b0123ae040ef215c8d79939ddded91abc247",
+          "nativeBlob": "c5e26350c31ad6db1f3c23791fc56f5aad674648",
+          "nativeSha256": "33dad2fae139d8c72863406e2547d902bb1c05c39442ce75026c8840d86591b6",
+          "preMergeBlob": "03b514a245247314662eff3b05dbe5fcf1242fb1",
+          "reason": "Keep Ultra branding and the Model Evals switch."
+        },
+        "apps/web/src/components/sidebar/SidebarShortcuts.browser.test.tsx": {
+          "replayedBlob": "dcad8e63e400ffed1934009f24f50fc520ad4897",
+          "nativeBlob": "54b275dac91c097ab5ec442803a03f10856a66c6",
+          "nativeSha256": "38c8f9b2891ae47192a2edc405c1e9c2bb4ff63af2b1ae438603fd8f29628ce0",
+          "reason": "Use Enter for activation and Space for keyboard drag."
+        },
+        "apps/web/src/components/sidebar/SidebarShortcuts.tsx": {
+          "replayedBlob": "9862492c3004cda0532df0e26ecd98f5f2fe8a9c",
+          "nativeBlob": "3df3c7da9a1b73941b3a3379f83324f30edcf643",
+          "nativeSha256": "fec4b8bc4517fd5b19fde105495af7bdebff7012f9b119f27e14a4f5d337f4a5",
+          "reason": "Use Enter for activation and Space for keyboard drag."
+        }
+      }
+    },
+    {
+      "patcherRevision": "b8221fa71ac7d643a7fcbfd8dc90d015e6d3cf30",
+      "shortRevision": "b8221fa",
+      "indexJsonSha256": "9d28ac39b1fed81025b910554cfbe9877ce6d9d7e8d69eb121732b941199449c",
+      "features": [
+        {
+          "id": "thread-tags",
+          "fromVersion": 3,
+          "toVersion": 4,
+          "patchJsonSha256": "e084e063a368ed2cba378785a5254b6483ac7cb96bed134e21f163a80d9d6450",
+          "changesPatchSha256": "59fed2a7cfafdadb0c4a902c4261c6cf53e4865d7129e97293e36b7a85161da7"
+        }
+      ],
+      "movedTranslations": {
+        "apps/mobile/src/i18n/translations/de.json": "apps/mobile/src/i18n/features/thread-tags/de.json",
+        "apps/mobile/src/i18n/translations/en.json": "apps/mobile/src/i18n/features/thread-tags/en.json",
+        "apps/mobile/src/i18n/translations/es.json": "apps/mobile/src/i18n/features/thread-tags/es.json",
+        "apps/mobile/src/i18n/translations/fr.json": "apps/mobile/src/i18n/features/thread-tags/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json": "apps/mobile/src/i18n/features/thread-tags/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json": "apps/mobile/src/i18n/features/thread-tags/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json": "apps/mobile/src/i18n/features/thread-tags/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json": "apps/mobile/src/i18n/features/thread-tags/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json": "apps/mobile/src/i18n/features/thread-tags/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json": "apps/mobile/src/i18n/features/thread-tags/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json": "apps/mobile/src/i18n/features/thread-tags/zh.json",
+        "apps/web/src/i18n/translations/de.json": "apps/web/src/i18n/features/thread-tags/de.json",
+        "apps/web/src/i18n/translations/en.json": "apps/web/src/i18n/features/thread-tags/en.json",
+        "apps/web/src/i18n/translations/es.json": "apps/web/src/i18n/features/thread-tags/es.json",
+        "apps/web/src/i18n/translations/fr.json": "apps/web/src/i18n/features/thread-tags/fr.json",
+        "apps/web/src/i18n/translations/ja.json": "apps/web/src/i18n/features/thread-tags/ja.json",
+        "apps/web/src/i18n/translations/ko.json": "apps/web/src/i18n/features/thread-tags/ko.json",
+        "apps/web/src/i18n/translations/pl.json": "apps/web/src/i18n/features/thread-tags/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json": "apps/web/src/i18n/features/thread-tags/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json": "apps/web/src/i18n/features/thread-tags/ru.json",
+        "apps/web/src/i18n/translations/sv.json": "apps/web/src/i18n/features/thread-tags/sv.json",
+        "apps/web/src/i18n/translations/zh.json": "apps/web/src/i18n/features/thread-tags/zh.json"
+      },
+      "replayedTree": "55ef07675d5f63f8aef8afbb14a5753034023864",
+      "updatedPaths": [
+        "apps/mobile/src/features/supernova/ThreadTagsSheet.tsx",
+        "apps/mobile/src/i18n/translations/de.json",
+        "apps/mobile/src/i18n/translations/en.json",
+        "apps/mobile/src/i18n/translations/es.json",
+        "apps/mobile/src/i18n/translations/fr.json",
+        "apps/mobile/src/i18n/translations/ja.json",
+        "apps/mobile/src/i18n/translations/ko.json",
+        "apps/mobile/src/i18n/translations/pl.json",
+        "apps/mobile/src/i18n/translations/pt-BR.json",
+        "apps/mobile/src/i18n/translations/ru.json",
+        "apps/mobile/src/i18n/translations/sv.json",
+        "apps/mobile/src/i18n/translations/zh.json",
+        "apps/mobile/src/state/thread-tags.ts",
+        "apps/server/src/auth/RpcAuthorization.ts",
+        "apps/server/src/observability/RpcInstrumentation.ts",
+        "apps/server/src/threadTags/ThreadTagSuggester.test.ts",
+        "apps/server/src/threadTags/ThreadTagSuggester.ts",
+        "apps/server/src/ws.ts",
+        "apps/web/src/components/ThreadTagsPopover.tsx",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json",
+        "apps/web/src/state/threadTags.ts",
+        "packages/client-runtime/src/state/threadCommands.ts",
+        "packages/contracts/src/rpc.ts",
+        "packages/contracts/src/threadTags.ts",
+        "patcher/journeys/thread-tags.mjs"
+      ],
+      "mergedPaths": {
+        "apps/server/src/auth/RpcAuthorization.ts": {
+          "replayedBlob": "310d518f593120c04d0e5f70837bc65ea1a8dd98",
+          "nativeBlob": "9bc54b2fdebd3c2bd542edbb6f3918c07a9e0112",
+          "nativeSha256": "e856c8d80aff65026ee78d6c1adb6ee93b36926388065e3b195463fe9704bdd6",
+          "preMergeBlob": "3e2458063722b1699f1a35aff2dd1e08076f06e8",
+          "reason": "Only operators may request tag suggestions."
+        },
+        "apps/server/src/threadTags/ThreadTagSuggester.test.ts": {
+          "replayedBlob": "025db87bc434114cc3077903caa68321d397a145",
+          "nativeBlob": "43efe595d8224aa2cc0f585ed8893fa807692ea3",
+          "nativeSha256": "50a23bc6ac03be37e7b62efcab8a09a451427653b0ff6d23f19fdf4c7e9bac04",
+          "reason": "Require explicit service configuration and prevent implicit credential reuse."
+        },
+        "apps/server/src/threadTags/ThreadTagSuggester.ts": {
+          "replayedBlob": "958ead27038b4bb91b9e9016b43bb1301f77948a",
+          "nativeBlob": "93d3a310438943416323fb088ba2d1b94b5beb6d",
+          "nativeSha256": "3ec2a3b600ef727c3f076e92b73ff6d160044ab16867052ace8c23daa69f57d2",
+          "reason": "Require explicit service configuration and prevent implicit credential reuse."
+        },
+        "apps/web/src/state/threadTags.ts": {
+          "replayedBlob": "e72a440365a6fc72d72acd9ed8a7f3b6cedca115",
+          "nativeBlob": "5b89aac4441bd825e2a29b9a1dce4ee83c9cf9db",
+          "nativeSha256": "c84749a459a833eff0e034d06d05e0114de2a22005095be1ef35ac53a56bf7d9",
+          "preMergeBlob": "9acb1c540d3752c121ad0fe136cfc9aaa8c7b46c",
+          "reason": "Expire unavailable suggestions and bound successful cache entries."
+        }
+      }
+    },
+    {
+      "patcherRevision": "9c42b3a1f95575f4fb79c5bfe1d4a7955fc267d2",
+      "shortRevision": "9c42b3a",
+      "indexJsonSha256": "9e360148e38924a34081262d83fcf971f07df1c097f0c1d41a21804de9355c56",
+      "features": [
+        {
+          "id": "supernova-mobile",
+          "fromVersion": 1,
+          "toVersion": 2,
+          "patchJsonSha256": "563841b23d5a4a3da7636d99c1e98390ca8ea19d62f15ac9589f043f46875a08",
+          "changesPatchSha256": "3ee35c9c6649ef689573aa42c948ce84b4ade9b308bb7e7eaf98d14c6a864bb8"
+        }
+      ],
+      "replayedTree": "54b365c8d399fcdcd6b8fcc0223ff6cf007a8acb",
+      "updatedPaths": [
+        "apps/mobile/scripts/generate-uniwind-themes.mts",
+        "apps/mobile/src/lib/mobileTheme.test.ts",
+        "apps/mobile/src/lib/mobileThemeRuntime.ts",
+        "packages/shared/src/mobileTheme.ts",
+        "packages/shared/src/themePalettes.ts"
       ]
     }
   ]

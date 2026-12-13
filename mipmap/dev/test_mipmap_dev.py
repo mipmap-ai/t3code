@@ -155,9 +155,11 @@ class TestOwnershipMapGeneration(unittest.TestCase):
     def test_checked_in_map_schema_and_invariants(self) -> None:
         self.assertTrue(MAP_PATH.is_file(), f"Missing {MAP_PATH}")
         on_disk = mipmap_dev.load_ownership_map(MAP_PATH)
-        self.assertEqual(on_disk["provenance"]["featureCount"], 16)
-        self.assertEqual(on_disk["provenance"]["trackedPathCount"], 428)
-        self.assertEqual(on_disk["provenance"]["sharedPathCount"], 64)
+        self.assertEqual(on_disk["provenance"]["featureCount"], 18)
+        self.assertEqual(on_disk["provenance"]["trackedPathCount"], 672)
+        self.assertEqual(on_disk["provenance"]["sharedPathCount"], 74)
+        self.assertIn("supernova-mobile", on_disk["features"])
+        self.assertIn("workspace-shortcuts", on_disk["features"])
         # Verify release journey counts are preserved as metadata (never bypassed)
         for fid, fdata in on_disk["features"].items():
             self.assertGreaterEqual(fdata["releaseJourneyCount"], 1, f"{fid} missing journey count")
@@ -380,9 +382,9 @@ class TestSelectionAndDeduplication(unittest.TestCase):
         # Unknown path
         p_unknown = mipmap_dev.select_checks(self.real_map, ["apps/web/src/unmappedFile.ts"])
         self.assertEqual(p_unknown["mode"], "full")
-        self.assertEqual(len(p_unknown["selectedFeatures"]), 16)
+        self.assertEqual(len(p_unknown["selectedFeatures"]), 18)
         self.assertIn("unknown-path:apps/web/src/unmappedFile.ts", p_unknown["fullFallbackReasons"])
-        self.assertEqual(p_unknown["deduplication"]["dedupedSavedCount"], 16)
+        self.assertEqual(p_unknown["deduplication"]["dedupedSavedCount"], 20)
 
         # Shared infra paths (including ones also touched by journey-kit!)
         for infra_path in [
@@ -1211,6 +1213,92 @@ class TestDirtyStateAndCacheInvalidation(unittest.TestCase):
         self.assertEqual(d_prev["selectedFeatures"], ["work-timestamps"])
         self.assertEqual(len(d_prev["executionBatches"]), 2)
         self.assertIsInstance(d_prev["dirtyState"]["isDirty"], bool)
+
+    def test_native_feature_i18n_targeting_and_standalone_fallback_without_patcher(self) -> None:
+        real_map = mipmap_dev.load_ownership_map(MAP_PATH)
+
+        # Native split feature translation edits target only their owning feature (no full fallback).
+        web_plan = mipmap_dev.select_checks(
+            real_map,
+            ["apps/web/src/i18n/features/workspace-shortcuts/en.json"],
+        )
+        self.assertEqual(web_plan["mode"], "targeted")
+        self.assertEqual(web_plan["selectedFeatures"], ["workspace-shortcuts"])
+        self.assertEqual(web_plan["fullFallbackReasons"], [])
+
+        mobile_plan = mipmap_dev.select_checks(
+            real_map,
+            ["apps/mobile/src/i18n/features/supernova-mobile/en.json"],
+        )
+        self.assertEqual(mobile_plan["mode"], "targeted")
+        self.assertEqual(mobile_plan["selectedFeatures"], ["supernova-mobile"])
+        self.assertEqual(mobile_plan["fullFallbackReasons"], [])
+
+        # Standalone command resolution falls back to direct vp / i18n-check when patcher/check.mjs is absent.
+        with tempfile.TemporaryDirectory() as td:
+            repo_no_patcher = pathlib.Path(td)
+            v_cmd, v_lock = mipmap_dev._resolve_standalone_command(
+                repo_no_patcher,
+                {"kind": "vitest", "command": "node patcher/check.mjs vitest apps/web/src/a.test.ts"},
+            )
+            self.assertEqual(v_cmd, "vp test run apps/web/src/a.test.ts")
+            self.assertTrue(v_lock)
+
+            i_cmd, i_lock = mipmap_dev._resolve_standalone_command(
+                repo_no_patcher,
+                {"kind": "i18n", "command": "node patcher/check.mjs i18n"},
+            )
+            self.assertEqual(i_cmd, "node scripts/i18n-check.ts")
+            self.assertFalse(i_lock)
+
+            # When patcher/check.mjs is present, preserve its exact command (still no T3_PATCHER_ENV needed).
+            (repo_no_patcher / "patcher").mkdir()
+            (repo_no_patcher / "patcher" / "check.mjs").write_text("// stub\n", encoding="utf-8")
+            v_cmd2, v_lock2 = mipmap_dev._resolve_standalone_command(
+                repo_no_patcher,
+                {"kind": "vitest", "command": "node patcher/check.mjs vitest apps/web/src/a.test.ts"},
+            )
+            self.assertEqual(v_cmd2, "node patcher/check.mjs vitest apps/web/src/a.test.ts")
+            self.assertFalse(v_lock2)
+
+    def test_generate_ownership_map_from_git_ref_without_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = pathlib.Path(td)
+            patcher_git = _init_fixture_repo(
+                tmp / "patcher-git",
+                {
+                    "patches/index.json": json.dumps({"patches": [{"id": "feat-one", "title": "One", "version": 1}]}),
+                    "patches/feat-one/patch.json": json.dumps(
+                        {
+                            "title": "One",
+                            "version": 1,
+                            "checks": [{"name": "i18n", "run": '. "$T3_PATCHER_ENV" && node patcher/check.mjs i18n'}],
+                            "journeys": [],
+                        }
+                    ),
+                    "patches/feat-one/changes.patch": (
+                        "diff --git a/src/one.ts b/src/one.ts\n"
+                        "new file mode 100644\n"
+                        "--- /dev/null\n"
+                        "+++ b/src/one.ts\n"
+                        "@@ -0,0 +1 @@\n"
+                        "+export const one = 1;\n"
+                    ),
+                },
+            )
+            v1_sha = _git(patcher_git, "rev-parse", "HEAD").stdout.strip()
+            # Advance HEAD to v2 in working tree, then read v1 via --patcher-ref without checkout.
+            (patcher_git / "patches" / "feat-one" / "patch.json").write_text(
+                json.dumps({"title": "One v2", "version": 2, "checks": [], "journeys": []}),
+                encoding="utf-8",
+            )
+            _git(patcher_git, "add", ".")
+            _git(patcher_git, "commit", "-q", "-m", "v2")
+
+            built_v1 = gen_map.build_ownership_map(patcher_git, source_repo=None, patcher_ref=v1_sha)
+            self.assertEqual(built_v1["features"]["feat-one"]["version"], 1)
+            self.assertEqual(built_v1["features"]["feat-one"]["title"], "One")
+            self.assertEqual(_git(patcher_git, "rev-parse", "HEAD").stdout.strip() != v1_sha, True)
 
 
 if __name__ == "__main__":

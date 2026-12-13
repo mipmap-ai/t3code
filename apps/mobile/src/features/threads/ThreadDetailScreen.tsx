@@ -1,4 +1,5 @@
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
+import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { useSidebarWorkspaceTabs } from "../layout/workspace/useSystemWorkspaceTabBar";
@@ -1803,6 +1804,9 @@ function ThreadDetailBody(
             popoverHeight={composerPopoverHeight}
             inFlow={questionInFlow}
           >
+            {!isKeyboardVisible && !questionInFlow ? (
+              <SupernovaPrismBackdrop placement="composer" />
+            ) : null}
             {/* The fixed sticky host gives this bottom-anchored child a stable
               coordinate space. Its top and height can then animate together
               instead of the auto-sized host jumping to Yoga's destination. */}

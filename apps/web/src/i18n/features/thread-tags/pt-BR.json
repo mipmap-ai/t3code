@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Dispensar sugestão ", ["tag"]],
   "095b6a20f369c814": "Compacto",
+  "148fcf561d690127": "Adicionar todas",
   "21e4eefcc1f8255d": ["Nomes de tags podem ter no máximo ", ["max"], " caracteres."],
   "239e08b0c835151f": "Normal",
   "31c7c4bab4449e00": "Ocultar detalhes da conversa",
@@ -19,7 +21,9 @@
   "db91bc6eb48f856b": "Redefinir linhas nas seções de tags",
   "dee307739383ca27": "Tamanho das linhas nas seções de tags. Normal segue a seção de status de cada conversa; Compacto mostra uma linha por conversa com uma seta que abre o cartão completo.",
   "e519cded8e88706b": "Rosa",
+  "e7c5095532619ab5": "Sugeridas",
   "efe54c2c321cb771": "Pesquisar ou criar uma tag",
   "f21d45ec91393382": "Laranja",
-  "f2a942cdc4d493ab": "Amarelo"
+  "f2a942cdc4d493ab": "Amarelo",
+  "f34c9c4419d3c2c0": "Sugerindo tags…"
 }

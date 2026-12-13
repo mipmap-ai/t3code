@@ -3,11 +3,8 @@ import {
   useNotificationCenterOpen,
   useNotificationCenterUnreadCount,
 } from "../../notifications/notificationCenter";
-import {
-  NAVIGATION_TAB_LABELS,
-  selectedNavigationTab,
-  visibleNavigationTabs,
-} from "./navigation-tab-order";
+import { ShortcutSheet, useSidebarBar } from "./SidebarShortcuts";
+import { NAVIGATION_TAB_LABELS } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
@@ -35,7 +32,7 @@ import { useAppearancePreferences } from "../../settings/appearance/AppearancePr
 import { useSoftKeyboardShowing } from "../../keyboard/useSoftKeyboardShowing";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
-import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
+
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
@@ -54,7 +51,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly expandedTabTitles: Readonly<Record<string, string>>;
   readonly tabBadges?: Readonly<Record<string, number>>;
   readonly newThreadTitle: string;
-  readonly selectedTab: AndroidWorkspaceNavigationTab;
+  readonly selectedTab: AndroidWorkspaceNavigationTab | "more";
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
@@ -71,7 +68,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly notificationsUnreadCount: number;
   readonly notificationsSelected: boolean;
   readonly onTabSelected: (
-    event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
+    event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab | "more" }>,
   ) => void;
   readonly onNewThread: () => void;
   readonly onOverlayChange: (event: NativeSyntheticEvent<{ readonly overlay: boolean }>) => void;
@@ -82,6 +79,7 @@ const TAB_TITLES = {
   ...NAVIGATION_TAB_LABELS,
   threads: msg({ context: "navigation tab, list of chat threads" })`Chats`,
   settings: msg("Settings"),
+  more: msg("More"),
 };
 
 const NativeNavigation = requireNativeView<NativeNavigationProps>("T3WorkspaceNavigation");
@@ -104,8 +102,7 @@ export function AndroidWorkspaceNavigation(props: {
   const workspace = useWorkspaceTabs()!;
   const gt = useGT();
   const m = useMessages();
-  const order = useNavigationTabOrder();
-  const hidden = useHiddenNavigationTabs();
+
   const root = useAndroidWorkspaceRoot();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -121,19 +118,40 @@ export function AndroidWorkspaceNavigation(props: {
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
-  const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
+
   const { containerColor, indicatorColor, selectedColor, unselectedColor } =
     androidWorkspaceNavigationColors(colors, rail, floating);
-  const selectedTab = selectedNavigationTab(
-    order,
-    workspace.state.selectedTab,
-    root?.settingsOpen ?? false,
-    hidden,
-    rail ? 5 : 4,
-  );
   // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
   const barWidth = floatingTabsBarWidth(props.paneWidth ?? window.width, insets.left);
+  const bar = useSidebarBar(
+    rail
+      ? window.height - toolbar.height - insets.bottom - 140
+      : (barWidth - (floating ? fabSize + 44 : 0)) / Math.max(1, scale),
+    root?.settingsOpen ? "settings" : workspace.state.selectedTab,
+  );
+  const { tabs, active: selectedTab } = bar;
   const metrics = floatingTabsMetrics(tabs.length, scale, fabSize, barWidth, props.fillWidth);
+  function select(tab: AndroidWorkspaceNavigationTab) {
+    Keyboard.dismiss();
+    if (tab !== "settings") workspace.dispatch({ type: "select", tab });
+    // Reset the root stack even when a nested settings navigator has focus.
+    // The provider renders inside the root stack's layout, so the container's root state is
+    // that stack's current state.
+    const rootState = rootNavigationRef.getRootState();
+    // Between list tabs over Home alone the reset changes nothing, but its new state object
+    // still re-renders every screen that reads focus.
+    const alreadyHome =
+      tab !== "settings" && rootState?.routes.length === 1 && rootState.routes[0]?.name === "Home";
+    if (root && rootState && !alreadyHome) {
+      navigation.dispatch({
+        ...CommonActions.reset(
+          androidWorkspaceTabNavigationState(rootState, tab, layout.usesSplitView),
+        ),
+        target: root.key,
+      });
+    }
+    props.onSelect?.();
+  }
   if (!rail && keyboardVisible) return null;
 
   return (
@@ -148,6 +166,9 @@ export function AndroidWorkspaceNavigation(props: {
             : { backgroundColor: containerColor, paddingBottom: insets.bottom }
       }
     >
+      {bar.open ? (
+        <ShortcutSheet items={bar.overflow} close={() => bar.setOpen(false)} select={select} />
+      ) : null}
       <NativeNavigation
         rail={rail}
         floating={floating}
@@ -172,29 +193,9 @@ export function AndroidWorkspaceNavigation(props: {
         notificationsTitle={gt`Notifications`}
         notificationsUnreadCount={unreadNotificationCount}
         notificationsSelected={notificationsOpen}
-        onTabSelected={(event) => {
-          Keyboard.dismiss();
-          const tab = event.nativeEvent.tab;
-          if (tab !== "settings") workspace.dispatch({ type: "select", tab });
-          // Reset the root stack even when a nested settings navigator has focus.
-          // The provider renders inside the root stack's layout, so the container's root state is
-          // that stack's current state.
-          const rootState = rootNavigationRef.getRootState();
-          // Between list tabs over Home alone the reset changes nothing, but its new state object
-          // still re-renders every screen that reads focus.
-          const alreadyHome =
-            tab !== "settings" &&
-            rootState?.routes.length === 1 &&
-            rootState.routes[0]?.name === "Home";
-          if (root && rootState && !alreadyHome) {
-            navigation.dispatch({
-              ...CommonActions.reset(
-                androidWorkspaceTabNavigationState(rootState, tab, layout.usesSplitView),
-              ),
-              target: root.key,
-            });
-          }
-          props.onSelect?.();
+        onTabSelected={({ nativeEvent: { tab } }) => {
+          if (tab === "more") bar.setOpen(true);
+          else select(tab);
         }}
         onNewThread={() => {
           Keyboard.dismiss();

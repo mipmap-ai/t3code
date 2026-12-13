@@ -26,7 +26,12 @@ from .constants import (
     DEFAULT_UPSTREAM_VERSION,
     EVIDENCE_SCHEMA_VERSION,
 )
-from .env import IsolatedEnvironment, build_isolated_environment
+from .env import (
+    IsolatedEnvironment,
+    build_isolated_environment,
+    load_public_connect_env,
+    write_build_env_script,
+)
 from .errors import CommandExecutionError, IdentityError, PolicyViolationError, TreeValidationError
 from .evidence import (
     classify_check_cache_hit,
@@ -84,6 +89,7 @@ class PipelineConfig:
     pnpm_bin_dir: Path | None = None
     cargo_bin_dir: Path | None = None
     rustup_home: Path | None = None
+    public_connect: str = "auto"
 
 
 @dataclass(frozen=True)
@@ -322,6 +328,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         )
     if not config.build_version.strip():
         raise PolicyViolationError("build_version must be a non-empty string")
+    if config.public_connect not in ("auto", "required", "disabled"):
+        raise PolicyViolationError(
+            f"unsupported public_connect mode {config.public_connect!r}; "
+            "allowed: 'auto', 'required', 'disabled'"
+        )
     for label, timeout_val in (
         ("build_timeout_seconds", config.build_timeout_seconds),
         ("check_timeout_seconds", config.check_timeout_seconds),
@@ -341,6 +352,14 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         tree.repo_root,
         features_rel_path=config.features_rel_path,
         expected_feature_count=config.expected_feature_count,
+    )
+    public_connect_env: dict[str, str] = (
+        {}
+        if config.public_connect == "disabled"
+        else load_public_connect_env(
+            tree.repo_root,
+            required=(config.public_connect == "required"),
+        )
     )
 
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -408,6 +427,14 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             "checkSeconds": config.check_timeout_seconds,
             "journeySeconds": config.journey_timeout_seconds,
         },
+        "publicConnect": {
+            "mode": config.public_connect,
+            "enabled": bool(public_connect_env),
+            "source": ".env.example" if public_connect_env else None,
+            "keys": sorted(public_connect_env.keys()),
+            "relayUrl": public_connect_env.get("T3CODE_RELAY_URL"),
+            "jwtTemplate": public_connect_env.get("T3CODE_CLERK_JWT_TEMPLATE"),
+        },
         "stage": config.stage,
     }
 
@@ -424,6 +451,11 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
 
     build_env = dict(isolated.env)
     build_env["MIPMAP_BUILD_OUTPUT_DIR"] = str(build_output_dir)
+    if public_connect_env:
+        build_env_script = write_build_env_script(isolated, public_connect_env)
+        build_env.update(public_connect_env)
+        build_env["T3_PATCHER_ENV"] = str(build_env_script)
+        build_env["MIPMAP_DELIVERY_ENV"] = str(build_env_script)
 
     build_records: list[dict[str, Any]] = []
     for idx, cmd in enumerate(build_cmds):
@@ -458,6 +490,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             "bundleId": identity.bundle_id,
             "shortVersion": identity.short_version,
             "bundleSha256": bundle_sha256,
+            "publicConnectSource": ".env.example" if public_connect_env else None,
+            "publicConnectKeys": sorted(public_connect_env.keys()),
             "steps": build_records,
         },
     )

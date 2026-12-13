@@ -161,3 +161,65 @@ def assert_isolated_shadow_root(shadow_root: Path, repo_root: Path | None = None
                 f"shadow_root ({resolved}) cannot be an ancestor of repo_root ({repo_resolved})"
             )
     return resolved
+
+
+def assert_valid_install_target(
+    target_app: Path,
+    *,
+    shadow_root: Path | None = None,
+    expected_app_name: str = "Ultra.app",
+) -> Path:
+    if "\x00" in str(target_app):
+        raise PathGuardError("target_app contains NUL byte")
+    if not target_app.is_absolute():
+        raise PathGuardError(f"target_app must be an absolute path: {target_app}")
+    if target_app.name != expected_app_name:
+        raise PathGuardError(
+            f"target_app must target {expected_app_name!r}, got {target_app.name!r} ({target_app})"
+        )
+    if target_app.is_symlink():
+        raise PathGuardError(f"target_app must not be a symlink: {target_app}")
+
+    parent = target_app.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise PathGuardError(f"target_app parent directory must be a real existing directory: {parent}")
+
+    resolved_parent = parent.resolve(strict=True)
+    resolved_target = resolved_parent / target_app.name
+
+    for cand in (Path(os.path.abspath(str(target_app))), resolved_target):
+        if cand in (Path("/"), Path("/tmp"), Path("/private/tmp"), Path("/Applications")):
+            raise PathGuardError(f"refusing invalid install target: {cand}")
+        for forbidden in (
+            Path("/System"),
+            Path("/Library"),
+            Path("/usr"),
+            Path("/bin"),
+            Path("/sbin"),
+            Path("/etc"),
+            Path("/private/etc"),
+        ):
+            if _is_within(cand, forbidden):
+                raise PathGuardError(f"refusing system path as install target: {cand}")
+
+        parts = cand.parts
+        if len(parts) >= 3 and parts[1] == "Users":
+            sub = parts[3:]
+            if not sub or sub[0] in _FORBIDDEN_HOME_SUBPATHS:
+                raise PathGuardError(f"refusing user data path as install target: {cand}")
+
+        for home in _real_user_homes():
+            if cand == home:
+                raise PathGuardError(f"refusing user home root as install target: {cand}")
+            for rel_sub in _FORBIDDEN_HOME_SUBPATHS:
+                if _is_within(cand, home / rel_sub):
+                    raise PathGuardError(f"refusing user data path as install target: {cand}")
+
+    if shadow_root is not None:
+        shadow_resolved = shadow_root.resolve(strict=False)
+        if _is_within(resolved_target, shadow_resolved) or _is_within(shadow_resolved, resolved_target):
+            raise PathGuardError(
+                f"target_app ({resolved_target}) must not overlap shadow_root ({shadow_resolved})"
+            )
+
+    return resolved_target

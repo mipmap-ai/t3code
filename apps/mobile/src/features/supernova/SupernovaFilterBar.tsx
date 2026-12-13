@@ -1,0 +1,159 @@
+import { useGT } from "gt-react-native";
+import { Pressable, ScrollView, View } from "react-native";
+
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import type { MobileThreadTagEntry } from "./mobileThreadTags.logic";
+import type { SupernovaFilterCounts, SupernovaThreadFilter } from "./supernovaWorkspace.logic";
+
+export function SupernovaFilterBar(props: {
+  readonly filter: SupernovaThreadFilter;
+  readonly counts: SupernovaFilterCounts;
+  readonly onFilterChange: (filter: SupernovaThreadFilter) => void;
+  readonly tags: ReadonlyArray<MobileThreadTagEntry>;
+  readonly selectedTagKey: string | null;
+  readonly onTagChange: (tagKey: string | null) => void;
+  readonly sidebarSurface?: boolean;
+}) {
+  const gt = useGT();
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  const isDark = themeAppearance === "dark";
+  const isSupernova = themeId === "supernova";
+  const selectedTag = props.tags.find((tag) => tag.key === props.selectedTagKey) ?? null;
+
+  const activeBarColor = isSupernova
+    ? isDark
+      ? "#c4a7ff"
+      : "#5440bd"
+    : isDark
+      ? "#8b9cff"
+      : "#1b4ed8";
+  const needsYouCountColor = isDark ? "#ffca78" : "#965a04";
+  const runningCountColor = isDark ? "#74e4ff" : "#006687";
+  const borderBottomColor = isDark ? "rgba(168, 184, 237, 0.16)" : "rgba(82, 97, 124, 0.18)";
+
+  const tabs: ReadonlyArray<{
+    readonly id: SupernovaThreadFilter;
+    readonly label: string;
+    readonly accessibilityLabel: string;
+    readonly count: number;
+    readonly countColor?: string;
+  }> = [
+    {
+      id: "all",
+      label: gt`All`,
+      accessibilityLabel: gt`Show all threads`,
+      count: props.counts.all,
+    },
+    {
+      id: "needs-you",
+      label: gt`Needs you`,
+      accessibilityLabel: gt`Show threads needing attention`,
+      count: props.counts.needsYou,
+      countColor: props.counts.needsYou > 0 ? needsYouCountColor : undefined,
+    },
+    {
+      id: "running",
+      label: gt`Running`,
+      accessibilityLabel: gt`Show running threads`,
+      count: props.counts.running,
+      countColor: props.counts.running > 0 ? runningCountColor : undefined,
+    },
+  ];
+
+  return (
+    <View
+      className="shrink-0"
+      style={{
+        borderBottomWidth: 1,
+        borderBottomColor,
+      }}
+    >
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0, flexShrink: 0 }}
+        contentContainerStyle={{
+          paddingHorizontal: props.sidebarSurface ? 12 : 16,
+          paddingTop: 6,
+          gap: 18,
+          alignItems: "center",
+        }}
+      >
+        {tabs.map((tab) => {
+          const active = props.filter === tab.id;
+          return (
+            <Pressable
+              key={tab.id}
+              accessibilityLabel={tab.accessibilityLabel}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              className="flex-row items-center gap-1.5 pb-2.5 pt-1"
+              onPress={() => props.onFilterChange(tab.id)}
+              style={{
+                borderBottomWidth: 2,
+                borderBottomColor: active ? activeBarColor : "transparent",
+                marginBottom: -1,
+              }}
+            >
+              <Text
+                className={
+                  active
+                    ? "text-sm font-t3-semibold text-foreground"
+                    : "text-sm font-t3-medium text-foreground-muted"
+                }
+              >
+                {tab.label}
+              </Text>
+              <Text
+                className="text-xs font-t3-semibold tabular-nums text-foreground-muted"
+                style={tab.countColor ? { color: tab.countColor } : undefined}
+              >
+                {tab.count}
+              </Text>
+            </Pressable>
+          );
+        })}
+        {props.tags.length > 0 ? (
+          <View className="pb-1.5">
+            <ListFilterMenu
+              label={selectedTag ? `#${selectedTag.label}` : gt`All tags`}
+              accessibilityLabel={gt`Filter threads by tag`}
+              active={selectedTag !== null}
+              actions={[
+                {
+                  id: "__supernova_all_tags__",
+                  title: gt`All tags`,
+                  state: selectedTag === null ? "on" : "off",
+                },
+                ...props.tags.map((tag) => ({
+                  id: tag.key,
+                  title: `${tag.label} (${tag.count})`,
+                  state: tag.key === props.selectedTagKey ? ("on" as const) : ("off" as const),
+                })),
+              ]}
+              onSelect={(id) => {
+                props.onTagChange(id === "__supernova_all_tags__" ? null : id);
+              }}
+            />
+          </View>
+        ) : null}
+        {props.filter !== "all" || props.selectedTagKey !== null ? (
+          <Pressable
+            accessibilityLabel={gt`Reset workspace filters`}
+            accessibilityRole="button"
+            className="mb-1.5 h-6 w-6 items-center justify-center rounded-full bg-subtle"
+            onPress={() => {
+              props.onFilterChange("all");
+              props.onTagChange(null);
+            }}
+          >
+            <SymbolView name="xmark" size={11} tintColorClassName="accent-foreground-secondary" />
+          </Pressable>
+        ) : null}
+      </ScrollView>
+    </View>
+  );
+}

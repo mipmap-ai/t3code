@@ -1,15 +1,7 @@
 {
-  "1b7c524fccf06537": "Needs you",
   "41905c776784a67e": "Show changes",
   "43c3384a20089409": "Focus",
   "4471685e1ac421e2": ["Changes to ", ["_gt_1"]],
-  "7f021726efde5ab1": [
-    "Next · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "86080e12f73f5646": "View resulting code",
   "9dac74931735e977": [
     {
@@ -27,6 +19,7 @@
   "ed072549762a3d78": "skipped",
   "efcd54fcb1555ad6": "View resulting code",
   "f7bdba1bd073d259": "Copy resulting code",
+  "fc05d4fb26dd6f1a": "Tags",
   "fcd050d6caff1976": "passed",
   "fe47bae3bd937794": [
     {

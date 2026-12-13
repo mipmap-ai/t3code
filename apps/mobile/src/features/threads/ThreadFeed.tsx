@@ -242,6 +242,7 @@ import {
   type MediaVideoPreviewSource,
 } from "../../lib/videoPreviewSource";
 import { CopyTextButton } from "./CopyTextButton";
+import { useMobileThreadTurnBookmarks } from "../../state/turn-bookmarks";
 import { Menu } from "../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useBarInset, useContentTopInset } from "../../components/ui/useBarInset";
@@ -1691,16 +1692,24 @@ function MarkdownDetailsFold(props: {
 }
 
 function useMarkdownStyles(): MarkdownStyleSets {
-  const { appearance, fontFamilies, monoFontFamily } = useAppearancePreferences();
+  const { appearance, fontFamilies, monoFontFamily, themeId, themeAppearance } =
+    useAppearancePreferences();
   const nativeMarkdownTypography = resolveNativeMarkdownTypography(appearance.baseFontSize);
   const theme = useUniwindTheme();
+  const isSupernova = themeId === "supernova";
+  const isDark = themeAppearance === "dark";
   const markdownBodyColor = theme["--color-md-body"];
   const markdownStrongColor = theme["--color-md-strong"];
   const markdownLinkColor = theme["--color-md-link"];
   const markdownBlockquoteBorder = theme["--color-md-blockquote-border"];
   const markdownCodeBg = theme["--color-md-code-bg"];
   const markdownCodeText = theme["--color-md-code-text"];
-  const markdownInlineCodeText = theme["--color-foreground-secondary"];
+  const markdownInlineCodeText = isSupernova
+    ? isDark
+      ? "#E0E7FF"
+      : "#352B78"
+    : theme["--color-foreground-secondary"];
+  const markdownInlineCodeBg = isSupernova ? (isDark ? "#202B46" : "#E5EAF9") : undefined;
   const markdownHrColor = theme["--color-md-hr"];
   // Native chip drawing parses opaque hex only, and this role is translucent.
   const contextChipBorderColor = flattenThemeColor(
@@ -1746,6 +1755,7 @@ function useMarkdownStyles(): MarkdownStyleSets {
         mutedColor: markdownBodyColor,
         linkColor: markdownLinkColor,
         inlineCodeColor: markdownInlineCodeText,
+        ...(markdownInlineCodeBg ? { inlineCodeBackgroundColor: markdownInlineCodeBg } : undefined),
         codeColor: markdownCodeText,
         codeBackgroundColor: markdownCodeBg,
         codeBlockBackgroundColor: markdownCodeBg,
@@ -2164,6 +2174,12 @@ function renderFeedEntry(
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
+    readonly bookmarkedMessageIds: ReadonlySet<MessageId>;
+    readonly onToggleBookmark: (input: {
+      readonly messageId: MessageId;
+      readonly userPrompt?: string | null;
+      readonly assistantPreview?: string | null;
+    }) => void;
     readonly m: ReturnType<typeof useMessages>;
   },
 ) {
@@ -2917,6 +2933,39 @@ function renderFeedEntry(
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
             />
+            {(() => {
+              const isBookmarked = props.bookmarkedMessageIds.has(message.id);
+              return (
+                <Pressable
+                  accessibilityLabel={
+                    isBookmarked ? props.m(msg("Remove bookmark")) : props.m(msg("Bookmark turn"))
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isBookmarked }}
+                  className="items-center justify-center rounded-full"
+                  hitSlop={6}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    props.onToggleBookmark({
+                      messageId: message.id,
+                      userPrompt: props.threadTitle,
+                      assistantPreview: renderedText,
+                    });
+                  }}
+                  style={({ pressed }) => ({
+                    width: props.replyActionSize.button,
+                    height: props.replyActionSize.button,
+                    opacity: pressed ? 0.6 : 1,
+                  })}
+                >
+                  <SymbolView
+                    name={isBookmarked ? "bookmark.fill" : "bookmark"}
+                    size={props.replyActionSize.icon}
+                    tintColor={isBookmarked ? "#f59e0b" : iconSubtleColor}
+                  />
+                </Pressable>
+              );
+            })()}
             <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
               {props.formatMessageTime(message.updatedAt)}
             </Text>
@@ -4321,6 +4370,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Jumping to a different message whose row index is unchanged must still land the jump.
   }, [jumpToMessageId, jumpIndex]);
 
+  const turnBookmarksRef = useMemo(
+    () => ({ environmentId: props.environmentId, threadId: props.threadId }),
+    [props.environmentId, props.threadId],
+  );
+  const turnBookmarks = useMobileThreadTurnBookmarks(turnBookmarksRef);
+
   const viewportRef = useRef<ViewInstance>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this feed so read aloud can scroll the word it reads into view
   useEffect(
@@ -5019,6 +5074,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,
+            bookmarkedMessageIds: turnBookmarks.bookmarkedIds,
+            onToggleBookmark: (input) => void turnBookmarks.toggleBookmark(input),
           })}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard

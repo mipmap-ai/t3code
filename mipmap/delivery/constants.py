@@ -14,6 +14,22 @@ CHANNEL_SCHEMA_VERSION = "mipmap-shadow-channel/v1"
 MANIFEST_SCHEMA_VERSION = "mipmap-artifact-manifest/v1"
 RECEIPT_SCHEMA_VERSION = "mipmap-artifact-receipt/v1"
 EVIDENCE_SCHEMA_VERSION = "mipmap-evidence/v1"
+INSTALL_STATE_SCHEMA_VERSION = "mipmap-install-state/v1"
+FALLBACK_SCHEMA_VERSION = "mipmap-install-fallback/v1"
+
+DEFAULT_INSTALL_TARGET_APP = "/Applications/Ultra.app"
+DEFAULT_CODESIGN_TIMEOUT_SECONDS = 120.0
+DEFAULT_PROCESS_CHECK_TIMEOUT_SECONDS = 10.0
+
+PUBLIC_CONNECT_ENV_KEYS: tuple[str, ...] = (
+    "T3CODE_RELAY_URL",
+    "T3CODE_CLERK_JWT_TEMPLATE",
+    "T3CODE_CLERK_PUBLISHABLE_KEY",
+    "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+)
+PUBLIC_CONNECT_PUBLISHABLE_KEY_RE = re.compile(r"^pk_live_[A-Za-z0-9=_-]+$")
+PUBLIC_CONNECT_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+PUBLIC_CONNECT_RELAY_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s]*)?$")
 
 DEFAULT_FEATURES_REL_PATH = "mipmap/features.json"
 DEFAULT_MAC_ARCH = "arm64"

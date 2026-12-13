@@ -7,6 +7,8 @@ import { NewThreadButton } from "../../components/NewThreadButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { SupernovaEmptyArc, SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { workspaceUsesColumns, type WorkspaceTab } from "./workspace/workspace-tabs-state";
 
 export function WorkspaceEmptyDetail(props: {
@@ -15,6 +17,7 @@ export function WorkspaceEmptyDetail(props: {
   readonly onAddConnection?: () => void;
 }) {
   const gt = useGT();
+  const { themeId } = useAppearancePreferences();
   const pullRequests = props.tab === "pullRequests";
   const issues = props.tab === "issues";
   const settings = props.tab === "settings";
@@ -22,6 +25,7 @@ export function WorkspaceEmptyDetail(props: {
     return <View className="flex-1 bg-screen" />;
   return (
     <ScreenContent surface="screen">
+      <SupernovaPrismBackdrop />
       <View
         className={
           Platform.OS === "android"
@@ -48,12 +52,16 @@ export function WorkspaceEmptyDetail(props: {
           </View>
         ) : (
           <View className="max-w-[360px] items-center gap-3">
-            <SymbolView
-              name="sidebar.left"
-              size={34}
-              tintColorClassName="accent-icon-subtle"
-              type="hierarchical"
-            />
+            {themeId === "supernova" && !settings && !pullRequests && !issues ? (
+              <SupernovaEmptyArc />
+            ) : (
+              <SymbolView
+                name="sidebar.left"
+                size={34}
+                tintColorClassName="accent-icon-subtle"
+                type="hierarchical"
+              />
+            )}
             <Text className="text-center text-xl font-t3-bold">
               {settings
                 ? gt`Select a setting`

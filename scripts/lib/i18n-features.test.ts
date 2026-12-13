@@ -80,6 +80,35 @@ const createFixtureApp = Effect.fn("i18n.test.createFixtureApp")(function* (para
 
 it.layer(NodeServices.layer)("i18n-features", (it) => {
   it.effect(
+    "retires only a matching upstream string in every locale without rewriting upstream",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const app = yield* createFixtureApp({
+          locales: ["en", "de"],
+          baseByLocale: { en: { a: "Old" }, de: { a: "Alt" } },
+          features: { example: { entries: { en: {}, de: {} } } },
+        });
+        const dir = path.join(app, "src/i18n/features/example/retired");
+        yield* fs.makeDirectory(dir);
+        const file = path.join(dir, "upstream.json");
+        yield* fs.writeFileString(file, JSON.stringify({ a: "Old" }));
+        expect((yield* composeAppCatalogsFromDisk(app)).composedByLocale).toEqual({
+          en: {},
+          de: {},
+        });
+        expect(yield* readJsonRecord(path.join(app, "src/i18n/translations/en.json"))).toEqual({
+          a: "Old",
+        });
+        yield* fs.writeFileString(file, JSON.stringify({ a: "Changed" }));
+        expect((yield* Effect.flip(composeAppCatalogsFromDisk(app))).message).toContain(
+          "Stale retired key",
+        );
+      }),
+  );
+
+  it.effect(
     "composes apps/web and apps/mobile catalogs across all 11 locales with full parity",
     () =>
       Effect.gen(function* () {

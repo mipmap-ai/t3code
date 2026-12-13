@@ -383,8 +383,6 @@ import {
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
-import { NextNeedsYouLink } from "../supernova/NextNeedsYouLink";
-import { useThreadFilter } from "../supernova/workspaceState";
 import { WorkspaceModeToggle } from "../supernova/WorkspaceModeToggle";
 import { isFeatureEnabled, useFeatureEnabled } from "../featureControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
@@ -1288,8 +1286,6 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const duplicateViewEnabled = useFeatureEnabled("duplicateView");
   const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
-  const [threadFilter] = useThreadFilter();
-  const showNextNeedsYou = !embedded && supernovaWorkspaceEnabled && threadFilter === "needs";
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -3847,7 +3843,6 @@ export default function ChatView(props: ChatViewProps) {
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const timelineFooter =
-    !showNextNeedsYou &&
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -3855,7 +3850,6 @@ export default function ChatView(props: ChatViewProps) {
     !hasQueuedTurns &&
     missingWorkspace === null ? null : (
       <>
-        {showNextNeedsYou ? <NextNeedsYouLink threadKey={activeThreadKey} /> : null}
         {pendingHandoff === null ? null : (
           <div className="chat-content-lane">
             <HandoffRow

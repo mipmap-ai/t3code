@@ -118,6 +118,9 @@ import {
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { SUPERNOVA_STATUS_BANDS } from "../supernova/supernovaWorkspace.logic";
+import { ThreadTagPills } from "../supernova/ThreadTagPills";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
@@ -430,34 +433,66 @@ export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(p
   readonly pane?: "screen" | "sidebar";
 }) {
   const m = useMessages();
+  const { themeId, themeAppearance } = useAppearancePreferences();
   const sidebarPane = props.pane === "sidebar";
+  const supernovaBand =
+    themeId === "supernova" ? SUPERNOVA_STATUS_BANDS[themeAppearance].active : null;
   return (
     <View
-      accessibilityLabel={m(ACTIVE_HEADER_COPY.count({ count: props.count }))}
-      accessibilityRole="header"
-      className={cn(
-        "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3",
-        sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
-      )}
+      className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
+      style={supernovaBand ? { paddingHorizontal: sidebarPane ? 6 : 12, paddingTop: 8 } : undefined}
     >
-      <View className="h-4 w-4 shrink-0 items-center justify-center">
-        <View className="h-2.5 w-2.5 rounded-full bg-adaptive-emerald-600-400" />
-      </View>
-      <Text
+      <View
+        accessibilityLabel={m(ACTIVE_HEADER_COPY.count({ count: props.count }))}
+        accessibilityRole="header"
         className={cn(
-          "shrink-0 text-lg font-t3-bold",
-          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+          "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3",
+          sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
         )}
-        numberOfLines={1}
+        style={
+          supernovaBand
+            ? {
+                backgroundColor: supernovaBand.wash,
+                borderTopWidth: 1,
+                borderRightWidth: 1,
+                borderLeftWidth: 2,
+                borderTopColor: supernovaBand.border,
+                borderRightColor: supernovaBand.border,
+                borderLeftColor: supernovaBand.accent,
+                borderRadius: 12,
+                paddingHorizontal: 12,
+              }
+            : undefined
+        }
       >
-        {m(ACTIVE_HEADER_COPY.label)}
-      </Text>
-      <View className="shrink-0 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5">
-        <Text className="text-xs font-t3-bold tabular-nums text-adaptive-emerald-700-300">
-          {props.count}
+        <View className="h-4 w-4 shrink-0 items-center justify-center">
+          <View
+            className="h-2.5 w-2.5 rounded-full bg-adaptive-emerald-600-400"
+            style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
+          />
+        </View>
+        <Text
+          className={cn(
+            "shrink-0 text-lg font-t3-bold",
+            sidebarPane ? "text-drawer-foreground" : "text-foreground",
+          )}
+          numberOfLines={1}
+        >
+          {m(ACTIVE_HEADER_COPY.label)}
         </Text>
+        <View
+          className="shrink-0 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5"
+          style={supernovaBand ? { backgroundColor: supernovaBand.badgeBg } : undefined}
+        >
+          <Text
+            className="text-xs font-t3-bold tabular-nums text-adaptive-emerald-700-300"
+            style={supernovaBand ? { color: supernovaBand.badgeText } : undefined}
+          >
+            {props.count}
+          </Text>
+        </View>
+        <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
       </View>
-      <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
     </View>
   );
 });
@@ -518,85 +553,116 @@ function ThreadListV2ShelfHeader(
   props: ThreadListV2ShelfHeaderProps & { readonly kind: keyof typeof SHELF_COPY },
 ) {
   const m = useMessages();
+  const { themeId, themeAppearance } = useAppearancePreferences();
   const copy = SHELF_COPY[props.kind];
   const sidebarPane = props.pane === "sidebar";
   const isWorking = props.kind === "working";
   const isSnoozed = props.kind === "snoozed";
   const isSettled = props.kind === "settled";
+  const supernovaBand =
+    themeId === "supernova" ? SUPERNOVA_STATUS_BANDS[themeAppearance][props.kind] : null;
   return (
-    <Pressable
-      accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
-      accessibilityLabel={m(copy.count({ count: props.count }))}
-      accessibilityRole="button"
-      accessibilityState={{
-        disabled: props.disabled,
-        expanded: props.expanded,
-      }}
-      className={cn(
-        "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3.5",
-        sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
-      )}
-      disabled={props.disabled}
-      onPress={props.onToggle}
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    <View
+      className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
+      style={
+        supernovaBand ? { paddingHorizontal: sidebarPane ? 6 : 12, paddingTop: 10 } : undefined
+      }
     >
-      {isWorking ? (
-        <View className="h-4 w-4 shrink-0 items-center justify-center rounded-full bg-adaptive-sky-500-a25-400-a25">
-          <View className="h-2.5 w-2.5 rounded-full bg-adaptive-sky-600-400" />
-        </View>
-      ) : (
-        <View className="h-4 w-4 shrink-0 items-center justify-center">
-          <View
-            className={cn(
-              "h-2.5 w-2.5 rounded-full",
-              isSnoozed ? "bg-warning-foreground" : "bg-danger-foreground",
-            )}
-          />
-        </View>
-      )}
-      <Text
+      <Pressable
+        accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
+        accessibilityLabel={m(copy.count({ count: props.count }))}
+        accessibilityRole="button"
+        accessibilityState={{
+          disabled: props.disabled,
+          expanded: props.expanded,
+        }}
         className={cn(
-          "shrink-0 text-lg font-t3-bold",
-          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+          "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3.5",
+          sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
         )}
-        numberOfLines={1}
+        disabled={props.disabled}
+        onPress={props.onToggle}
+        style={({ pressed }) => ({
+          opacity: pressed ? (supernovaBand ? 0.85 : 0.6) : 1,
+          ...(supernovaBand
+            ? {
+                backgroundColor: supernovaBand.wash,
+                borderTopWidth: 1,
+                borderRightWidth: 1,
+                borderLeftWidth: 2,
+                borderTopColor: supernovaBand.border,
+                borderRightColor: supernovaBand.border,
+                borderLeftColor: supernovaBand.accent,
+                borderRadius: 12,
+                paddingHorizontal: 12,
+              }
+            : {}),
+        })}
       >
-        {m(copy.label)}
-      </Text>
-      <View
-        className={cn(
-          "shrink-0 rounded-full px-2.5 py-0.5",
-          isWorking ? "bg-adaptive-sky-500-a12-a16" : isSettled ? "bg-danger" : "bg-subtle",
+        {isWorking ? (
+          <View className="h-4 w-4 shrink-0 items-center justify-center rounded-full bg-adaptive-sky-500-a25-400-a25">
+            <View
+              className="h-2.5 w-2.5 rounded-full bg-adaptive-sky-600-400"
+              style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
+            />
+          </View>
+        ) : (
+          <View className="h-4 w-4 shrink-0 items-center justify-center">
+            <View
+              className={cn(
+                "h-2.5 w-2.5 rounded-full",
+                isSnoozed ? "bg-warning-foreground" : "bg-danger-foreground",
+              )}
+              style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
+            />
+          </View>
         )}
-      >
         <Text
           className={cn(
-            "text-xs font-t3-bold tabular-nums",
-            isWorking
-              ? "text-adaptive-sky-700-300"
-              : isSettled
-                ? "text-danger-foreground"
-                : sidebarPane
-                  ? "text-drawer-foreground-muted"
-                  : "text-foreground-muted",
+            "shrink-0 text-lg font-t3-bold",
+            sidebarPane ? "text-drawer-foreground" : "text-foreground",
           )}
+          numberOfLines={1}
         >
-          {props.count}
+          {m(copy.label)}
         </Text>
-      </View>
-      <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
-      <View className="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle">
-        <SymbolView
-          name="chevron.down"
-          size={13}
-          tintColorClassName={
-            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-secondary"
-          }
-          type="monochrome"
-          style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
-        />
-      </View>
-    </Pressable>
+        <View
+          className={cn(
+            "shrink-0 rounded-full px-2.5 py-0.5",
+            isWorking ? "bg-adaptive-sky-500-a12-a16" : isSettled ? "bg-danger" : "bg-subtle",
+          )}
+          style={supernovaBand ? { backgroundColor: supernovaBand.badgeBg } : undefined}
+        >
+          <Text
+            className={cn(
+              "text-xs font-t3-bold tabular-nums",
+              isWorking
+                ? "text-adaptive-sky-700-300"
+                : isSettled
+                  ? "text-danger-foreground"
+                  : sidebarPane
+                    ? "text-drawer-foreground-muted"
+                    : "text-foreground-muted",
+            )}
+            style={supernovaBand ? { color: supernovaBand.badgeText } : undefined}
+          >
+            {props.count}
+          </Text>
+        </View>
+        <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
+        <View className="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle">
+          <SymbolView
+            name="chevron.down"
+            size={13}
+            tintColorClassName={
+              sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-secondary"
+            }
+            type="monochrome"
+            style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
+          />
+        </View>
+      </Pressable>
+    </View>
   );
 }
 
@@ -2056,13 +2122,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       }
       status={statusNode}
       belowTitle={
-        props.searchMatch ? (
-          <ThreadSearchMatchExcerpt
-            sidebar={sidebarPane}
-            match={props.searchMatch}
-            query={props.searchQuery ?? ""}
-            selected={selected}
-          />
+        props.searchMatch || (props.thread.tags && props.thread.tags.length > 0) ? (
+          <View className="gap-1">
+            {props.thread.tags && props.thread.tags.length > 0 ? (
+              <View className="mt-0.5">
+                <ThreadTagPills compact maxVisible={3} tags={props.thread.tags} />
+              </View>
+            ) : null}
+            {props.searchMatch ? (
+              <ThreadSearchMatchExcerpt
+                sidebar={sidebarPane}
+                match={props.searchMatch}
+                query={props.searchQuery ?? ""}
+                selected={selected}
+              />
+            ) : null}
+          </View>
         ) : null
       }
     />

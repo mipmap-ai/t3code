@@ -54,6 +54,141 @@ const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntr
     },
   },
   {
+    feature: "supernova-mobile",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/supernova-mobile/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
+    feature: "thread-tags",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/thread-tags/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/thread-tags/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
+    feature: "workspace-shortcuts",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/workspace-shortcuts/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
     feature: "picks",
     load: {
       de: () =>

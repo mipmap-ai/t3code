@@ -13,6 +13,7 @@ from .constants import (
     ALLOWED_DOTENV_FILENAMES,
     ArtifactClass,
     COMMIT_SHA_RE,
+    DEFAULT_CODESIGN_TIMEOUT_SECONDS,
     DEFAULT_GIT_TIMEOUT_SECONDS,
     FORBIDDEN_BRAND_PATTERNS,
     FORBIDDEN_PLIST_UPDATER_KEYS,
@@ -21,7 +22,7 @@ from .constants import (
     LEGACY_RELEASE_NAME,
     RELEASE_NAMES,
 )
-from .errors import IdentityError, PolicyViolationError, TreeValidationError
+from .errors import IdentityError, IntegrityError, PolicyViolationError, TreeValidationError
 from .paths import assert_no_symlink_escape
 
 
@@ -285,3 +286,39 @@ def verify_app_identity(
         executable_name=executable_name,
         artifact_class=ArtifactClass.LOCAL_TEST_UNSIGNED,
     )
+
+
+def verify_app_codesign(
+    app_path: Path,
+    *,
+    timeout_seconds: float = DEFAULT_CODESIGN_TIMEOUT_SECONDS,
+) -> str:
+    """Verify macOS codesign integrity (--verify --deep --strict) fail-closed."""
+    if app_path.is_symlink() or not app_path.is_dir() or app_path.suffix != ".app":
+        raise IntegrityError(f"invalid macOS .app bundle for codesign verification: {app_path}")
+    codesign_bin = Path("/usr/bin/codesign")
+    if not codesign_bin.is_file() or not os.access(codesign_bin, os.X_OK):
+        raise IntegrityError(f"macOS codesign tool unavailable: {codesign_bin}")
+    try:
+        proc = subprocess.run(
+            [str(codesign_bin), "--verify", "--deep", "--strict", "--verbose=2", str(app_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise IntegrityError(
+            f"codesign verification timed out after {timeout_seconds:g}s for {app_path}"
+        ) from exc
+    except OSError as exc:
+        raise IntegrityError(f"failed to execute codesign for {app_path}: {exc}") from exc
+
+    combined = "\n".join(
+        part for part in (proc.stdout.strip(), proc.stderr.strip()) if part
+    ).strip()
+    if proc.returncode != 0:
+        raise IntegrityError(
+            f"codesign verification failed for {app_path} (exit {proc.returncode}): {combined}"
+        )
+    return combined

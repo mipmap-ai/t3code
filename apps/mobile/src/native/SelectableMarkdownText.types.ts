@@ -6,6 +6,7 @@ export interface NativeMarkdownTextStyle {
   readonly mutedColor: string;
   readonly linkColor: string;
   readonly inlineCodeColor: string;
+  readonly inlineCodeBackgroundColor?: string;
   readonly codeColor: string;
   readonly codeBackgroundColor: string;
   readonly codeBlockBackgroundColor: string;

@@ -594,6 +594,10 @@ export function createThreadEnvironmentAtoms<R, E>(
           bumpMcpGatewayRevision(registry, environmentId);
         }),
     }),
+    suggestTags: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:suggest-tags",
+      tag: WS_METHODS.threadTagsSuggest,
+    }),
   };
   const commands = {
     ...sent,

@@ -17,6 +17,10 @@ from .constants import (
     ISOLATED_COMPILER_ENV,
     PINNED_NODE_VERSION,
     PINNED_PNPM_VERSION,
+    PUBLIC_CONNECT_ENV_KEYS,
+    PUBLIC_CONNECT_IDENTIFIER_RE,
+    PUBLIC_CONNECT_PUBLISHABLE_KEY_RE,
+    PUBLIC_CONNECT_RELAY_URL_RE,
 )
 from .errors import PolicyViolationError
 from .paths import assert_isolated_shadow_root, assert_not_production_path, resolve_contained_path
@@ -363,3 +367,123 @@ def build_isolated_environment(
         env_script_path=env_script_path,
         env=sanitized,
     )
+
+
+def _validate_public_connect_values(values: Mapping[str, str], source_label: str) -> dict[str, str]:
+    missing = [key for key in PUBLIC_CONNECT_ENV_KEYS if not values.get(key)]
+    if missing:
+        raise PolicyViolationError(
+            f"{source_label} is missing required public Connect key(s): {', '.join(missing)}"
+        )
+
+    relay_url = values["T3CODE_RELAY_URL"]
+    if not PUBLIC_CONNECT_RELAY_URL_RE.fullmatch(relay_url):
+        raise PolicyViolationError(
+            f"{source_label} has invalid T3CODE_RELAY_URL (expected https:// URL): {relay_url!r}"
+        )
+
+    jwt_template = values["T3CODE_CLERK_JWT_TEMPLATE"]
+    if not PUBLIC_CONNECT_IDENTIFIER_RE.fullmatch(jwt_template):
+        raise PolicyViolationError(
+            f"{source_label} has invalid T3CODE_CLERK_JWT_TEMPLATE: {jwt_template!r}"
+        )
+
+    publishable_key = values["T3CODE_CLERK_PUBLISHABLE_KEY"]
+    if not PUBLIC_CONNECT_PUBLISHABLE_KEY_RE.fullmatch(publishable_key):
+        raise PolicyViolationError(
+            f"{source_label} has invalid T3CODE_CLERK_PUBLISHABLE_KEY "
+            "(expected public pk_live_ identifier, never a secret key)"
+        )
+
+    oauth_client_id = values["T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"]
+    if not PUBLIC_CONNECT_IDENTIFIER_RE.fullmatch(oauth_client_id):
+        raise PolicyViolationError(
+            f"{source_label} has invalid T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: {oauth_client_id!r}"
+        )
+
+    return {key: values[key] for key in PUBLIC_CONNECT_ENV_KEYS}
+
+
+def load_public_connect_env(
+    repo_root: Path,
+    *,
+    required: bool = False,
+) -> dict[str, str]:
+    """
+    Load public T3 Connect identifiers strictly from <repo_root>/.env.example.
+
+    Never reads .env, .env.local, external files, or ambient environment variables.
+    """
+    env_example_path = resolve_contained_path(
+        repo_root,
+        Path(".env.example"),
+        reject_symlinks_outside=True,
+    )
+    if not env_example_path.is_file() or env_example_path.is_symlink():
+        if required:
+            raise PolicyViolationError(
+                f"public Connect configuration requires {env_example_path} to exist as a regular file"
+            )
+        return {}
+
+    parsed: dict[str, str] = {}
+    allowed_set = frozenset(PUBLIC_CONNECT_ENV_KEYS)
+    try:
+        lines = env_example_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PolicyViolationError(f"failed to read {env_example_path}: {exc}") from exc
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key not in allowed_set:
+            continue
+        val = value.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1].strip()
+        parsed[key] = val
+
+    if not parsed:
+        if required:
+            raise PolicyViolationError(
+                f"{env_example_path} does not define public Connect keys: "
+                f"{', '.join(PUBLIC_CONNECT_ENV_KEYS)}"
+            )
+        return {}
+
+    return _validate_public_connect_values(parsed, str(env_example_path))
+
+
+def write_build_env_script(
+    isolated: IsolatedEnvironment,
+    public_connect_env: Mapping[str, str],
+) -> Path:
+    """
+    Write a build-only env script that sources isolated.env_script_path (stripping ambient
+    credentials) and then exports only validated public Connect identifiers from .env.example.
+    """
+    extra_keys = sorted(set(public_connect_env.keys()) - set(PUBLIC_CONNECT_ENV_KEYS))
+    if extra_keys:
+        raise PolicyViolationError(
+            f"refusing non-public-Connect keys in build env script: {', '.join(extra_keys)}"
+        )
+    validated = _validate_public_connect_values(public_connect_env, "public_connect_env")
+
+    build_env_script = resolve_contained_path(
+        isolated.env_script_path.parent,
+        Path("build-env.sh"),
+        reject_symlinks_outside=True,
+    )
+    lines = [
+        "#!/bin/sh",
+        f". {shlex.quote(str(isolated.env_script_path))}",
+    ]
+    for key in PUBLIC_CONNECT_ENV_KEYS:
+        lines.append(f"export {key}={shlex.quote(validated[key])}")
+    lines.append("")
+    build_env_script.write_text("\n".join(lines), encoding="utf-8")
+    build_env_script.chmod(0o600)
+    return build_env_script

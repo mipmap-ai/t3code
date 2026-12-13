@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Dismiss suggestion ", ["tag"]],
   "095b6a20f369c814": "Compact",
+  "148fcf561d690127": "Add all",
   "21e4eefcc1f8255d": ["Tag names can be at most ", ["max"], " characters."],
   "239e08b0c835151f": "Normal",
   "31c7c4bab4449e00": "Hide thread details",
@@ -19,7 +21,9 @@
   "db91bc6eb48f856b": "Reset tag section rows to default",
   "dee307739383ca27": "Row size under tag sections. Normal matches each thread's status section; Compact shows one line per thread with a chevron that opens the full card.",
   "e519cded8e88706b": "Pink",
+  "e7c5095532619ab5": "Suggested",
   "efe54c2c321cb771": "Search or create a tag",
   "f21d45ec91393382": "Orange",
-  "f2a942cdc4d493ab": "Yellow"
+  "f2a942cdc4d493ab": "Yellow",
+  "f34c9c4419d3c2c0": "Suggesting tags…"
 }

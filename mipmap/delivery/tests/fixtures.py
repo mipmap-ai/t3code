@@ -24,6 +24,21 @@ FIFTEEN_FEATURE_IDS: tuple[str, ...] = (
     "work-timestamps",
 )
 
+EIGHTEEN_FEATURE_IDS: tuple[str, ...] = (
+    *FIFTEEN_FEATURE_IDS,
+    "tstack-loops",
+    "ultra-brand-controls",
+    "ultra-connect-oauth",
+)
+
+SAMPLE_PUBLIC_CONNECT_ENV_EXAMPLE = (
+    "# Public Connect values (example only, no secrets)\n"
+    "T3CODE_CLERK_PUBLISHABLE_KEY=pk_live_Y2xlcmsudDMuY29kZXMk\n"
+    "T3CODE_CLERK_JWT_TEMPLATE=t3-relay\n"
+    "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=hzxSgY2cH10sDU2r\n"
+    "T3CODE_RELAY_URL=https://relay.t3.codes\n"
+)
+
 BASE_COMMIT = "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
 
 
@@ -158,3 +173,12 @@ def create_fake_app_bundle(
             "provider: github\nowner: pingdotgg\nrepo: t3code\n", encoding="utf-8"
         )
     return app_path
+
+
+def ad_hoc_codesign_app(app_path: Path) -> None:
+    subprocess.run(
+        ["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(app_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )

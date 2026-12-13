@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /** Tags match by exact spelling and case after trimming. */
 export const ThreadTag = TrimmedNonEmptyString.check(
@@ -80,3 +80,27 @@ export const ThreadTagColors = Schema.Record(Schema.String, Schema.Unknown).pipe
   ),
 );
 export type ThreadTagColors = typeof ThreadTagColors.Type;
+
+export const ThreadTagSuggestionCandidate = Schema.Struct({
+  label: ThreadTagName,
+  exampleTitles: Schema.optional(Schema.Array(Schema.String)),
+});
+export type ThreadTagSuggestionCandidate = typeof ThreadTagSuggestionCandidate.Type;
+
+export const ThreadTagSuggestInput = Schema.Struct({
+  threadId: ThreadId,
+  availableTags: Schema.Array(ThreadTagSuggestionCandidate),
+});
+export type ThreadTagSuggestInput = typeof ThreadTagSuggestInput.Type;
+
+export const ThreadTagSuggestion = Schema.Struct({
+  tag: Schema.String,
+  score: Schema.Number,
+});
+export type ThreadTagSuggestion = typeof ThreadTagSuggestion.Type;
+
+export const ThreadTagSuggestResult = Schema.Struct({
+  suggestions: Schema.Array(ThreadTagSuggestion),
+  source: Schema.Literals(["jev", "unavailable"]),
+});
+export type ThreadTagSuggestResult = typeof ThreadTagSuggestResult.Type;

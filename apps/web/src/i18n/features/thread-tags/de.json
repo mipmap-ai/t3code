@@ -1,5 +1,7 @@
 {
+  "07783087f46f8274": ["Vorschlag verwerfen ", ["tag"]],
   "095b6a20f369c814": "Kompakt",
+  "148fcf561d690127": "Alle hinzufügen",
   "21e4eefcc1f8255d": ["Tag-Namen dürfen höchstens ", ["max"], " Zeichen lang sein."],
   "239e08b0c835151f": "Normal",
   "31c7c4bab4449e00": "Thread-Details ausblenden",
@@ -19,7 +21,9 @@
   "db91bc6eb48f856b": "Zeilen in Tag-Bereichen zurücksetzen",
   "dee307739383ca27": "Zeilengröße in Tag-Bereichen. Normal entspricht dem Statusbereich des Threads; Kompakt zeigt eine Zeile pro Thread mit einem Pfeil, der die vollständige Karte öffnet.",
   "e519cded8e88706b": "Rosa",
+  "e7c5095532619ab5": "Vorgeschlagen",
   "efe54c2c321cb771": "Tag suchen oder erstellen",
   "f21d45ec91393382": "Orange",
-  "f2a942cdc4d493ab": "Gelb"
+  "f2a942cdc4d493ab": "Gelb",
+  "f34c9c4419d3c2c0": "Tags werden vorgeschlagen…"
 }

@@ -1,3 +1,4 @@
+import { SidebarShortcutSettings } from "../sidebar/SidebarShortcuts";
 import type { CSSProperties } from "react";
 import { useState } from "react";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
@@ -175,6 +176,7 @@ export function AppearanceSettingsPanel() {
         </div>
       </SettingsSection>
 
+      <SidebarShortcutSettings />
       <SettingsSection id="appearance-interface" title={gt`Interface`}>
         <SettingsRow
           {...searchableSetting("setting-appearance-contrast")}

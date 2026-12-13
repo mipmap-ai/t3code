@@ -39,3 +39,7 @@ class ChannelError(DeliveryError):
 
 class CommandExecutionError(DeliveryError):
     """Raised when a pipeline build, check, or journey command fails."""
+
+
+class InstallError(DeliveryError):
+    """Raised when safe local app installation or rollback fails."""

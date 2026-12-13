@@ -1,15 +1,7 @@
 {
-  "1b7c524fccf06537": "Precisa de você",
   "41905c776784a67e": "Mostrar alterações",
   "43c3384a20089409": "Foco",
   "4471685e1ac421e2": ["Alterações em ", ["_gt_1"]],
-  "7f021726efde5ab1": [
-    "Próximo · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "86080e12f73f5646": "Ver o código resultante",
   "9dac74931735e977": [
     {
@@ -27,6 +19,7 @@
   "ed072549762a3d78": "ignorado",
   "efcd54fcb1555ad6": "Ver o código resultante",
   "f7bdba1bd073d259": "Copiar o código resultante",
+  "fc05d4fb26dd6f1a": "Tags",
   "fcd050d6caff1976": "aprovado",
   "fe47bae3bd937794": [
     {

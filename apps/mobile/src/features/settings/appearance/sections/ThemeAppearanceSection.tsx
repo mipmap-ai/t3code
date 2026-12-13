@@ -1,7 +1,7 @@
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { memo, useId } from "react";
 import { Pressable, View } from "react-native";
-import Svg, { Circle, Defs, RadialGradient, Stop } from "react-native-svg";
+import Svg, { Circle, Defs, LinearGradient, Path, RadialGradient, Stop } from "react-native-svg";
 import { ScopedTheme, ScopedVariables } from "uniwind";
 
 import { mixThemePreviewBase, THEME_PREVIEW_RENDER_SPECS } from "@t3tools/shared/themePreview";
@@ -26,6 +26,7 @@ const THEME_NAMES: Readonly<Record<string, string | Msg>> = {
   ocean: msg({ context: "color theme name" })`Ocean`,
   ember: msg({ context: "color theme name" })`Ember`,
   iris: msg({ context: "color theme name" })`Iris`,
+  supernova: msg({ context: "color theme name" })`Supernova`,
 };
 
 function themeName(
@@ -55,8 +56,51 @@ const PreviewOrb = memo(function PreviewOrb(props: {
   const idPrefix = useId().replaceAll(":", "");
   const accentGradientId = `${idPrefix}-accent-glow`;
   const actionGradientId = `${idPrefix}-action-glow`;
+  const prismArcId = `${idPrefix}-prism-arc`;
   const { systemColorPalettes } = useAppearancePreferences();
   const palette = systemColorPalettes?.[props.appearance];
+  if (props.themeId === "supernova") {
+    const isDark = props.appearance === "dark";
+    return (
+      <View
+        className={`${props.compact ? "size-14" : "size-16"} overflow-hidden rounded-full border`}
+        style={{
+          borderColor: isDark ? "rgba(168, 184, 237, 0.28)" : "rgba(84, 64, 189, 0.22)",
+        }}
+      >
+        <Svg accessibilityElementsHidden height="100%" viewBox="0 0 64 64" width="100%">
+          <Defs>
+            <RadialGradient cx="26%" cy="22%" id={accentGradientId} r="85%">
+              <Stop offset="0%" stopColor={isDark ? "#1a2852" : "#ffffff"} stopOpacity={1} />
+              <Stop offset="62%" stopColor={isDark ? "#0d1324" : "#eef2fb"} stopOpacity={1} />
+              <Stop offset="100%" stopColor={isDark ? "#070a14" : "#dde5f7"} stopOpacity={1} />
+            </RadialGradient>
+            <LinearGradient id={prismArcId} x1="0%" x2="100%" y1="15%" y2="85%">
+              <Stop offset="0%" stopColor={isDark ? "#74e4ff" : "#006687"} stopOpacity={0.95} />
+              <Stop offset="52%" stopColor={isDark ? "#c4a7ff" : "#5440bd"} stopOpacity={0.92} />
+              <Stop offset="100%" stopColor={isDark ? "#ffae89" : "#9a461f"} stopOpacity={0.9} />
+            </LinearGradient>
+          </Defs>
+          <Circle cx="32" cy="32" fill={`url(#${accentGradientId})`} r="32" />
+          <Path
+            d="M -4 46 C 14 20, 42 16, 68 30"
+            fill="none"
+            stroke={`url(#${prismArcId})`}
+            strokeLinecap="round"
+            strokeWidth={7}
+          />
+          <Path
+            d="M -2 52 C 18 28, 44 24, 68 37"
+            fill="none"
+            stroke={isDark ? "#ec92bf" : "#ad73df"}
+            strokeLinecap="round"
+            strokeOpacity={isDark ? 0.55 : 0.45}
+            strokeWidth={3}
+          />
+        </Svg>
+      </View>
+    );
+  }
   const colors =
     props.themeId === "material-you" && palette
       ? { canvas: palette.surface, accent: palette.primary, messageAction: palette.tertiary }

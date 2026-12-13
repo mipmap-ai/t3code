@@ -1,11 +1,5 @@
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ChartNoAxesColumnIcon,
-  ScaleIcon,
-  SettingsIcon,
-} from "lucide-react";
-import type { ReactNode } from "react";
+import { SidebarShortcuts } from "./SidebarShortcuts";
+import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -13,7 +7,6 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { APP_BASE_NAME } from "../../branding";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
-import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -45,7 +38,6 @@ import {
 import { NotificationCenterButton } from "../NotificationCenterPopover";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
-import { IssueGlyph } from "../issue/issuePresentation";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarModelEvalsPill } from "./SidebarModelEvalsPill";
 import { useFeatureEnabled } from "../../featureControls";
@@ -54,7 +46,6 @@ import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarTstackLoopsPill } from "./SidebarTstackLoopsPill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
-import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -230,50 +221,15 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-function SidebarUtilityItem({
-  icon,
-  label,
-  onClick,
-  count,
-}: {
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-  count?: number;
-}) {
-  return (
-    <SidebarMenuItem className="relative shrink-0">
-      <SharedTooltipTrigger
-        render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
-            {icon}
-          </SidebarMenuButton>
-        }
-        label={label}
-      />
-      {count === undefined || count === 0 ? null : (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-3xs leading-4 font-medium text-primary-foreground tabular-nums"
-        >
-          {count}
-        </span>
-      )}
-    </SidebarMenuItem>
-  );
-}
-
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
-  const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
-  const [hiddenEntries] = useHiddenNavigationEntries();
   const openPicks = useOpenPicks().length;
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -326,40 +282,21 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           </SidebarMenuButton>
         </SidebarMenuItem>
       ) : (
-        <>
-          <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt`Settings`}
-            onClick={handleSettingsClick}
-          />
-          {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
-            <SidebarUtilityItem
-              icon={<PullRequestGlyph.pullRequest />}
-              label={gt`Pull requests`}
-              onClick={handlePullRequestsClick}
-            />
-          ) : null}
-          {issuesSupported && !hiddenEntries.includes("issues") ? (
-            <SidebarUtilityItem
-              icon={<IssueGlyph.issue />}
-              label={gt({ context: "sidebar link to the list of issues" })`Issues`}
-              onClick={handleIssuesClick}
-            />
-          ) : null}
-          <SidebarUtilityItem
-            icon={<ScaleIcon />}
-            label={openPicks === 0 ? gt`Picks` : gt`Picks, ${{ count: openPicks }} waiting`}
-            onClick={handlePicksClick}
-            count={openPicks}
-          />
-          {!hiddenEntries.includes("usage") ? (
-            <SidebarUtilityItem
-              icon={<ChartNoAxesColumnIcon />}
-              label={gt`Usage`}
-              onClick={handleUsageClick}
-            />
-          ) : null}
-        </>
+        <SidebarShortcuts
+          mobile={isMobile}
+          openPicks={openPicks}
+          actions={{
+            settings: handleSettingsClick,
+            pullRequests: pullRequestsSupported ? handlePullRequestsClick : undefined,
+            issues: issuesSupported ? handleIssuesClick : undefined,
+            picks: handlePicksClick,
+            usage: handleUsageClick,
+          }}
+          customize={() => {
+            closeMobileSidebar();
+            void navigate({ to: "/settings/appearance", hash: "sidebar-shortcuts" });
+          }}
+        />
       )}
       <SidebarTstackLoopsPill />
       <SidebarThreadUndoNotice />

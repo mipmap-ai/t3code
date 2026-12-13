@@ -522,6 +522,11 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("combine matching repositories environments sidebar")],
   },
   {
+    id: "sidebar-shortcuts",
+    title: msg("Sidebar shortcuts"),
+    to: "/settings/appearance",
+  },
+  {
     id: "navigation-entries",
     title: msg("Navigation entries"),
     to: "/settings/general",
