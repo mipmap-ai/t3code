@@ -1,0 +1,42 @@
+{
+  "0ad09847661afded": ["Mise à jour ", ["app"], " prête à être installée"],
+  "25f42b9f6002de67": ["Version actuelle de ", ["app"], "."],
+  "2ce397f19e6dcac9": ["Mise à jour ", ["app"], " prête au téléchargement"],
+  "314f877205d0ee98": [
+    "Mise à jour ",
+    ["app"],
+    " ",
+    ["version"],
+    " téléchargée. Cliquez pour redémarrer et installer."
+  ],
+  "35685ad189cec2f1": ["Recherche de mises à jour ", ["app"], "…"],
+  "4554782a8d9b8be9": [
+    "Mise à jour ",
+    ["app"],
+    " téléchargée. Cliquez pour redémarrer et installer."
+  ],
+  "5b1c65f060cd8c62": ["Mise à jour ", ["app"], " prête à être installée."],
+  "725e0a06a745fff8": ["Mise à jour ", ["app"], " disponible."],
+  "a124c95b136cd4f5": [
+    "Téléchargement de la mise à jour ",
+    ["app"],
+    ". Les builds actifs peuvent prendre plusieurs minutes."
+  ],
+  "b07e621c75b306fb": [["app"], " est à jour."],
+  "b48cd32a8f05cca7": ["Rechercher les mises à jour ", ["app"]],
+  "b4b39db8e07da14f": ["Mise à jour ", ["app"], " ", ["version"], " prête au téléchargement"],
+  "b72cf1b5bd44650c": ["Téléchargement de la mise à jour ", ["app"]],
+  "c3c19ff7892b42f9": ["Mise à jour ", ["app"], " disponible"],
+  "ce1ad81a143587b7": ["Téléchargement de la mise à jour ", ["app"], " (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " se met à jour uniquement depuis le canal de publication ",
+    ["app"],
+    " et ne peut pas basculer vers T3 Code Stable ou Nightly standard. Lorsqu’une nouvelle version amont de T3 Code est disponible, un build ",
+    ["app"],
+    " peut encore être en attente, et les builds actifs peuvent prendre plusieurs minutes. Les serveurs distants T3 Code connectés restent sur les canaux standard jusqu’à la version de ",
+    ["app"],
+    "."
+  ],
+  "ffe4240b421f79ff": ["Mise à jour ", ["app"], " téléchargée"]
+}

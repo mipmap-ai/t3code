@@ -60,8 +60,10 @@ import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateStatusMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
+  isUltraDesktopBranding,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -341,7 +343,9 @@ function AboutVersionSection() {
   };
 
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
+  const isUltraDesktop = isUltraDesktopBranding(APP_BASE_NAME);
   const disabledReason = getDesktopUpdateDisabledReason(updateState, updatesDenial, messages);
+  const statusMessage = getDesktopUpdateStatusMessage(updateState);
   const buttonTooltip =
     action === "none" && disabledReason !== null
       ? null
@@ -358,14 +362,27 @@ function AboutVersionSection() {
     checking: gt`Checking…`,
     downloading: gt`Downloading…`,
     // Off its track, "up to date" only means no switch is pending; Review moves it.
-    ...(appOffTrack ? {} : { "up-to-date": gt`Up to Date` }),
+    // Ultra keeps manual checking visible even when current.
+    ...(appOffTrack || isUltraDesktop ? {} : { "up-to-date": gt`Up to Date` }),
   };
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    action === "download" || action === "install"
-      ? gt`Update available.`
-      : (disabledReason ?? gt`Current version of the application.`);
+    disabledReason ??
+    statusMessage ??
+    (action === "install"
+      ? gt`${{ app: APP_BASE_NAME }} update ready to install.`
+      : action === "download"
+        ? gt`${{ app: APP_BASE_NAME }} update available.`
+        : updateState?.status === "downloading"
+          ? gt`Downloading ${{ app: APP_BASE_NAME }} update. Active builds may take several minutes.`
+          : updateState?.status === "checking"
+            ? gt`Checking for ${{ app: APP_BASE_NAME }} updates…`
+            : updateState?.status === "error"
+              ? gt`Update check failed.`
+              : updateState?.status === "up-to-date"
+                ? gt`${{ app: APP_BASE_NAME }} is up to date.`
+                : gt`Current version of ${{ app: APP_BASE_NAME }}.`);
 
   return (
     <>
@@ -388,11 +405,26 @@ function AboutVersionSection() {
                 </Button>
               }
             />
-            {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
+            {buttonTooltip ? (
+              <TooltipPopup>
+                <span className="whitespace-pre-line">{buttonTooltip}</span>
+              </TooltipPopup>
+            ) : null}
           </Tooltip>
         }
       />
-      {hasDesktopBridge ? (
+      {hasDesktopBridge && isUltraDesktop ? (
+        <SettingsRow
+          {...setting("update-track")}
+          description={gt`${{ app: APP_BASE_NAME }} updates only from the ${{ app: APP_BASE_NAME }} release channel and cannot switch to stock T3 Code Stable or Nightly. When a newer upstream T3 Code release is available, an ${{ app: APP_BASE_NAME }} build may still be pending, and active builds may take several minutes. Connected remote T3 Code servers stay on stock tracks up to ${{ app: APP_BASE_NAME }}'s version.`}
+          managed={updatesDenial}
+          control={
+            <span className="inline-flex h-8 items-center rounded-md border border-border/70 bg-muted/40 px-3 text-xs font-medium text-muted-foreground">
+              {APP_BASE_NAME}
+            </span>
+          }
+        />
+      ) : hasDesktopBridge ? (
         <SettingsRow
           {...setting("update-track")}
           description={

@@ -156,4 +156,56 @@ describe("SidebarUpdatePill update everything", () => {
     await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
     expect(checkForUpdate).not.toHaveBeenCalled();
   });
+
+  it("keeps manual check visible when up to date and surfaces Ultra pending-build message", async () => {
+    const pending: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      channel: "latest",
+      status: "up-to-date",
+      currentVersion: "0.1.16",
+      availableVersion: null,
+      upstreamPending: true,
+      message: "Upstream T3 Code 0.1.17 is available; Ultra build is pending.",
+    };
+    const checkForUpdate = vi.fn(async () => ({ checked: true, state: pending }));
+    using _bridge = stubGlobal("desktopBridge", { checkForUpdate });
+    setup(pending, { isElectron: true, hasUpdates: false });
+    await using screen = await render(<SidebarUpdatePill />);
+
+    const button = screen.getByRole("button", {
+      name: "Check for Ultra updates: Upstream T3 Code 0.1.17 is available; Ultra build is pending.",
+    });
+    await expect.element(button).toBeVisible();
+    expect(button.element().querySelector("[data-upstream-pending]")).not.toBeNull();
+    await userEvent.click(button);
+
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+  });
+
+  it("shows available same-version Ultra update status and triggers download", async () => {
+    const available: DesktopUpdateState = {
+      ...nightlyUpdate([]),
+      channel: "latest",
+      status: "available",
+      currentVersion: "0.1.16",
+      availableVersion: "0.1.16",
+      message: "Ultra rev 2026.12.13 is available.",
+    };
+    const downloadUpdate = vi.fn(async () => ({
+      accepted: true,
+      completed: false,
+      state: { ...available, status: "downloading" as const },
+    }));
+    using _bridge = stubGlobal("desktopBridge", { downloadUpdate });
+    setup(available, { isElectron: true, hasUpdates: false });
+    await using screen = await render(<SidebarUpdatePill />);
+
+    const button = screen.getByRole("button", {
+      name: "Ultra update 0.1.16 ready to download Ultra rev 2026.12.13 is available.",
+    });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+
+    expect(downloadUpdate).toHaveBeenCalledOnce();
+  });
 });

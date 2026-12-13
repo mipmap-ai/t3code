@@ -2,9 +2,11 @@ import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 import { msg, T } from "gt-react";
 import { ArrowRightIcon } from "lucide-react";
 
+import { APP_BASE_NAME } from "../branding";
 import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseUrl,
+  getDesktopUpdateStatusMessage,
 } from "./desktopUpdate.logic";
 import { m } from "../i18n/messages";
 import { toastManager } from "./ui/toast";
@@ -51,11 +53,13 @@ export function showDesktopUpdateDownloadedToast(
   state: DesktopUpdateState,
 ): void {
   const releaseUrl = getDesktopUpdateReleaseUrl(getDesktopUpdateDownloadedVersion(state));
+  const statusMessage = getDesktopUpdateStatusMessage(state);
   toastManager.add({
     type: "success",
-    title: m(msg("Update downloaded")),
+    title: m(msg`${{ app: APP_BASE_NAME }} update downloaded`),
     description: (
       <>
+        {statusMessage ? `${statusMessage} ` : null}
         <T>Restart the app from the update button to install it.</T>
         {releaseUrl ? <ReleaseNotesLink releaseUrl={releaseUrl} shell={shell} /> : null}
       </>

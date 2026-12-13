@@ -1,0 +1,39 @@
+{
+  "0ad09847661afded": ["Atualização do ", ["app"], " pronta para instalar"],
+  "25f42b9f6002de67": ["Versão atual do ", ["app"], "."],
+  "2ce397f19e6dcac9": ["Atualização do ", ["app"], " pronta para baixar"],
+  "314f877205d0ee98": [
+    "Atualização ",
+    ["version"],
+    " do ",
+    ["app"],
+    " baixada. Clique para reiniciar e instalar."
+  ],
+  "35685ad189cec2f1": ["Verificando atualizações do ", ["app"], "…"],
+  "4554782a8d9b8be9": ["Atualização do ", ["app"], " baixada. Clique para reiniciar e instalar."],
+  "5b1c65f060cd8c62": ["Atualização do ", ["app"], " pronta para instalar."],
+  "725e0a06a745fff8": ["Atualização do ", ["app"], " disponível."],
+  "a124c95b136cd4f5": [
+    "Baixando atualização do ",
+    ["app"],
+    ". Compilações ativas podem levar vários minutos."
+  ],
+  "b07e621c75b306fb": [["app"], " está atualizado."],
+  "b48cd32a8f05cca7": ["Verificar atualizações do ", ["app"]],
+  "b4b39db8e07da14f": ["Atualização ", ["version"], " do ", ["app"], " pronta para baixar"],
+  "b72cf1b5bd44650c": ["Baixando atualização do ", ["app"]],
+  "c3c19ff7892b42f9": ["Atualização do ", ["app"], " disponível"],
+  "ce1ad81a143587b7": ["Baixando atualização do ", ["app"], " (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    "O ",
+    ["app"],
+    " atualiza somente pelo canal de lançamento do ",
+    ["app"],
+    " e não pode mudar para o T3 Code Stable ou Nightly padrão. Quando uma nova versão upstream do T3 Code é lançada, uma compilação do ",
+    ["app"],
+    " ainda pode estar pendente, e compilações ativas podem levar vários minutos. Servidores remotos do T3 Code conectados permanecem nos canais padrão até a versão do ",
+    ["app"],
+    "."
+  ],
+  "ffe4240b421f79ff": ["Atualização do ", ["app"], " baixada"]
+}

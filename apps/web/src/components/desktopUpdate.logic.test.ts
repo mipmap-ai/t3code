@@ -3,7 +3,10 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 
 import {
   getDesktopUpdateButtonTooltip,
+  getDesktopUpdateCardTitle,
   getDesktopUpdateActionError,
+  getDesktopUpdateIdleTooltip,
+  getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
@@ -88,5 +91,46 @@ describe("desktop update button state", () => {
       downloadedVersion: "1.1.0",
     };
     expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
+  });
+
+  it("supports same-version Ultra updates and surfaces state.message across states", () => {
+    const availableSameVersion: DesktopUpdateState = {
+      ...baseState,
+      status: "available",
+      currentVersion: "0.1.16",
+      availableVersion: "0.1.16",
+      message: "Ultra revision 2026.12.13 is ready to download.",
+    };
+    expect(resolveDesktopUpdateButtonAction(availableSameVersion)).toBe("download");
+    expect(getDesktopUpdateCardTitle(availableSameVersion)).toBe("Ultra update ready to download");
+    expect(getDesktopUpdateButtonTooltip(availableSameVersion)).toBe(
+      "Ultra update 0.1.16 ready to download\nUltra revision 2026.12.13 is ready to download.",
+    );
+
+    const pendingBuild: DesktopUpdateState = {
+      ...baseState,
+      status: "up-to-date",
+      currentVersion: "0.1.16",
+      message: "Upstream T3 Code 0.1.17 is available; Ultra build is pending.",
+    };
+    expect(getDesktopUpdateIdleTooltip(pendingBuild)).toEqual({
+      title: "Check for Ultra updates",
+      detail: "Upstream T3 Code 0.1.17 is available; Ultra build is pending.",
+    });
+    expect(getDesktopUpdateButtonTooltip(pendingBuild)).toBe(
+      "Upstream T3 Code 0.1.17 is available; Ultra build is pending.",
+    );
+
+    const downloaded: DesktopUpdateState = {
+      ...baseState,
+      status: "downloaded",
+      currentVersion: "0.1.16",
+      availableVersion: "0.1.16",
+      downloadedVersion: "0.1.16",
+      message: "Ultra revision 2026.12.13 is staged.",
+    };
+    expect(resolveDesktopUpdateButtonAction(downloaded)).toBe("install");
+    expect(getDesktopUpdateCardTitle(downloaded)).toBe("Ultra update ready to install");
+    expect(getDesktopUpdateInstallConfirmationMessage(downloaded)).toContain("restart Ultra?");
   });
 });

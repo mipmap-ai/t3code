@@ -1,0 +1,36 @@
+{
+  "0ad09847661afded": [["app"], "-uppdatering redo att installeras"],
+  "25f42b9f6002de67": ["Aktuell version av ", ["app"], "."],
+  "2ce397f19e6dcac9": [["app"], "-uppdatering redo att hämtas"],
+  "314f877205d0ee98": [
+    ["app"],
+    "-uppdatering ",
+    ["version"],
+    " har hämtats. Klicka för att starta om och installera."
+  ],
+  "35685ad189cec2f1": ["Söker efter ", ["app"], "-uppdateringar…"],
+  "4554782a8d9b8be9": [
+    ["app"],
+    "-uppdatering har hämtats. Klicka för att starta om och installera."
+  ],
+  "5b1c65f060cd8c62": [["app"], "-uppdatering redo att installeras."],
+  "725e0a06a745fff8": [["app"], "-uppdatering tillgänglig."],
+  "a124c95b136cd4f5": ["Hämtar ", ["app"], "-uppdatering. Aktiva byggen kan ta flera minuter."],
+  "b07e621c75b306fb": [["app"], " är uppdaterad."],
+  "b48cd32a8f05cca7": ["Sök efter ", ["app"], "-uppdateringar"],
+  "b4b39db8e07da14f": [["app"], "-uppdatering ", ["version"], " redo att hämtas"],
+  "b72cf1b5bd44650c": ["Hämtar ", ["app"], "-uppdatering"],
+  "c3c19ff7892b42f9": [["app"], "-uppdatering tillgänglig"],
+  "ce1ad81a143587b7": ["Hämtar ", ["app"], "-uppdatering (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " uppdateras endast från ",
+    ["app"],
+    "-versionskanalen och kan inte byta till standard-T3 Code Stable eller Nightly. När en nyare uppströmsversion av T3 Code släpps kan ett ",
+    ["app"],
+    "-bygge fortfarande vänta, och aktiva byggen kan ta flera minuter. Anslutna fjärrservrar för T3 Code stannar på standardkanaler upp till ",
+    ["app"],
+    "s version."
+  ],
+  "ffe4240b421f79ff": [["app"], "-uppdatering hämtad"]
+}

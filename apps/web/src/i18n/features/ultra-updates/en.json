@@ -1,0 +1,33 @@
+{
+  "0ad09847661afded": [["app"], " update ready to install"],
+  "25f42b9f6002de67": ["Current version of ", ["app"], "."],
+  "2ce397f19e6dcac9": [["app"], " update ready to download"],
+  "314f877205d0ee98": [
+    ["app"],
+    " update ",
+    ["version"],
+    " downloaded. Click to restart and install."
+  ],
+  "35685ad189cec2f1": ["Checking for ", ["app"], " updates…"],
+  "4554782a8d9b8be9": [["app"], " update downloaded. Click to restart and install."],
+  "5b1c65f060cd8c62": [["app"], " update ready to install."],
+  "725e0a06a745fff8": [["app"], " update available."],
+  "a124c95b136cd4f5": ["Downloading ", ["app"], " update. Active builds may take several minutes."],
+  "b07e621c75b306fb": [["app"], " is up to date."],
+  "b48cd32a8f05cca7": ["Check for ", ["app"], " updates"],
+  "b4b39db8e07da14f": [["app"], " update ", ["version"], " ready to download"],
+  "b72cf1b5bd44650c": ["Downloading ", ["app"], " update"],
+  "c3c19ff7892b42f9": [["app"], " update available"],
+  "ce1ad81a143587b7": ["Downloading ", ["app"], " update (", ["percent"], "%)"],
+  "d48181a139b93c4c": [
+    ["app"],
+    " updates only from the ",
+    ["app"],
+    " release channel and cannot switch to stock T3 Code Stable or Nightly. When a newer upstream T3 Code release is available, an ",
+    ["app"],
+    " build may still be pending, and active builds may take several minutes. Connected remote T3 Code servers stay on stock tracks up to ",
+    ["app"],
+    "'s version."
+  ],
+  "ffe4240b421f79ff": [["app"], " update downloaded"]
+}
