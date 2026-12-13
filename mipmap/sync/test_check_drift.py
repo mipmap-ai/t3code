@@ -814,6 +814,281 @@ class OngoingDriftTests(unittest.TestCase):
                 [("refresh_file_stale", "app.txt")],
             )
 
+    def test_reviewed_feature_addition_moved_translations_and_merged_shared_changes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-sync-add-feature-") as tmpdir:
+            fx = _build_synthetic_fixture(Path(tmpdir))
+            fork, patcher = fx["fork"], fx["patcher"]
+
+            # Seed upstream translation file in fork downstream and customize shared app.txt.
+            c_down = _commit_files(
+                fork,
+                {
+                    "app.txt": "base\nalpha\nmipmap-downstream\n",
+                    "i18n/en.json": json.dumps({"existing": "Existing"}, indent=2) + "\n",
+                },
+                "downstream shared customization and i18n",
+            )
+            pre_merge_app_blob = _git(fork, ["rev-parse", f"{c_down}:app.txt"])
+
+            # Patcher adds new feature gamma (v1): modifies shared app.txt, adds new gamma.txt,
+            # and adds translation keys to i18n/en.json (created in patcher base replay).
+            gamma_manifest = {
+                "id": "gamma",
+                "title": "Gamma",
+                "summary": "Gamma feature",
+                "version": 1,
+                "base": "0.1.0",
+                "checks": ["gamma-check"],
+                "journeys": [],
+            }
+            gamma_patch_v1 = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1,2 +1,3 @@\n"
+                " base\n"
+                " alpha\n"
+                "+gamma\n"
+                "diff --git a/gamma.txt b/gamma.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/gamma.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+gamma-body\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -0,0 +1,4 @@\n"
+                "+{\n"
+                "+  \"g.title\": \"Gamma\",\n"
+                "+  \"g.label\": \"Active\"\n"
+                "+}\n"
+            ).encode("utf-8")
+            gamma_pj_v1 = (json.dumps(gamma_manifest, indent=2) + "\n").encode("utf-8")
+            idx_v1 = (
+                json.dumps({"patches": [{"id": "alpha"}, {"id": "beta"}, {"id": "gamma"}]}, indent=2) + "\n"
+            ).encode("utf-8")
+            rev_add = _commit_files(
+                patcher,
+                {
+                    "patches/index.json": idx_v1,
+                    "patches/gamma/patch.json": gamma_pj_v1,
+                    "patches/gamma/changes.patch": gamma_patch_v1,
+                },
+                "add gamma v1",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_add])
+
+            merged_app_content = "base\nalpha\nmipmap-downstream\ngamma\n"
+            merged_app_bytes = merged_app_content.encode("utf-8")
+            merged_app_blob = cd.run_git(
+                ["hash-object", "--stdin"], cwd=fork, input_bytes=merged_app_bytes
+            ).stdout.decode("utf-8").strip()
+            replayed_app_blob = cd.run_git(
+                ["hash-object", "--stdin"], cwd=fork, input_bytes=b"base\nalpha\ngamma\n"
+            ).stdout.decode("utf-8").strip()
+
+            manifest_add = json.loads(json.dumps(fx["manifest"]))
+            manifest_add["features"].append(
+                {
+                    "order": 3,
+                    **gamma_manifest,
+                    "source": {
+                        "patcherRevision": rev_add,
+                        "patchJsonSha256": cd.sha256_bytes(gamma_pj_v1),
+                        "changesPatchSha256": cd.sha256_bytes(gamma_patch_v1),
+                        "addedInRefreshRevision": rev_add,
+                    },
+                }
+            )
+            manifest_add["refreshes"] = [
+                {
+                    "patcherRevision": rev_add,
+                    "shortRevision": rev_add[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx_v1),
+                    "features": [
+                        {
+                            "id": "gamma",
+                            "action": "add",
+                            "fromVersion": None,
+                            "toVersion": 1,
+                            "patchJsonSha256": cd.sha256_bytes(gamma_pj_v1),
+                            "changesPatchSha256": cd.sha256_bytes(gamma_patch_v1),
+                        }
+                    ],
+                    "updatedPaths": ["app.txt", "gamma.txt", "i18n/en.json"],
+                    "movedTranslations": {
+                        "i18n/en.json": "i18n/features/gamma/en.json",
+                    },
+                    "mergedPaths": {
+                        "app.txt": {
+                            "replayedBlob": replayed_app_blob,
+                            "preMergeBlob": pre_merge_app_blob,
+                            "nativeBlob": merged_app_blob,
+                            "nativeSha256": cd.sha256_bytes(merged_app_bytes),
+                            "reason": "Merged gamma into downstream app.txt.",
+                        }
+                    },
+                }
+            ]
+
+            # 1. Clean reviewed addition with moved translation catalog and merged shared file.
+            _git(fork, ["checkout", "-q", "-b", "add-clean", c_down])
+            c_add_clean = _commit_files(
+                fork,
+                {
+                    "app.txt": merged_app_content,
+                    "gamma.txt": "gamma-body\n",
+                    "i18n/features/gamma/en.json": json.dumps({"g.title": "Gamma", "g.label": "Active"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_add, indent=2) + "\n",
+                },
+                "apply reviewed gamma v1 addition",
+            )
+            res_clean = cd.check_ongoing_drift(repo=fork, ref="add-clean", patcher_repo=patcher)
+            self.assertTrue(res_clean["ok"], res_clean)
+            self.assertTrue(res_clean["importAnchor"]["verified"])
+            self.assertTrue(res_clean["importAnchor"]["treeReplayVerified"])
+            self.assertTrue(res_clean["refresh"]["verified"])
+            self.assertTrue(res_clean["refresh"]["treeReplayVerified"])
+            self.assertEqual(res_clean["featureDrift"]["driftCount"], 0)
+            self.assertEqual(
+                res_clean["refresh"]["verifiedPaths"],
+                ["app.txt", "gamma.txt", "i18n/features/gamma/en.json"],
+            )
+
+            # 2. Stale pre-merge shared file left untouched -> caught as refresh_file_stale.
+            _git(fork, ["checkout", "-q", "-b", "add-stale-shared", c_down])
+            _commit_files(
+                fork,
+                {
+                    "gamma.txt": "gamma-body\n",
+                    "i18n/features/gamma/en.json": json.dumps({"g.title": "Gamma", "g.label": "Active"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_add, indent=2) + "\n",
+                },
+                "forgot to merge app.txt",
+            )
+            res_stale_shared = cd.check_ongoing_drift(repo=fork, ref="add-stale-shared", patcher_repo=patcher)
+            self.assertFalse(res_stale_shared["ok"])
+            self.assertEqual(
+                [(e["kind"], e["path"]) for e in res_stale_shared["refresh"]["verificationErrors"]],
+                [("refresh_file_stale", "app.txt")],
+            )
+
+            # 3. Tampered merged shared file -> caught as refresh_merged_file_mismatch.
+            _git(fork, ["checkout", "-q", "-b", "add-bad-shared", c_add_clean])
+            _commit_files(fork, {"app.txt": "base\nalpha\nmipmap-downstream\nWRONG\n"}, "tamper merged app.txt")
+            res_bad_shared = cd.check_ongoing_drift(repo=fork, ref="add-bad-shared", patcher_repo=patcher)
+            self.assertFalse(res_bad_shared["ok"])
+            self.assertEqual(
+                [(e["kind"], e["path"]) for e in res_bad_shared["refresh"]["verificationErrors"]],
+                [("refresh_merged_file_mismatch", "app.txt")],
+            )
+
+            # 4. Missing moved translation catalog -> caught as refresh_translation_target_missing.
+            _git(fork, ["checkout", "-q", "-b", "add-missing-i18n", c_down])
+            _commit_files(
+                fork,
+                {
+                    "app.txt": merged_app_content,
+                    "gamma.txt": "gamma-body\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_add, indent=2) + "\n",
+                },
+                "missing moved translation catalog",
+            )
+            res_miss_i18n = cd.check_ongoing_drift(repo=fork, ref="add-missing-i18n", patcher_repo=patcher)
+            self.assertFalse(res_miss_i18n["ok"])
+            self.assertEqual(
+                [(e["kind"], e["targetPath"]) for e in res_miss_i18n["refresh"]["verificationErrors"]],
+                [("refresh_translation_target_missing", "i18n/features/gamma/en.json")],
+            )
+
+            # 5. Missing key in moved translation catalog -> caught as refresh_translation_key_missing.
+            _git(fork, ["checkout", "-q", "-b", "add-missing-key", c_add_clean])
+            _commit_files(
+                fork,
+                {"i18n/features/gamma/en.json": json.dumps({"g.title": "Gamma"}, indent=2) + "\n"},
+                "drop g.label key",
+            )
+            res_miss_key = cd.check_ongoing_drift(repo=fork, ref="add-missing-key", patcher_repo=patcher)
+            self.assertFalse(res_miss_key["ok"])
+            self.assertEqual(
+                [(e["kind"], e["key"]) for e in res_miss_key["refresh"]["verificationErrors"]],
+                [("refresh_translation_key_missing", "g.label")],
+            )
+
+            # 6. Subsequent v2 update of gamma modifies translation key + app.txt:
+            #    stale translation key caught as refresh_translation_key_stale, and un-updated mergedPaths
+            #    replayedBlob caught as refresh_merged_replayed_blob_mismatch.
+            gamma_manifest_v2 = {**gamma_manifest, "version": 2}
+            gamma_patch_v2 = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1,2 +1,3 @@\n"
+                " base\n"
+                " alpha\n"
+                "+gamma-v2\n"
+                "diff --git a/gamma.txt b/gamma.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/gamma.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+gamma-body\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -0,0 +1,4 @@\n"
+                "+{\n"
+                "+  \"g.title\": \"Gamma\",\n"
+                "+  \"g.label\": \"Running\"\n"
+                "+}\n"
+            ).encode("utf-8")
+            gamma_pj_v2 = (json.dumps(gamma_manifest_v2, indent=2) + "\n").encode("utf-8")
+            rev_v2 = _commit_files(
+                patcher,
+                {
+                    "patches/gamma/patch.json": gamma_pj_v2,
+                    "patches/gamma/changes.patch": gamma_patch_v2,
+                },
+                "update gamma v2",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_v2])
+            manifest_v2 = json.loads(json.dumps(manifest_add))
+            manifest_v2["features"][2]["version"] = 2
+            manifest_v2["features"][2]["source"]["patcherRevision"] = rev_v2
+            manifest_v2["features"][2]["source"]["patchJsonSha256"] = cd.sha256_bytes(gamma_pj_v2)
+            manifest_v2["features"][2]["source"]["changesPatchSha256"] = cd.sha256_bytes(gamma_patch_v2)
+            manifest_v2["refreshes"].append(
+                {
+                    "patcherRevision": rev_v2,
+                    "shortRevision": rev_v2[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx_v1),
+                    "features": [
+                        {
+                            "id": "gamma",
+                            "fromVersion": 1,
+                            "toVersion": 2,
+                            "patchJsonSha256": cd.sha256_bytes(gamma_pj_v2),
+                            "changesPatchSha256": cd.sha256_bytes(gamma_patch_v2),
+                        }
+                    ],
+                    "updatedPaths": ["app.txt", "i18n/en.json"],
+                }
+            )
+            _git(fork, ["checkout", "-q", "-b", "add-v2-stale", c_add_clean])
+            _commit_files(
+                fork,
+                {cd.MANIFEST_PATH: json.dumps(manifest_v2, indent=2) + "\n"},
+                "v2 manifest leaving stale translation key and stale merged app.txt",
+            )
+            res_v2_stale = cd.check_ongoing_drift(repo=fork, ref="add-v2-stale", patcher_repo=patcher)
+            self.assertFalse(res_v2_stale["ok"])
+            err_kinds = {e["kind"] for e in res_v2_stale["refresh"]["verificationErrors"]}
+            self.assertIn("refresh_translation_key_stale", err_kinds)
+            self.assertIn("refresh_merged_replayed_blob_mismatch", err_kinds)
+
     def test_real_baseline_and_formatter_commit_when_present(self) -> None:
         shadow_env = os.environ.get("T3_MIPMAP_SHADOW_ROOT")
         shadow_root = Path(shadow_env).resolve() if shadow_env else Path(__file__).resolve().parents[4]
@@ -1070,6 +1345,143 @@ class OngoingDriftTests(unittest.TestCase):
                         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts",
                         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.ts",
                     ],
+                )
+
+        # Verify reviewed feature addition (tstack-loops v1) combining loops/files + loops-sync/files
+        # on top of integration@b6edb18064 against feed-mirror.git@9f3f4e0 (zero writes to integration/feed-mirror).
+        loops_overlay = shadow_root / "loops" / "files"
+        loops_sync_overlay = shadow_root / "loops-sync" / "files"
+        feed_mirror_repo = shadow_root / "feed-mirror.git"
+        loops_rev = "9f3f4e0d3af012467b745b11344dcdd1caf05083"
+        probe_b6 = cd.run_git(
+            ["rev-parse", "--verify", "--quiet", "b6edb18064^{commit}"],
+            cwd=integration_repo,
+            check=False,
+        )
+        probe_loops_rev = (
+            cd.run_git(
+                ["rev-parse", "--verify", "--quiet", f"{loops_rev}^{{commit}}"],
+                git_dir=feed_mirror_repo,
+                check=False,
+            )
+            if feed_mirror_repo.is_dir()
+            else None
+        )
+        if (
+            loops_overlay.is_dir()
+            and loops_sync_overlay.is_dir()
+            and probe_b6.returncode == 0
+            and probe_loops_rev is not None
+            and probe_loops_rev.returncode == 0
+        ):
+            base_head = probe_b6.stdout.decode("utf-8").strip()
+            fork_base_commit = _git(integration_repo, ["rev-parse", "refs/remotes/origin/main^{commit}"])
+            upstream_base_commit = _git(integration_repo, ["rev-parse", "refs/tags/v0.1.16^{commit}"])
+            combined_entries: list[tuple[str, Path]] = []
+            for root_dir in (loops_overlay, loops_sync_overlay):
+                for fpath in sorted(p for p in root_dir.rglob("*") if p.is_file()):
+                    combined_entries.append((fpath.relative_to(root_dir).as_posix(), fpath))
+
+            with tempfile.TemporaryDirectory(prefix="mipmap-real-loops-test-") as tmpdir:
+                tmp_bare = cd.init_replay_bare_repo(integration_repo, Path(tmpdir))
+                _git(tmp_bare, ["update-ref", "refs/mipmap/fork-base", fork_base_commit], bare=True)
+                _git(tmp_bare, ["update-ref", "refs/mipmap/upstream-base", upstream_base_commit], bare=True)
+
+                def _make_loops_commit(entries: list[tuple[str, Path]], msg: str) -> str:
+                    idx_file = Path(tmpdir) / f"idx-{msg.replace(' ', '_')}"
+                    idx_env = {
+                        "GIT_INDEX_FILE": str(idx_file),
+                        "GIT_AUTHOR_NAME": "Test",
+                        "GIT_AUTHOR_EMAIL": "test@example.com",
+                        "GIT_COMMITTER_NAME": "Test",
+                        "GIT_COMMITTER_EMAIL": "test@example.com",
+                    }
+                    cd.run_git(["read-tree", f"{base_head}^{{tree}}"], git_dir=tmp_bare, env_extra=idx_env)
+                    for rel, fpath in entries:
+                        blob = cd.git_text(
+                            ["hash-object", "-w", str(fpath)], git_dir=tmp_bare, env_extra=idx_env
+                        )
+                        cd.run_git(
+                            ["update-index", "--add", "--cacheinfo", f"100644,{blob},{rel}"],
+                            git_dir=tmp_bare,
+                            env_extra=idx_env,
+                        )
+                    tree = cd.git_text(["write-tree"], git_dir=tmp_bare, env_extra=idx_env)
+                    return cd.git_text(
+                        ["commit-tree", tree, "-p", base_head, "-m", msg],
+                        git_dir=tmp_bare,
+                        env_extra=idx_env,
+                    )
+
+                # 1. Clean combined overlay -> full pass against feed-mirror.git origin/main (9f3f4e0).
+                clean_loops = _make_loops_commit(combined_entries, "apply tstack-loops v1")
+                res_loops = cd.check_ongoing_drift(
+                    repo=tmp_bare,
+                    ref=clean_loops,
+                    patcher_repo=feed_mirror_repo,
+                    patcher_ref="origin/main",
+                )
+                self.assertTrue(res_loops["ok"], res_loops)
+                self.assertEqual(res_loops["patcher"]["featureCount"], 16)
+                self.assertEqual(res_loops["refresh"]["count"], 3)
+                self.assertTrue(res_loops["importAnchor"]["verified"])
+                self.assertTrue(res_loops["importAnchor"]["treeReplayVerified"])
+                self.assertTrue(res_loops["refresh"]["verified"])
+                self.assertTrue(res_loops["refresh"]["treeReplayVerified"])
+                self.assertEqual(res_loops["featureDrift"]["driftCount"], 0)
+                self.assertEqual(len(res_loops["refresh"]["verifiedPaths"]), 34)
+                self.assertIn("apps/web/src/components/sidebar/SidebarChrome.tsx", res_loops["refresh"]["verifiedPaths"])
+                self.assertIn("apps/web/src/i18n/features/tstack-loops/en.json", res_loops["refresh"]["verifiedPaths"])
+
+                # 2. Omitting merged SidebarChrome.tsx -> caught as refresh_file_stale (preMergeBlob).
+                stale_chrome = _make_loops_commit(
+                    [(r, p) for r, p in combined_entries if r != "apps/web/src/components/sidebar/SidebarChrome.tsx"],
+                    "stale sidebar chrome",
+                )
+                res_stale_chrome = cd.check_ongoing_drift(
+                    repo=tmp_bare,
+                    ref=stale_chrome,
+                    patcher_repo=feed_mirror_repo,
+                    patcher_ref="origin/main",
+                )
+                self.assertFalse(res_stale_chrome["ok"])
+                self.assertEqual(
+                    [(e["kind"], e["path"]) for e in res_stale_chrome["refresh"]["verificationErrors"]],
+                    [("refresh_file_stale", "apps/web/src/components/sidebar/SidebarChrome.tsx")],
+                )
+
+                # 3. Omitting moved translation catalog en.json -> caught as refresh_translation_target_missing.
+                missing_en = _make_loops_commit(
+                    [(r, p) for r, p in combined_entries if r != "apps/web/src/i18n/features/tstack-loops/en.json"],
+                    "missing moved en translation",
+                )
+                res_missing_en = cd.check_ongoing_drift(
+                    repo=tmp_bare,
+                    ref=missing_en,
+                    patcher_repo=feed_mirror_repo,
+                    patcher_ref="origin/main",
+                )
+                self.assertFalse(res_missing_en["ok"])
+                self.assertEqual(
+                    [(e["kind"], e["targetPath"]) for e in res_missing_en["refresh"]["verificationErrors"]],
+                    [("refresh_translation_target_missing", "apps/web/src/i18n/features/tstack-loops/en.json")],
+                )
+
+                # 4. Omitting exact-match new file parser.ts -> caught as refresh_file_missing.
+                missing_parser = _make_loops_commit(
+                    [(r, p) for r, p in combined_entries if r != "apps/server/src/tstackLoops/parser.ts"],
+                    "missing parser",
+                )
+                res_missing_parser = cd.check_ongoing_drift(
+                    repo=tmp_bare,
+                    ref=missing_parser,
+                    patcher_repo=feed_mirror_repo,
+                    patcher_ref="origin/main",
+                )
+                self.assertFalse(res_missing_parser["ok"])
+                self.assertEqual(
+                    [(e["kind"], e["path"]) for e in res_missing_parser["refresh"]["verificationErrors"]],
+                    [("refresh_file_missing", "apps/server/src/tstackLoops/parser.ts")],
                 )
 
 

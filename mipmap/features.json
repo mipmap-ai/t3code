@@ -754,6 +754,48 @@
         "importedTree": "c240ad5a0307ae1c936a17ca623a25324bda1f6e",
         "filesTouchedCount": 18
       }
+    },
+    {
+      "order": 16,
+      "id": "tstack-loops",
+      "title": "TStack loops",
+      "summary": "Shows live TStack 3-loop status (Outer Correction, Middle Full-Send, Inner Build) inside Thread Details with an in-place This thread / All toggle, a collapsed Thread Details loop badge, and a sidebar fleet popover when full-send runs are active.",
+      "version": 1,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "tstack loops journal parser, HTTP auth scope, and fleet radar logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/tstackLoops/parser.test.ts apps/web/src/tstackLoops/tstackLoops.logic.test.ts"
+        },
+        {
+          "name": "Thread Details TStack Loop card, collapsed toggle badge, and sidebar fleet popover UI",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "tstack_loops",
+          "proves": "Opens a non-loop thread in the built desktop app and verifies zero loop chrome when no runs exist; writes two live full-send journal runs (an active run retrying Proof & Grade on Inner step 5/6 Journeys, and a paused run stopped on an ambiguous key question), opens the sidebar TStack Loops fleet popover to jump to the active loop thread, verifies the 3-ring dial, retry pill, inner step, and 10-stage stepper inside the floating Thread Details card, collapses Thread Details to verify the live loop badge beside the panel toggle, switches in-place to All (2) to jump to the paused thread and verify the stop question + Copy resume helper, and appends merge + outer correction Rule PR completion events to verify live updates.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/tstack-loops.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "9f3f4e0d3af012467b745b11344dcdd1caf05083",
+        "patchJsonPath": "patches/tstack-loops/patch.json",
+        "patchJsonSha256": "10e116c3b4fffee0c8a16afbd6ce502d89ea37eeb73134d95c90b2a4ce93c21b",
+        "changesPatchPath": "patches/tstack-loops/changes.patch",
+        "changesPatchSha256": "4e8185afeda106f6df6f897afc777f2fcb7bf6d30cf33edcd9117b27270f5967",
+        "changesPatchBytes": 207303,
+        "addedInRefreshRevision": "9f3f4e0d3af012467b745b11344dcdd1caf05083",
+        "filesTouchedCount": 31
+      }
     }
   ],
   "refreshes": [
@@ -795,6 +837,77 @@
         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts",
         "apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.ts"
       ]
+    },
+    {
+      "patcherRevision": "9f3f4e0d3af012467b745b11344dcdd1caf05083",
+      "shortRevision": "9f3f4e0",
+      "indexJsonSha256": "9af921d6b7c8990ab1a7da0724d6c27fc2dd4e4f27b62b3543787a0af12a411e",
+      "replayedTree": "8fe937c8807347a949300728331f5044fd167e04",
+      "features": [
+        {
+          "id": "tstack-loops",
+          "action": "add",
+          "fromVersion": null,
+          "toVersion": 1,
+          "patchJsonSha256": "10e116c3b4fffee0c8a16afbd6ce502d89ea37eeb73134d95c90b2a4ce93c21b",
+          "changesPatchSha256": "4e8185afeda106f6df6f897afc777f2fcb7bf6d30cf33edcd9117b27270f5967"
+        }
+      ],
+      "updatedPaths": [
+        "apps/server/src/server.ts",
+        "apps/server/src/tstackLoops/http.ts",
+        "apps/server/src/tstackLoops/parser.test.ts",
+        "apps/server/src/tstackLoops/parser.ts",
+        "apps/server/src/tstackLoops/service.ts",
+        "apps/web/src/components/chat/PanelLayoutControls.tsx",
+        "apps/web/src/components/chat/ThreadDetailsCard.tsx",
+        "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.tsx",
+        "apps/web/src/components/sidebar/SidebarChrome.tsx",
+        "apps/web/src/components/sidebar/SidebarTstackLoopsPill.tsx",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json",
+        "apps/web/src/tstackLoops/TstackLoopsVisuals.tsx",
+        "apps/web/src/tstackLoops/tstackLoops.logic.test.ts",
+        "apps/web/src/tstackLoops/tstackLoops.logic.ts",
+        "apps/web/src/tstackLoops/tstackLoopsStore.ts",
+        "packages/contracts/src/index.ts",
+        "packages/contracts/src/tstackLoops.ts",
+        "patcher/journeys/fixtures/tstack-loops-agent.mjs",
+        "patcher/journeys/tstack-loops.mjs"
+      ],
+      "movedTranslations": {
+        "apps/web/src/i18n/translations/de.json": "apps/web/src/i18n/features/tstack-loops/de.json",
+        "apps/web/src/i18n/translations/en.json": "apps/web/src/i18n/features/tstack-loops/en.json",
+        "apps/web/src/i18n/translations/es.json": "apps/web/src/i18n/features/tstack-loops/es.json",
+        "apps/web/src/i18n/translations/fr.json": "apps/web/src/i18n/features/tstack-loops/fr.json",
+        "apps/web/src/i18n/translations/ja.json": "apps/web/src/i18n/features/tstack-loops/ja.json",
+        "apps/web/src/i18n/translations/ko.json": "apps/web/src/i18n/features/tstack-loops/ko.json",
+        "apps/web/src/i18n/translations/pl.json": "apps/web/src/i18n/features/tstack-loops/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json": "apps/web/src/i18n/features/tstack-loops/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json": "apps/web/src/i18n/features/tstack-loops/ru.json",
+        "apps/web/src/i18n/translations/sv.json": "apps/web/src/i18n/features/tstack-loops/sv.json",
+        "apps/web/src/i18n/translations/zh.json": "apps/web/src/i18n/features/tstack-loops/zh.json"
+      },
+      "mergedPaths": {
+        "apps/web/src/components/sidebar/SidebarChrome.tsx": {
+          "replayedBlob": "c7b8ed1a3bd0d6d25754e4cbd77c12459b615a31",
+          "nativeBlob": "324d0ab01ba4553350d0b09d4d33ed1d37ef051c",
+          "nativeSha256": "5a88fd3eca156163c46ddd267526a1e74c7a79ccc967d1e7efde6f64cf3b42cc",
+          "preMergeBlob": "4e47ef4e109e4d69b9496953cd4b329bd63542e9",
+          "reason": "Merged tstack-loops sidebar pill into Mipmap's customized SidebarChrome.tsx."
+        }
+      }
     }
   ]
 }

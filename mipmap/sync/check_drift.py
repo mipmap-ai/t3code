@@ -34,6 +34,25 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _is_hex_sha(value: Any, length: int) -> bool:
+    return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value)
+
+
+def _is_post_import_added_feature(feat: Any) -> bool:
+    if not isinstance(feat, dict):
+        return False
+    src = feat.get("source")
+    if not isinstance(src, dict):
+        return False
+    added_rev = src.get("addedInRefreshRevision")
+    return (
+        isinstance(added_rev, str)
+        and bool(added_rev.strip())
+        and "importedCommit" not in src
+        and "importedTree" not in src
+    )
+
+
 def run_git(
     args: list[str],
     *,
@@ -381,6 +400,20 @@ def _verify_pinned_import(
 
     # Verify linear imported feature commit chain & optional read-only tree replay from import_patcher_rev.
     features = manifest.get("features") if isinstance(manifest.get("features"), list) else []
+    baseline_features = [feat for feat in features if not _is_post_import_added_feature(feat)]
+    baseline_feature_ids = [
+        feat["id"] for feat in baseline_features if isinstance(feat, dict) and isinstance(feat.get("id"), str)
+    ]
+    declared_patch_count = patcher_meta.get("patchCount")
+    if isinstance(declared_patch_count, int) and len(baseline_features) != declared_patch_count:
+        errors.append(
+            {
+                "kind": "baseline_patch_count_mismatch",
+                "expected": declared_patch_count,
+                "actual": len(baseline_features),
+            }
+        )
+
     prev_commit = merge_commit
     tree_replay_verified = False
 
@@ -402,7 +435,7 @@ def _verify_pinned_import(
         replay_cur_tree = merge_tree_actual
         replay_ok = replay_repo is not None and replay_cur_tree is not None
 
-        for idx, feat in enumerate(features, start=1):
+        for idx, feat in enumerate(baseline_features, start=1):
             if not isinstance(feat, dict):
                 errors.append({"kind": "invalid_feature_entry", "index": idx - 1})
                 replay_ok = False
@@ -473,7 +506,7 @@ def _verify_pinned_import(
                         replay_ok = False
                         replay_cur_tree = None
 
-        tree_replay_verified = bool(replay_ok and replay_cur_tree is not None and len(features) > 0)
+        tree_replay_verified = bool(replay_ok and replay_cur_tree is not None and len(baseline_features) > 0)
 
     patches_tip_commit = prev_commit
     if patches_tip_commit and sc.get("importedPatchesTipCommit") != patches_tip_commit:
@@ -617,8 +650,28 @@ def _verify_pinned_import(
         "mergeTree": merge_tree_actual,
         "initialTipTree": initial_tip_tree,
         "importSpecs": replay_specs,
+        "baselineFeatureIds": baseline_feature_ids,
     }
     return anchor_info, downstream, anchor_ctx
+
+
+def _read_tree_json_object(
+    git_dir: Path | None,
+    cwd: Path | None,
+    tree_or_commit: str,
+    path: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Read and parse a JSON object from git tree/commit. Returns (obj, error_kind_or_detail)."""
+    probe = run_git(["show", f"{tree_or_commit}:{path}"], git_dir=git_dir, cwd=cwd, check=False)
+    if probe.returncode != 0:
+        return None, "missing"
+    try:
+        parsed = json.loads(probe.stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, f"invalid_json: {exc}"
+    if not isinstance(parsed, dict):
+        return None, f"expected JSON object, got {type(parsed).__name__}"
+    return parsed, None
 
 
 def _verify_refreshes(
@@ -633,6 +686,7 @@ def _verify_refreshes(
     merge_tree: str | None,
     initial_tip_tree: str | None,
     import_specs: dict[str, PatchSpec] | None,
+    baseline_feature_ids: list[str] | None = None,
     replay: bool,
 ) -> dict[str, Any]:
     """Verify intentional reviewed refreshes while preserving historical provenance and catching stale/missing updates."""
@@ -647,7 +701,10 @@ def _verify_refreshes(
         f["id"]: f for f in cur_features if isinstance(f, dict) and isinstance(f.get("id"), str)
     }
 
+    anchor_by_id: dict[str, dict[str, Any]] = {}
+    anchor_order: list[str] = []
     changed_ids: set[str] = set()
+    added_manifest_ids: set[str] = set()
     if isinstance(anchor_manifest, dict):
         # 1. Verify immutable historical provenance fields match the pinned import anchor manifest.
         for key in ("schemaVersion", "generatedBy", "patcher", "bases", "stackComparison"):
@@ -659,7 +716,8 @@ def _verify_refreshes(
             errors.append({"kind": "unexpected_manifest_top_level_keys", "keys": extra_top_keys})
 
         anchor_features = anchor_manifest.get("features") if isinstance(anchor_manifest.get("features"), list) else []
-        anchor_by_id: dict[str, dict[str, Any]] = {
+        anchor_order = [f["id"] for f in anchor_features if isinstance(f, dict) and isinstance(f.get("id"), str)]
+        anchor_by_id = {
             f["id"]: f for f in anchor_features if isinstance(f, dict) and isinstance(f.get("id"), str)
         }
         for fid, anchor_feat in anchor_by_id.items():
@@ -674,10 +732,33 @@ def _verify_refreshes(
                     errors.append(
                         {"kind": "historical_provenance_mutated", "id": fid, "field": f"source.{src_key}"}
                     )
+            if "addedInRefreshRevision" in cur_src:
+                errors.append(
+                    {"kind": "historical_provenance_mutated", "id": fid, "field": "source.addedInRefreshRevision"}
+                )
             if cur_feat != anchor_feat:
                 changed_ids.add(fid)
-        for fid in set(cur_by_id) - set(anchor_by_id):
+        for fid in sorted(set(cur_by_id) - set(anchor_by_id)):
             changed_ids.add(fid)
+            added_manifest_ids.add(fid)
+            cur_src = cur_by_id[fid].get("source") if isinstance(cur_by_id[fid].get("source"), dict) else {}
+            if "importedCommit" in cur_src or "importedTree" in cur_src:
+                errors.append(
+                    {
+                        "kind": "invalid_added_feature_source",
+                        "id": fid,
+                        "detail": "Post-import added feature must not declare importedCommit/importedTree",
+                    }
+                )
+            added_rev = cur_src.get("addedInRefreshRevision")
+            if not isinstance(added_rev, str) or not added_rev.strip():
+                errors.append(
+                    {
+                        "kind": "invalid_added_feature_source",
+                        "id": fid,
+                        "detail": "Post-import added feature must declare source.addedInRefreshRevision",
+                    }
+                )
 
     refreshes = manifest.get("refreshes")
     if refreshes is None:
@@ -708,6 +789,8 @@ def _verify_refreshes(
     covered_ids: set[str] = set()
     validated_steps: list[tuple[int, dict[str, Any], str, dict[str, PatchSpec]]] = []
     last_refresh_for_feature: dict[str, tuple[str, PatchSpec]] = {}
+    added_in_refresh_rev: dict[str, str] = {}
+    seen_active_ids: set[str] = set(anchor_order if anchor_order else (baseline_feature_ids or []))
 
     for idx, entry in enumerate(refreshes):
         if not isinstance(entry, dict):
@@ -765,10 +848,44 @@ def _verify_refreshes(
                 }
             )
 
-        for f_entry in feats:
+        for f_idx, f_entry in enumerate(feats):
             if not isinstance(f_entry, dict) or not isinstance(f_entry.get("id"), str) or not f_entry["id"].strip():
                 continue
             fid = f_entry["id"]
+            action = f_entry.get("action", "update")
+            if action not in ("update", "add"):
+                errors.append(
+                    {
+                        "kind": "invalid_refresh_feature_entry",
+                        "index": idx,
+                        "featureIndex": f_idx,
+                        "id": fid,
+                        "field": "action",
+                        "recorded": action,
+                    }
+                )
+                continue
+            if action == "add":
+                if fid in seen_active_ids:
+                    errors.append({"kind": "refresh_duplicate_feature_add", "index": idx, "id": fid})
+                elif "fromVersion" in f_entry and f_entry["fromVersion"] is not None:
+                    errors.append(
+                        {
+                            "kind": "invalid_refresh_feature_entry",
+                            "index": idx,
+                            "featureIndex": f_idx,
+                            "id": fid,
+                            "field": "fromVersion",
+                            "detail": "Added feature must have fromVersion null or omitted",
+                        }
+                    )
+                else:
+                    seen_active_ids.add(fid)
+                    added_in_refresh_rev[fid] = step_rev
+            else:
+                if seen_active_ids and fid not in seen_active_ids:
+                    errors.append({"kind": "refresh_unknown_feature_update", "index": idx, "id": fid})
+
             spec = step_specs.get(fid)
             if spec is None:
                 errors.append(
@@ -818,6 +935,22 @@ def _verify_refreshes(
     uncovered = sorted(changed_ids - covered_ids)
     if uncovered:
         errors.append({"kind": "untracked_manifest_feature_change", "featureIds": uncovered})
+
+    for fid in sorted(added_manifest_ids):
+        if fid in covered_ids and fid not in added_in_refresh_rev:
+            errors.append({"kind": "added_feature_missing_add_action", "id": fid})
+        elif fid in added_in_refresh_rev:
+            cur_src = cur_by_id[fid].get("source") if isinstance(cur_by_id[fid].get("source"), dict) else {}
+            if cur_src.get("addedInRefreshRevision") != added_in_refresh_rev[fid]:
+                errors.append(
+                    {
+                        "kind": "refresh_source_revision_mismatch",
+                        "id": fid,
+                        "field": "source.addedInRefreshRevision",
+                        "expected": added_in_refresh_rev[fid],
+                        "actual": cur_src.get("addedInRefreshRevision"),
+                    }
+                )
 
     for fid, (last_rev, last_spec) in sorted(last_refresh_for_feature.items()):
         cur_feat = cur_by_id.get(fid)
@@ -872,11 +1005,22 @@ def _verify_refreshes(
                 except DriftError:
                     pass
 
+        active_order: list[str] = list(anchor_order if anchor_order else (baseline_feature_ids or []))
+        if not active_order:
+            active_order = [
+                f["id"]
+                for f in cur_features
+                if isinstance(f, dict) and isinstance(f.get("id"), str) and not _is_post_import_added_feature(f)
+            ]
+
         with tempfile.TemporaryDirectory(prefix="mipmap-refresh-replay-") as tmpdir:
             replay_repo = init_replay_bare_repo(repo, Path(tmpdir))
             prev_tree = initial_tip_tree
             step_trees: list[str] = [initial_tip_tree]
             touched_paths: set[str] = set()
+            active_moved_translations: dict[str, str] = {}
+            first_pre_tree_for_moved: dict[str, str] = {}
+            active_merged_paths: dict[str, dict[str, Any]] = {}
             replay_ok = True
 
             for idx, entry, step_rev, step_specs in validated_steps:
@@ -886,13 +1030,11 @@ def _verify_refreshes(
                         fid = f_entry["id"]
                         if fid in step_specs:
                             active_specs[fid] = step_specs[fid]
+                        if f_entry.get("action") == "add" and fid not in active_order:
+                            active_order.append(fid)
 
                 cur_tree: str | None = merge_tree
-                for feat in cur_features:
-                    if not isinstance(feat, dict) or not isinstance(feat.get("id"), str):
-                        cur_tree = None
-                        break
-                    fid = feat["id"]
+                for fid in active_order:
                     spec = active_specs.get(fid) or step_specs.get(fid)
                     if spec is None:
                         errors.append(
@@ -940,6 +1082,8 @@ def _verify_refreshes(
                 ).stdout.decode("utf-8")
                 step_entries = _parse_raw_diff_tree(raw_step_diff)
                 step_paths = sorted(d["path"] for d in step_entries)
+                step_path_set = set(step_paths)
+                step_blobs_by_path = {d["path"]: (d["oldBlob"], d["newBlob"]) for d in step_entries}
 
                 rec_paths = entry.get("updatedPaths")
                 if isinstance(rec_paths, list) and sorted(rec_paths) != step_paths:
@@ -951,6 +1095,107 @@ def _verify_refreshes(
                             "recorded": sorted(rec_paths),
                         }
                     )
+
+                step_moved_raw = entry.get("movedTranslations")
+                step_moved_keys: set[str] = set()
+                if step_moved_raw is not None:
+                    if not isinstance(step_moved_raw, dict):
+                        errors.append({"kind": "invalid_refresh_moved_translations", "index": idx})
+                    else:
+                        for src_path, dst_path in sorted(step_moved_raw.items()):
+                            if not isinstance(src_path, str) or not src_path.strip() or not isinstance(dst_path, str) or not dst_path.strip():
+                                errors.append(
+                                    {"kind": "invalid_refresh_moved_translations", "index": idx, "path": src_path}
+                                )
+                                continue
+                            if src_path not in step_path_set:
+                                errors.append(
+                                    {
+                                        "kind": "refresh_moved_translation_not_in_step",
+                                        "index": idx,
+                                        "path": src_path,
+                                        "targetPath": dst_path,
+                                    }
+                                )
+                                continue
+                            step_moved_keys.add(src_path)
+                            active_moved_translations[src_path] = dst_path
+                            first_pre_tree_for_moved.setdefault(src_path, prev_tree)
+
+                step_merged_raw = entry.get("mergedPaths")
+                if step_merged_raw is not None:
+                    if not isinstance(step_merged_raw, dict):
+                        errors.append({"kind": "invalid_refresh_merged_path", "index": idx})
+                    else:
+                        for m_path, m_rec in sorted(step_merged_raw.items()):
+                            if not isinstance(m_path, str) or not m_path.strip() or not isinstance(m_rec, dict):
+                                errors.append({"kind": "invalid_refresh_merged_path", "index": idx, "path": m_path})
+                                continue
+                            if m_path not in step_path_set:
+                                errors.append(
+                                    {"kind": "refresh_merged_path_not_in_step", "index": idx, "path": m_path}
+                                )
+                                continue
+                            if m_path in step_moved_keys:
+                                errors.append({"kind": "refresh_path_conflict", "index": idx, "path": m_path})
+                                continue
+                            rep_blob = m_rec.get("replayedBlob")
+                            nat_blob = m_rec.get("nativeBlob")
+                            pre_blob = m_rec.get("preMergeBlob")
+                            nat_sha = m_rec.get("nativeSha256")
+                            if not _is_hex_sha(rep_blob, 40) or not _is_hex_sha(nat_blob, 40):
+                                errors.append(
+                                    {
+                                        "kind": "invalid_refresh_merged_path",
+                                        "index": idx,
+                                        "path": m_path,
+                                        "detail": "replayedBlob and nativeBlob must be 40-char lowercase hex SHAs",
+                                    }
+                                )
+                                continue
+                            if pre_blob is not None and not _is_hex_sha(pre_blob, 40):
+                                errors.append(
+                                    {
+                                        "kind": "invalid_refresh_merged_path",
+                                        "index": idx,
+                                        "path": m_path,
+                                        "detail": "preMergeBlob must be a 40-char lowercase hex SHA",
+                                    }
+                                )
+                                continue
+                            if nat_sha is not None and not _is_hex_sha(nat_sha, 64):
+                                errors.append(
+                                    {
+                                        "kind": "invalid_refresh_merged_path",
+                                        "index": idx,
+                                        "path": m_path,
+                                        "detail": "nativeSha256 must be a 64-char lowercase hex SHA",
+                                    }
+                                )
+                                continue
+                            step_old_blob, step_new_blob = step_blobs_by_path[m_path]
+                            if rep_blob != step_new_blob:
+                                errors.append(
+                                    {
+                                        "kind": "refresh_merged_replayed_blob_mismatch",
+                                        "index": idx,
+                                        "path": m_path,
+                                        "expected": step_new_blob,
+                                        "recorded": rep_blob,
+                                    }
+                                )
+                                continue
+                            if nat_blob == step_old_blob or (pre_blob is not None and nat_blob == pre_blob):
+                                errors.append(
+                                    {
+                                        "kind": "refresh_merged_native_blob_stale",
+                                        "index": idx,
+                                        "path": m_path,
+                                        "nativeBlob": nat_blob,
+                                    }
+                                )
+                                continue
+                            active_merged_paths[m_path] = m_rec
 
                 touched_paths.update(step_paths)
                 step_trees.append(cur_tree)
@@ -972,6 +1217,167 @@ def _verify_refreshes(
                     expected_blob = expected_blobs.get(path)
                     actual_blob = actual_blobs.get(path)
                     stale_blobs = stale_blobs_by_path.get(path, set())
+
+                    if path in active_moved_translations:
+                        target_path = active_moved_translations[path]
+                        base_tree = first_pre_tree_for_moved.get(path, initial_tip_tree)
+                        old_obj, old_err = _read_tree_json_object(replay_repo, None, base_tree, path)
+                        new_obj, new_err = _read_tree_json_object(replay_repo, None, final_tree, path)
+                        if old_err == "missing":
+                            old_obj = {}
+                            old_err = None
+                        if old_err is not None or new_err is not None or old_obj is None or new_obj is None:
+                            errors.append(
+                                {
+                                    "kind": "refresh_translation_source_invalid",
+                                    "path": path,
+                                    "targetPath": target_path,
+                                    "detail": old_err or new_err,
+                                }
+                            )
+                            continue
+
+                        target_obj, target_err = _read_tree_json_object(git_dir, cwd, ref_commit, target_path)
+                        if target_err == "missing":
+                            errors.append(
+                                {
+                                    "kind": "refresh_translation_target_missing",
+                                    "path": path,
+                                    "targetPath": target_path,
+                                }
+                            )
+                            continue
+                        if target_err is not None or target_obj is None:
+                            errors.append(
+                                {
+                                    "kind": "refresh_translation_target_invalid",
+                                    "path": path,
+                                    "targetPath": target_path,
+                                    "detail": target_err,
+                                }
+                            )
+                            continue
+
+                        added_or_changed = {
+                            k: v for k, v in new_obj.items() if k not in old_obj or old_obj[k] != v
+                        }
+                        removed_keys = [k for k in old_obj if k not in new_obj]
+                        prior_vals_by_key: dict[str, list[Any]] = {}
+                        for prior_tree in step_trees[:-1]:
+                            p_obj, p_err = _read_tree_json_object(replay_repo, None, prior_tree, path)
+                            if p_err is None and p_obj is not None:
+                                for k, pv in p_obj.items():
+                                    if k in added_or_changed and pv != added_or_changed[k]:
+                                        prior_vals_by_key.setdefault(k, []).append(pv)
+
+                        path_ok = True
+                        for k in sorted(added_or_changed):
+                            exp_val = added_or_changed[k]
+                            if k not in target_obj:
+                                errors.append(
+                                    {
+                                        "kind": "refresh_translation_key_missing",
+                                        "path": path,
+                                        "targetPath": target_path,
+                                        "key": k,
+                                    }
+                                )
+                                path_ok = False
+                            elif target_obj[k] != exp_val:
+                                if target_obj[k] in prior_vals_by_key.get(k, []):
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_translation_key_stale",
+                                            "path": path,
+                                            "targetPath": target_path,
+                                            "key": k,
+                                        }
+                                    )
+                                else:
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_translation_key_mismatch",
+                                            "path": path,
+                                            "targetPath": target_path,
+                                            "key": k,
+                                        }
+                                    )
+                                path_ok = False
+                        for k in sorted(removed_keys):
+                            if k in target_obj:
+                                errors.append(
+                                    {
+                                        "kind": "refresh_translation_key_not_deleted",
+                                        "path": path,
+                                        "targetPath": target_path,
+                                        "key": k,
+                                    }
+                                )
+                                path_ok = False
+                        if path_ok:
+                            verified_paths.append(target_path)
+                        continue
+
+                    if path in active_merged_paths:
+                        merge_rec = active_merged_paths[path]
+                        if merge_rec.get("replayedBlob") != expected_blob:
+                            errors.append(
+                                {
+                                    "kind": "refresh_merged_replayed_blob_mismatch",
+                                    "path": path,
+                                    "expected": expected_blob,
+                                    "recorded": merge_rec.get("replayedBlob"),
+                                }
+                            )
+                            continue
+                        if actual_blob is None:
+                            errors.append(
+                                {
+                                    "kind": "refresh_file_missing",
+                                    "path": path,
+                                    "expectedBlob": merge_rec.get("nativeBlob"),
+                                }
+                            )
+                            continue
+                        pre_merge_blob = merge_rec.get("preMergeBlob")
+                        if actual_blob in stale_blobs or (pre_merge_blob and actual_blob == pre_merge_blob):
+                            errors.append(
+                                {
+                                    "kind": "refresh_file_stale",
+                                    "path": path,
+                                    "staleBlob": actual_blob,
+                                    "expectedBlob": merge_rec.get("nativeBlob"),
+                                }
+                            )
+                            continue
+                        if actual_blob != merge_rec.get("nativeBlob"):
+                            errors.append(
+                                {
+                                    "kind": "refresh_merged_file_mismatch",
+                                    "path": path,
+                                    "actualBlob": actual_blob,
+                                    "expectedNativeBlob": merge_rec.get("nativeBlob"),
+                                    "replayedBlob": expected_blob,
+                                }
+                            )
+                            continue
+                        exp_sha256 = merge_rec.get("nativeSha256")
+                        if isinstance(exp_sha256, str):
+                            actual_bytes = run_git(["show", f"{ref_commit}:{path}"], git_dir=git_dir, cwd=cwd).stdout
+                            actual_sha256 = sha256_bytes(actual_bytes)
+                            if actual_sha256 != exp_sha256:
+                                errors.append(
+                                    {
+                                        "kind": "refresh_merged_sha256_mismatch",
+                                        "path": path,
+                                        "actualSha256": actual_sha256,
+                                        "expectedSha256": exp_sha256,
+                                    }
+                                )
+                                continue
+                        verified_paths.append(path)
+                        continue
+
                     if expected_blob is None:
                         if actual_blob is not None:
                             errors.append(
@@ -1103,6 +1509,7 @@ def check_ongoing_drift(
         merge_tree=anchor_ctx["mergeTree"],
         initial_tip_tree=anchor_ctx["initialTipTree"],
         import_specs=anchor_ctx["importSpecs"],
+        baseline_feature_ids=anchor_ctx["baselineFeatureIds"],
         replay=replay,
     )
 
