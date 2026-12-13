@@ -23276,5 +23276,21 @@
   "899a4dbb52954737": "Tillgängligt när en tråd har startat.",
   "c25e644c093ccb92": "Duplicera vy",
   "dec7b44c127cddeb": "Duplicera vy är endast tillgängligt för servertrådar.",
-  "fdbc88f1b518bd83": "Högerpanel: Duplicera vy"
+  "fdbc88f1b518bd83": "Högerpanel: Duplicera vy",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " patch"],
+        "other": [["count"], " patchar"]
+      }
+    ]
+  ],
+  "6ad162f3fbe81be1": ["Patchar installerade på ", ["environment"]],
+  "a72cc8249e887343": "Dölj inkluderade funktioner",
+  "af6aa721e619d73d": "Det här ingår",
+  "f182ef95c65c9728": "Patchar",
+  "fac2e5e394fb402e": "Anslut för att visa installerade patchar.",
+  "f28c98ca4ced83d2": "Inga patchar är installerade i den här miljön."
 }

@@ -311,6 +311,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         label: descriptor.label,
         serverVersion: descriptor.serverVersion,
         platform: descriptor.platform,
+        ...(descriptor.patches === undefined ? {} : { patches: descriptor.patches }),
         preferences: preferences(current),
         machine: yield* machine,
       };

@@ -1189,6 +1189,12 @@ function environmentStatusText(
   linkCount: number,
   gt: GT,
 ): string {
+  const descriptor = environment?.serverConfig?.environment;
+  if (node.enabled && node.phase !== "unsupported" && !refused && descriptor) {
+    const patchCount = descriptor.patches?.length ?? 0;
+    const patchesText = gt`${plural({ count: patchCount }, { one: part`${{ count: patchCount }} patch`, other: part`${{ count: patchCount }} patches` })}`;
+    return `${descriptor.serverVersion} · ${patchesText}`;
+  }
   if (node.phase !== "connected") return connectionStateText(node, environment, refused, gt);
   switch (node.outgoing) {
     case "loading":
@@ -2160,10 +2166,11 @@ const FleetScene = memo(function FleetScene({
           gt,
         );
         // The card's state is short; the name carries the reason and what it leaves unknown.
+        const connectionStatus = environment ? savedBackendStatus(environment, m).text : status;
         const spoken =
           node.phase === "connected"
             ? status
-            : gt`${{ status: environment ? savedBackendStatus(environment, m).text : status }}. Links unknown`;
+            : gt`${{ status: status === connectionStatus ? connectionStatus : `${status}, ${connectionStatus}` }}. Links unknown`;
         const dimmed = !node.enabled || node.phase === "unsupported";
         const handle = layout.handles.get(node.id);
         const over = linkDrag?.overId === node.id;
@@ -2213,7 +2220,9 @@ const FleetScene = memo(function FleetScene({
                 <span
                   className={cn(
                     "block truncate text-2xs leading-4",
-                    node.outgoing === "error" && node.phase === "connected"
+                    !environment?.serverConfig?.environment &&
+                      node.outgoing === "error" &&
+                      node.phase === "connected"
                       ? "text-destructive"
                       : "text-muted-foreground",
                   )}

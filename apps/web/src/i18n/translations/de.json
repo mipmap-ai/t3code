@@ -23505,5 +23505,21 @@
   "899a4dbb52954737": "Verfügbar, sobald ein Thread gestartet wurde.",
   "c25e644c093ccb92": "Ansicht duplizieren",
   "dec7b44c127cddeb": "Ansicht duplizieren ist nur für Server-Threads verfügbar.",
-  "fdbc88f1b518bd83": "Rechtes Panel: Ansicht duplizieren"
+  "fdbc88f1b518bd83": "Rechtes Panel: Ansicht duplizieren",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Patch"],
+        "other": [["count"], " Patches"]
+      }
+    ]
+  ],
+  "6ad162f3fbe81be1": ["Auf ", ["environment"], " installierte Patches"],
+  "a72cc8249e887343": "Enthaltene Funktionen ausblenden",
+  "af6aa721e619d73d": "Enthaltene Funktionen",
+  "f182ef95c65c9728": "Patches",
+  "fac2e5e394fb402e": "Verbinden, um installierte Patches anzuzeigen.",
+  "f28c98ca4ced83d2": "Auf dieser Umgebung sind keine Patches installiert."
 }

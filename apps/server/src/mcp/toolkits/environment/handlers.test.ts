@@ -33,6 +33,7 @@ const threadId = ThreadId.make("thread:preferences");
 const projectId = ProjectId.make("project:preferences");
 
 const layerEnvironment = (overrides: {
+  readonly getDescriptor?: Environment.ServerEnvironment["Service"]["getDescriptor"];
   readonly getThreadShell: ThreadManagement.ThreadManagementService["Service"]["getThreadShell"];
   readonly updateSettings?: Settings.ServerSettingsService["Service"]["updateSettings"];
   readonly updateProjectMcpServer?: Settings.ServerSettingsService["Service"]["updateProjectMcpServer"];
@@ -64,13 +65,15 @@ const layerEnvironment = (overrides: {
       getThreadShell: overrides.getThreadShell,
     }),
     Layer.mock(Environment.ServerEnvironment)({
-      getDescriptor: Effect.succeed({
-        environmentId,
-        label: "Test",
-        platform: { os: "linux", arch: "x64" },
-        serverVersion: "0.0.0",
-        capabilities: { repositoryIdentity: false },
-      }),
+      getDescriptor:
+        overrides.getDescriptor ??
+        Effect.succeed({
+          environmentId,
+          label: "Test",
+          platform: { os: "linux", arch: "x64" },
+          serverVersion: "0.0.0",
+          capabilities: { repositoryIdentity: false },
+        }),
     }),
     Layer.mock(Settings.ServerSettingsService)({
       getSettings: Effect.succeed(overrides.settings ?? DEFAULT_SERVER_SETTINGS),
@@ -290,3 +293,40 @@ it("preferences cuts writing-style instructions at a whole grapheme", () => {
     truncated: true,
   });
 });
+
+it.effect("returns environment patches from t3_environment_read when present", () =>
+  Effect.gen(function* () {
+    const patches = [{ id: "picks", title: "Picks", summary: "Blind A/B comparison.", version: 1 }];
+    const layerDependencies = layerEnvironment({
+      getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+      getDescriptor: Effect.succeed({
+        environmentId,
+        label: "Patched Mac",
+        platform: { os: "darwin", arch: "arm64", machine: "laptop" },
+        serverVersion: "0.1.12",
+        patches,
+        capabilities: { repositoryIdentity: true },
+      }),
+    });
+
+    const output = yield* Effect.gen(function* () {
+      const toolkit = yield* EnvironmentToolkit;
+      return yield* toolkit
+        .handle("t3_environment_read", {})
+        .pipe(Stream.unwrap, Stream.runCollect);
+    }).pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+          Layer.provideMerge(layerDependencies),
+        ),
+      ),
+    );
+
+    expect(output.at(-1)?.result).toMatchObject({
+      environmentId,
+      label: "Patched Mac",
+      serverVersion: "0.1.12",
+      patches,
+    });
+  }),
+);

@@ -51,6 +51,7 @@ import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
+import { EnvironmentDisclosureProvider, LocalEnvironmentRow } from "./EnvironmentPatchesList";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
 import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
@@ -187,7 +188,9 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
   return view === "access" ? (
     <AccessSettings />
   ) : (
-    <ConnectionsSettingsContent view="environments" accessEnvironmentId={null} />
+    <EnvironmentDisclosureProvider>
+      <ConnectionsSettingsContent view="environments" accessEnvironmentId={null} />
+    </EnvironmentDisclosureProvider>
   );
 }
 
@@ -1851,6 +1854,13 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt`This app`}>
           <LocalEnvironmentSetting />
+          {primaryEnvironment && environmentsView === "list" ? (
+            <LocalEnvironmentRow environment={primaryEnvironment} />
+          ) : null}
+        </SettingsSection>
+      ) : primaryEnvironment && environmentsView === "list" ? (
+        <SettingsSection id="this-app" title={gt`This machine`}>
+          <LocalEnvironmentRow environment={primaryEnvironment} />
         </SettingsSection>
       ) : null}
       <SettingsSection

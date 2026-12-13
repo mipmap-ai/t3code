@@ -262,6 +262,15 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 
+export const ExecutionEnvironmentPatch = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  summary: Schema.String,
+  features: ForwardCompatibleOptional(Schema.Array(TrimmedNonEmptyString)),
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type ExecutionEnvironmentPatch = typeof ExecutionEnvironmentPatch.Type;
+
 export const ExecutionEnvironmentDescriptor = Schema.Struct({
   environmentId: EnvironmentId,
   label: TrimmedNonEmptyString,
@@ -276,6 +285,8 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
    * for it or report it as failing. Absent on older servers and until two days are measured.
    */
   alwaysOn: Schema.optionalKey(Schema.Boolean),
+  /** Patches applied to this server's build, in stack order; absent on unpatched servers. */
+  patches: ForwardCompatibleOptional(Schema.Array(ExecutionEnvironmentPatch)),
   capabilities: ExecutionEnvironmentCapabilities,
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;

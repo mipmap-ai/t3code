@@ -12,6 +12,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 
+import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import {
   PUBLISH_AGENT_ACTIVITY_SECRET,
@@ -21,6 +22,7 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
+import { resolveServerEnvironmentPatches } from "./ServerEnvironmentPatches.ts";
 
 const layerServerEnvironment = (baseDir: string) =>
   ServerEnvironment.layer.pipe(
@@ -367,5 +369,95 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         expect(disabled.capabilities.agentActivityPublishing).toBe(false);
       }).pipe(Effect.provide(layerTest));
     }),
+  );
+
+  it.effect(
+    "publishes installed patches from baked build metadata or matching installed.json",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-server-environment-patches-test-",
+        });
+        const derived = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+        const patcherDir = `${derived.stateDir}/patcher`;
+        yield* fileSystem.makeDirectory(patcherDir, { recursive: true });
+
+        const unpatched = yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
+        expect(unpatched.patches).toBeUndefined();
+
+        yield* fileSystem.writeFileString(
+          `${patcherDir}/installed.json`,
+          JSON.stringify({
+            t3Version: "0.0.1-stale",
+            patches: [{ id: "picks", title: "Picks", summary: "Blind picks.", version: 1 }],
+          }),
+        );
+        const stale = yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
+        expect(stale.patches).toBeUndefined();
+
+        yield* fileSystem.writeFileString(
+          `${patcherDir}/installed.json`,
+          JSON.stringify({
+            t3Version: packageJson.version,
+            patches: [
+              {
+                id: "picks",
+                title: "Picks",
+                summary: "Blind A/B comparison.",
+                features: ["MCP tool request_picks"],
+                version: 1,
+              },
+              { id: "legacy-only", version: 2 },
+            ],
+          }),
+        );
+        const matched = yield* Effect.gen(function* () {
+          const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+          return yield* serverEnvironment.getDescriptor;
+        }).pipe(Effect.provide(layerServerEnvironment(baseDir)));
+        expect(matched.patches).toEqual([
+          {
+            id: "picks",
+            title: "Picks",
+            summary: "Blind A/B comparison.",
+            features: ["MCP tool request_picks"],
+            version: 1,
+          },
+          {
+            id: "legacy-only",
+            title: "legacy-only",
+            summary: "",
+            version: 2,
+          },
+        ]);
+
+        const baked = yield* resolveServerEnvironmentPatches({
+          stateDir: derived.stateDir,
+          serverVersion: packageJson.version,
+          bakedPatchesJson: JSON.stringify([
+            {
+              id: "work-timestamps",
+              title: "Work timestamps",
+              summary: "Turn end time.",
+              version: 3,
+            },
+          ]),
+        });
+        expect(baked).toEqual([
+          {
+            id: "work-timestamps",
+            title: "Work timestamps",
+            summary: "Turn end time.",
+            version: 3,
+          },
+        ]);
+      }),
   );
 });

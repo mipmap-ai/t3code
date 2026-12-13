@@ -23542,5 +23542,21 @@
   "899a4dbb52954737": "Disponible une fois le fil démarré.",
   "c25e644c093ccb92": "Dupliquer la vue",
   "dec7b44c127cddeb": "Dupliquer la vue est uniquement disponible pour les fils serveur.",
-  "fdbc88f1b518bd83": "Panneau droit : Dupliquer la vue"
+  "fdbc88f1b518bd83": "Panneau droit : Dupliquer la vue",
+  "b82f8cf51fc50536": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " correctif"],
+        "other": [["count"], " correctifs"]
+      }
+    ]
+  ],
+  "6ad162f3fbe81be1": ["Correctifs installés sur ", ["environment"]],
+  "a72cc8249e887343": "Masquer les fonctionnalités incluses",
+  "af6aa721e619d73d": "Contenu inclus",
+  "f182ef95c65c9728": "Correctifs",
+  "fac2e5e394fb402e": "Connectez-vous pour voir les correctifs installés.",
+  "f28c98ca4ced83d2": "Aucun correctif installé sur cet environnement."
 }

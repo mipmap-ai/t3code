@@ -48,4 +48,27 @@ describe("ExecutionEnvironmentDescriptor", () => {
       ).toBeUndefined();
     }
   });
+
+  it("decodes optional environment patches and drops malformed patch payloads forward-compatibly", () => {
+    expect(decodeDescriptor(descriptor).patches).toBeUndefined();
+    const patches = [
+      {
+        id: "picks",
+        title: "Picks",
+        summary: "Blind A/B comparison inbox.",
+        features: ["MCP tool request_picks", "Cross-environment /picks inbox"],
+        version: 1,
+      },
+      {
+        id: "work-timestamps",
+        title: "Work timestamps",
+        summary: "Fold row end time.",
+        version: 2,
+      },
+    ];
+    expect(decodeDescriptor({ ...descriptor, patches }).patches).toEqual(patches);
+    expect(
+      decodeDescriptor({ ...descriptor, patches: [{ id: "bad", version: 0 }] }).patches,
+    ).toBeUndefined();
+  });
 });

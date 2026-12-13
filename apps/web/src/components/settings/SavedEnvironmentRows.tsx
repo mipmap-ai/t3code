@@ -36,6 +36,12 @@ import { cn } from "../../lib/utils";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
+import {
+  EMPTY_ENVIRONMENT_PATCHES,
+  EnvironmentPatchesList,
+  EnvironmentPatchesToggle,
+  useEnvironmentDisclosure,
+} from "./EnvironmentPatchesList";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import {
@@ -176,6 +182,8 @@ export function SavedBackendListRow({
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const environmentId = environment.environmentId;
+  const { patchesOpen, setPatchesOpen, expandedPatchIds, togglePatchDetail } =
+    useEnvironmentDisclosure(environmentId);
   const unsupported = environment.connection.phase === "unsupported";
   const blocked = unsupported && !hasSavedBearerRoute(environment.entry);
   const enabled = environment.entry.enabled && !unsupported;
@@ -207,7 +215,6 @@ export function SavedBackendListRow({
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
   const status = savedBackendStatus(environment, messages);
-  const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   // Discovery empties its map on every refresh, so hold the last descriptor
   // seen or the glyph would blink back to the generic one each time.
   const relayDiscovery = useRelayEnvironmentDiscovery();
@@ -218,6 +225,10 @@ export function SavedBackendListRow({
   if (discoveredDescriptor !== undefined && discoveredDescriptor !== lastDescriptor) {
     setLastDescriptor(discoveredDescriptor);
   }
+  const descriptor = environment.serverConfig?.environment ?? lastDescriptor ?? null;
+  const serverVersion = descriptor?.serverVersion ?? null;
+  const patches = descriptor?.patches ?? EMPTY_ENVIRONMENT_PATCHES;
+  const patchesPanelId = `environment-patches-${environmentId}`;
   const discoveredRelayHttpBaseUrl =
     relayDiscovery.environments.get(environmentId)?.environment.endpoint.httpBaseUrl;
   const [lastRelayHttpBaseUrl, setLastRelayHttpBaseUrl] = useState(discoveredRelayHttpBaseUrl);
@@ -250,7 +261,6 @@ export function SavedBackendListRow({
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
-    enabled && versionMismatch ? serverVersion : null,
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -271,7 +281,9 @@ export function SavedBackendListRow({
   }${
     versionMismatch
       ? `\n${gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}`}`
-      : ""
+      : enabled && serverVersion
+        ? `\n${serverVersion}`
+        : ""
   }`;
 
   return (
@@ -280,7 +292,7 @@ export function SavedBackendListRow({
       label={environment.label}
       dimmed={!enabled}
       subtitle={
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
           <Tooltip>
             {/* The status can change while the tooltip is open, and base-ui only
                 re-measures the popup when the trigger's payload changes. */}
@@ -305,6 +317,14 @@ export function SavedBackendListRow({
               {statusTooltip}
             </TooltipPopup>
           </Tooltip>
+          {enabled && serverVersion ? (
+            <>
+              <span aria-hidden className="shrink-0">
+                ·
+              </span>
+              <span className="shrink-0">{serverVersion}</span>
+            </>
+          ) : null}
           <span aria-hidden className="shrink-0">
             ·
           </span>
@@ -350,6 +370,13 @@ export function SavedBackendListRow({
               )}
             />
           </button>
+          <EnvironmentPatchesToggle
+            panelId={patchesPanelId}
+            open={patchesOpen}
+            patchCount={patches.length}
+            showCount={enabled && (isConnected || descriptor !== null)}
+            onToggle={() => setPatchesOpen((open) => !open)}
+          />
         </span>
       }
       below={
@@ -395,6 +422,18 @@ export function SavedBackendListRow({
                 environmentId={environmentId}
                 connected={isConnected}
                 routeContext
+              />
+            </div>
+          )}
+          {patchesOpen && (
+            <div id={patchesPanelId} className="mt-2 border-t border-border/50">
+              <EnvironmentPatchesList
+                environmentLabel={environment.label}
+                connected={isConnected}
+                descriptorKnown={enabled && descriptor !== null}
+                patches={enabled ? patches : EMPTY_ENVIRONMENT_PATCHES}
+                expandedPatchIds={expandedPatchIds}
+                onTogglePatchDetail={togglePatchDetail}
               />
             </div>
           )}
