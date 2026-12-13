@@ -154,6 +154,7 @@ import * as MusicVisualizerHttp from "./musicVisualizer/http.ts";
 import * as ModelRoutingService from "./modelRouting/service.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
+import * as TstackLoopsHttp from "./tstackLoops/http.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as VendorCliInstallation from "./provider/VendorCliInstallation.ts";
@@ -972,6 +973,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
+    TstackLoopsHttp.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,

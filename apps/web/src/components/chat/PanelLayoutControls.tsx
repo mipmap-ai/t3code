@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useLocation } from "@tanstack/react-router";
 import {
   PanelBottomIcon,
   PanelRightIcon,
@@ -13,6 +15,12 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import {
+  findTstackLoopForThread,
+  parseThreadRefFromPathname,
+} from "../../tstackLoops/tstackLoops.logic";
+import { tstackLoopsStatusAtom } from "../../tstackLoops/tstackLoopsStore";
+import { TstackThreeRingsIcon } from "../../tstackLoops/TstackLoopsVisuals";
 import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -64,6 +72,32 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   const gt = useGT();
   const ownerDocument = useOwnerWindow().document;
   const closeFromPanelByPointer = useRef(false);
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const { runs: tstackRuns } = useAtomValue(tstackLoopsStatusAtom);
+  const routeThreadRef = parseThreadRefFromPathname(pathname);
+  const activeLoopMatch =
+    !threadPanelOpen && routeThreadRef
+      ? findTstackLoopForThread(tstackRuns, routeThreadRef.environmentId, routeThreadRef.threadId)
+      : null;
+  const collapsedLoopRun = activeLoopMatch?.scopedRun.run ?? null;
+  const collapsedBadgeText = collapsedLoopRun
+    ? collapsedLoopRun.status === "stopped"
+      ? `${collapsedLoopRun.middleStageIndex}/10 · !`
+      : collapsedLoopRun.status === "completed"
+        ? "10/10 · ✓"
+        : collapsedLoopRun.retryCount > 0
+          ? `${collapsedLoopRun.middleStageIndex}/10 · ↻${collapsedLoopRun.retryCount}`
+          : `${collapsedLoopRun.middleStageIndex}/10`
+    : null;
+  const collapsedBadgeTone = collapsedLoopRun
+    ? collapsedLoopRun.status === "stopped"
+      ? "border-destructive/45 bg-destructive/15 text-destructive"
+      : collapsedLoopRun.status === "completed"
+        ? "border-success-foreground/40 bg-success-foreground/15 text-success-foreground"
+        : collapsedLoopRun.retryCount > 0
+          ? "border-warning/45 bg-warning/15 text-warning"
+          : "border-primary/40 bg-primary/12 text-primary"
+    : "";
   const threadPanelToggle = (
     <Toggle
       className="relative shrink-0 [-webkit-app-region:no-drag]"
@@ -76,9 +110,24 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       <SquareMenuIcon className="size-4" />
     </Toggle>
   );
+  const collapsedBadgeNode =
+    collapsedBadgeText !== null ? (
+      <button
+        type="button"
+        onClick={threadPanelPresentation === "popover" ? undefined : onToggleThreadPanel}
+        data-testid="thread-details-loop-badge"
+        className={cn(
+          "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 py-0.5 text-3xs leading-3.5 font-semibold tabular-nums [-webkit-app-region:no-drag]",
+          collapsedBadgeTone,
+        )}
+      >
+        <TstackThreeRingsIcon className="size-3" />
+        <span>{collapsedBadgeText}</span>
+      </button>
+    ) : null;
   const threadPanelControl = (
     <SharedTooltipTrigger
-      render={<span className="flex shrink-0" data-thread-panel-toggle />}
+      render={<span className="flex shrink-0 items-center gap-1" data-thread-panel-toggle />}
       label={
         threadPanelShortcutLabel
           ? gt`Toggle thread details (${{ shortcut: threadPanelShortcutLabel }})`
@@ -86,6 +135,11 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       }
       side="bottom"
     >
+      {collapsedBadgeNode !== null && threadPanelPresentation === "popover" ? (
+        <PopoverTrigger handle={threadPanelPopoverHandle} render={collapsedBadgeNode} />
+      ) : (
+        collapsedBadgeNode
+      )}
       {threadPanelPresentation === "popover" ? (
         <PopoverTrigger handle={threadPanelPopoverHandle} render={threadPanelToggle} />
       ) : (

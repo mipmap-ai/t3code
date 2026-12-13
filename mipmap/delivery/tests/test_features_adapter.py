@@ -155,10 +155,10 @@ class FeaturesAdapterTests(unittest.TestCase):
         manifest_path = reference_repo / "mipmap" / "features.json"
         self.assertTrue(manifest_path.is_file(), f"missing real manifest at {manifest_path}")
 
-        catalog = load_feature_catalog(reference_repo, expected_feature_count=15)
+        catalog = load_feature_catalog(reference_repo, expected_feature_count=16)
         self.assertEqual(catalog.schema_version, 1)
         self.assertEqual(catalog.upstream_base_version, "0.1.16")
-        self.assertEqual(len(catalog.features), 15)
+        self.assertEqual(len(catalog.features), 16)
 
         with tempfile.TemporaryDirectory(prefix="mipmap-real-plan-") as tmp:
             shadow = Path(tmp) / "shadow"
@@ -174,15 +174,15 @@ class FeaturesAdapterTests(unittest.TestCase):
                         "--build-version",
                         "0.1.16-shadow.1",
                         "--expected-feature-count",
-                        "15",
+                        "16",
                         "--allow-dirty",
                     ]
                 )
             self.assertEqual(rc, 0)
             plan = json.loads(out.getvalue())
             self.assertEqual(plan["featuresSchemaVersion"], 1)
-            self.assertEqual(plan["featureCount"], 15)
-            self.assertEqual(plan["manifestJourneyCount"], 16)
+            self.assertEqual(plan["featureCount"], 16)
+            self.assertEqual(plan["manifestJourneyCount"], 17)
             self.assertEqual(plan["upstreamBaseVersion"], "0.1.16")
             self.assertEqual(
                 plan["repoChecks"][0]["run"],

@@ -155,8 +155,8 @@ class TestOwnershipMapGeneration(unittest.TestCase):
     def test_checked_in_map_schema_and_invariants(self) -> None:
         self.assertTrue(MAP_PATH.is_file(), f"Missing {MAP_PATH}")
         on_disk = mipmap_dev.load_ownership_map(MAP_PATH)
-        self.assertEqual(on_disk["provenance"]["featureCount"], 15)
-        self.assertEqual(on_disk["provenance"]["trackedPathCount"], 411)
+        self.assertEqual(on_disk["provenance"]["featureCount"], 16)
+        self.assertEqual(on_disk["provenance"]["trackedPathCount"], 428)
         self.assertEqual(on_disk["provenance"]["sharedPathCount"], 64)
         # Verify release journey counts are preserved as metadata (never bypassed)
         for fid, fdata in on_disk["features"].items():
@@ -371,13 +371,18 @@ class TestSelectionAndDeduplication(unittest.TestCase):
             plan_cycle = mipmap_dev.select_checks(fmap, ["src/c.ts"])
             self.assertEqual(plan_cycle["selectedFeatures"], ["feat-a", "feat-b", "feat-c"])
 
+    def test_tstack_loop_parser_invalidation(self) -> None:
+        plan = mipmap_dev.select_checks(self.real_map, ["apps/server/src/tstackLoops/parser.ts"])
+        self.assertIn("tstack-loops", plan["selectedFeatures"])
+        self.assertEqual(plan["mode"], "targeted")
+
     def test_full_fallback_triggers(self) -> None:
         # Unknown path
         p_unknown = mipmap_dev.select_checks(self.real_map, ["apps/web/src/unmappedFile.ts"])
         self.assertEqual(p_unknown["mode"], "full")
-        self.assertEqual(len(p_unknown["selectedFeatures"]), 15)
+        self.assertEqual(len(p_unknown["selectedFeatures"]), 16)
         self.assertIn("unknown-path:apps/web/src/unmappedFile.ts", p_unknown["fullFallbackReasons"])
-        self.assertEqual(p_unknown["deduplication"]["dedupedSavedCount"], 15)
+        self.assertEqual(p_unknown["deduplication"]["dedupedSavedCount"], 16)
 
         # Shared infra paths (including ones also touched by journey-kit!)
         for infra_path in [

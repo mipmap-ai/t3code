@@ -3,9 +3,9 @@
   "generatedBy": "mipmap/dev/generate_ownership_map.py",
   "provenance": {
     "indexJsonPath": "patches/index.json",
-    "indexJsonSha256": "11d3888a303f03aae850ed52d17f2d291ca988162f28d49247e60e09fd089754",
-    "featureCount": 15,
-    "trackedPathCount": 411,
+    "indexJsonSha256": "9af921d6b7c8990ab1a7da0724d6c27fc2dd4e4f27b62b3543787a0af12a411e",
+    "featureCount": 16,
+    "trackedPathCount": 428,
     "sharedPathCount": 64
   },
   "sharedInfraRules": {
@@ -1414,6 +1414,100 @@
         "changesPatchSha256": "304140a71b88244f2ef8940ae324e097f12a4b2975b5a85d2d1948f8f611d1ed"
       }
     },
+    "tstack-loops": {
+      "id": "tstack-loops",
+      "title": "TStack loops",
+      "version": 1,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "ownedPaths": [
+        "apps/server/src/server.ts",
+        "apps/server/src/tstackLoops/http.ts",
+        "apps/server/src/tstackLoops/parser.test.ts",
+        "apps/server/src/tstackLoops/parser.ts",
+        "apps/server/src/tstackLoops/service.ts",
+        "apps/web/src/components/chat/PanelLayoutControls.tsx",
+        "apps/web/src/components/chat/ThreadDetailsCard.tsx",
+        "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.tsx",
+        "apps/web/src/components/sidebar/SidebarChrome.tsx",
+        "apps/web/src/components/sidebar/SidebarTstackLoopsPill.tsx",
+        "apps/web/src/i18n/translations/de.json",
+        "apps/web/src/i18n/translations/en.json",
+        "apps/web/src/i18n/translations/es.json",
+        "apps/web/src/i18n/translations/fr.json",
+        "apps/web/src/i18n/translations/ja.json",
+        "apps/web/src/i18n/translations/ko.json",
+        "apps/web/src/i18n/translations/pl.json",
+        "apps/web/src/i18n/translations/pt-BR.json",
+        "apps/web/src/i18n/translations/ru.json",
+        "apps/web/src/i18n/translations/sv.json",
+        "apps/web/src/i18n/translations/zh.json",
+        "apps/web/src/tstackLoops/TstackLoopsVisuals.tsx",
+        "apps/web/src/tstackLoops/tstackLoops.logic.test.ts",
+        "apps/web/src/tstackLoops/tstackLoops.logic.ts",
+        "apps/web/src/tstackLoops/tstackLoopsStore.ts",
+        "packages/contracts/src/index.ts",
+        "packages/contracts/src/tstackLoops.ts",
+        "patcher/journeys/fixtures/tstack-loops-agent.mjs",
+        "patcher/journeys/tstack-loops.mjs"
+      ],
+      "addedPaths": [
+        "apps/server/src/tstackLoops/http.ts",
+        "apps/server/src/tstackLoops/parser.test.ts",
+        "apps/server/src/tstackLoops/parser.ts",
+        "apps/server/src/tstackLoops/service.ts",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx",
+        "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.tsx",
+        "apps/web/src/components/sidebar/SidebarTstackLoopsPill.tsx",
+        "apps/web/src/tstackLoops/TstackLoopsVisuals.tsx",
+        "apps/web/src/tstackLoops/tstackLoops.logic.test.ts",
+        "apps/web/src/tstackLoops/tstackLoops.logic.ts",
+        "apps/web/src/tstackLoops/tstackLoopsStore.ts",
+        "packages/contracts/src/tstackLoops.ts",
+        "patcher/journeys/fixtures/tstack-loops-agent.mjs",
+        "patcher/journeys/tstack-loops.mjs"
+      ],
+      "dependsOn": ["journey-kit"],
+      "checks": [
+        {
+          "name": "tstack loops journal parser, HTTP auth scope, and fleet radar logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/tstackLoops/parser.test.ts apps/web/src/tstackLoops/tstackLoops.logic.test.ts",
+          "kind": "vitest",
+          "targets": [
+            "apps/server/src/tstackLoops/parser.test.ts",
+            "apps/web/src/tstackLoops/tstackLoops.logic.test.ts"
+          ],
+          "command": "node patcher/check.mjs vitest apps/server/src/tstackLoops/parser.test.ts apps/web/src/tstackLoops/tstackLoops.logic.test.ts"
+        },
+        {
+          "name": "Thread Details TStack Loop card, collapsed toggle badge, and sidebar fleet popover UI",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx",
+          "kind": "vitest",
+          "targets": [
+            "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx"
+          ],
+          "command": "node patcher/check.mjs vitest apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n",
+          "kind": "i18n",
+          "targets": ["i18n"],
+          "command": "node patcher/check.mjs i18n"
+        }
+      ],
+      "releaseJourneyCount": 1,
+      "provenance": {
+        "patchJsonPath": "patches/tstack-loops/patch.json",
+        "patchJsonSha256": "10e116c3b4fffee0c8a16afbd6ce502d89ea37eeb73134d95c90b2a4ce93c21b",
+        "changesPatchPath": "patches/tstack-loops/changes.patch",
+        "changesPatchSha256": "4e8185afeda106f6df6f897afc777f2fcb7bf6d30cf33edcd9117b27270f5967"
+      }
+    },
     "turn-bookmarks": {
       "id": "turn-bookmarks",
       "title": "Turn bookmarks",
@@ -1833,7 +1927,11 @@
     "apps/server/src/pullRequest/linkedThreads.test.ts": ["thread-visibility"],
     "apps/server/src/pullRequest/linkedThreads.ts": ["thread-visibility"],
     "apps/server/src/scheduledTasks/ScheduledTaskService.ts": ["thread-move"],
-    "apps/server/src/server.ts": ["model-routing", "music-visualizer", "picks"],
+    "apps/server/src/server.ts": ["model-routing", "music-visualizer", "picks", "tstack-loops"],
+    "apps/server/src/tstackLoops/http.ts": ["tstack-loops"],
+    "apps/server/src/tstackLoops/parser.test.ts": ["tstack-loops"],
+    "apps/server/src/tstackLoops/parser.ts": ["tstack-loops"],
+    "apps/server/src/tstackLoops/service.ts": ["tstack-loops"],
     "apps/server/src/turnBookmarks/TurnBookmarks.test.ts": ["turn-bookmarks"],
     "apps/server/src/turnBookmarks/TurnBookmarks.ts": ["turn-bookmarks"],
     "apps/server/src/workflows/WorkflowAgentThreads.ts": ["thread-move"],
@@ -1887,10 +1985,15 @@
       "turn-bookmarks",
       "work-timestamps"
     ],
+    "apps/web/src/components/chat/PanelLayoutControls.tsx": ["tstack-loops"],
     "apps/web/src/components/chat/PickRequestCard.tsx": ["picks"],
     "apps/web/src/components/chat/RightPanelSurfaceContent.tsx": ["duplicate-view"],
     "apps/web/src/components/chat/ThreadBookmarksControl.browser.test.tsx": ["turn-bookmarks"],
     "apps/web/src/components/chat/ThreadBookmarksControl.tsx": ["turn-bookmarks"],
+    "apps/web/src/components/chat/ThreadDetailsCard.tsx": ["tstack-loops"],
+    "apps/web/src/components/chat/ThreadDetailsPanel.tsx": ["tstack-loops"],
+    "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.browser.test.tsx": ["tstack-loops"],
+    "apps/web/src/components/chat/ThreadDetailsTstackLoopsPanel.tsx": ["tstack-loops"],
     "apps/web/src/components/chat/ThreadTagsControl.tsx": ["thread-tags"],
     "apps/web/src/components/chat/TimelineAssistantRows.tsx": [
       "supernova-workspace",
@@ -1971,7 +2074,8 @@
     "apps/web/src/components/sidebar/SidebarChrome.tsx": [
       "model-routing",
       "notification-center",
-      "picks"
+      "picks",
+      "tstack-loops"
     ],
     "apps/web/src/components/sidebar/SidebarListMarkers.browser.test.tsx": [
       "sticky-section-headers"
@@ -1983,6 +2087,7 @@
     "apps/web/src/components/sidebar/SidebarPatchUpdatePill.tsx": ["patch-updates"],
     "apps/web/src/components/sidebar/SidebarTagSections.tsx": ["thread-tags"],
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": ["thread-tags"],
+    "apps/web/src/components/sidebar/SidebarTstackLoopsPill.tsx": ["tstack-loops"],
     "apps/web/src/components/sidebar/SidebarUpdatePill.tsx": ["patch-updates"],
     "apps/web/src/components/sidebar/mainAppLocation.ts": ["picks"],
     "apps/web/src/components/sidebar/modelEvals.logic.test.ts": ["model-routing"],
@@ -2013,6 +2118,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2025,6 +2131,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2037,6 +2144,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2049,6 +2157,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2061,6 +2170,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2073,6 +2183,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2085,6 +2196,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2097,6 +2209,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2109,6 +2222,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2121,6 +2235,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2133,6 +2248,7 @@
       "picks",
       "supernova-workspace",
       "thread-tags",
+      "tstack-loops",
       "turn-bookmarks",
       "work-timestamps"
     ],
@@ -2165,6 +2281,10 @@
     "apps/web/src/supernova/workspaceState.ts": ["supernova-workspace"],
     "apps/web/src/themeBoot.test.ts": ["sticky-section-headers"],
     "apps/web/src/themePalette.ts": ["sticky-section-headers"],
+    "apps/web/src/tstackLoops/TstackLoopsVisuals.tsx": ["tstack-loops"],
+    "apps/web/src/tstackLoops/tstackLoops.logic.test.ts": ["tstack-loops"],
+    "apps/web/src/tstackLoops/tstackLoops.logic.ts": ["tstack-loops"],
+    "apps/web/src/tstackLoops/tstackLoopsStore.ts": ["tstack-loops"],
     "apps/web/src/turnBookmarkStore.test.ts": ["turn-bookmarks"],
     "apps/web/src/turnBookmarkStore.ts": ["turn-bookmarks"],
     "apps/web/test/fixtures/picks/clip-a.webm": ["picks"],
@@ -2189,7 +2309,7 @@
     "packages/contracts/src/clientRpcPermissions.ts": ["picks", "turn-bookmarks"],
     "packages/contracts/src/environment.test.ts": ["environment-patches"],
     "packages/contracts/src/environment.ts": ["environment-patches", "thread-tags"],
-    "packages/contracts/src/index.ts": ["model-routing", "picks", "turn-bookmarks"],
+    "packages/contracts/src/index.ts": ["model-routing", "picks", "tstack-loops", "turn-bookmarks"],
     "packages/contracts/src/ipc.ts": ["patch-updates"],
     "packages/contracts/src/keybindings.ts": ["duplicate-view", "turn-bookmarks"],
     "packages/contracts/src/modelRouting.ts": ["model-routing"],
@@ -2206,6 +2326,7 @@
     "packages/contracts/src/settings.ts": ["thread-tags"],
     "packages/contracts/src/threadTags.test.ts": ["thread-tags"],
     "packages/contracts/src/threadTags.ts": ["thread-tags"],
+    "packages/contracts/src/tstackLoops.ts": ["tstack-loops"],
     "packages/contracts/src/turnBookmarks.ts": ["turn-bookmarks"],
     "packages/shared/src/keybindings.ts": ["duplicate-view", "turn-bookmarks"],
     "packages/shared/src/t3McpToolPresentation.ts": ["thread-move"],
@@ -2234,6 +2355,7 @@
     "patcher/journeys/fixtures/supernova-agent.mjs": ["supernova-workspace"],
     "patcher/journeys/fixtures/thread-move-agent.mjs": ["thread-move"],
     "patcher/journeys/fixtures/thread-visibility-agent.mjs": ["thread-visibility"],
+    "patcher/journeys/fixtures/tstack-loops-agent.mjs": ["tstack-loops"],
     "patcher/journeys/fixtures/turn-bookmarks-agent.mjs": ["turn-bookmarks"],
     "patcher/journeys/fixtures/work-timestamps-agent.mjs": ["work-timestamps"],
     "patcher/journeys/model-routing.mjs": ["model-routing"],
@@ -2247,6 +2369,7 @@
     "patcher/journeys/thread-move.mjs": ["thread-move"],
     "patcher/journeys/thread-tags.mjs": ["thread-tags"],
     "patcher/journeys/thread-visibility.mjs": ["thread-visibility"],
+    "patcher/journeys/tstack-loops.mjs": ["tstack-loops"],
     "patcher/journeys/turn-bookmarks.mjs": ["turn-bookmarks"],
     "patcher/journeys/work-timestamps.mjs": ["work-timestamps"],
     "scripts/build-desktop-artifact.test.ts": ["journey-kit"],
