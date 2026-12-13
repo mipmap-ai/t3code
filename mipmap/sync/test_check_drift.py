@@ -16,6 +16,7 @@ SYNC_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SYNC_DIR))
 
 import check_drift as cd  # noqa: E402
+import update_refresh_digests as urd  # noqa: E402
 
 
 def _git(repo: Path, args: list[str], *, bare: bool = False, env_extra: dict[str, str] | None = None) -> str:
@@ -42,7 +43,11 @@ def _commit_files(repo: Path, files: dict[str, bytes | str], message: str) -> st
     return _git(repo, ["rev-parse", "HEAD"])
 
 
-def _build_synthetic_fixture(root: Path) -> dict[str, Any]:
+def _build_synthetic_fixture(
+    root: Path,
+    *,
+    upstream_extra_files: dict[str, bytes | str] | None = None,
+) -> dict[str, Any]:
     """Create minimal synthetic fork repo (with verified 2-patch import) and patcher repo."""
     patcher = root / "patcher"
     patcher.mkdir()
@@ -108,7 +113,10 @@ def _build_synthetic_fixture(root: Path) -> dict[str, Any]:
     merge_base = _commit_files(fork, {"app.txt": "base\n"}, "merge base")
 
     _git(fork, ["checkout", "-q", "-b", "upstream-branch"])
-    upstream_commit = _commit_files(fork, {"upstream.txt": "up\n"}, "upstream commit")
+    upstream_files: dict[str, bytes | str] = {"upstream.txt": "up\n"}
+    if upstream_extra_files:
+        upstream_files.update(upstream_extra_files)
+    upstream_commit = _commit_files(fork, upstream_files, "upstream commit")
     _git(fork, ["update-ref", "refs/mipmap/upstream-base", upstream_commit])
 
     _git(fork, ["checkout", "-q", "main"])
@@ -816,22 +824,22 @@ class OngoingDriftTests(unittest.TestCase):
 
     def test_reviewed_feature_addition_moved_translations_and_merged_shared_changes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-sync-add-feature-") as tmpdir:
-            fx = _build_synthetic_fixture(Path(tmpdir))
+            base_en_json = json.dumps({"existing": "Existing"}, indent=2) + "\n"
+            fx = _build_synthetic_fixture(Path(tmpdir), upstream_extra_files={"i18n/en.json": base_en_json})
             fork, patcher = fx["fork"], fx["patcher"]
 
-            # Seed upstream translation file in fork downstream and customize shared app.txt.
+            # Customize shared app.txt downstream while keeping native i18n/en.json at upstream baseline.
             c_down = _commit_files(
                 fork,
                 {
                     "app.txt": "base\nalpha\nmipmap-downstream\n",
-                    "i18n/en.json": json.dumps({"existing": "Existing"}, indent=2) + "\n",
                 },
-                "downstream shared customization and i18n",
+                "downstream shared customization",
             )
             pre_merge_app_blob = _git(fork, ["rev-parse", f"{c_down}:app.txt"])
 
             # Patcher adds new feature gamma (v1): modifies shared app.txt, adds new gamma.txt,
-            # and adds translation keys to i18n/en.json (created in patcher base replay).
+            # and adds translation keys to upstream i18n/en.json.
             gamma_manifest = {
                 "id": "gamma",
                 "title": "Gamma",
@@ -856,14 +864,15 @@ class OngoingDriftTests(unittest.TestCase):
                 "@@ -0,0 +1 @@\n"
                 "+gamma-body\n"
                 "diff --git a/i18n/en.json b/i18n/en.json\n"
-                "new file mode 100644\n"
-                "--- /dev/null\n"
+                "--- a/i18n/en.json\n"
                 "+++ b/i18n/en.json\n"
-                "@@ -0,0 +1,4 @@\n"
-                "+{\n"
+                "@@ -1,3 +1,5 @@\n"
+                " {\n"
+                "-  \"existing\": \"Existing\"\n"
+                "+  \"existing\": \"Existing\",\n"
                 "+  \"g.title\": \"Gamma\",\n"
                 "+  \"g.label\": \"Active\"\n"
-                "+}\n"
+                " }\n"
             ).encode("utf-8")
             gamma_pj_v1 = (json.dumps(gamma_manifest, indent=2) + "\n").encode("utf-8")
             idx_v1 = (
@@ -1036,14 +1045,15 @@ class OngoingDriftTests(unittest.TestCase):
                 "@@ -0,0 +1 @@\n"
                 "+gamma-body\n"
                 "diff --git a/i18n/en.json b/i18n/en.json\n"
-                "new file mode 100644\n"
-                "--- /dev/null\n"
+                "--- a/i18n/en.json\n"
                 "+++ b/i18n/en.json\n"
-                "@@ -0,0 +1,4 @@\n"
-                "+{\n"
+                "@@ -1,3 +1,5 @@\n"
+                " {\n"
+                "-  \"existing\": \"Existing\"\n"
+                "+  \"existing\": \"Existing\",\n"
                 "+  \"g.title\": \"Gamma\",\n"
                 "+  \"g.label\": \"Running\"\n"
-                "+}\n"
+                " }\n"
             ).encode("utf-8")
             gamma_pj_v2 = (json.dumps(gamma_manifest_v2, indent=2) + "\n").encode("utf-8")
             rev_v2 = _commit_files(
@@ -1088,6 +1098,452 @@ class OngoingDriftTests(unittest.TestCase):
             err_kinds = {e["kind"] for e in res_v2_stale["refresh"]["verificationErrors"]}
             self.assertIn("refresh_translation_key_stale", err_kinds)
             self.assertIn("refresh_merged_replayed_blob_mismatch", err_kinds)
+
+    def test_moved_translations_step_feature_binding_successive_moves_and_base_guard(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-sync-moved-guard-") as tmpdir:
+            root = Path(tmpdir)
+            base_en = json.dumps({"base.ok": "OK"}, indent=2) + "\n"
+            # Build fixture where upstream has i18n/en.json, and imported alpha also adds a key
+            # to i18n/en.json so initial_tip_tree is a composite while upstream_commit is the real base.
+            patcher = root / "patcher"
+            patcher.mkdir()
+            _git(patcher, ["init", "-q", "-b", "main"])
+            alpha_patch = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1 +1,2 @@\n"
+                " base\n"
+                "+alpha\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,3 +1,4 @@\n"
+                " {\n"
+                "-  \"base.ok\": \"OK\"\n"
+                "+  \"base.ok\": \"OK\",\n"
+                "+  \"alpha.imported\": \"Alpha\"\n"
+                " }\n"
+            ).encode("utf-8")
+            alpha_manifest = {
+                "id": "alpha",
+                "title": "Alpha",
+                "summary": "Alpha feature",
+                "version": 1,
+                "base": "0.1.0",
+                "checks": [],
+                "journeys": [],
+            }
+            alpha_pj = (json.dumps(alpha_manifest, indent=2) + "\n").encode("utf-8")
+            index_v0 = (json.dumps({"patches": [{"id": "alpha"}]}, indent=2) + "\n").encode("utf-8")
+            imp_rev = _commit_files(
+                patcher,
+                {
+                    "patches/index.json": index_v0,
+                    "patches/alpha/patch.json": alpha_pj,
+                    "patches/alpha/changes.patch": alpha_patch,
+                },
+                "initial alpha",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", imp_rev])
+
+            fork = root / "fork"
+            fork.mkdir()
+            _git(fork, ["init", "-q", "-b", "main"])
+            merge_base = _commit_files(fork, {"app.txt": "base\n"}, "merge base")
+            _git(fork, ["checkout", "-q", "-b", "upstream-branch"])
+            upstream_commit = _commit_files(fork, {"upstream.txt": "up\n", "i18n/en.json": base_en}, "upstream")
+            _git(fork, ["update-ref", "refs/mipmap/upstream-base", upstream_commit])
+            _git(fork, ["checkout", "-q", "main"])
+            fork_commit = _commit_files(fork, {"fork.txt": "fork\n"}, "fork")
+            _git(fork, ["update-ref", "refs/mipmap/fork-base", fork_commit])
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            _git(fork, ["merge", "--no-ff", "-q", "-m", "merge upstream", upstream_commit], env_extra=env)
+            merge_commit = _git(fork, ["rev-parse", "HEAD"])
+            merge_tree = _git(fork, ["rev-parse", "HEAD^{tree}"])
+            alpha_composite_en = json.dumps({"base.ok": "OK", "alpha.imported": "Alpha"}, indent=2) + "\n"
+            c1 = _commit_files(fork, {"app.txt": "base\nalpha\n", "i18n/en.json": alpha_composite_en}, "import alpha")
+            t1 = _git(fork, ["rev-parse", f"{c1}^{{tree}}"])
+
+            manifest0: dict[str, Any] = {
+                "schemaVersion": 1,
+                "generatedBy": "test",
+                "patcher": {
+                    "revision": imp_rev,
+                    "shortRevision": imp_rev[:7],
+                    "indexJsonSha256": cd.sha256_bytes(index_v0),
+                    "patchCount": 1,
+                },
+                "bases": {
+                    "fork": {"ref": "origin/main", "commit": fork_commit},
+                    "upstream": {"version": "0.1.0", "commit": upstream_commit},
+                    "mergeBase": merge_base,
+                    "mergeCommit": merge_commit,
+                    "mergeTree": merge_tree,
+                },
+                "stackComparison": {
+                    "importedPatchesTipCommit": c1,
+                    "importedPatchesTipTree": t1,
+                    "unaccountedCount": 0,
+                },
+                "features": [
+                    {
+                        "order": 1,
+                        **alpha_manifest,
+                        "source": {
+                            "patcherRevision": imp_rev,
+                            "patchJsonSha256": cd.sha256_bytes(alpha_pj),
+                            "changesPatchSha256": cd.sha256_bytes(alpha_patch),
+                            "importedCommit": c1,
+                            "importedTree": t1,
+                        },
+                    }
+                ],
+            }
+            anchor = _commit_files(fork, {cd.MANIFEST_PATH: json.dumps(manifest0, indent=2) + "\n"}, "anchor")
+            _git(fork, ["update-ref", "refs/mipmap/import-tip", anchor])
+
+            # Downstream extracts alpha's keys, restoring native i18n/en.json to trusted upstream base (not composite).
+            c_extracted = _commit_files(
+                fork,
+                {
+                    "i18n/en.json": base_en,
+                    "i18n/features/alpha/en.json": json.dumps({"alpha.imported": "Alpha"}, indent=2) + "\n",
+                },
+                "extract alpha translations",
+            )
+
+            # Step 1: add feature gamma modifying i18n/en.json.
+            gamma_m = {"id": "gamma", "title": "Gamma", "summary": "G", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            gamma_pj = (json.dumps(gamma_m, indent=2) + "\n").encode("utf-8")
+            gamma_patch = (
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,4 +1,5 @@\n"
+                " {\n"
+                "   \"base.ok\": \"OK\",\n"
+                "-  \"alpha.imported\": \"Alpha\"\n"
+                "+  \"alpha.imported\": \"Alpha\",\n"
+                "+  \"g.title\": \"Gamma\"\n"
+                " }\n"
+            ).encode("utf-8")
+            idx_g = (json.dumps({"patches": [{"id": "alpha"}, {"id": "gamma"}]}, indent=2) + "\n").encode("utf-8")
+            rev_g = _commit_files(
+                patcher,
+                {"patches/index.json": idx_g, "patches/gamma/patch.json": gamma_pj, "patches/gamma/changes.patch": gamma_patch},
+                "add gamma",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_g])
+
+            manifest_g = json.loads(json.dumps(manifest0))
+            manifest_g["features"].append(
+                {
+                    "order": 2,
+                    **gamma_m,
+                    "source": {
+                        "patcherRevision": rev_g,
+                        "patchJsonSha256": cd.sha256_bytes(gamma_pj),
+                        "changesPatchSha256": cd.sha256_bytes(gamma_patch),
+                        "addedInRefreshRevision": rev_g,
+                    },
+                }
+            )
+            manifest_g["refreshes"] = [
+                {
+                    "patcherRevision": rev_g,
+                    "shortRevision": rev_g[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx_g),
+                    "features": [
+                        {
+                            "id": "gamma",
+                            "action": "add",
+                            "fromVersion": None,
+                            "toVersion": 1,
+                            "patchJsonSha256": cd.sha256_bytes(gamma_pj),
+                            "changesPatchSha256": cd.sha256_bytes(gamma_patch),
+                        }
+                    ],
+                    "updatedPaths": ["i18n/en.json"],
+                    "movedTranslations": {"i18n/en.json": "i18n/features/gamma/en.json"},
+                }
+            ]
+
+            # 1a. Native base matches upstream (not composite) + target has gamma key -> passes.
+            _git(fork, ["checkout", "-q", "-b", "gamma-clean", c_extracted])
+            c_gamma_clean = _commit_files(
+                fork,
+                {
+                    "i18n/features/gamma/en.json": json.dumps({"g.title": "Gamma"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_g, indent=2) + "\n",
+                },
+                "apply gamma",
+            )
+            res_g = cd.check_ongoing_drift(repo=fork, ref="gamma-clean", patcher_repo=patcher)
+            self.assertTrue(res_g["ok"], res_g)
+            self.assertEqual(res_g["refresh"]["verifiedPaths"], ["i18n/features/gamma/en.json"])
+
+            # 1b. Native base left at prior replay's composite -> fails closed with refresh_translation_base_mismatch.
+            _git(fork, ["checkout", "-q", "-b", "gamma-composite-base", c_gamma_clean])
+            _commit_files(fork, {"i18n/en.json": alpha_composite_en}, "leave composite in base")
+            res_comp = cd.check_ongoing_drift(repo=fork, ref="gamma-composite-base", patcher_repo=patcher)
+            self.assertFalse(res_comp["ok"])
+            self.assertEqual(
+                [(e["kind"], e["path"]) for e in res_comp["refresh"]["verificationErrors"]],
+                [("refresh_translation_base_mismatch", "i18n/en.json")],
+            )
+
+            # 1c. Native base deleted -> fails closed with refresh_translation_base_missing.
+            _git(fork, ["checkout", "-q", "-b", "gamma-missing-base", c_gamma_clean])
+            (fork / "i18n" / "en.json").unlink()
+            _commit_files(fork, {}, "delete base catalog")
+            res_del_base = cd.check_ongoing_drift(repo=fork, ref="gamma-missing-base", patcher_repo=patcher)
+            self.assertFalse(res_del_base["ok"])
+            self.assertEqual(
+                [(e["kind"], e["path"]) for e in res_del_base["refresh"]["verificationErrors"]],
+                [("refresh_translation_base_missing", "i18n/en.json")],
+            )
+
+            # Step 2: add second feature delta ALSO modifying i18n/en.json.
+            delta_m = {"id": "delta", "title": "Delta", "summary": "D", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            delta_pj = (json.dumps(delta_m, indent=2) + "\n").encode("utf-8")
+            delta_patch = (
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,5 +1,6 @@\n"
+                " {\n"
+                "   \"base.ok\": \"OK\",\n"
+                "   \"alpha.imported\": \"Alpha\",\n"
+                "-  \"g.title\": \"Gamma\"\n"
+                "+  \"g.title\": \"Gamma\",\n"
+                "+  \"d.title\": \"Delta\"\n"
+                " }\n"
+            ).encode("utf-8")
+            idx_d = (json.dumps({"patches": [{"id": "alpha"}, {"id": "gamma"}, {"id": "delta"}]}, indent=2) + "\n").encode("utf-8")
+            rev_d = _commit_files(
+                patcher,
+                {"patches/index.json": idx_d, "patches/delta/patch.json": delta_pj, "patches/delta/changes.patch": delta_patch},
+                "add delta",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_d])
+
+            # 2a. Unrelated feature delta touches i18n/en.json WITHOUT movedTranslations -> fails closed!
+            manifest_unreviewed = json.loads(json.dumps(manifest_g))
+            manifest_unreviewed["features"].append(
+                {
+                    "order": 3,
+                    **delta_m,
+                    "source": {
+                        "patcherRevision": rev_d,
+                        "patchJsonSha256": cd.sha256_bytes(delta_pj),
+                        "changesPatchSha256": cd.sha256_bytes(delta_patch),
+                        "addedInRefreshRevision": rev_d,
+                    },
+                }
+            )
+            manifest_unreviewed["refreshes"].append(
+                {
+                    "patcherRevision": rev_d,
+                    "shortRevision": rev_d[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx_d),
+                    "features": [
+                        {
+                            "id": "delta",
+                            "action": "add",
+                            "fromVersion": None,
+                            "toVersion": 1,
+                            "patchJsonSha256": cd.sha256_bytes(delta_pj),
+                            "changesPatchSha256": cd.sha256_bytes(delta_patch),
+                        }
+                    ],
+                    "updatedPaths": ["i18n/en.json"],
+                }
+            )
+            _git(fork, ["checkout", "-q", "-b", "delta-unreviewed", c_gamma_clean])
+            _commit_files(
+                fork,
+                {cd.MANIFEST_PATH: json.dumps(manifest_unreviewed, indent=2) + "\n"},
+                "unreviewed delta touching moved i18n/en.json",
+            )
+            res_unrev = cd.check_ongoing_drift(repo=fork, ref="delta-unreviewed", patcher_repo=patcher)
+            self.assertFalse(res_unrev["ok"])
+            self.assertIn(
+                "refresh_moved_translation_unreviewed",
+                {e["kind"] for e in res_unrev["refresh"]["verificationErrors"]},
+            )
+
+            # 2b. Successive move to same base for delta -> BOTH gamma and delta catalogs + native base verified.
+            manifest_both = json.loads(json.dumps(manifest_unreviewed))
+            manifest_both["refreshes"][-1]["movedTranslations"] = {"i18n/en.json": "i18n/features/delta/en.json"}
+            _git(fork, ["checkout", "-q", "-b", "both-clean", c_gamma_clean])
+            c_both_clean = _commit_files(
+                fork,
+                {
+                    "i18n/features/delta/en.json": json.dumps({"d.title": "Delta"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_both, indent=2) + "\n",
+                },
+                "apply delta moved translations",
+            )
+            res_both = cd.check_ongoing_drift(repo=fork, ref="both-clean", patcher_repo=patcher)
+            self.assertTrue(res_both["ok"], res_both)
+            self.assertEqual(
+                res_both["refresh"]["verifiedPaths"],
+                ["i18n/features/delta/en.json", "i18n/features/gamma/en.json"],
+            )
+
+            # 2c. Regression: breaking earlier feature gamma's catalog AFTER delta moved same base is still caught.
+            _git(fork, ["checkout", "-q", "-b", "both-break-gamma", c_both_clean])
+            _commit_files(fork, {"i18n/features/gamma/en.json": "{}\n"}, "break gamma catalog")
+            res_break_g = cd.check_ongoing_drift(repo=fork, ref="both-break-gamma", patcher_repo=patcher)
+            self.assertFalse(res_break_g["ok"])
+            self.assertEqual(
+                [(e["kind"], e["targetPath"], e["key"]) for e in res_break_g["refresh"]["verificationErrors"]],
+                [("refresh_translation_key_missing", "i18n/features/gamma/en.json", "g.title")],
+            )
+
+    def test_update_refresh_digests_write_clears_stale_moved_and_merged(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-sync-urd-") as tmpdir:
+            root = Path(tmpdir)
+            base_en = json.dumps({"existing": "Existing"}, indent=2) + "\n"
+            fx = _build_synthetic_fixture(root, upstream_extra_files={"i18n/en.json": base_en})
+            fork, patcher = fx["fork"], fx["patcher"]
+
+            c_down = _commit_files(fork, {"app.txt": "base\nalpha\ndownstream\n"}, "downstream app")
+            gamma_m = {"id": "gamma", "title": "Gamma", "summary": "G", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            gamma_pj = (json.dumps(gamma_m, indent=2) + "\n").encode("utf-8")
+            gamma_patch = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1,2 +1,3 @@\n"
+                " base\n"
+                " alpha\n"
+                "+gamma\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,3 +1,4 @@\n"
+                " {\n"
+                "-  \"existing\": \"Existing\"\n"
+                "+  \"existing\": \"Existing\",\n"
+                "+  \"g.title\": \"Gamma\"\n"
+                " }\n"
+            ).encode("utf-8")
+            idx_g = (json.dumps({"patches": [{"id": "alpha"}, {"id": "beta"}, {"id": "gamma"}]}, indent=2) + "\n").encode("utf-8")
+            rev_g = _commit_files(
+                patcher,
+                {"patches/index.json": idx_g, "patches/gamma/patch.json": gamma_pj, "patches/gamma/changes.patch": gamma_patch},
+                "add gamma",
+            )
+
+            overlay = root / "overlay"
+            (overlay / "i18n" / "features" / "gamma").mkdir(parents=True)
+            (overlay / "app.txt").write_text("base\nalpha\ndownstream\ngamma\n", encoding="utf-8")
+            (overlay / "i18n" / "features" / "gamma" / "en.json").write_text(
+                json.dumps({"g.title": "Gamma"}, indent=2) + "\n", encoding="utf-8"
+            )
+
+            manifest_path = root / "features.json"
+            manifest = json.loads(json.dumps(fx["manifest"]))
+            manifest["features"].append(
+                {
+                    "order": 3,
+                    **gamma_m,
+                    "source": {
+                        "patcherRevision": rev_g,
+                        "patchJsonSha256": cd.sha256_bytes(gamma_pj),
+                        "changesPatchSha256": cd.sha256_bytes(gamma_patch),
+                        "addedInRefreshRevision": rev_g,
+                    },
+                }
+            )
+            manifest["refreshes"] = [
+                {
+                    "patcherRevision": rev_g,
+                    "shortRevision": rev_g[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx_g),
+                    "features": [
+                        {
+                            "id": "gamma",
+                            "action": "add",
+                            "fromVersion": None,
+                            "toVersion": 1,
+                            "patchJsonSha256": cd.sha256_bytes(gamma_pj),
+                            "changesPatchSha256": cd.sha256_bytes(gamma_patch),
+                        }
+                    ],
+                    "movedTranslations": {
+                        "i18n/en.json": "i18n/features/gamma/en.json",
+                        "i18n/stale.json": "i18n/features/gamma/stale.json",
+                    },
+                    "mergedPaths": {
+                        "stale.txt": {
+                            "replayedBlob": "0" * 40,
+                            "nativeBlob": "1" * 40,
+                            "reason": "stale",
+                        }
+                    },
+                }
+            ]
+            manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+            # 1. --write writes verified movedTranslations & mergedPaths and drops stale records.
+            rc = urd.main(
+                [
+                    "--base-repo",
+                    str(fork),
+                    "--base-ref",
+                    c_down,
+                    "--overlay-dir",
+                    str(overlay),
+                    "--manifest",
+                    str(manifest_path),
+                    "--patcher-repo",
+                    str(patcher),
+                    "--write",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            written = json.loads(manifest_path.read_text(encoding="utf-8"))
+            entry = written["refreshes"][0]
+            self.assertEqual(entry["movedTranslations"], {"i18n/en.json": "i18n/features/gamma/en.json"})
+            self.assertEqual(sorted(entry["mergedPaths"].keys()), ["app.txt"])
+
+            # 2. When overlay matches replayed app.txt exactly and no movedTranslations apply, --write clears both keys.
+            (overlay / "app.txt").write_text("base\nalpha\ngamma\n", encoding="utf-8")
+            (overlay / "i18n").mkdir(exist_ok=True)
+            (overlay / "i18n" / "en.json").write_text(
+                json.dumps({"existing": "Existing", "g.title": "Gamma"}, indent=2) + "\n", encoding="utf-8"
+            )
+            written["refreshes"][0]["movedTranslations"] = {"i18n/stale.json": "i18n/features/gamma/stale.json"}
+            manifest_path.write_text(json.dumps(written, indent=2) + "\n", encoding="utf-8")
+
+            rc2 = urd.main(
+                [
+                    "--base-repo",
+                    str(fork),
+                    "--base-ref",
+                    c_down,
+                    "--overlay-dir",
+                    str(overlay),
+                    "--manifest",
+                    str(manifest_path),
+                    "--patcher-repo",
+                    str(patcher),
+                    "--write",
+                ]
+            )
+            self.assertEqual(rc2, 0)
+            cleared = json.loads(manifest_path.read_text(encoding="utf-8"))
+            entry2 = cleared["refreshes"][0]
+            self.assertNotIn("movedTranslations", entry2)
+            self.assertNotIn("mergedPaths", entry2)
 
     def test_real_baseline_and_formatter_commit_when_present(self) -> None:
         shadow_env = os.environ.get("T3_MIPMAP_SHADOW_ROOT")
@@ -1413,13 +1869,13 @@ class OngoingDriftTests(unittest.TestCase):
                         env_extra=idx_env,
                     )
 
-                # 1. Clean combined overlay -> full pass against feed-mirror.git origin/main (9f3f4e0).
+                # 1. Clean combined overlay -> full pass against feed-mirror.git@9f3f4e0.
                 clean_loops = _make_loops_commit(combined_entries, "apply tstack-loops v1")
                 res_loops = cd.check_ongoing_drift(
                     repo=tmp_bare,
                     ref=clean_loops,
                     patcher_repo=feed_mirror_repo,
-                    patcher_ref="origin/main",
+                    patcher_ref=loops_rev,
                 )
                 self.assertTrue(res_loops["ok"], res_loops)
                 self.assertEqual(res_loops["patcher"]["featureCount"], 16)
@@ -1442,7 +1898,7 @@ class OngoingDriftTests(unittest.TestCase):
                     repo=tmp_bare,
                     ref=stale_chrome,
                     patcher_repo=feed_mirror_repo,
-                    patcher_ref="origin/main",
+                    patcher_ref=loops_rev,
                 )
                 self.assertFalse(res_stale_chrome["ok"])
                 self.assertEqual(
@@ -1459,7 +1915,7 @@ class OngoingDriftTests(unittest.TestCase):
                     repo=tmp_bare,
                     ref=missing_en,
                     patcher_repo=feed_mirror_repo,
-                    patcher_ref="origin/main",
+                    patcher_ref=loops_rev,
                 )
                 self.assertFalse(res_missing_en["ok"])
                 self.assertEqual(
@@ -1476,12 +1932,31 @@ class OngoingDriftTests(unittest.TestCase):
                     repo=tmp_bare,
                     ref=missing_parser,
                     patcher_repo=feed_mirror_repo,
-                    patcher_ref="origin/main",
+                    patcher_ref=loops_rev,
                 )
                 self.assertFalse(res_missing_parser["ok"])
                 self.assertEqual(
                     [(e["kind"], e["path"]) for e in res_missing_parser["refresh"]["verificationErrors"]],
                     [("refresh_file_missing", "apps/server/src/tstackLoops/parser.ts")],
+                )
+
+                # 5. Tampering with native base catalog en.json -> caught as refresh_translation_base_mismatch.
+                tampered_en = Path(tmpdir) / "tampered-en.json"
+                tampered_en.write_text(json.dumps({"tampered": "yes"}, indent=2) + "\n", encoding="utf-8")
+                bad_base_en = _make_loops_commit(
+                    [*combined_entries, ("apps/web/src/i18n/translations/en.json", tampered_en)],
+                    "tamper native base en.json",
+                )
+                res_bad_base = cd.check_ongoing_drift(
+                    repo=tmp_bare,
+                    ref=bad_base_en,
+                    patcher_repo=feed_mirror_repo,
+                    patcher_ref=loops_rev,
+                )
+                self.assertFalse(res_bad_base["ok"])
+                self.assertIn(
+                    ("refresh_translation_base_mismatch", "apps/web/src/i18n/translations/en.json"),
+                    [(e["kind"], e.get("path")) for e in res_bad_base["refresh"]["verificationErrors"]],
                 )
 
 

@@ -96,6 +96,12 @@ def compute_refresh_native_digests(
         moved_translations: dict[str, str] = dict(target_entry.get("movedTranslations") or {})
         existing_merged: dict[str, dict[str, Any]] = dict(target_entry.get("mergedPaths") or {})
         pre_merge_blobs = cd._read_tree_blobs(git_dir, cwd, f"{base_commit}^{{tree}}", step_paths)
+        upstream_commit = (manifest.get("bases") or {}).get("upstream", {}).get("commit")
+        upstream_blobs = (
+            cd._read_tree_blobs(git_dir, cwd, f"{upstream_commit}^{{tree}}", step_paths)
+            if isinstance(upstream_commit, str) and upstream_commit.strip()
+            else None
+        )
 
         merged_paths: dict[str, dict[str, Any]] = {}
         exact_paths: list[str] = []
@@ -109,9 +115,13 @@ def compute_refresh_native_digests(
             if path in moved_translations:
                 dst_path = moved_translations[path]
                 dst_file = overlay_dir / dst_path
-                if not dst_file.is_file():
-                    raise cd.DriftError(f"Moved translation target missing in overlay: {dst_path}")
-                dst_bytes = dst_file.read_bytes()
+                if dst_file.is_file():
+                    dst_bytes = dst_file.read_bytes()
+                else:
+                    probe_dst = cd.run_git(["show", f"{base_commit}:{dst_path}"], git_dir=git_dir, cwd=cwd, check=False)
+                    if probe_dst.returncode != 0:
+                        raise cd.DriftError(f"Moved translation target missing in overlay and base repo: {dst_path}")
+                    dst_bytes = probe_dst.stdout
                 if dst_path in report_sha_by_path and cd.sha256_bytes(dst_bytes) != report_sha_by_path[dst_path]:
                     raise cd.DriftError(f"SHA-256 mismatch vs files-report.json for {dst_path}")
                 old_obj, old_err = cd._read_tree_json_object(replay_repo, None, target_prev_tree, path)
@@ -122,10 +132,29 @@ def compute_refresh_native_digests(
                 if old_err is not None or new_err is not None or old_obj is None or new_obj is None:
                     raise cd.DriftError(f"Invalid source translation JSON for {path}: {old_err or new_err}")
                 expected_delta = {k: v for k, v in new_obj.items() if k not in old_obj or old_obj[k] != v}
+                removed_keys = [k for k in old_obj if k not in new_obj]
                 actual_obj = json.loads(dst_bytes.decode("utf-8"))
+                if not isinstance(actual_obj, dict):
+                    raise cd.DriftError(f"Moved translation target must be a JSON object: {dst_path}")
                 for k, exp_v in expected_delta.items():
-                    if actual_obj.get(k) != exp_v:
+                    if k not in actual_obj or actual_obj[k] != exp_v:
                         raise cd.DriftError(f"Translation key {k!r} mismatch in {dst_path}")
+                for k in removed_keys:
+                    if k in actual_obj:
+                        raise cd.DriftError(f"Removed translation key {k!r} still present in {dst_path}")
+                if upstream_blobs is not None:
+                    overlay_base = overlay_dir / path
+                    effective_base_blob = (
+                        cd.git_text(["hash-object", str(overlay_base)], git_dir=replay_repo)
+                        if overlay_base.is_file()
+                        else pre_merge_blobs.get(path)
+                    )
+                    expected_base_blob = upstream_blobs.get(path)
+                    if effective_base_blob != expected_base_blob:
+                        raise cd.DriftError(
+                            f"Native base translation catalog {path} ({effective_base_blob}) "
+                            f"does not match trusted upstream baseline ({expected_base_blob})"
+                        )
                 verified_moved[path] = dst_path
                 continue
 
@@ -169,8 +198,8 @@ def compute_refresh_native_digests(
             "replayedTree": target_cur_tree,
             "updatedPaths": step_paths,
             "exactPaths": sorted(exact_paths),
-            "movedTranslations": verified_moved,
-            "mergedPaths": merged_paths,
+            "movedTranslations": dict(sorted(verified_moved.items())),
+            "mergedPaths": dict(sorted(merged_paths.items())),
         }
 
 
@@ -185,7 +214,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--patcher-repo", required=True, help="Path to t3-patcher git repository")
     parser.add_argument("--refresh-index", type=int, default=-1, help="Refresh entry index to update (default: -1)")
     parser.add_argument("--files-report", default=None, help="Optional sibling files-report.json to cross-check SHA-256")
-    parser.add_argument("--write", action="store_true", help="Write updated replayedTree/updatedPaths/mergedPaths into manifest")
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="Write updated replayedTree/updatedPaths/movedTranslations/mergedPaths into manifest",
+    )
     return parser
 
 
@@ -207,8 +240,14 @@ def main(argv: list[str] | None = None) -> int:
             entry = manifest["refreshes"][result["refreshIndex"]]
             entry["replayedTree"] = result["replayedTree"]
             entry["updatedPaths"] = result["updatedPaths"]
+            if result["movedTranslations"]:
+                entry["movedTranslations"] = result["movedTranslations"]
+            else:
+                entry.pop("movedTranslations", None)
             if result["mergedPaths"]:
                 entry["mergedPaths"] = result["mergedPaths"]
+            else:
+                entry.pop("mergedPaths", None)
             manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(json.dumps({"ok": True, **result}, indent=2, ensure_ascii=False))
         return 0
