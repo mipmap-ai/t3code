@@ -18,13 +18,19 @@ import {
 import { getMobileThemeRuntimeVariables } from "./mobileThemeVariables";
 
 import {
+  createMobileThemeSelectionPatch,
   createMobileThemeVariables,
   DEFAULT_MOBILE_THEME_ID,
   flattenThemeColor,
   getMobileThemeVariables,
+  isUltraIosThemeProfile,
+  MOBILE_THEME_OPTIONS,
+  resolveDefaultMobileThemeId,
   resolveMobileThemeIds,
+  resolveProfileMobileThemeIds,
   themeColorWithAlpha,
   themeColorToNativeColor,
+  ULTRA_IOS_DEFAULT_THEME_ID,
 } from "./mobileTheme";
 
 function relativeLuminance(hex: string): number {
@@ -224,5 +230,145 @@ describe("mobile themes", () => {
       light: DEFAULT_MOBILE_THEME_ID,
       dark: "grove",
     });
+  });
+
+  it("defaults fresh Ultra iOS profiles to the real supernova preset without affecting standard or Android profiles", () => {
+    expect(ULTRA_IOS_DEFAULT_THEME_ID).toBe("supernova");
+    expect(MOBILE_PALETTE_THEME_IDS).toContain(ULTRA_IOS_DEFAULT_THEME_ID);
+    expect(MOBILE_THEME_OPTIONS.some((option) => option.id === ULTRA_IOS_DEFAULT_THEME_ID)).toBe(
+      true,
+    );
+
+    const ultraTestFlightConfig = {
+      slug: "ultra",
+      scheme: "ultra",
+      ios: { bundleIdentifier: "ai.mipmap.ultra" },
+      extra: { ultraIosTestFlight: { enabled: true } },
+    };
+    expect(isUltraIosThemeProfile({ platform: "ios", expoConfig: ultraTestFlightConfig })).toBe(
+      true,
+    );
+    expect(
+      resolveDefaultMobileThemeId({ platform: "ios", expoConfig: ultraTestFlightConfig }),
+    ).toBe("supernova");
+    expect(
+      resolveDefaultMobileThemeId({
+        platform: "ios",
+        expoConfig: { extra: { ultraIosTestFlight: { enabled: true } } },
+      }),
+    ).toBe("supernova");
+    expect(
+      resolveDefaultMobileThemeId({
+        platform: "ios",
+        expoConfig: { scheme: ["ultra", "ultra-dev"] },
+      }),
+    ).toBe("supernova");
+    expect(
+      resolveDefaultMobileThemeId({
+        platform: "ios",
+        expoConfig: { ios: { bundleIdentifier: "ai.mipmap.ultra" } },
+      }),
+    ).toBe("supernova");
+
+    // Non-iOS or standard T3 Code profiles stay on DEFAULT_MOBILE_THEME_ID.
+    expect(
+      resolveDefaultMobileThemeId({ platform: "android", expoConfig: ultraTestFlightConfig }),
+    ).toBe(DEFAULT_MOBILE_THEME_ID);
+    expect(
+      resolveDefaultMobileThemeId({
+        platform: "ios",
+        expoConfig: {
+          slug: "t3-code",
+          scheme: "t3code",
+          ios: { bundleIdentifier: "com.t3tools.t3code" },
+          extra: { appVariant: "production" },
+        },
+      }),
+    ).toBe(DEFAULT_MOBILE_THEME_ID);
+    expect(resolveDefaultMobileThemeId({ platform: "ios", expoConfig: undefined })).toBe(
+      DEFAULT_MOBILE_THEME_ID,
+    );
+  });
+
+  it("applies Ultra iOS supernova default only to unset theme slots and preserves saved choices", () => {
+    expect(resolveProfileMobileThemeIds({}, ULTRA_IOS_DEFAULT_THEME_ID)).toEqual({
+      light: "supernova",
+      dark: "supernova",
+    });
+    expect(
+      resolveProfileMobileThemeIds(
+        { themeId: DEFAULT_MOBILE_THEME_ID },
+        ULTRA_IOS_DEFAULT_THEME_ID,
+      ),
+    ).toEqual({
+      light: DEFAULT_MOBILE_THEME_ID,
+      dark: DEFAULT_MOBILE_THEME_ID,
+    });
+    expect(
+      resolveProfileMobileThemeIds(
+        {
+          themeId: DEFAULT_MOBILE_THEME_ID,
+          lightThemeId: DEFAULT_MOBILE_THEME_ID,
+          darkThemeId: DEFAULT_MOBILE_THEME_ID,
+        },
+        ULTRA_IOS_DEFAULT_THEME_ID,
+      ),
+    ).toEqual({
+      light: DEFAULT_MOBILE_THEME_ID,
+      dark: DEFAULT_MOBILE_THEME_ID,
+    });
+    expect(resolveProfileMobileThemeIds({ themeId: "grove" }, ULTRA_IOS_DEFAULT_THEME_ID)).toEqual({
+      light: "grove",
+      dark: "grove",
+    });
+    expect(
+      resolveProfileMobileThemeIds(
+        { lightThemeId: "iris", darkThemeId: "ocean" },
+        ULTRA_IOS_DEFAULT_THEME_ID,
+      ),
+    ).toEqual({
+      light: "iris",
+      dark: "ocean",
+    });
+    expect(
+      resolveProfileMobileThemeIds({ lightThemeId: "ocean" }, ULTRA_IOS_DEFAULT_THEME_ID),
+    ).toEqual({
+      light: "ocean",
+      dark: "supernova",
+    });
+    expect(
+      resolveProfileMobileThemeIds(
+        { themeId: "grove", lightThemeId: "missing" },
+        ULTRA_IOS_DEFAULT_THEME_ID,
+      ),
+    ).toEqual({
+      light: "supernova",
+      dark: "grove",
+    });
+
+    // Picking a single appearance on a fresh Ultra iOS profile keeps Supernova on the other.
+    const freshUltraIds = resolveProfileMobileThemeIds({}, ULTRA_IOS_DEFAULT_THEME_ID);
+    expect(createMobileThemeSelectionPatch(freshUltraIds, "dark", "light", "ocean")).toEqual({
+      lightThemeId: "ocean",
+      darkThemeId: "supernova",
+      themeId: "supernova",
+    });
+    expect(createMobileThemeSelectionPatch(freshUltraIds, "light", "light", "ocean")).toEqual({
+      lightThemeId: "ocean",
+      darkThemeId: "supernova",
+      themeId: "ocean",
+    });
+
+    // Standard iOS/Android profiles keep the standard default palette.
+    expect(resolveProfileMobileThemeIds({}, DEFAULT_MOBILE_THEME_ID)).toEqual({
+      light: DEFAULT_MOBILE_THEME_ID,
+      dark: DEFAULT_MOBILE_THEME_ID,
+    });
+    expect(getMobileThemeRuntimeVariables(ULTRA_IOS_DEFAULT_THEME_ID, "light", "ios")).not.toEqual(
+      getMobileThemeRuntimeVariables(DEFAULT_MOBILE_THEME_ID, "light", "ios"),
+    );
+    expect(getMobileThemeRuntimeVariables(ULTRA_IOS_DEFAULT_THEME_ID, "dark", "ios")).not.toEqual(
+      getMobileThemeRuntimeVariables(DEFAULT_MOBILE_THEME_ID, "dark", "ios"),
+    );
   });
 });

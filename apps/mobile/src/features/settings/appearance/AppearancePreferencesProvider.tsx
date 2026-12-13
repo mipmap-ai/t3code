@@ -1,6 +1,7 @@
 import { createContext, startTransition, use, useMemo, type ReactNode } from "react";
 import { AppState, Appearance, Platform, useColorScheme } from "react-native";
 
+import Constants from "expo-constants";
 import { manufacturer } from "expo-device";
 import {
   resolveAndroidNavigationStyle,
@@ -42,7 +43,8 @@ import {
   createMobileThemePairPatch,
   createMobileThemeSelectionPatch,
   normalizeMobileThemeMode,
-  resolveMobileThemeIds,
+  resolveDefaultMobileThemeId,
+  resolveProfileMobileThemeIds,
   type MobileThemeAppearance,
   type MobileThemeId,
   type MobileThemeIds,
@@ -223,7 +225,11 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   );
   const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
   const themeAppearance = themeMode === "system" ? systemColorScheme : themeMode;
-  const resolvedThemeIds = resolveMobileThemeIds(storedPreferences ?? {});
+  const defaultThemeId = resolveDefaultMobileThemeId({
+    platform: Platform.OS,
+    expoConfig: Constants.expoConfig,
+  });
+  const resolvedThemeIds = resolveProfileMobileThemeIds(storedPreferences ?? {}, defaultThemeId);
   const themeIds = useMemo<MobileThemeIds>(
     () => ({ light: resolvedThemeIds.light, dark: resolvedThemeIds.dark }),
     [resolvedThemeIds.dark, resolvedThemeIds.light],
@@ -256,8 +262,9 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const setThemeIdForAppearance = (appearance: MobileThemeAppearance, value: MobileThemeId) => {
     // Read at call time: a second pick before the next render must build on
     // the first one's optimistic write.
-    const selected = resolveMobileThemeIds(
+    const selected = resolveProfileMobileThemeIds(
       storedPreferencesOf(appAtomRegistry.get(mobilePreferencesAtom)) ?? {},
+      defaultThemeId,
     );
     updateThemePreferences(
       createMobileThemeSelectionPatch(selected, themeAppearance, appearance, value),

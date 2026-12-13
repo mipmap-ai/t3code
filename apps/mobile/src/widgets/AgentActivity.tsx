@@ -65,6 +65,7 @@ export interface AgentActivityText {
 
 export interface AgentActivityProps {
   readonly text?: AgentActivityText;
+  readonly urlScheme?: string;
   readonly title: string;
   readonly subtitle: string;
   readonly activeCount: number;
@@ -174,11 +175,17 @@ function AgentActivity(
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
   const summary = attentionSuffix || activeLabel;
 
-  // Widget taps target the containing app, so its production scheme is safe in every build.
+  // Widget taps target the containing app; fall back to the production scheme when absent (e.g. push payloads).
+  const urlScheme =
+    typeof props.urlScheme === "string" && props.urlScheme.length > 0
+      ? props.urlScheme
+      : process.env.EXPO_PUBLIC_ULTRA_IOS === "1"
+        ? "ultra"
+        : "t3code";
   const deepLinkRow = attentionRow ?? row0;
   const deepLink =
     deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
-      ? `t3code://${deepLinkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${deepLinkRow.deepLink.slice(1)}`
       : null;
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 

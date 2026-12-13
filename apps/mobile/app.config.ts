@@ -24,12 +24,62 @@ if (
   );
 }
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+const isUltraIosTestFlightBuild = repoEnv.ULTRA_IOS_TESTFLIGHT === "1";
+const ULTRA_IOS_ASC_APP_ID = "6846850178";
+const ULTRA_IOS_DEFAULT_BUNDLE_ID = "ai.mipmap.ultra";
+const ULTRA_IOS_DISPLAY_NAME = "Ultra";
+const ULTRA_IOS_LISTING_NAME = "Ultra Code";
+const ULTRA_IOS_URL_SCHEME = "ultra";
+const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+const IOS_BUILD_NUMBER_PATTERN = /^[0-9]+(?:\.[0-9]+){0,2}$/;
+const ASSOCIATED_DOMAIN_PATTERN = /^[a-z0-9-]+:[A-Za-z0-9.-]+(?::\d+)?$/;
+
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
-  (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
+  (isUltraIosTestFlightBuild || APP_VARIANT === "development" ? "appVersion" : "fingerprint");
 
 const personalTeamBundleIdentifier = repoEnv.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?.trim();
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+if (isUltraIosTestFlightBuild && APP_VARIANT !== "production") {
+  throw new Error("ULTRA_IOS_TESTFLIGHT=1 requires APP_VARIANT=production (or unset).");
+}
+if (isUltraIosTestFlightBuild && isIosPersonalTeamBuild) {
+  throw new Error("ULTRA_IOS_TESTFLIGHT=1 cannot be combined with T3CODE_IOS_PERSONAL_TEAM=1.");
+}
+
+const ultraIosBundleIdentifier = repoEnv.ULTRA_IOS_BUNDLE_ID?.trim() || ULTRA_IOS_DEFAULT_BUNDLE_ID;
+if (isUltraIosTestFlightBuild && !IOS_BUNDLE_IDENTIFIER_PATTERN.test(ultraIosBundleIdentifier)) {
+  throw new Error(
+    "ULTRA_IOS_BUNDLE_ID must be a reverse-DNS identifier such as ai.mipmap.ultra when ULTRA_IOS_TESTFLIGHT=1.",
+  );
+}
+
+const ultraIosTeamId =
+  repoEnv.ULTRA_IOS_TEAM_ID?.trim() || repoEnv.APPLE_TEAM_ID?.trim() || undefined;
+if (
+  isUltraIosTestFlightBuild &&
+  ultraIosTeamId !== undefined &&
+  !APPLE_TEAM_ID_PATTERN.test(ultraIosTeamId)
+) {
+  throw new Error(
+    "ULTRA_IOS_TEAM_ID (or APPLE_TEAM_ID) must be a 10-character Apple Team ID (A-Z, 0-9).",
+  );
+}
+
+const ultraIosBuildNumber = repoEnv.ULTRA_IOS_BUILD_NUMBER?.trim() || undefined;
+if (
+  isUltraIosTestFlightBuild &&
+  ultraIosBuildNumber !== undefined &&
+  !IOS_BUILD_NUMBER_PATTERN.test(ultraIosBuildNumber)
+) {
+  throw new Error(
+    "ULTRA_IOS_BUILD_NUMBER must match CFBundleVersion format (digits or dot-separated integers, e.g. 1 or 1.0.1).",
+  );
+}
+
+const ultraIosAssociatedDomains = parseAssociatedDomains(repoEnv.ULTRA_IOS_ASSOCIATED_DOMAINS);
+const ultraIosAppleSignIn = repoEnv.ULTRA_IOS_APPLE_SIGN_IN !== "0";
 
 // Compiled into the native project. Without a relay, Observe's native side could dispatch to
 // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
@@ -126,9 +176,28 @@ function resolveAppVariant(value: string | undefined): AppVariant {
 const variant = VARIANT_CONFIG[APP_VARIANT];
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
-const iosBundleIdentifier = isIosPersonalTeamBuild
-  ? personalTeamBundleIdentifier!
-  : variant.iosBundleIdentifier;
+const iosBundleIdentifier = isUltraIosTestFlightBuild
+  ? ultraIosBundleIdentifier
+  : isIosPersonalTeamBuild
+    ? personalTeamBundleIdentifier!
+    : variant.iosBundleIdentifier;
+const appDisplayName = isUltraIosTestFlightBuild ? ULTRA_IOS_DISPLAY_NAME : variant.appName;
+const brandDisplayName = isUltraIosTestFlightBuild ? ULTRA_IOS_DISPLAY_NAME : "T3 Code";
+const appScheme = isUltraIosTestFlightBuild ? ULTRA_IOS_URL_SCHEME : variant.scheme;
+const iosAppleTeamId = isUltraIosTestFlightBuild ? ultraIosTeamId : "ARK85ZXQ4Z";
+const iosAssociatedDomains = isUltraIosTestFlightBuild
+  ? ultraIosAssociatedDomains.length > 0
+    ? ultraIosAssociatedDomains
+    : undefined
+  : [
+      `applinks:${variant.relyingParty}`,
+      `webcredentials:${variant.relyingParty}`,
+      `applinks:${HOSTED_APP_HOST}`,
+    ];
+const iosIconAsset = isUltraIosTestFlightBuild ? RELEASE_ASSETS.appIcon : variant.assets.iosIcon;
+const appVersion = isUltraIosTestFlightBuild
+  ? repoEnv.ULTRA_IOS_VERSION?.trim() || "1.0.0"
+  : (repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0");
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -154,7 +223,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "SubscriptionUsage",
         displayName: "Subscription usage",
-        description: "Subscription quotas from your connected T3 Code environments.",
+        description: `Subscription quotas from your connected ${brandDisplayName} environments.`,
         ios: {
           configuration: {
             title: "Subscription usage",
@@ -206,7 +275,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "AgentActivity",
         displayName: "Agent Activity",
-        description: "Shows the current state of active T3 Code agents.",
+        description: `Shows the current state of active ${brandDisplayName} agents.`,
         android: null,
         ios: {
           supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"],
@@ -246,11 +315,11 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 // Match iOS PostScript names on Android so RN and the native composer share fonts before runtime loading.
 
 const config: ExpoConfig = {
-  name: variant.appName,
-  slug: "t3-code",
+  name: appDisplayName,
+  slug: isUltraIosTestFlightBuild ? "ultra" : "t3-code",
   platforms: ["ios", "android"],
-  scheme: variant.scheme,
-  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.5.0",
+  scheme: appScheme,
+  version: appVersion,
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -258,26 +327,33 @@ const config: ExpoConfig = {
   orientation: "portrait",
   icon: variant.assets.appIcon,
   userInterfaceStyle: "automatic",
-  updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
-    checkAutomatically: "ON_LOAD",
-    fallbackToCacheTimeout: 0,
-  },
+  updates: isUltraIosTestFlightBuild
+    ? {
+        enabled: false,
+        checkAutomatically: "NEVER",
+        fallbackToCacheTimeout: 0,
+      }
+    : {
+        enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
+        url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+        checkAutomatically: "ON_LOAD",
+        fallbackToCacheTimeout: 0,
+      },
   ios: {
-    icon: variant.assets.iosIcon,
+    icon: iosIconAsset,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
+    ...(isUltraIosTestFlightBuild && ultraIosBuildNumber !== undefined
+      ? { buildNumber: ultraIosBuildNumber }
+      : {}),
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: "ARK85ZXQ4Z",
-    associatedDomains: [
-      `applinks:${variant.relyingParty}`,
-      `webcredentials:${variant.relyingParty}`,
-      `applinks:${HOSTED_APP_HOST}`,
-    ],
+    ...(iosAppleTeamId !== undefined ? { appleTeamId: iosAppleTeamId } : {}),
+    ...(iosAssociatedDomains !== undefined ? { associatedDomains: iosAssociatedDomains } : {}),
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+      "keychain-access-groups": [
+        `$(AppIdentifierPrefix)${isUltraIosTestFlightBuild ? iosBundleIdentifier : variant.iosBundleIdentifier}`,
+      ],
     },
     infoPlist: {
       UISupportedInterfaceOrientations: [
@@ -288,12 +364,10 @@ const config: ExpoConfig = {
       NSAppTransportSecurity: {
         NSAllowsArbitraryLoads: true,
       },
-      NSLocalNetworkUsageDescription:
-        "Allow T3 Code to connect to T3 Code servers on your local network or tailnet.",
+      NSLocalNetworkUsageDescription: `Allow ${brandDisplayName} to connect to ${brandDisplayName} servers on your local network or tailnet.`,
       // Built with the iOS 27 SDK, only view controllers can hide or style the status bar.
       UIViewControllerBasedStatusBarAppearance: true,
-      NSPhotoLibraryAddUsageDescription:
-        "Allow T3 Code to save images and videos to your photo library.",
+      NSPhotoLibraryAddUsageDescription: `Allow ${brandDisplayName} to save images and videos to your photo library.`,
       // System picture in picture needs background audio to start and survive outside the app.
       UIBackgroundModes: ["audio"],
       ITSAppUsesNonExemptEncryption: false,
@@ -344,6 +418,8 @@ const config: ExpoConfig = {
     favicon: variant.assets.appIcon,
   },
   plugins: [
+    // Mods run in reverse order; run last to keep aps-environment=production after expo-widgets.
+    ...(isUltraIosTestFlightBuild ? ["./plugins/withUltraIosTestFlightEntitlements.cjs"] : []),
     "expo-asset",
     [
       "expo-font",
@@ -402,7 +478,13 @@ const config: ExpoConfig = {
       },
     ],
     // Gate Clerk here: withoutIosPersonalTeamCapabilities runs too early to strip its entitlement.
-    ["@clerk/expo", { theme: "./clerk-theme.json", appleSignIn: !isIosPersonalTeamBuild }],
+    [
+      "@clerk/expo",
+      {
+        theme: "./clerk-theme.json",
+        appleSignIn: isUltraIosTestFlightBuild ? ultraIosAppleSignIn : !isIosPersonalTeamBuild,
+      },
+    ],
     "expo-web-browser",
     [
       "expo-quick-actions",
@@ -421,7 +503,7 @@ const config: ExpoConfig = {
     [
       "expo-audio",
       {
-        microphonePermission: "Allow T3 Code to use your microphone for voice input.",
+        microphonePermission: `Allow ${brandDisplayName} to use your microphone for voice input.`,
         recordAudioAndroid: true,
         enableBackgroundPlayback: true,
         enableBackgroundRecording: false,
@@ -430,8 +512,7 @@ const config: ExpoConfig = {
     [
       "expo-camera",
       {
-        cameraPermission:
-          "Allow T3 Code to use your camera to scan pairing QR codes and take photos to attach.",
+        cameraPermission: `Allow ${brandDisplayName} to use your camera to scan pairing QR codes and take photos to attach.`,
         microphonePermission: false,
         barcodeScannerEnabled: true,
         recordAudioAndroid: false,
@@ -442,7 +523,7 @@ const config: ExpoConfig = {
       {
         photosPermission: false,
         // `false` makes this plugin add RECORD_AUDIO to blockedPermissions, breaking Android dictation.
-        microphonePermission: "Allow T3 Code to use your microphone for voice input.",
+        microphonePermission: `Allow ${brandDisplayName} to use your microphone for voice input.`,
       },
     ],
     [
@@ -512,22 +593,52 @@ const config: ExpoConfig = {
       tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
       tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
     },
-    eas: {
-      projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
-      observe: { endpointUrl: observeEndpointUrl },
-    },
+    eas: isUltraIosTestFlightBuild
+      ? {
+          observe: { endpointUrl: observeEndpointUrl },
+        }
+      : {
+          projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+          observe: { endpointUrl: observeEndpointUrl },
+        },
+    ...(isUltraIosTestFlightBuild
+      ? {
+          ultraIosTestFlight: {
+            enabled: true,
+            ascAppId: ULTRA_IOS_ASC_APP_ID,
+            listingName: ULTRA_IOS_LISTING_NAME,
+            displayName: ULTRA_IOS_DISPLAY_NAME,
+          },
+        }
+      : {}),
     androidSelfUpdate: {
       manifestUrl:
         process.env.T3CODE_ANDROID_UPDATE_MANIFEST_URL?.trim() ||
         "https://github.com/BrettHamlin/t3-patcher/releases/download/android-latest/android-release.json",
     },
   },
-  owner: "pingdotgg",
+  ...(isUltraIosTestFlightBuild ? {} : { owner: "pingdotgg" }),
   experiments: {
     // Metro only runs babel-plugin-react-compiler when this is set; see src/reactCompilerCoverage.test.ts.
     reactCompiler: true,
   },
 };
+
+function parseAssociatedDomains(value: string | undefined): string[] {
+  if (!value?.trim()) return [];
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  for (const entry of entries) {
+    if (!ASSOCIATED_DOMAIN_PATTERN.test(entry)) {
+      throw new Error(
+        `ULTRA_IOS_ASSOCIATED_DOMAINS entry "${entry}" must be formatted like applinks:example.com.`,
+      );
+    }
+  }
+  return entries;
+}
 
 function parsePositiveInteger(value: string | undefined): number | undefined {
   if (!value) return undefined;

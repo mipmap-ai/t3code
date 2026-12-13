@@ -87,12 +87,16 @@ export function agentActivityWidgetTimeline(
   source: AgentActivityWidgetSource,
   now: number,
   resolve: MessageResolver = m,
+  urlScheme?: string,
 ) {
   const updatedAt = new Date(now).toISOString();
+  const productName = urlScheme === "ultra" ? "Ultra" : "T3 Code";
+  const schemeField = urlScheme ? { urlScheme } : {};
   if (source.kind !== "snapshot" || !source.aggregate) {
     const props: AgentActivityProps = {
       text: agentActivityText(0, resolve),
-      title: "T3 Code",
+      ...schemeField,
+      title: productName,
       subtitle:
         source.kind === "signed-out"
           ? resolve(msg`Sign in to ${{ product: "T3 Connect" }} to see agents`)
@@ -111,7 +115,8 @@ export function agentActivityWidgetTimeline(
   const { aggregate } = source;
   const props: AgentActivityProps = {
     text: agentActivityText(Math.max(aggregate.activeCount, aggregate.activities.length), resolve),
-    title: aggregate.title,
+    ...schemeField,
+    title: aggregate.title === "T3 Code" ? productName : aggregate.title,
     subtitle: aggregate.subtitle,
     activeCount: aggregate.activeCount,
     updatedAt: aggregate.updatedAt,

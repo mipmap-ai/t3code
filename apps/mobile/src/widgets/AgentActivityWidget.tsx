@@ -93,16 +93,22 @@ export function AgentActivityWidget(
               ? (text?.done ?? "Done")
               : "";
   const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
+  const product = process.env.EXPO_PUBLIC_ULTRA_IOS === "1" ? "Ultra" : "T3 Code";
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
-    : "Open T3 Code to load agent activity";
+    : `Open ${product} to load agent activity`;
 
-  // Widget taps open the containing app, and every build accepts the prod
-  // scheme as a link prefix, so dev and preview builds route this too.
+  // Widget taps open the containing app; use the published scheme when set, falling back to prod.
+  const urlScheme =
+    typeof props.urlScheme === "string" && props.urlScheme.length > 0
+      ? props.urlScheme
+      : process.env.EXPO_PUBLIC_ULTRA_IOS === "1"
+        ? "ultra"
+        : "t3code";
   const linkRow = rows[0];
   const deepLink =
     linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `t3code://${linkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${linkRow.deepLink.slice(1)}`
       : null;
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
@@ -181,7 +187,7 @@ export function AgentActivityWidget(
             lineLimit(1),
           ]}
         >
-          {summary || (accessory ? "T3 Code" : "")}
+          {summary || (accessory ? product : "")}
         </Text>
         <Spacer minLength={0} />
       </HStack>
