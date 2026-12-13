@@ -1,15 +1,32 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from mipmap.delivery.channel import stage_and_promote
 from mipmap.delivery.constants import ArtifactClass
-from mipmap.delivery.errors import IdentityError, IntegrityError, PolicyViolationError
-from mipmap.delivery.identity import enforce_local_artifact_policy, verify_app_identity
+from mipmap.delivery.errors import (
+    IdentityError,
+    IntegrityError,
+    PolicyViolationError,
+    TreeValidationError,
+)
+from mipmap.delivery.features_adapter import CommandSpec, load_feature_catalog
+from mipmap.delivery.identity import (
+    enforce_local_artifact_policy,
+    validate_source_tree,
+    verify_app_identity,
+)
 from mipmap.delivery.integrity import compute_bundle_manifest, verify_staged_artifact_integrity
-from mipmap.delivery.tests.fixtures import create_fake_app_bundle
+from mipmap.delivery.pipeline import PipelineConfig, run_pipeline
+from mipmap.delivery.tests.fixtures import (
+    create_fake_app_bundle,
+    init_temp_git_repo,
+    make_features_document,
+)
 
 
 class IdentityAndIntegrityTests(unittest.TestCase):
@@ -157,6 +174,174 @@ class IdentityAndIntegrityTests(unittest.TestCase):
             escape_link.symlink_to("../../../../outside")
             with self.assertRaises(Exception):
                 compute_bundle_manifest(app)
+
+    def _init_dotenv_repo(self, repo: Path) -> str:
+        init_temp_git_repo(repo, make_features_document(("picks",)))
+        (repo / ".gitignore").write_text(".env*\n!.env.example\n", encoding="utf-8")
+        for rel in ("apps/web", "apps/desktop", "apps/server"):
+            target = repo / rel
+            target.mkdir(parents=True, exist_ok=True)
+            (target / ".gitkeep").write_text("", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "add gitignore and app dirs"], cwd=str(repo), check=True)
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return head.stdout.strip()
+
+    def test_rejects_clean_ignored_active_dotenv_across_build_recheck_and_stage_while_keeping_plan_usable(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-dotenv-") as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            shadow = root / "shadow"
+            head = self._init_dotenv_repo(repo)
+            secret_token = "SUPER_SECRET_SHOULD_NEVER_APPEAR_IN_OUTPUT"
+
+            # Ignored active dotenv files across repo root and app dirs (git remains clean)
+            cases = (
+                ".env",
+                "apps/web/.env.local",
+                "apps/desktop/.env.production",
+                "apps/server/.env.production.local",
+            )
+            for rel in cases:
+                dotenv_path = repo / rel
+                dotenv_path.write_text(f"API_KEY={secret_token}\n", encoding="utf-8")
+                with self.assertRaises(TreeValidationError) as ctx:
+                    validate_source_tree(repo, require_clean=True, expected_head_commit=head)
+                self.assertIn(rel, str(ctx.exception))
+                self.assertNotIn(secret_token, str(ctx.exception))
+                dotenv_path.unlink()
+
+            # Pre-build enforcement and plan usability with ignored .env present
+            root_env = repo / ".env"
+            root_env.write_text(f"SECRET={secret_token}\n", encoding="utf-8")
+            marker = root / "build-ran.marker"
+            with self.assertRaises(TreeValidationError) as pre_ctx:
+                run_pipeline(
+                    PipelineConfig(
+                        repo_root=repo,
+                        shadow_root=shadow,
+                        build_version="0.1.16-shadow.1",
+                        expected_head_commit=head,
+                        build_commands=(CommandSpec(name="touch-marker", run=f"touch {marker}"),),
+                        repo_check_commands=(CommandSpec(name="repo-check", run="echo ok"),),
+                        dry_run=False,
+                    )
+                )
+            self.assertFalse(marker.exists())
+            self.assertIn(".env", str(pre_ctx.exception))
+            self.assertNotIn(secret_token, str(pre_ctx.exception))
+
+            # Plan stays usable and reports only relative paths, never contents
+            plan_res = run_pipeline(
+                PipelineConfig(
+                    repo_root=repo,
+                    shadow_root=shadow,
+                    build_version="0.1.16-shadow.1",
+                    expected_head_commit=head,
+                    dry_run=True,
+                )
+            )
+            self.assertEqual(plan_res.plan["activeDotenvFiles"], [".env"])
+            self.assertNotIn(secret_token, json.dumps(plan_res.plan))
+
+            # Staging fails closed when ignored active dotenv exists
+            app = create_fake_app_bundle(root / "prebuilt", short_version="0.1.16-shadow.1")
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            catalog = load_feature_catalog(repo)
+            with self.assertRaises(TreeValidationError) as stage_ctx:
+                stage_and_promote(
+                    repo_root=repo,
+                    shadow_root=shadow,
+                    app_path=app,
+                    evidence_dir=ev_dir,
+                    catalog=catalog,
+                    repo_head=head,
+                    expected_version="0.1.16-shadow.1",
+                )
+            self.assertIn(".env", str(stage_ctx.exception))
+            self.assertNotIn(secret_token, str(stage_ctx.exception))
+            root_env.unlink()
+
+            # Source recheck after build fails closed if build drops an ignored active dotenv
+            with self.assertRaises(TreeValidationError) as recheck_ctx:
+                run_pipeline(
+                    PipelineConfig(
+                        repo_root=repo,
+                        shadow_root=shadow,
+                        build_version="0.1.16-shadow.1",
+                        expected_head_commit=head,
+                        build_commands=(
+                            CommandSpec(
+                                name="drop-env",
+                                run=f'printf "TOKEN={secret_token}\\n" > apps/web/.env.local',
+                            ),
+                        ),
+                        repo_check_commands=(CommandSpec(name="repo-check", run="echo ok"),),
+                        dry_run=False,
+                    )
+                )
+            self.assertIn("apps/web/.env.local", str(recheck_ctx.exception))
+            self.assertNotIn(secret_token, str(recheck_ctx.exception))
+
+    def test_rejects_symlink_active_dotenv_without_reading_contents(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-dotenv-symlink-") as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            head = self._init_dotenv_repo(repo)
+            secret_token = "SYMLINK_SECRET_VALUE_MUST_NOT_LEAK"
+
+            outside_secret = root / "external.env"
+            outside_secret.write_text(f"SECRET={secret_token}\n", encoding="utf-8")
+
+            link_path = repo / "apps" / "web" / ".env.local"
+            link_path.symlink_to(outside_secret)
+            with self.assertRaises(TreeValidationError) as ctx:
+                validate_source_tree(repo, require_clean=True, expected_head_commit=head)
+            self.assertIn("apps/web/.env.local", str(ctx.exception))
+            self.assertNotIn(secret_token, str(ctx.exception))
+            link_path.unlink()
+
+            # Dangling symlink must also fail closed
+            dangling = repo / "apps" / "server" / ".env.production"
+            dangling.symlink_to(root / "does-not-exist.env")
+            with self.assertRaises(TreeValidationError) as dangling_ctx:
+                validate_source_tree(repo, require_clean=True, expected_head_commit=head)
+            self.assertIn("apps/server/.env.production", str(dangling_ctx.exception))
+
+    def test_allows_safe_dotenv_example_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-dotenv-example-") as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            self._init_dotenv_repo(repo)
+            for rel in (
+                ".env.example",
+                "apps/web/.env.example",
+                "apps/desktop/.env.example",
+                "apps/server/.env.example",
+            ):
+                (repo / rel).write_text("EXAMPLE_KEY=placeholder\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(repo), check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "add safe env examples"], cwd=str(repo), check=True)
+            head = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+            state = validate_source_tree(repo, require_clean=True, expected_head_commit=head)
+            self.assertTrue(state.is_clean)
+            self.assertEqual(state.active_dotenv_files, ())
 
 
 if __name__ == "__main__":

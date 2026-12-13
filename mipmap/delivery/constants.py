@@ -152,3 +152,12 @@ ISOLATED_CACHE_SUBDIRS: tuple[tuple[str, str], ...] = (
     ("COREPACK_HOME", "corepack"),
     ("PLAYWRIGHT_BROWSERS_PATH", "ms-playwright"),
 )
+
+ACTIVE_DOTENV_SEARCH_DIRS: tuple[str, ...] = (
+    "",
+    "apps/web",
+    "apps/desktop",
+    "apps/server",
+)
+
+ALLOWED_DOTENV_FILENAMES: frozenset[str] = frozenset({".env.example"})

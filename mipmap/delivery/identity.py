@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from .constants import (
+    ACTIVE_DOTENV_SEARCH_DIRS,
     ALLOWED_BUNDLE_ID_PREFIXES,
+    ALLOWED_DOTENV_FILENAMES,
     ArtifactClass,
     COMMIT_SHA_RE,
     DEFAULT_GIT_TIMEOUT_SECONDS,
@@ -27,6 +29,7 @@ class SourceTreeState:
     repo_root: Path
     head_commit: str
     is_clean: bool
+    active_dotenv_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,11 +62,42 @@ def enforce_local_artifact_policy(
         )
 
 
+def _is_active_dotenv_filename(name: str) -> bool:
+    lowered = name.lower()
+    if lowered in ALLOWED_DOTENV_FILENAMES:
+        return False
+    return lowered == ".env" or lowered.startswith(".env.")
+
+
+def find_active_dotenv_files(repo_root: Path) -> tuple[str, ...]:
+    resolved = repo_root.resolve(strict=False)
+    found: list[str] = []
+    for rel_dir in ACTIVE_DOTENV_SEARCH_DIRS:
+        search_dir = resolved if not rel_dir else resolved / rel_dir
+        if not search_dir.exists() and not search_dir.is_symlink():
+            continue
+        if not search_dir.is_dir():
+            continue
+        try:
+            with os.scandir(search_dir) as entries:
+                for entry in entries:
+                    if _is_active_dotenv_filename(entry.name):
+                        rel_path = entry.name if not rel_dir else f"{rel_dir}/{entry.name}"
+                        found.append(rel_path)
+        except OSError as exc:
+            label = rel_dir or "."
+            raise TreeValidationError(
+                f"failed to inspect {label} for active dotenv files: {exc}"
+            ) from exc
+    return tuple(sorted(found))
+
+
 def validate_source_tree(
     repo_root: Path,
     *,
     require_clean: bool = True,
     expected_head_commit: str | None = None,
+    allow_active_dotenv: bool = False,
 ) -> SourceTreeState:
     resolved = repo_root.resolve(strict=False)
     if not resolved.is_dir():
@@ -111,7 +145,19 @@ def validate_source_tree(
             f"source tree is dirty (refusing unverified build/stage): {resolved}"
         )
 
-    return SourceTreeState(repo_root=resolved, head_commit=head_commit, is_clean=is_clean)
+    active_dotenv_files = find_active_dotenv_files(resolved)
+    if active_dotenv_files and not allow_active_dotenv:
+        raise TreeValidationError(
+            "source tree contains forbidden active dotenv file(s) "
+            f"(refusing unverified build/stage): {', '.join(active_dotenv_files)}"
+        )
+
+    return SourceTreeState(
+        repo_root=resolved,
+        head_commit=head_commit,
+        is_clean=is_clean,
+        active_dotenv_files=active_dotenv_files,
+    )
 
 
 def _contains_forbidden_brand(text: str) -> str | None:

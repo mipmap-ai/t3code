@@ -335,6 +335,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         config.repo_root,
         require_clean=config.require_clean_tree,
         expected_head_commit=config.expected_head_commit,
+        allow_active_dotenv=config.dry_run,
     )
     catalog: FeatureCatalog = load_feature_catalog(
         tree.repo_root,
@@ -383,6 +384,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         "repoRoot": str(tree.repo_root),
         "repoHead": tree.head_commit,
         "repoClean": tree.is_clean,
+        "activeDotenvFiles": list(tree.active_dotenv_files),
         "shadowRoot": str(shadow_resolved),
         "cacheRoot": str(isolated.cache_root),
         "buildVersion": config.build_version,
