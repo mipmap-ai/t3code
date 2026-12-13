@@ -13,8 +13,7 @@ function clean(): Disposable {
     },
   };
 }
-function fixture(width: number, mobile = false) {
-  const run = vi.fn();
+function fixture(width: number, mobile = false, run = vi.fn()) {
   return (
     <SidebarProvider>
       <div style={{ width }}>
@@ -83,4 +82,15 @@ it("shares the saved order between Appearance and the desktop footer", async () 
     .toEqual(["Pull requests", "Issues", "Usage", "Settings", "Picks, 2 waiting"]);
   await screen.rerender(fixture(160));
   await expect.poll(names).toEqual(["Pull requests", "Issues", "Usage", "More"]);
+});
+
+it("opens a focused footer shortcut with Enter while Space remains available for reordering", async () => {
+  using _cleanup = clean();
+  await page.viewport(960, 760);
+  const run = vi.fn();
+  await using screen = await render(fixture(300, false, run));
+  await userEvent.click(screen.getByRole("button", { name: "Usage", exact: true }));
+  run.mockClear();
+  await userEvent.keyboard("[Enter]");
+  expect(run).toHaveBeenCalledTimes(1);
 });

@@ -212,16 +212,27 @@ def load_feature_catalog(
         if spec.id in seen_ids:
             raise ManifestError(f"duplicate feature id in {resolved_path}: {spec.id!r}")
         seen_ids.add(spec.id)
-        if spec.id == "journey-kit" and parsed.get("generatedBy") == "import_mipmap.py":
-            controls = JourneySpec(
-                name="feature-controls",
-                proves="Independent local feature controls persist and reset without data loss.",
-                run='. "$T3_PATCHER_ENV" && node patcher/journeys/feature-controls.mjs',
-            )
-            if any(journey.name == controls.name for journey in spec.journeys):
-                raise ManifestError("duplicate downstream feature-controls journey")
-            spec = replace(spec, journeys=(*spec.journeys, controls))
         features.append(spec)
+
+    has_feature_controls_journey = any(
+        journey.name in ("feature-controls", "feature_controls")
+        or "patcher/journeys/feature-controls.mjs" in journey.run
+        for feature in features
+        for journey in feature.journeys
+    )
+    feature_controls_script = repo_root.resolve(strict=False) / "patcher" / "journeys" / "feature-controls.mjs"
+    if not has_feature_controls_journey and (
+        parsed.get("generatedBy") == "import_mipmap.py" or feature_controls_script.is_file()
+    ):
+        controls = JourneySpec(
+            name="feature-controls",
+            proves="Independent local feature controls persist and reset without data loss.",
+            run='. "$T3_PATCHER_ENV" && node patcher/journeys/feature-controls.mjs',
+        )
+        for idx, spec in enumerate(features):
+            if spec.id == "journey-kit":
+                features[idx] = replace(spec, journeys=(*spec.journeys, controls))
+                break
 
     upstream_base_version = features[0].base.version
     bases = parsed.get("bases")

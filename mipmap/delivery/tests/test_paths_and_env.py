@@ -6,15 +6,26 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mipmap.delivery.constants import ArtifactClass, PINNED_NODE_VERSION, PINNED_PNPM_VERSION
-from mipmap.delivery.env import build_isolated_environment
+from mipmap.delivery.constants import (
+    ArtifactClass,
+    PINNED_NODE_VERSION,
+    PINNED_PNPM_VERSION,
+    PUBLIC_CONNECT_ENV_KEYS,
+)
+from mipmap.delivery.env import (
+    build_isolated_environment,
+    load_public_connect_env,
+    write_build_env_script,
+)
 from mipmap.delivery.errors import PathGuardError, PolicyViolationError
 from mipmap.delivery.paths import (
     assert_isolated_shadow_root,
     assert_not_production_path,
     assert_safe_relative_path,
+    assert_valid_install_target,
     resolve_contained_path,
 )
+from mipmap.delivery.tests.fixtures import SAMPLE_PUBLIC_CONNECT_ENV_EXAMPLE
 
 
 class PathsAndEnvTests(unittest.TestCase):
@@ -284,6 +295,111 @@ class PathsAndEnvTests(unittest.TestCase):
                 cache_root=inside_cache,
             )
             self.assertEqual(isolated.cache_root, inside_cache.resolve(strict=False))
+
+    def test_load_public_connect_env_from_env_example_only(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-connect-") as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            shadow = root / "shadow"
+            repo.mkdir()
+            shadow.mkdir()
+
+            # Absent .env.example: optional returns {}, required fails closed
+            self.assertEqual(load_public_connect_env(repo, required=False), {})
+            with self.assertRaises(PolicyViolationError):
+                load_public_connect_env(repo, required=True)
+
+            # Valid .env.example loads all 4 public keys
+            env_example = repo / ".env.example"
+            env_example.write_text(SAMPLE_PUBLIC_CONNECT_ENV_EXAMPLE, encoding="utf-8")
+            loaded = load_public_connect_env(repo, required=True)
+            self.assertEqual(tuple(loaded.keys()), PUBLIC_CONNECT_ENV_KEYS)
+            self.assertEqual(loaded["T3CODE_RELAY_URL"], "https://relay.t3.codes")
+            self.assertEqual(loaded["T3CODE_CLERK_JWT_TEMPLATE"], "t3-relay")
+
+            # Build-only script preserves ambient secret stripping and exports only public Connect keys
+            isolated = build_isolated_environment(
+                repo_root=repo,
+                shadow_root=shadow,
+                run_id="run-connect",
+                version="0.1.16",
+                features_payload=[],
+                base_env={"GH_TOKEN": "ghp_secret", "T3CODE_CLERK_PUBLISHABLE_KEY": "pk_live_ambient"},
+            )
+            self.assertNotIn("T3CODE_CLERK_PUBLISHABLE_KEY", isolated.env)
+            build_script = write_build_env_script(isolated, loaded)
+            proc = subprocess.run(
+                [
+                    "/bin/sh",
+                    "-c",
+                    f'. "{build_script}" && printf "%s|%s|%s|%s|%s" '
+                    '"$T3CODE_RELAY_URL" "$T3CODE_CLERK_JWT_TEMPLATE" '
+                    '"$T3CODE_CLERK_PUBLISHABLE_KEY" "$T3CODE_CLERK_CLI_OAUTH_CLIENT_ID" "${GH_TOKEN:-unset}"',
+                ],
+                env=isolated.env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                proc.stdout,
+                "https://relay.t3.codes|t3-relay|pk_live_Y2xlcmsudDMuY29kZXMk|hzxSgY2cH10sDU2r|unset",
+            )
+
+            # Reject secret key (sk_live_) in .env.example
+            env_example.write_text(
+                SAMPLE_PUBLIC_CONNECT_ENV_EXAMPLE.replace("pk_live_", "sk_live_"),
+                encoding="utf-8",
+            )
+            with self.assertRaises(PolicyViolationError):
+                load_public_connect_env(repo, required=False)
+
+            # Reject partial public Connect configuration
+            env_example.write_text("T3CODE_RELAY_URL=https://relay.t3.codes\n", encoding="utf-8")
+            with self.assertRaises(PolicyViolationError):
+                load_public_connect_env(repo, required=False)
+
+            # Reject escaping symlink for .env.example
+            outside = root / "outside.env"
+            outside.write_text(SAMPLE_PUBLIC_CONNECT_ENV_EXAMPLE, encoding="utf-8")
+            env_example.unlink()
+            env_example.symlink_to(outside)
+            with self.assertRaises(PathGuardError):
+                load_public_connect_env(repo, required=True)
+
+    def test_valid_and_invalid_install_targets(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-target-") as tmp:
+            root = Path(tmp)
+            apps_dir = root / "Applications"
+            shadow = root / "shadow"
+            apps_dir.mkdir()
+            shadow.mkdir()
+
+            valid = assert_valid_install_target(apps_dir / "Ultra.app", shadow_root=shadow)
+            self.assertEqual(valid, (apps_dir / "Ultra.app").resolve(strict=False))
+
+            # /Applications/Ultra.app is explicitly allowed as a target (read-only validation only)
+            self.assertEqual(
+                assert_valid_install_target(Path("/Applications/Ultra.app"), shadow_root=shadow),
+                Path("/Applications/Ultra.app"),
+            )
+
+            for bad in (
+                Path("Applications/Ultra.app"),
+                apps_dir / "Safari.app",
+                Path("/System/Ultra.app"),
+                Path("/Applications"),
+                shadow / "Ultra.app",
+            ):
+                with self.subTest(bad=str(bad)):
+                    with self.assertRaises(PathGuardError):
+                        assert_valid_install_target(bad, shadow_root=shadow)
+
+            # Reject symlinked target_app
+            symlink_target = apps_dir / "Ultra.app"
+            symlink_target.symlink_to(root / "elsewhere")
+            with self.assertRaises(PathGuardError):
+                assert_valid_install_target(symlink_target, shadow_root=shadow)
 
 
 if __name__ == "__main__":

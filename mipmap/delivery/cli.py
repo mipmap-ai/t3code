@@ -18,11 +18,13 @@ from mipmap.delivery.channel import (
 )
 from mipmap.delivery.constants import (
     DEFAULT_FEATURES_REL_PATH,
+    DEFAULT_INSTALL_TARGET_APP,
     DEFAULT_MAC_ARCH,
 )
 from mipmap.delivery.errors import DeliveryError, PolicyViolationError
 from mipmap.delivery.features_adapter import load_feature_catalog
 from mipmap.delivery.identity import validate_source_tree
+from mipmap.delivery.install import install_release, install_status, rollback_install
 from mipmap.delivery.pipeline import PipelineConfig, run_pipeline
 
 _FORBIDDEN_CLI_FLAGS = frozenset({"--signed", "--notarize", "--publish", "--official-updater"})
@@ -63,6 +65,22 @@ def _build_parser() -> argparse.ArgumentParser:
         p.add_argument("--pnpm-bin-dir", type=Path, default=None)
         p.add_argument("--cargo-bin-dir", type=Path, default=None)
         p.add_argument("--rustup-home", type=Path, default=None)
+        connect_group = p.add_mutually_exclusive_group()
+        connect_group.add_argument(
+            "--public-connect",
+            dest="public_connect",
+            action="store_const",
+            const="required",
+            help="Require public Connect values from .env.example for the build.",
+        )
+        connect_group.add_argument(
+            "--no-public-connect",
+            dest="public_connect",
+            action="store_const",
+            const="disabled",
+            help="Disable loading public Connect values from .env.example.",
+        )
+        p.set_defaults(public_connect="auto")
 
     p_plan = sub.add_parser("plan", help="Validate inputs and print isolated execution plan.")
     add_pipeline_args(p_plan)
@@ -95,6 +113,33 @@ def _build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Show local shadow channel status.")
     p_status.add_argument("--shadow-root", type=Path, required=True)
 
+    p_install = sub.add_parser(
+        "install",
+        help="Explicitly install a verified local release to /Applications/Ultra.app (requires app stopped).",
+    )
+    p_install.add_argument("--shadow-root", type=Path, required=True)
+    p_install.add_argument("--release", default=None)
+    p_install.add_argument("--target-app", type=Path, default=Path(DEFAULT_INSTALL_TARGET_APP))
+
+    p_rollback_install = sub.add_parser(
+        "rollback-install",
+        help="Atomically roll back /Applications/Ultra.app to its preserved fallback bundle.",
+    )
+    p_rollback_install.add_argument("--shadow-root", type=Path, required=True)
+    p_rollback_install.add_argument("--fallback", default=None)
+    p_rollback_install.add_argument(
+        "--target-app", type=Path, default=Path(DEFAULT_INSTALL_TARGET_APP)
+    )
+
+    p_install_status = sub.add_parser(
+        "install-status",
+        help="Show /Applications/Ultra.app install state and preserved fallbacks.",
+    )
+    p_install_status.add_argument("--shadow-root", type=Path, required=True)
+    p_install_status.add_argument(
+        "--target-app", type=Path, default=Path(DEFAULT_INSTALL_TARGET_APP)
+    )
+
     return parser
 
 
@@ -121,6 +166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     pnpm_bin_dir=args.pnpm_bin_dir,
                     cargo_bin_dir=args.cargo_bin_dir,
                     rustup_home=args.rustup_home,
+                    public_connect=args.public_connect,
                     dry_run=True,
                 )
             )
@@ -146,6 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     pnpm_bin_dir=args.pnpm_bin_dir,
                     cargo_bin_dir=args.cargo_bin_dir,
                     rustup_home=args.rustup_home,
+                    public_connect=args.public_connect,
                     dry_run=False,
                 )
             )
@@ -212,6 +259,48 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "status":
             info = channel_status(shadow_root=args.shadow_root)
+            print(json.dumps(info, indent=2, sort_keys=True))
+            return 0
+
+        if args.command == "install":
+            installed = install_release(
+                shadow_root=args.shadow_root,
+                target_app=args.target_app,
+                release_id=args.release,
+            )
+            print(
+                json.dumps(
+                    {
+                        "installed": True,
+                        "releaseId": installed.release_id,
+                        "bundleSha256": installed.bundle_sha256,
+                        "targetApp": str(installed.target_app),
+                        "bundleId": installed.bundle_id,
+                        "shortVersion": installed.short_version,
+                        "fallbackId": installed.fallback_id,
+                        "fallbackBundleSha256": installed.fallback_bundle_sha256,
+                        "statePath": str(installed.state_path),
+                    },
+                    indent=2,
+                    sort_keys=True,
+                )
+            )
+            return 0
+
+        if args.command == "rollback-install":
+            state = rollback_install(
+                shadow_root=args.shadow_root,
+                target_app=args.target_app,
+                fallback_id=args.fallback,
+            )
+            print(json.dumps(state, indent=2, sort_keys=True))
+            return 0
+
+        if args.command == "install-status":
+            info = install_status(
+                shadow_root=args.shadow_root,
+                target_app=args.target_app,
+            )
             print(json.dumps(info, indent=2, sort_keys=True))
             return 0
 

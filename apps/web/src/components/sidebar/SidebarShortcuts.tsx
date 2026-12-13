@@ -68,10 +68,13 @@ function SortableShortcuts({
   vertical?: boolean;
   children: ReactNode;
 }) {
-  const keyboard = useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates });
+  const keyboard = useSensor(KeyboardSensor, {
+    coordinateGetter: sortableKeyboardCoordinates,
+    keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter", "Tab"] },
+  });
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    vertical ? keyboard : undefined,
+    keyboard,
   );
   return (
     <DndContext
