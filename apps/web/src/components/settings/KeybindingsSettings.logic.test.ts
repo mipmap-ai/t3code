@@ -2,6 +2,7 @@ import { assert, describe, expect, it } from "vite-plus/test";
 import { type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import {
   compileResolvedKeybindingsConfig,
+  DEFAULT_RESOLVED_KEYBINDINGS,
   parseKeybindingShortcut,
 } from "@t3tools/shared/keybindings";
 import { resolveShortcutCommand } from "../../keybindings";
@@ -10,7 +11,9 @@ import { type MessageResolver } from "../../i18n/messages";
 import {
   buildKeybindingRows,
   buildWhenVariableOptions,
+  commandLabel,
   filterKeybindingRows,
+  groupKeybindingRows,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
@@ -307,5 +310,15 @@ describe("KeybindingsSettings.logic", () => {
         when: "",
       }),
     ).toEqual(["Chat: New Local"]);
+  });
+
+  it("exposes rightPanel.duplicateView in the Navigation keybindings group", () => {
+    const rows = buildKeybindingRows(DEFAULT_RESOLVED_KEYBINDINGS, "MacIntel");
+    const matching = filterKeybindingRows(rows, "Duplicate View", undefined, "MacIntel");
+    expect(
+      matching.map((row) => ({ command: row.command, label: commandLabel(row.command) })),
+    ).toEqual([{ command: "rightPanel.duplicateView", label: "Right Panel: Duplicate View" }]);
+    const groups = groupKeybindingRows(matching);
+    expect(groups.map((group) => group.id)).toEqual(["navigation"]);
   });
 });

@@ -17295,7 +17295,12 @@
     [
       "count",
       "plural",
-      { "few": "sekundy", "many": "sekund", "one": "sekunda", "other": "sekundy" }
+      {
+        "few": "sekundy",
+        "many": "sekund",
+        "one": "sekunda",
+        "other": "sekundy"
+      }
     ]
   ],
   "ec045fc4902f8611": "Interwał sprawdzania stanu dostawcy",
@@ -25067,5 +25072,10 @@
   "020d18c320e5dd3f": "Przenieś niżej",
   "f706aecb14cff5d5": ["Wejście: ", ["tokens"], ", ", ["cached"], " z pamięci podręcznej"],
   "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Wyjście: ", ["tokens"]],
+  "6f667e66663e8cc9": "Wyświetl ten wątek obok siebie.",
+  "899a4dbb52954737": "Dostępne po rozpoczęciu wątku.",
+  "c25e644c093ccb92": "Duplikuj widok",
+  "dec7b44c127cddeb": "Duplikowanie widoku jest dostępne tylko dla wątków serwera.",
+  "fdbc88f1b518bd83": "Prawy panel: Duplikuj widok"
 }

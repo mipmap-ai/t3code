@@ -34,6 +34,8 @@ export interface SideChatParentPanel {
   readonly hostRef: ScopedThreadRef;
   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
   readonly runShellCommand: (command: string) => void;
+  /** True when the embedded pane is a duplicate view of the host thread itself. */
+  readonly duplicateView?: boolean;
 }
 
 /**

@@ -992,4 +992,48 @@ describe("rightPanelStore", () => {
       "file:src/next.ts",
     ]);
   });
+
+  it("opens, toggles, and migrates the duplicate view surface", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+    store.toggle(refA, "duplicate");
+    expect(state()).toEqual({
+      isOpen: true,
+      activeSurfaceId: "duplicate",
+      surfaces: [{ id: "duplicate", kind: "duplicate" }],
+    });
+
+    // Toggling while active closes the panel without removing the tab.
+    store.toggle(refA, "duplicate");
+    expect(state()).toEqual({
+      isOpen: false,
+      activeSurfaceId: "duplicate",
+      surfaces: [{ id: "duplicate", kind: "duplicate" }],
+    });
+
+    // Toggling again reopens the duplicate view tab.
+    store.toggle(refA, "duplicate");
+    expect(state()).toEqual({
+      isOpen: true,
+      activeSurfaceId: "duplicate",
+      surfaces: [{ id: "duplicate", kind: "duplicate" }],
+    });
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "duplicate",
+          surfaces: [{ id: "duplicate", kind: "duplicate" }],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "duplicate",
+      surfaces: [{ id: "duplicate", kind: "duplicate" }],
+    });
+  });
 });

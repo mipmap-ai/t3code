@@ -35,6 +35,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "duplicate",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -62,6 +63,7 @@ export type RightPanelSurface =
       splitDirection?: "horizontal" | "vertical";
     }
   | { id: "diff"; kind: "diff" }
+  | { id: "duplicate"; kind: "duplicate" }
   | {
       id: "files";
       kind: "files";
@@ -304,6 +306,8 @@ interface RightPanelStoreState {
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
   toggleVisibility: (ref: ScopedThreadRef, inPopout?: boolean) => void;
+  /** Closes the panel when `kind` is the active tab; otherwise opens or focuses that tab. */
+  toggle: (ref: ScopedThreadRef, kind: SingletonSurfaceKind) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
     presentation: ThreadPanelPresentation,
@@ -329,19 +333,19 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
   popoverOpen: false,
 };
 
-const singletonSurface = (
-  kind: Exclude<
-    RightPanelKind,
-    | "file"
-    | "preview"
-    | "terminal"
-    | "pull-request"
-    | "issue"
-    | "thread"
-    | "linked-thread"
-    | "workflow-run"
-  >,
-): RightPanelSurface => {
+type SingletonSurfaceKind = Exclude<
+  RightPanelKind,
+  | "file"
+  | "preview"
+  | "terminal"
+  | "pull-request"
+  | "issue"
+  | "thread"
+  | "linked-thread"
+  | "workflow-run"
+>;
+
+const singletonSurface = (kind: SingletonSurfaceKind): RightPanelSurface => {
   switch (kind) {
     case "diff":
       return { id: "diff", kind };
@@ -353,6 +357,8 @@ const singletonSurface = (
       return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
+    case "duplicate":
+      return { id: "duplicate", kind };
   }
 };
 
@@ -1659,6 +1665,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               return { ...rest, isOpen: true, activeSurfaceId: null };
             }
             return { ...current, isOpen: !current.isOpen };
+          }),
+        ),
+      toggle: (ref, kind) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const active = current.surfaces.find(
+              (surface) => surface.id === current.activeSurfaceId,
+            );
+            if (current.isOpen && active?.kind === kind) {
+              return { ...current, isOpen: false };
+            }
+            return upsertSurface(current, singletonSurface(kind));
           }),
         ),
       setThreadPanelOpen: (ref, presentation, open) =>

@@ -36,6 +36,7 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.toggle",
   "rightPanel.close",
   "rightPanel.toggleMaximized",
+  "rightPanel.duplicateView",
 ]);
 /** A side chat's own commands, run from anywhere in its pane: its find, copy, and queue. */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
@@ -210,6 +211,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "rightPanel.close" ||
       command === "rightPanel.toggle" ||
       command === "rightPanel.toggleMaximized" ||
+      command === "rightPanel.duplicateView" ||
       command === "terminal.toggle";
     if (isBlockedByOpenLayer && doc.querySelector(OPEN_LAYER) !== null) return;
     if (command === "thread.stop" && deferEscapeStop(event, doc)) return;

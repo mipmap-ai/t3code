@@ -71,6 +71,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "terminal.next",
   "rightPanel.toggle",
   "rightPanel.new",
+  "rightPanel.duplicateView",
   "threadPanel.toggle",
   "rightPanel.toggleMaximized",
   "rightPanel.close",

@@ -14,6 +14,7 @@ import type {
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
+import DuplicateViewPane from "./DuplicateViewPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
@@ -278,6 +279,14 @@ export function RightPanelSurfaceContent(props: {
           onOpenInMainView={
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
           }
+        />
+      );
+    case "duplicate":
+      return (
+        <DuplicateViewPane
+          key={surface.id}
+          threadRef={threadRef}
+          parentPanel={props.sideChatParentPanel}
         />
       );
     case "linked-thread":

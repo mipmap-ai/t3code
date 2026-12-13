@@ -229,3 +229,43 @@ describe("preview file tab context menu", () => {
     expect(keptItems.some((item) => item.id === "keep-open")).toBe(false);
   });
 });
+
+describe("duplicate view surface", () => {
+  it("lists Duplicate view in Open a surface and activates it via click or V shortcut", async () => {
+    const onAddDuplicateView = vi.fn();
+    await using screen = await render(
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+        surfaces={[]}
+        activeSurfaceId={null}
+        onAddDuplicateView={onAddDuplicateView}
+        duplicateViewAvailable
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    const button = screen.getByRole("button", { name: /Duplicate view/ });
+    await expect.element(button).toBeVisible();
+    await userEvent.click(button);
+    expect(onAddDuplicateView).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard("v");
+    expect(onAddDuplicateView).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders the Duplicate view tab title", async () => {
+    const duplicateSurface: RightPanelSurface = { id: "duplicate", kind: "duplicate" };
+    await using screen = await render(
+      <RightPanelTabs
+        {...(panel(duplicateSurface).props as RightPanelTabsProps)}
+        surfaces={[duplicateSurface]}
+        activeSurfaceId={duplicateSurface.id}
+      >
+        <div data-testid="duplicate-content" />
+      </RightPanelTabs>,
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Duplicate view" })).toBeVisible();
+  });
+});

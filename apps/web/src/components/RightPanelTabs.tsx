@@ -52,6 +52,7 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   Bot,
   CircleDotIcon,
+  Columns2,
   Smartphone,
   ChevronDown,
   ChevronLeft,
@@ -192,6 +193,8 @@ export interface RightPanelTabsProps {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where duplicate views are not offered. */
+  onAddDuplicateView?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -202,6 +205,7 @@ export interface RightPanelTabsProps {
   subagentsAvailable?: boolean;
   subagentsStatus?: "approval" | "user_input" | "running" | null | undefined;
   sideChatAvailable?: boolean;
+  duplicateViewAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
@@ -232,6 +236,7 @@ const SURFACE_DISABLED_REASONS = {
   device: msg("Devices are only available from a thread."),
   subagents: msg("This thread has no subagents yet."),
   sideChat: msg("Side chats start after the first message."),
+  duplicateView: msg("Duplicate view is only available for server threads."),
 } as const;
 
 // Closed keepMounted popups must stop blocking shortcuts once their exit transition ends.
@@ -259,6 +264,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   device: msg("Available from a thread."),
   subagents: msg("No subagents in this thread yet."),
   sideChat: msg("Available after the first message."),
+  duplicateView: msg("Available once a thread has started."),
 } as const;
 
 type TabContextMenuAction =
@@ -386,6 +392,8 @@ function RightPanelEmptyState(props: {
   onAddSubagents?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Absent where duplicate views are not offered. */
+  onAddDuplicateView?: (() => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -396,6 +404,7 @@ function RightPanelEmptyState(props: {
   subagentsAvailable: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
+  duplicateViewAvailable: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -485,6 +494,19 @@ function RightPanelEmptyState(props: {
             disabledReason:
               props.sideChatDisabledReason ?? messages(SURFACE_UNAVAILABLE_HINTS.sideChat),
             onClick: props.onAddSideChat,
+          },
+        ]
+      : []),
+    ...(props.onAddDuplicateView
+      ? [
+          {
+            label: msg("Duplicate view"),
+            description: msg("View this thread side by side."),
+            icon: Columns2,
+            shortcut: "V",
+            available: props.duplicateViewAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.duplicateView),
+            onClick: props.onAddDuplicateView,
           },
         ]
       : []),
@@ -692,6 +714,8 @@ function surfaceTitle(
     case "thread":
       // Until the thread's own title loads.
       return resolve(msg("Thread"));
+    case "duplicate":
+      return resolve(msg("Duplicate view"));
     case "workflow-run":
       return surface.title;
     case "linked-thread":
@@ -805,6 +829,8 @@ function SurfaceIcon({
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "thread":
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
+    case "duplicate":
+      return <Columns2 className="size-3 shrink-0" />;
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
@@ -1454,6 +1480,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddDuplicateView
+      ? [
+          {
+            label: msg("Duplicate view"),
+            icon: Columns2,
+            shortcut: "V",
+            available: props.duplicateViewAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.duplicateView),
+            onClick: props.onAddDuplicateView,
+          },
+        ]
+      : []),
   ] as const;
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 
@@ -1995,6 +2033,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
             onAddSideChat={props.onAddSideChat}
+            onAddDuplicateView={props.onAddDuplicateView}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
@@ -2005,6 +2044,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             subagentsAvailable={props.subagentsAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
+            duplicateViewAvailable={props.duplicateViewAvailable === true}
           />
         ) : (
           props.children
