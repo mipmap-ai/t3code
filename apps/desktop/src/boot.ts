@@ -1,4 +1,4 @@
-import { sanitizeAmbientT3HomeEnv } from "./app/ShadowIdentity.ts";
+import { sanitizeAmbientT3HomeEnv } from "./app/ShadowHomeSanitizer.ts";
 import { installPatcherBackgroundMode } from "./patcherBackground.ts";
 
 const homeDirectory = process.env.HOME ?? process.env.USERPROFILE;
