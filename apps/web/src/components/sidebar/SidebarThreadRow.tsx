@@ -46,6 +46,7 @@ import {
   ArrowRightLeftIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -623,6 +624,20 @@ export function SortableThreadRow(
   // Keyed by variant so a card/slim switch remounts the row.
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
+
+/** A thread listed again under a tag section: same row, live shell, no dragging. */
+export function SidebarTagThreadRow(
+  props: Omit<SidebarThreadRowProps, "sortable"> & { tagRow: SidebarTagRowProps },
+) {
+  const liveThread = useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id));
+  const thread =
+    liveThread === null
+      ? props.thread
+      : props.thread.runtime !== null
+        ? asLaunchingThread(liveThread)
+        : liveThread;
+  return <SidebarThreadRow key={props.variant} {...props} thread={thread} />;
+}
 export type SidebarSweepAction = "settle" | "unsettle" | "unsnooze";
 const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
   pin: (
@@ -748,7 +763,21 @@ type SidebarThreadRowProps = {
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
+  /** Set when the row is a copy listed under a tag section rather than its status section. */
+  tagRow?: SidebarTagRowProps | undefined;
 };
+
+export interface SidebarTagRowProps {
+  readonly sectionKey: string;
+  readonly statusSection: string;
+  /** Compact mode: a chevron shows or hides the full card in place. */
+  readonly expansion?:
+    | {
+        readonly expanded: boolean;
+        readonly onToggle: (threadKey: string) => void;
+      }
+    | undefined;
+}
 
 // Mounted only while renaming, so each rename starts uncommitted.
 function ThreadRenameInput(props: {
@@ -1198,6 +1227,36 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     props.sortable?.isDragging &&
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
+  const tagRow = props.tagRow;
+  const tagRowAttributes =
+    tagRow === undefined
+      ? {}
+      : { "data-tag-section": tagRow.sectionKey, "data-tag-row-status": tagRow.statusSection };
+  // A tag section repeats the thread, so its rows navigate as their own tree level.
+  const navigationRow = tagRow === undefined ? threadKey : `tag:${tagRow.sectionKey}:${threadKey}`;
+  const navigationParent =
+    tagRow === undefined ? props.navigationParent : `tag:${tagRow.sectionKey}`;
+  const expansion = tagRow?.expansion;
+  const expandToggle =
+    expansion === undefined ? null : (
+      <button
+        type="button"
+        data-testid="sidebar-tag-row-expand"
+        aria-expanded={expansion.expanded}
+        aria-label={expansion.expanded ? gt`Hide thread details` : gt`Show thread details`}
+        onClick={(event) => {
+          event.stopPropagation();
+          expansion.onToggle(threadKey);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center self-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <ChevronDownIcon
+          aria-hidden
+          className={cn("size-3.5 transition-transform", expansion.expanded && "rotate-180")}
+        />
+      </button>
+    );
   const sortable = props.sortable;
   const sortableRootProps = sortable
     ? {
@@ -1784,6 +1843,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <li
         data-thread-item={threadKey}
         data-sidebar-section={props.section}
+        {...tagRowAttributes}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
         className={cn(
@@ -1822,8 +1882,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               ref={rowRef}
               role="button"
               tabIndex={0}
-              data-sidebar-row={threadKey}
-              data-sidebar-parent={props.navigationParent}
+              data-sidebar-row={navigationRow}
+              data-sidebar-parent={navigationParent}
               aria-label={accessibility.label}
               aria-current={accessibility.current}
               data-testid={
@@ -2061,6 +2121,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
+            {expandToggle}
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
@@ -2072,6 +2133,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <li
       data-thread-item={threadKey}
       data-sidebar-section={props.section}
+      {...tagRowAttributes}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
       // The hints are the rendered heights inside py-0.5. Revealing the open thread measures rows
@@ -2091,8 +2153,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ref={rowRef}
             role="button"
             tabIndex={0}
-            data-sidebar-row={threadKey}
-            data-sidebar-parent={props.navigationParent}
+            data-sidebar-row={navigationRow}
+            data-sidebar-parent={navigationParent}
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
@@ -2237,6 +2299,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
+            {expandToggle}
           </div>
           {middleFolds ? null : (
             <div

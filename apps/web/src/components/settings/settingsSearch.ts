@@ -557,6 +557,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "tag-section-rows",
+    title: msg("Tag section rows"),
+    to: "/settings/general",
+    searchTerms: [msg("tags sidebar compact normal slim card rows expand")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

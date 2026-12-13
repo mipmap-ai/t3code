@@ -15,7 +15,7 @@ import {
   runRanAfter,
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
-import { threadIssueKeysEqual } from "@t3tools/contracts";
+import { applyThreadTagChange, threadIssueKeysEqual } from "@t3tools/contracts";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import {
@@ -5667,14 +5667,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
-          return {
-            ...thread,
-            tags: command.tagged
-              ? current.includes(command.tag)
-                ? current
-                : [...current, command.tag]
-              : current.filter((tag) => tag !== command.tag),
-          };
+          const tags = applyThreadTagChange(current, command.tag, command.tagged);
+          // A change moves updatedAt so readers of the projection, which de-duplicate on it, see it.
+          return tags === current ? thread : { ...thread, tags, updatedAt: now };
         }
         case "thread.mark-unread": {
           // Retire the wake before rewinding the visit, preserving its settlement timer.

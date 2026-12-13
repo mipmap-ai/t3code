@@ -51,6 +51,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  ThreadTagName,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -3257,15 +3258,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       for (const [step, tag, tagged, expected] of [
         ["add", "demo", true, ["demo"]],
         ["retry", "demo", true, ["demo"]],
-        ["add-other", "private", true, ["demo", "private"]],
-        ["remove", "demo", false, ["private"]],
+        ["retry-other-case", "Demo", true, ["demo"]],
+        ["add-other", "Private", true, ["demo", "Private"]],
+        ["remove-other-case", "DEMO", false, ["Private"]],
         ["remove-last", "private", false, []],
       ] as const) {
         yield* orchestrator.dispatch({
           type: "thread.tag.set",
           commandId: CommandId.make(`runtime-layer-lifecycle-tag-${step}`),
           threadId,
-          tag,
+          tag: ThreadTagName.make(tag),
           tagged,
         });
         assert.deepEqual(
@@ -3275,10 +3277,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         );
       }
       const taggedShell = shellOf(yield* orchestrator.getShellSnapshot());
-      // Tags are not activity, so the thread keeps its place in thread lists.
+      // A tag change moves updatedAt, which projection readers de-duplicate on.
       assert.equal(
         DateTime.toEpochMillis(taggedShell.updatedAt),
-        DateTime.toEpochMillis(untaggedShell.updatedAt),
+        DateTime.toEpochMillis(untaggedShell.updatedAt) + 60_000,
       );
 
       const group = { id: "handoff", name: "Remote work" };

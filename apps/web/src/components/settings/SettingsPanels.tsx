@@ -26,6 +26,7 @@ import {
   type ResponseStreamingMode,
   type QuitConfirmationMode,
   SidebarProjectSortOrder,
+  SidebarTagSectionRows,
   ScreenReaderAnnouncements,
   ToolCallVisibility,
 } from "@t3tools/contracts/settings";
@@ -160,6 +161,7 @@ const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string>
   manual: msg("Manual"),
 };
 const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
+const isSidebarTagSectionRows = Schema.is(SidebarTagSectionRows);
 
 const TIMESTAMP_FORMAT_LABELS = {
   locale: msg("System default"),
@@ -563,6 +565,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
       ? [gt`Working section`]
       : []),
+    ...(settings.sidebarTagSectionRows !== DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows
+      ? [gt`Tag section rows`]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt`Auto-settle inactive threads`]
       : []),
@@ -761,6 +766,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+      sidebarTagSectionRows: DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1014,6 +1020,66 @@ export function GeneralSettingsPanel() {
               }
               aria-label={gt`Working section`}
             />
+          }
+        />
+        <SettingsRow
+          {...setting("tag-section-rows")}
+          description={
+            <T>
+              Row size under tag sections. Normal matches each thread's status section; Compact
+              shows one line per thread with a chevron that opens the full card.
+            </T>
+          }
+          resetAction={
+            settings.sidebarTagSectionRows !== DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset tag section rows to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarTagSectionRows: DEFAULT_UNIFIED_SETTINGS.sidebarTagSectionRows,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.sidebarTagSectionRows}
+              onValueChange={(value) => {
+                if (isSidebarTagSectionRows(value)) {
+                  updateSettings({ sidebarTagSectionRows: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-44"
+                aria-label={gt`Tag section rows`}
+                data-testid="settings-tag-section-rows"
+              >
+                <SelectValue>
+                  {settings.sidebarTagSectionRows === "compact"
+                    ? gt({ context: "tag section row size" })`Compact`
+                    : gt({ context: "tag section row size" })`Normal`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem
+                  hideIndicator
+                  value="normal"
+                  data-testid="settings-tag-section-rows-normal"
+                >
+                  {gt({ context: "tag section row size" })`Normal`}
+                </SelectItem>
+                <SelectItem
+                  hideIndicator
+                  value="compact"
+                  data-testid="settings-tag-section-rows-compact"
+                >
+                  {gt({ context: "tag section row size" })`Compact`}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
           }
         />
       </SettingsSection>

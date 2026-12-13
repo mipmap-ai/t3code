@@ -102,6 +102,21 @@ export function settlePendingScopedWrites(
   });
 }
 
+/** One environment's settings with its pending writes shown. */
+export function withPendingScopedWrites(
+  environmentId: EnvironmentId,
+  settings: ServerSettings,
+  writes: readonly PendingScopedWrite[],
+): ServerSettings {
+  return writes.reduce(
+    (current, write) =>
+      write.environmentId === environmentId && pendingWriteApplies(write, settings)
+        ? applyServerSettingsPatch(current, write.patch)
+        : current,
+    settings,
+  );
+}
+
 export function applyPendingScopedWrites<T extends ScopedSettingsEnvironment>(
   environments: readonly T[],
   writes: readonly PendingScopedWrite[],

@@ -285,10 +285,16 @@ import {
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import {
   SidebarSearchResultRow,
+  SidebarTagThreadRow,
   SortableThreadRow,
   type SidebarProviderEntry,
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
+import { SidebarTagSections } from "./sidebar/SidebarTagSections";
+import { useTagRowExpansionStore } from "./sidebar/tagRowExpansionStore";
+import { buildSidebarTagLayout, tagSectionRowSize } from "./sidebar/threadTagSections.logic";
+import { ThreadTagsPopover } from "./ThreadTagsPopover";
+import { useThreadTagColorRegistries } from "../state/threadTags";
 import {
   draftTerminalLabel,
   SidebarDraftBlock,
@@ -404,6 +410,8 @@ const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 const REVEAL_ROW_CLASS_NAME =
   "flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default";
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
+const TAG_SECTIONS_COLLAPSED_KEY = "t3code:sidebar:tag-sections-collapsed";
+const TagSectionKeys = Schema.Array(Schema.String);
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
@@ -1413,6 +1421,39 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+  const tagColorRegistries = useThreadTagColorRegistries();
+  const tagSectionRows = useClientSettings((settings) => settings.sidebarTagSectionRows);
+  const expandedTagRowKeys = useTagRowExpansionStore((store) => store.expandedThreadKeys);
+  const toggleTagRowExpanded = useTagRowExpansionStore((store) => store.toggle);
+  const [collapsedTagSectionKeys, setCollapsedTagSectionKeys] = useLocalStorage(
+    TAG_SECTIONS_COLLAPSED_KEY,
+    [],
+    TagSectionKeys,
+  );
+  const collapsedTagSections = new Set(collapsedTagSectionKeys);
+  const toggleTagSection = (sectionKey: string) =>
+    setCollapsedTagSectionKeys((keys) =>
+      keys.includes(sectionKey) ? keys.filter((key) => key !== sectionKey) : [...keys, sectionKey],
+    );
+  const tagLayout = buildSidebarTagLayout({
+    statusGroups: (
+      [
+        ["pinned", pinnedThreads],
+        ["active", activeThreads],
+        ["working", workingThreads],
+        ["snoozed", snoozedThreads],
+        ["settled", settledThreads],
+      ] as const
+    ).map(([section, threads]) => ({
+      section,
+      threads: threads.map((shell) => ({ key: threadShellKey(shell), tags: shell.tags, shell })),
+    })),
+    colorRegistries: tagColorRegistries,
+  });
+  const [tagEditor, setTagEditor] = useState<{
+    readonly threadRef: ScopedThreadRef;
+    readonly anchor: { getBoundingClientRect: () => DOMRect };
+  } | null>(null);
 
   const setThreadGroups = useSetThreadGroups();
   const { outlines, groupOutlines, groupOutlinesByGroup, toggleGroup, orderedThreadKeys } =
@@ -3203,6 +3244,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(threadKey === routeThreadKey
                 ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                 : {}),
+              canEditTags:
+                serverConfigs.get(thread.environmentId)?.environment.capabilities.threadTags ===
+                true,
               supports: {
                 settlement: configLoaded,
                 snooze: configLoaded,
@@ -3283,6 +3327,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }
           case "rename":
             startThreadRename(threadRef, thread.title);
+            return;
+          case "tags":
+            setTagEditor({
+              threadRef,
+              anchor: {
+                getBoundingClientRect: () =>
+                  DOMRect.fromRect({ x: position.x, y: position.y, width: 0, height: 0 }),
+              },
+            });
             return;
           case "share-guest":
             openGuestShareDialog(threadRef);
@@ -3515,6 +3568,89 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  // The copy of a row listed under a tag section: no dragging, renaming, jump hint or reveal; the
+  // status row keeps those.
+  const renderTagThreadRow = (
+    thread: EnvironmentThreadShell,
+    section: SidebarSection,
+    tagSectionKey: string,
+  ) => {
+    const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const tagRowExpanded = expandedTagRowKeys.has(threadKey);
+    const rowVariant = tagSectionRowSize({
+      mode: tagSectionRows,
+      section,
+      expanded: tagRowExpanded,
+    });
+    return (
+      <SidebarTagThreadRow
+        key={`tag:${tagSectionKey}:${threadKey}`}
+        thread={thread}
+        variant={rowVariant}
+        layout={rowLayout}
+        variantAction={
+          section === "snoozed" ? "unsnooze" : section === "settled" ? "unsettle" : "settle"
+        }
+        settlementSupported={serverConfigs.has(thread.environmentId)}
+        snoozeSupported={serverConfigs.has(thread.environmentId)}
+        pinningSupported={serverConfigs.has(thread.environmentId)}
+        multiplePullRequestsSupported={serverConfigs.has(thread.environmentId)}
+        isPinned={thread.pinnedAt != null}
+        sweepAction={actionSweep?.keys.has(threadKey) ? actionSweep.action : null}
+        snoozeWakeLabelText={
+          section === "snoozed" && thread.snoozedUntil != null
+            ? snoozeWakeLabel(thread.snoozedUntil, { now: new Date().toISOString() }, messages)
+            : null
+        }
+        wokeAt={threadWokeAt(thread, { now: snoozeNow })}
+        isActive={routeRowThreadKey === threadKey}
+        isRouteThread={routeThreadKey === threadKey}
+        readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
+        environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
+        environmentMachine={environmentMachineById.get(thread.environmentId) ?? "server"}
+        project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
+        projectIconFallbacks={projectIconFallbacksByKey.get(
+          `${thread.environmentId}:${thread.projectId}`,
+        )}
+        projectDisplayName={
+          projectDisplayNameByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
+        }
+        providerEntryByInstanceId={
+          providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES
+        }
+        timestampFormat={timestampFormat}
+        onThreadClick={handleThreadClickStable}
+        onThreadActivate={navigateToThread}
+        onStartRename={startThreadRename}
+        onRenameTitleChange={setRenamingTitle}
+        onCommitRename={commitThreadRename}
+        onCancelRename={cancelThreadRename}
+        onContextMenu={handleThreadContextMenu}
+        onSettle={attemptSettleStable}
+        onActionSweepStart={startActionSweep}
+        onUnsettle={attemptUnsettle}
+        onSnooze={attemptSnooze}
+        onUnsnooze={attemptUnsnooze}
+        onUnpin={attemptUnpin}
+        onAcknowledgeWoke={acknowledgeWoke}
+        onFileDropThreads={handleThreadFileDrop}
+        dropVerb={null}
+        dragOverPinned={false}
+        jumpLabel={null}
+        isRenaming={false}
+        renamingTitle=""
+        tagRow={{
+          sectionKey: tagSectionKey,
+          statusSection: section,
+          expansion:
+            tagSectionRows === "compact"
+              ? { expanded: tagRowExpanded, onToggle: toggleTagRowExpanded }
+              : undefined,
+        }}
+      />
+    );
+  };
+
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3720,7 +3856,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   role="presentation"
                   className={cn(
                     "relative flex flex-col gap-px",
-                    sidebarListItems.length > 0 && "flex-1",
+                    // Stretching pins the shelves to the bottom; tag sections follow them instead.
+                    sidebarListItems.length > 0 && tagLayout.tags.length === 0 && "flex-1",
                     actionSweep !== null && "**:pointer-events-none",
                     // Projected rows (two boundary labels, two hints) extend the scroll range; a range that
                     // shrinks as the target changes clamps scrollTop and flips the target under a still pointer.
@@ -4182,9 +4319,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </SidebarSortableContext>
             </DndContext>
           ) : null}
+          {!isSearchingThreads ? (
+            <SidebarTagSections
+              sections={tagLayout.tags.map((section) => ({
+                key: section.key,
+                label: section.label,
+                color: section.color,
+                count: section.rows.length,
+                rows: collapsedTagSections.has(section.key)
+                  ? []
+                  : section.rows.map((row) =>
+                      renderTagThreadRow(row.thread.shell, row.section, section.key),
+                    ),
+              }))}
+              collapsedKeys={collapsedTagSections}
+              onToggle={toggleTagSection}
+            />
+          ) : null}
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter />
+      <ThreadTagsPopover
+        threadRef={tagEditor?.threadRef ?? null}
+        open={tagEditor !== null}
+        onOpenChange={(open) => {
+          if (!open) setTagEditor(null);
+        }}
+        anchor={tagEditor?.anchor}
+      />
     </SidebarFolderDrop>
   );
 }

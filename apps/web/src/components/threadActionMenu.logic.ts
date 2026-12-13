@@ -22,6 +22,7 @@ export type ThreadActionMenuId =
   | "unsnooze"
   | GroupMenuId
   | "rename"
+  | "tags"
   | "regenerate-title"
   | "mark-unread"
   | "organize"
@@ -114,6 +115,8 @@ export interface ThreadActionMenuState {
   readonly grouped?: boolean;
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
+  /** The thread's server matches tags ignoring case and keeps their colors. */
+  readonly canEditTags?: boolean;
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
@@ -608,6 +611,9 @@ export function buildThreadActionMenuItems(
       disabled: state.canRename === false,
       separatorBefore: true,
     },
+    ...(state.canEditTags
+      ? [{ id: "tags" as const, label: resolve(msg("Tags…")), icon: "tag" }]
+      : []),
     ...(state.supports.titleRegeneration
       ? [
           {

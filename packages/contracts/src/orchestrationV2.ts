@@ -51,7 +51,7 @@ import {
 import { AuthMcpClientAccess } from "./auth.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
-import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
+import { StoredThreadTags, ThreadTagName } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
 import { PickAnswer, PickAnswers, PickRequestStatus, PickStoredQuestion } from "./picks.ts";
@@ -3875,7 +3875,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.tag.set"),
     commandId: CommandId,
     threadId: ThreadId,
-    tag: ThreadTag,
+    tag: ThreadTagName,
     tagged: Schema.Boolean,
   }),
   Schema.Struct({
