@@ -6,14 +6,19 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  MessageId,
+  type ScopedThreadRef,
+  type TurnItemId,
+} from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import { GitForkIcon, ReplyIcon } from "lucide-react";
+import { BookmarkIcon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -28,10 +33,18 @@ import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readThreadTurnItems } from "../../state/entities";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  formatTurnBookmarkAssistantPreview,
+  isTurnMessageBookmarked,
+  resolveUserPromptForAssistantMessage,
+  useIsTurnBookmarkHighlighted,
+  useTurnBookmarkStore,
+} from "../../turnBookmarkStore";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -47,10 +60,21 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
       : text;
+  const bookmarkHighlighted = useIsTurnBookmarkHighlighted(
+    ctx.bookmarkRevealTargetKey ?? ctx.routeThreadKey,
+    row.message.id,
+  );
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div
+        className={cn(
+          "relative min-w-0 px-1 py-0.5 before:pointer-events-none before:absolute before:inset-x-0 before:-inset-y-1.5 before:rounded-lg before:opacity-0 before:transition-opacity before:duration-300",
+          bookmarkHighlighted &&
+            "before:bg-warning/10 before:opacity-100 before:ring-1 before:ring-inset before:ring-warning/40",
+        )}
+        data-bookmark-highlighted={bookmarkHighlighted ? "true" : undefined}
+      >
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         <div
           data-thread-find-text="true"
@@ -240,12 +264,15 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const isBookmarked = useTurnBookmarkStore((state) =>
+    ctx.threadRef ? isTurnMessageBookmarked(state.byThreadKey, ctx.threadRef, message.id) : false,
+  );
 
   return (
     <div
       className={cn(
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible
+        alwaysVisible || isBookmarked
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,
@@ -268,6 +295,13 @@ function AssistantMessageMeta({
       {!copyStreaming && message.text?.trim() && (
         <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
       )}
+      {!message.streaming && ctx.threadRef ? (
+        <AssistantBookmarkButton
+          threadRef={ctx.threadRef}
+          message={message}
+          bookmarked={isBookmarked}
+        />
+      ) : null}
       {!message.streaming && (
         <SharedTooltipTrigger
           render={<p className="text-muted-foreground text-xs tabular-nums" />}
@@ -277,6 +311,74 @@ function AssistantMessageMeta({
         </SharedTooltipTrigger>
       )}
     </div>
+  );
+}
+
+function AssistantBookmarkButton({
+  threadRef,
+  message,
+  bookmarked,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly message: ChatMessage;
+  readonly bookmarked: boolean;
+}) {
+  const gt = useGT();
+  const operateDenied = useEnvironmentScopeDenied(
+    threadRef.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  if (operateDenied && !bookmarked) {
+    return null;
+  }
+
+  if (operateDenied) {
+    return (
+      <SharedTooltipTrigger
+        render={
+          <span
+            className="inline-flex h-6 items-center px-1.5"
+            data-testid="turn-bookmark-button"
+          />
+        }
+        label={<T>Bookmarked</T>}
+      >
+        <BookmarkIcon className="size-3 fill-warning text-warning" />
+        <span className="sr-only">
+          <T>Bookmarked</T>
+        </span>
+      </SharedTooltipTrigger>
+    );
+  }
+
+  const label = bookmarked ? gt`Remove bookmark` : gt`Bookmark this response`;
+
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          aria-label={label}
+          aria-pressed={bookmarked}
+          data-testid="turn-bookmark-button"
+          onClick={() => {
+            const turnItems = readThreadTurnItems(threadRef);
+            const userPrompt = resolveUserPromptForAssistantMessage(turnItems, message.id);
+            useTurnBookmarkStore.getState().toggle(threadRef, {
+              messageId: message.id,
+              updatedAt: message.updatedAt,
+              userPrompt,
+              assistantPreview: formatTurnBookmarkAssistantPreview(message.text),
+            });
+          }}
+        />
+      }
+      label={label}
+    >
+      <BookmarkIcon className={cn("size-3", bookmarked && "fill-warning text-warning")} />
+    </SharedTooltipTrigger>
   );
 }
 

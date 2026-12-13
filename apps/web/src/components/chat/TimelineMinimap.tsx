@@ -1,7 +1,7 @@
 import { resolveTimelineMinimapPreview, type TimelineMinimapItem } from "./timelineMinimapItems";
 import { useRef, useState, type MouseEvent } from "react";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
+import { BookmarkIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import {
   resolveTimelineMinimapHeightStyle,
@@ -226,6 +226,7 @@ export function TimelineMinimap({
               const top = `${resolveTimelineMinimapTopPercent(index, markCount)}%`;
               const activeDistance =
                 activeMarkIndex === null ? null : Math.abs(index - activeMarkIndex);
+              const markBookmarked = markItems.some((item) => item.bookmarked === true);
               return (
                 // Compositor-friendly on purpose: in-view state and the hover
                 // fisheye animate constantly (every scroll tick and streaming
@@ -234,17 +235,31 @@ export function TimelineMinimap({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "pointer-events-none absolute left-0 h-0.5 w-6 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 after:absolute after:inset-0 after:rounded-full after:bg-foreground/55 after:opacity-0 after:transition-opacity after:duration-150 data-[in-view=true]:after:opacity-100",
-                    activeDistance === 0 ? "bg-muted-foreground/60" : "bg-muted-foreground/25",
-                    activeDistance === 0
-                      ? "scale-x-100"
-                      : activeDistance === 1
-                        ? "scale-x-[0.667]"
-                        : activeDistance === 2
-                          ? "scale-x-[0.417]"
-                          : "scale-x-[0.333]",
+                    "pointer-events-none absolute left-0 h-0.5 w-6 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 after:absolute after:inset-0 after:rounded-full after:opacity-0 after:transition-opacity after:duration-150 data-[in-view=true]:after:opacity-100",
+                    markBookmarked
+                      ? "bg-warning/70 after:bg-warning"
+                      : cn(
+                          "after:bg-foreground/55",
+                          activeDistance === 0
+                            ? "bg-muted-foreground/60"
+                            : "bg-muted-foreground/25",
+                        ),
+                    markBookmarked
+                      ? activeDistance === 0
+                        ? "scale-x-100"
+                        : activeDistance === 1
+                          ? "scale-x-[0.8]"
+                          : "scale-x-[0.667]"
+                      : activeDistance === 0
+                        ? "scale-x-100"
+                        : activeDistance === 1
+                          ? "scale-x-[0.667]"
+                          : activeDistance === 2
+                            ? "scale-x-[0.417]"
+                            : "scale-x-[0.333]",
                   )}
                   data-in-view="false"
+                  data-bookmarked={markBookmarked ? "true" : undefined}
                   data-minimap-strip
                   key={markItems[0]?.id ?? index}
                   ref={(node) => {
@@ -267,6 +282,17 @@ export function TimelineMinimap({
                 style={{ top: `${activeTopPercent}%` }}
               >
                 <span className="dropdown-glass block rounded-xl p-3 text-left text-popover-foreground shadow-xl shadow-black/25">
+                  {activeItem.bookmarked ? (
+                    <span
+                      className="mb-1 flex items-center gap-1 font-medium text-warning text-xs leading-4"
+                      data-testid="timeline-minimap-bookmark-badge"
+                    >
+                      <BookmarkIcon className="size-3 shrink-0 fill-warning text-warning" />
+                      <span>
+                        <T>Bookmarked</T>
+                      </span>
+                    </span>
+                  ) : null}
                   <span className="block max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium leading-5">
                     {activeItem.userText ?? <T>User message</T>}
                   </span>

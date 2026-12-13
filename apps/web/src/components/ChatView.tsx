@@ -302,6 +302,11 @@ import {
 import { type TerminalContextDraft } from "../lib/terminalContext";
 import { collectInlineContextIds } from "../lib/composerContextReferences";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import {
+  selectThreadBookmarks,
+  stepTurnBookmark,
+  useTurnBookmarkStore,
+} from "../turnBookmarkStore";
 import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -324,6 +329,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readThreadTurnItems,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -3286,6 +3292,50 @@ export default function ChatView(props: ChatViewProps) {
           return false;
         openThreadFind(activeThreadKey);
       },
+      "chat.previousBookmark": ({ event }) => {
+        if (!isServerThread || !activeThreadRef) return false;
+        if (
+          selectThreadBookmarks(useTurnBookmarkStore.getState().byThreadKey, activeThreadRef)
+            .length === 0
+        ) {
+          return false;
+        }
+        if (event.repeat) return;
+        const targetKey =
+          parentPanel !== undefined &&
+          parentPanel.hostRef.environmentId === environmentId &&
+          parentPanel.hostRef.threadId === threadId
+            ? `duplicate:${activeThreadKey}`
+            : undefined;
+        return stepTurnBookmark(
+          activeThreadRef,
+          "previous",
+          readThreadTurnItems(activeThreadRef),
+          targetKey,
+        );
+      },
+      "chat.nextBookmark": ({ event }) => {
+        if (!isServerThread || !activeThreadRef) return false;
+        if (
+          selectThreadBookmarks(useTurnBookmarkStore.getState().byThreadKey, activeThreadRef)
+            .length === 0
+        ) {
+          return false;
+        }
+        if (event.repeat) return;
+        const targetKey =
+          parentPanel !== undefined &&
+          parentPanel.hostRef.environmentId === environmentId &&
+          parentPanel.hostRef.threadId === threadId
+            ? `duplicate:${activeThreadKey}`
+            : undefined;
+        return stepTurnBookmark(
+          activeThreadRef,
+          "next",
+          readThreadTurnItems(activeThreadRef),
+          targetKey,
+        );
+      },
       "composer.cycleHost": ({ event }) => {
         if (!canChangeEnvironment) return false;
         if (event.repeat) return;
@@ -4214,6 +4264,13 @@ export default function ChatView(props: ChatViewProps) {
                   }
                   routeThreadKey={displayedTimelineKey}
                   displayThreadKey={displayedTimelineKey}
+                  bookmarkRevealTargetKey={
+                    parentPanel !== undefined &&
+                    parentPanel.hostRef.environmentId === environmentId &&
+                    parentPanel.hostRef.threadId === threadId
+                      ? `duplicate:${displayedTimelineKey}`
+                      : displayedTimelineKey
+                  }
                   announceTurnStatus={!isProviderSubagent}
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.

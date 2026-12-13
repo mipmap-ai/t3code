@@ -171,6 +171,14 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 import {
+  TurnBookmarksClearThreadInput,
+  TurnBookmarksError,
+  TurnBookmarksRemoveInput,
+  TurnBookmarksSnapshot,
+  TurnBookmarksSubscribeInput,
+  TurnBookmarksUpsertInput,
+} from "./turnBookmarks.ts";
+import {
   GitActionProgressEvent,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
@@ -710,6 +718,10 @@ export const WS_METHODS = {
   scheduledTasksDelete: "scheduledTasks.delete",
   scheduledTasksRunNow: "scheduledTasks.runNow",
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
+  turnBookmarksSubscribe: "turnBookmarks.subscribe",
+  turnBookmarksUpsert: "turnBookmarks.upsert",
+  turnBookmarksRemove: "turnBookmarks.remove",
+  turnBookmarksClearThread: "turnBookmarks.clearThread",
   secretsAnswerRequest: "secrets.answerRequest",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   guestShareCreate: "guestShare.create",
@@ -2681,6 +2693,31 @@ const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   },
 );
 
+const WsTurnBookmarksSubscribeRpc = Rpc.make(WS_METHODS.turnBookmarksSubscribe, {
+  payload: TurnBookmarksSubscribeInput,
+  success: TurnBookmarksSnapshot,
+  error: Schema.Union([TurnBookmarksError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsTurnBookmarksUpsertRpc = Rpc.make(WS_METHODS.turnBookmarksUpsert, {
+  payload: TurnBookmarksUpsertInput,
+  success: TurnBookmarksSnapshot,
+  error: Schema.Union([TurnBookmarksError, EnvironmentAuthorizationError]),
+});
+
+const WsTurnBookmarksRemoveRpc = Rpc.make(WS_METHODS.turnBookmarksRemove, {
+  payload: TurnBookmarksRemoveInput,
+  success: TurnBookmarksSnapshot,
+  error: Schema.Union([TurnBookmarksError, EnvironmentAuthorizationError]),
+});
+
+const WsTurnBookmarksClearThreadRpc = Rpc.make(WS_METHODS.turnBookmarksClearThread, {
+  payload: TurnBookmarksClearThreadInput,
+  success: TurnBookmarksSnapshot,
+  error: Schema.Union([TurnBookmarksError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2991,6 +3028,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsTurnBookmarksSubscribeRpc,
+  WsTurnBookmarksUpsertRpc,
+  WsTurnBookmarksRemoveRpc,
+  WsTurnBookmarksClearThreadRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

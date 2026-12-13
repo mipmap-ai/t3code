@@ -130,7 +130,16 @@ import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
+import "~/state/turnBookmarks";
 import { TimelineMinimap } from "./TimelineMinimap";
+import {
+  consumeTurnBookmarkReveal,
+  peekTurnBookmarkReveal,
+  refreshTurnBookmarkHighlight,
+  triggerTurnBookmarkHighlight,
+  usePendingTurnBookmarkReveal,
+  useThreadTurnBookmarks,
+} from "~/turnBookmarkStore";
 import {
   type TimelineRowSharedState,
   type TimelineRowActivityState,
@@ -311,6 +320,7 @@ interface MessagesTimelineProps {
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
   displayThreadKey?: string;
+  bookmarkRevealTargetKey?: string;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
   announceTurnStatus?: boolean;
   onOpenToolDiff?: (target: ToolCallDiffTarget) => void;
@@ -448,6 +458,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   turnDiffSummaries,
   routeThreadKey,
   displayThreadKey,
+  bookmarkRevealTargetKey,
   announceTurnStatus = true,
   onOpenToolDiff,
   onOpenThread,
@@ -829,7 +840,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);
-  const minimapItems = deriveTimelineMinimapItems(rows);
+  const threadBookmarks = useThreadTurnBookmarks(citationThreadRef);
+  const bookmarkedMessageIds =
+    threadBookmarks.length === 0
+      ? undefined
+      : new Set(threadBookmarks.map((bookmark) => bookmark.messageId));
+  const minimapItems = deriveTimelineMinimapItems(rows, bookmarkedMessageIds);
   const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
     restoringThreadPosition && rememberedPosition?.atEnd === false
@@ -852,6 +868,74 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
   const viewportRef = useRef<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  const bookmarkRevealKey = bookmarkRevealTargetKey ?? listIdentityKey;
+  const pendingBookmarkReveal = usePendingTurnBookmarkReveal(bookmarkRevealKey);
+  const bookmarkLoadBudgetRef = useRef<{ requestId: number; loads: number }>({
+    requestId: -1,
+    loads: 0,
+  });
+  const MAX_BOOKMARK_REVEAL_PAGE_LOADS = 10;
+  const applyPendingTurnBookmarkReveal = useStableCallback((): "wait-list-sync" | "settled" => {
+    const pending = peekTurnBookmarkReveal(bookmarkRevealKey);
+    if (!pending) return "settled";
+    if (restoringThreadPosition) return "settled";
+    const list = listRef.current;
+    if (!list || list.getState().data !== rows) return "wait-list-sync";
+    const targetIndex = rows.findIndex(
+      (row) =>
+        row.kind === "message" &&
+        row.message.role === "assistant" &&
+        row.message.id === pending.messageId,
+    );
+    if (targetIndex >= 0) {
+      consumeTurnBookmarkReveal(bookmarkRevealKey, pending.requestId);
+      triggerTurnBookmarkHighlight(bookmarkRevealKey, pending.messageId);
+      navigateTimeline();
+      void Promise.resolve(
+        list.scrollToIndex({
+          index: targetIndex,
+          animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+        }),
+      ).finally(() => {
+        refreshTurnBookmarkHighlight(bookmarkRevealKey, pending.messageId);
+      });
+      return "settled";
+    }
+    if (syncing || detailBehindShell || historyControls?.loading) return "settled";
+    if (historyControls?.error != null) {
+      consumeTurnBookmarkReveal(bookmarkRevealKey, pending.requestId);
+      return "settled";
+    }
+    if (historyControls?.hasMoreHistory) {
+      if (bookmarkLoadBudgetRef.current.requestId !== pending.requestId) {
+        bookmarkLoadBudgetRef.current = { requestId: pending.requestId, loads: 0 };
+      }
+      if (bookmarkLoadBudgetRef.current.loads >= MAX_BOOKMARK_REVEAL_PAGE_LOADS) {
+        consumeTurnBookmarkReveal(bookmarkRevealKey, pending.requestId);
+        return "settled";
+      }
+      bookmarkLoadBudgetRef.current.loads += 1;
+      historyControls.onLoadEarlier();
+      return "settled";
+    }
+    consumeTurnBookmarkReveal(bookmarkRevealKey, pending.requestId);
+    return "settled";
+  });
+  const bookmarkRevealAttemptKey = pendingBookmarkReveal
+    ? [
+        pendingBookmarkReveal.requestId,
+        rows.length,
+        rows[0]?.id ?? "",
+        rows.at(-1)?.id ?? "",
+        restoringThreadPosition ? "1" : "0",
+        syncing ? "1" : "0",
+        detailBehindShell ? "1" : "0",
+        historyControls?.hasMoreHistory ? "1" : "0",
+        historyControls?.loading ? "1" : "0",
+        historyControls?.error != null ? "1" : "0",
+      ].join(":")
+    : null;
   const restoreReady = restoringThreadPosition && rows.length > 0;
   // Z: syncs LegendList's scroll position with which thread it shows. The list
   // is not keyed per thread and reports no "new data" event, and the restore
@@ -1395,6 +1479,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRevertToTurnCount,
     onRunShellCommand,
     findActive,
+    bookmarkRevealTargetKey: bookmarkRevealKey,
     onImageExpand,
     onFileOpen,
     onUseArtifactTemplate,
@@ -1844,6 +1929,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
+            {bookmarkRevealAttemptKey !== null ? (
+              <span
+                key={bookmarkRevealAttemptKey}
+                hidden
+                ref={() => {
+                  const MAX_BOOKMARK_REVEAL_LIST_SYNC_FRAMES = 8;
+                  let cancelled = false;
+                  let frame = 0;
+                  let syncRetries = 0;
+                  const tick = () => {
+                    if (cancelled) return;
+                    const status = applyPendingTurnBookmarkReveal();
+                    if (
+                      status === "wait-list-sync" &&
+                      !cancelled &&
+                      syncRetries < MAX_BOOKMARK_REVEAL_LIST_SYNC_FRAMES
+                    ) {
+                      syncRetries += 1;
+                      frame = requestAnimationFrame(tick);
+                    }
+                  };
+                  frame = requestAnimationFrame(tick);
+                  return () => {
+                    cancelled = true;
+                    cancelAnimationFrame(frame);
+                  };
+                }}
+              />
+            ) : null}
             <TimelineMinimap
               items={minimapItems}
               hasPersistentGutter={minimapHasPersistentGutter}

@@ -138,6 +138,16 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+n", command: "chat.newLocal", when: "!terminalFocus" },
   { key: "mod+alt+n", command: "chat.newWithoutProject", when: "!terminalFocus" },
   { key: "mod+f", command: "chat.find", when: "!terminalFocus && !previewFocus" },
+  {
+    key: "mod+alt+arrowup",
+    command: "chat.previousBookmark",
+    when: "!terminalFocus && !previewFocus",
+  },
+  {
+    key: "mod+alt+arrowdown",
+    command: "chat.nextBookmark",
+    when: "!terminalFocus && !previewFocus",
+  },
   { key: "mod+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },
   { key: "mod+shift+h", command: "composer.host", when: "!terminalFocus" },
   { key: "mod+shift+e", command: "composer.effort", when: "!terminalFocus" },

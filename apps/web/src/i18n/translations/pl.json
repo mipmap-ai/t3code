@@ -25592,5 +25592,16 @@
       "v": "v"
     },
     " testów zaliczonych"
-  ]
+  ],
+  "1b6fed2104d88e7f": "Odpowiedź asystenta",
+  "3a21ea671d654b64": "Czat: Poprzednia zakładka",
+  "51d2e2240d7d2b6a": "Brak zakładek w wątku",
+  "53d744758c1f3824": "Dodaj tę odpowiedź do zakładek",
+  "75993ddfac8f884b": "W zakładkach",
+  "79be84f09370531d": ["Tura ", ["turn"]],
+  "ab2505a9c78807be": "Zakładki w wątku",
+  "dded58272f20fa02": "Czat: Następna zakładka",
+  "e0f01dbe6af93284": ["Tura ", ["turn"], " · ", ["time"]],
+  "e4cadc6a8a6245da": "Usuń zakładkę",
+  "fa2ff3f89b54b6e4": ["Zakładki w wątku (", ["count"], ")"]
 }

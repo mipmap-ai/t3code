@@ -1,3 +1,4 @@
+import type { MessageId } from "@t3tools/contracts";
 import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
@@ -21,10 +22,12 @@ export interface TimelineMinimapItem {
   readonly rowIndex: number;
   readonly userText: string | null;
   readonly assistantText: string | null;
+  readonly bookmarked?: boolean;
 }
 
 export function deriveTimelineMinimapItems(
   rows: ReadonlyArray<MessagesTimelineRow>,
+  bookmarkedMessageIds?: ReadonlySet<MessageId>,
 ): TimelineMinimapItem[] {
   const items: TimelineMinimapItem[] = [];
   for (let index = 0; index < rows.length; index += 1) {
@@ -33,34 +36,49 @@ export function deriveTimelineMinimapItems(
       continue;
     }
 
+    const summary = resolveTurnAssistantSummary(rows, index, bookmarkedMessageIds);
     items.push({
       id: row.id,
       rowIndex: index,
       userText: isAttachmentOnlyBootstrapPrompt(row.message.text) ? "" : row.message.text,
-      assistantText: resolveFinalAssistantTextForTurn(rows, index),
+      assistantText: summary.finalAssistantText,
+      ...(summary.bookmarked ? { bookmarked: true } : {}),
     });
   }
   return items;
 }
 
-function resolveFinalAssistantTextForTurn(
+function resolveTurnAssistantSummary(
   rows: ReadonlyArray<MessagesTimelineRow>,
   userRowIndex: number,
-) {
+  bookmarkedMessageIds?: ReadonlySet<MessageId>,
+): { readonly finalAssistantText: string | null; readonly bookmarked: boolean } {
   let finalAssistantText: string | null = null;
+  let bookmarked = false;
   for (let index = userRowIndex + 1; index < rows.length; index += 1) {
     const row = rows[index];
+    if (row?.kind === "assistant-meta") {
+      if (bookmarkedMessageIds?.has(row.message.id)) {
+        bookmarked = true;
+      }
+      continue;
+    }
     if (row?.kind !== "message") {
       continue;
     }
     if (row.message.role === "user") {
       break;
     }
-    if (row.message.role === "assistant" && /\S/.test(row.message.text)) {
-      finalAssistantText = row.message.text;
+    if (row.message.role === "assistant") {
+      if (/\S/.test(row.message.text)) {
+        finalAssistantText = row.message.text;
+      }
+      if (bookmarkedMessageIds?.has(row.message.id)) {
+        bookmarked = true;
+      }
     }
   }
-  return finalAssistantText;
+  return { finalAssistantText, bookmarked };
 }
 
 // Elements whose children run together; every other element is separated by a space.
