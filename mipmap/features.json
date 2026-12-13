@@ -1,0 +1,765 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "import_mipmap.py",
+  "patcher": {
+    "revision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+    "shortRevision": "f507e00",
+    "indexJsonSha256": "f56911aa3d501761146881143f1790a482e7f09a0cea0d90dc03f31bc5b47787",
+    "orderRule": "duplicate-view, journey-kit, then remaining alphabetical",
+    "patchCount": 15
+  },
+  "bases": {
+    "fork": {
+      "ref": "origin/main",
+      "commit": "2011620bd311ed2123e5facec27dc1b83f0cf8bb",
+      "maintenanceRulesPath": ".github/mipmap/maintenance.md",
+      "maintenanceRulesSha256": "7d5396edfe0a0e00c6ca52dd1a63a3e464fa7507d0af2fda0ec4cfb6850d23e5"
+    },
+    "upstream": {
+      "version": "0.1.16",
+      "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+    },
+    "mergeBase": "e64766c56ac6fc1678e6107052feb0047a35337f",
+    "mergeCommit": "04fe0c03ccda3775e04cad2652e601a8ca754b93",
+    "mergeTree": "c55f31f2320ea165ab70344f2dc8fd093fc6678b",
+    "conflictResolutions": [
+      {
+        "path": "AGENTS.md",
+        "conflictType": "content",
+        "resolvedPaths": [
+          "AGENTS.md"
+        ],
+        "resolvedBlobs": {
+          "AGENTS.md": "5051cd924122d8bc2c316fe6d7f91f649db36909"
+        },
+        "resolution": "Preserved upstream v0.1.16 provider list and rewritten 'Dev servers and test data' section while retaining fork's '## Mipmap fork' guidance and Atlas MicroBay build rule (updated link from deleted docs/operations/development.md to docs/operations/00_development.md)."
+      },
+      {
+        "path": "docs/operations/development.md",
+        "conflictType": "modify/delete",
+        "resolvedPaths": [
+          "docs/operations/00_development.md"
+        ],
+        "removedPaths": [
+          "docs/operations/development.md"
+        ],
+        "resolvedBlobs": {
+          "docs/operations/00_development.md": "b4190f1b22b4fc66c6b29ed58e7d0a57fa280f09"
+        },
+        "resolution": "Accepted upstream deletion of docs/operations/development.md (pruned/renamed to docs/operations/00_development.md in upstream #41330) and migrated fork's '### MicroBay builds (Atlas's Mac)' section into docs/operations/00_development.md."
+      }
+    ]
+  },
+  "stackComparison": {
+    "knownStackTree": "55bcd59e0c016b169704c4c09dfee8238d0eee0c",
+    "importedPatchesTipCommit": "eaa3784ca1f87217f72a547b6469efc4e94e922a",
+    "importedPatchesTipTree": "c240ad5a0307ae1c936a17ca623a25324bda1f6e",
+    "totalDifferences": 5,
+    "unaccountedCount": 0,
+    "differences": [
+      {
+        "path": ".github/mipmap/maintenance.md",
+        "status": "A",
+        "knownMode": "000000",
+        "importedMode": "100644",
+        "knownBlob": "0000000000000000000000000000000000000000",
+        "importedBlob": "e768df920a825066ecab8ad79516596097238031",
+        "matchesForkMergeDelta": true,
+        "accounted": true,
+        "reason": "Fork-only file preserved from 2011620bd3 (Mipmap fork maintenance rules)."
+      },
+      {
+        "path": ".github/mipmap/sync-upstream.sh",
+        "status": "A",
+        "knownMode": "000000",
+        "importedMode": "100644",
+        "knownBlob": "0000000000000000000000000000000000000000",
+        "importedBlob": "eec21c964b95989eb600d6ac297a934b2bc4229d",
+        "matchesForkMergeDelta": true,
+        "accounted": true,
+        "reason": "Fork-only file preserved from 2011620bd3 (Mipmap upstream sync script)."
+      },
+      {
+        "path": ".github/workflows/mipmap-upstream-sync.yml",
+        "status": "A",
+        "knownMode": "000000",
+        "importedMode": "100644",
+        "knownBlob": "0000000000000000000000000000000000000000",
+        "importedBlob": "9e6e572231c57f6c879588c46eeef7dc75cf0da6",
+        "matchesForkMergeDelta": true,
+        "accounted": true,
+        "reason": "Fork-only file preserved from 2011620bd3 (Mipmap upstream sync workflow)."
+      },
+      {
+        "path": "AGENTS.md",
+        "status": "M",
+        "knownMode": "100644",
+        "importedMode": "100644",
+        "knownBlob": "bf78174afd7914e84f1069adaea19c6d87e671f3",
+        "importedBlob": "5051cd924122d8bc2c316fe6d7f91f649db36909",
+        "matchesForkMergeDelta": true,
+        "accounted": true,
+        "reason": "Fork addition merged with upstream v0.1.16: Mipmap fork rules section and Atlas MicroBay build bullet (updated to link docs/operations/00_development.md#microbay-builds-atlass-mac)."
+      },
+      {
+        "path": "docs/operations/00_development.md",
+        "status": "M",
+        "knownMode": "100644",
+        "importedMode": "100644",
+        "knownBlob": "0c422593f2e323e2536a4938aed25df62485106e",
+        "importedBlob": "b4190f1b22b4fc66c6b29ed58e7d0a57fa280f09",
+        "matchesForkMergeDelta": true,
+        "accounted": true,
+        "reason": "Fork addition migrated from deleted docs/operations/development.md into upstream's docs/operations/00_development.md ('### MicroBay builds (Atlas's Mac)' section)."
+      }
+    ]
+  },
+  "features": [
+    {
+      "order": 1,
+      "id": "duplicate-view",
+      "title": "Duplicate view",
+      "summary": "Adds a Duplicate view surface to the right panel so you can view two parts of the current thread side by side. Available in the \"Open a surface\" launcher and the + tab menu with launcher shortcut V, and toggleable via the assignable Right Panel: Duplicate View keybinding (default Mod+Alt+V) in Settings -> Keybindings.",
+      "version": 2,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "duplicate view store and keybindings",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/rightPanelStore.test.ts apps/web/src/components/settings/KeybindingsSettings.logic.test.ts apps/web/src/keybindings.test.ts"
+        },
+        {
+          "name": "duplicate view launcher and tab UI",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/RightPanelTabs.browser.test.tsx apps/web/src/components/chat/useChatShortcuts.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "duplicate_view",
+          "proves": "Opens Duplicate view from the right panel's Open a surface launcher, renders the current thread side by side in duplicate-view-pane, toggles it with Mod+Alt+V, and lists Right Panel: Duplicate View in Settings -> Keybindings.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/duplicate-view.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/duplicate-view/patch.json",
+        "patchJsonSha256": "ee88be87ce05d5e097170adf661cb875aa866371657ecab73ed5dda684ddc76e",
+        "changesPatchPath": "patches/duplicate-view/changes.patch",
+        "changesPatchSha256": "dadf8240fbbb6437dad876f964e93330d6081188cd3df8e784052fcec6bea0a4",
+        "changesPatchBytes": 54730,
+        "importedCommit": "c7ae4c6849b352a85e002b29aa2a8e21c311b8da",
+        "importedTree": "8c82955ef896cd808b66c776db186869f46d42ae",
+        "filesTouchedCount": 28
+      }
+    },
+    {
+      "order": 2,
+      "id": "journey-kit",
+      "title": "Journey kit",
+      "summary": "patcher/journeys/support.mjs launches the built app for patch journeys without Node inspector flags (which packaged Electron fuses disable): a throwaway HOME and T3CODE_HOME seeded with the release launch fixture, Chromium's mock keychain, --background hooks installed in boot.cjs before app ready so no Dock icon or window is ever shown or focused (verified over a fixed stdio IPC channel on close), Playwright connected over --remote-debugging-port=0, telemetry and auto-update off, logs and screenshots into $T3_PATCHER_EVIDENCE, tearing down Electron's process group and every descendant it started (tracked by pid and start time, so orphaned helpers such as shells probing editors are killed too) under bounded deadlines. patcher/check.mjs deduplicates patch Vitest and parallelized i18n checks against check:changed receipts for the exact git tree digest, and T3's Vitest suites cap worker concurrency from BSTACK_VERIFY_WORKERS, and check:changed's unused-patch install reads pnpm-lock.yaml so it resolves the locked versions instead of the newest release of every range.",
+      "version": 13,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "browser runner",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/browser/BrowserProfileReporter.test.ts apps/web/src/components/AppSidebarLayout.browser.test.tsx"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "app_opens",
+          "proves": "The built app opens on an isolated home, lists the seeded thread in the sidebar and shows its message when opened.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/app-opens.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/journey-kit/patch.json",
+        "patchJsonSha256": "83cf5859eef84b087187ccf668b3b15b965cd0d2e38d08aaa21544025e357312",
+        "changesPatchPath": "patches/journey-kit/changes.patch",
+        "changesPatchSha256": "c07e3d9c9d3c7211484e5832d8041e01f2c42d84b0320501afaa2009f3faa456",
+        "changesPatchBytes": 115336,
+        "importedCommit": "e7bb84f42e254a8803477b29a20dd9b8eb3cb66b",
+        "importedTree": "074c318ec6c744b4858cfb7709df1bff786e0dc4",
+        "filesTouchedCount": 20
+      }
+    },
+    {
+      "order": 3,
+      "id": "environment-patches",
+      "title": "Environment patches",
+      "summary": "Settings → Environments shows every environment's version (even when matching the client) and its installed patches in both Map and List views. Map cards display '<version> · <N> patches', and each environment row adds a 'Patches' disclosure beside Routes and Permissions that lists every patch's title, version badge, slug, summary, and an expandable 'What’s included' feature breakdown, preserving open state across Map ↔ List switches. Servers publish their patches on ExecutionEnvironmentDescriptor (and t3_environment_read) from T3_PATCHER_PATCHES baked at build time or <stateDir>/patcher/installed.json.",
+      "version": 8,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "contracts and server patch descriptor tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest packages/contracts/src/environment.test.ts apps/server/src/environment/ServerEnvironment.test.ts apps/server/src/mcp/toolkits/environment/handlers.test.ts"
+        },
+        {
+          "name": "web environment patches logic and browser tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/settings/environmentPatches.logic.test.ts apps/web/src/components/settings/EnvironmentPatchesList.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "environment_patches",
+          "proves": "The built app pairs a second headless T3 server on the same version whose installed.json lists two patches (including Picks with multi-sentence included features); in Settings → Environments Map view, both machines' map cards show '<version> · 2 patches', selecting the remote machine shows its matching version and expands '2 patches' and Picks's 'What’s included' bullets; switching to List view shows the local machine under This app with its baked patches, keeps the remote machine's version and expanded 'What’s included' state intact, and switching the remote machine off shows 'Connect to view installed patches.'",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/environment-patches.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/environment-patches/patch.json",
+        "patchJsonSha256": "baee481b1baf16ee8e50dcf9a4af19d01b0d658d28f6dbbc9d893d7db4d741ce",
+        "changesPatchPath": "patches/environment-patches/changes.patch",
+        "changesPatchSha256": "494055a2e4a61dca0f89a50ebe65f4f207d103bfc3dfea2d2d53e4cce2b62576",
+        "changesPatchBytes": 79282,
+        "importedCommit": "4c697591d093576359f880aba50c675dd936d83e",
+        "importedTree": "e88e92f31f0b7ea3ae8142b0880f33ccb5a0400c",
+        "filesTouchedCount": 29
+      }
+    },
+    {
+      "order": 4,
+      "id": "model-routing",
+      "title": "Model routing",
+      "summary": "Adds dynamic, eval-driven, quota-aware per-stage model routing, the Settings -> Model Routing UI (/settings/model-routing), and the live eval-turn bridge (POST /api/model-routing/eval-turn + T3_MODEL_ROUTING_API_URL + ModelRoutingTurnRunner with tagged sandboxPolicy objects and approvalPolicy=never for unattended Codex/Claude/Antigravity eval turns) to T3 Code under <T3 home>/userdata/patches/model-routing/: canonical model catalog + catalog-additions.json, v1 harness profiles with evidenceComplete=true for official direct drivers (claudeAgent, codex, antigravity), git-backed cross-machine eval ledger with append-only runs/<evalSessionId>.json history and Skip-vs-Pass conflict rules, route inventory with opaque ECPA pools and fail-closed 3-checkbox proxy attestation, tri-state health with TTL-independent exhaustion holds and trip clearing, per-request requestEvidence turn verification gate, server-owned eval runner with target/grader tokens and server-computed evalDigest, 7-tier deterministic CSP solver with quota-only earliestResetAt, MCP tools (t3_resolve_models, t3_validate_assignment, t3_report_route_health, t3_model_routing_status, t3_model_routing_sync, t3_model_routing_run_eval, t3_model_routing_skip_eval, t3_model_routing_save_benchmark, t3_model_routing_map_catalog, t3_model_routing_set_route_trust, t3_model_routing_set_ban, t3_model_routing_clear_trip, t3_model_routing_update_config), split route-vs-qualification admission, sidebar Model Evals pill/popover with Open Settings link and defensive Notification Center hook, and the 4-tab Settings -> Model Routing view.",
+      "version": 20,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "model routing server core, runtime, and MCP tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/modelRouting/modelRouting.test.ts apps/server/src/modelRouting/modelRouting.runtime.test.ts apps/server/src/mcp/toolkits/modelRouting/handlers.test.ts apps/server/src/provider/AgentContextBudget.test.ts"
+        },
+        {
+          "name": "model routing web sidebar pill and settings UI tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/sidebar/modelEvals.logic.test.ts apps/web/src/components/sidebar/SidebarModelEvalsPill.browser.test.tsx apps/web/src/components/settings/modelRouting/modelRoutingSettings.logic.test.ts apps/web/src/components/settings/modelRouting/ModelRoutingSettingsPanel.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "model_routing",
+          "proves": "Launches the built app on isolated homes proving: (1) unconfigured mode opens cleanly without creating a ledger directory; (2) configured mode clones the local bare ledger, discovers models from live Codex capabilities, surfaces the sidebar Model Evals pill and Notification Center item, persists Skip across relaunch while protecting seeded Pass records, shows live eval progress and fails closed (gate_failed, no record written) without provider evidence, exercises MCP t3_model_routing_sync and t3_model_routing_status, resolves + fails over via MCP t3_resolve_models and t3_report_route_health on simulated quota_exhausted, and opens Settings -> Model Routing from the popover proving all 4 tabs (Rankings with SVG trend + leaderboard, Benchmarks, Evals with New Eval Run + Eval History, and Setup with Sync Across Machines).",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/model-routing.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/model-routing/patch.json",
+        "patchJsonSha256": "1ae29a59c85655a43bb9865c6f38b1c99908bafd34656f54a2f448c1fdc0debf",
+        "changesPatchPath": "patches/model-routing/changes.patch",
+        "changesPatchSha256": "a8735d2daf0a38c7335294d5b934b631f2d51c6c63a13251b75c5923787998d8",
+        "changesPatchBytes": 910204,
+        "importedCommit": "4b307a36abecb83e1ef28c386484a4b9a625cf45",
+        "importedTree": "41efc1e6f3b24b055e5ffb6d09c844a3292f2e33",
+        "filesTouchedCount": 65
+      }
+    },
+    {
+      "order": 5,
+      "id": "music-visualizer",
+      "title": "Music visualizer",
+      "summary": "Turns the composer into a live 32-band visualizer. Undertow sweeps through a wider range, Plasma rises and falls faster, and Event Horizon’s larger liquid metal core pulses smoothly even under sustained bass. Pulse grid shows individual bands and falling peaks. Vocal aurora follows your voice in Mic mode. Includes light and dark palettes, album colors, reactive glass controls, smooth transitions, reduced motion and Off. Typing keeps the same brightness and the animation settles when audio stops.",
+      "version": 12,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "music visualizer now-playing server, live FFT tap, and canvas engine",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/musicVisualizer/nowPlaying.test.ts apps/server/src/musicVisualizer/audioTap.test.ts apps/web/src/components/chat/musicVisualizer/musicVisualizerEngine.test.ts"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "music_visualizer",
+          "proves": "With active mock playback in the built desktop app, the chat composer mounts the multi-color music visualizer canvas, draws live pixels across Spectrum (Undertow), Waves (Plasma), Aura (Event Horizon), and Matrix (Pulse grid) modes, cycles through Mic (Vocal aurora) and Off (clearing the canvas and toggling translucent toolbar glass pills), and persists the selected mode across reload.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/music-visualizer.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/music-visualizer/patch.json",
+        "patchJsonSha256": "16b25c87060a833a0d8dfdcaa32bff7a344fbae6ffabc1cf8195f6b87a6aa1b4",
+        "changesPatchPath": "patches/music-visualizer/changes.patch",
+        "changesPatchSha256": "c41921b262f200a2b4c9fd173cd75d7f11ee16a81d5f837ecfd36f6f88ec42a3",
+        "changesPatchBytes": 170851,
+        "importedCommit": "642053f7b098694a1b0df4ce846f7a1a432fc03e",
+        "importedTree": "5f667810e8f5f119e59d79183affea74969a3930",
+        "filesTouchedCount": 23
+      }
+    },
+    {
+      "order": 6,
+      "id": "notification-center",
+      "title": "Notification center",
+      "summary": "Adds a persistent notification bell on desktop (top-right of the sidebar titlebar, moving beside the sidebar toggle when collapsed) and on mobile (Material Design 3 badged bell in the compact TopAppBar opening a Modal Bottom Sheet, and in the unfolded/tablet Navigation Rail footer opening a docked trailing M3 Side Sheet) with a live unread count badge, M3 filter chips (All, Unread, Needs action), Today/Earlier grouping, dismiss with Undo snackbar, and alerts for background thread completions, failures, input or approval requests, subagent/side-chat prompts, PR review guides, and Picks batches. Tapping any notification marks it read and deep-links to the exact target.",
+      "version": 8,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "notification center store, timeline reveal, and guide coordinator logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/notificationCenter.test.ts apps/web/src/components/pullRequest/guide/PullRequestGuideRunCoordinator.test.ts"
+        },
+        {
+          "name": "notification center popover, deep links, coordinator, and collapsed sidebar",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/NotificationCenterPopover.browser.test.tsx apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts apps/web/src/components/AppSidebarLayout.browser.test.tsx"
+        },
+        {
+          "name": "mobile notification center store and deep-link parsing",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/notifications/notificationCenter.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "notification_center",
+          "proves": "With an active thread open in the built desktop app, a fixture ACP agent runs background threads that complete, fail, and request Picks; the sidebar titlebar bell badges 4 unread, opens a floating popover listing thread and Picks alerts with project context, scrolls past a saved mid-thread top scroll position back to the bottom reply when a follow-up completion notification is clicked, jumps straight into the Picks batch darkroom when a Picks notification is clicked, stays accessible beside the sidebar toggle when collapsed with Meta+B, marks all read, persists across reload, and clears all.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/notification-center.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/notification-center/patch.json",
+        "patchJsonSha256": "def131de68dbfb1662cc433164050314639a37ea51dbb9ee3511a35ccfd1f35d",
+        "changesPatchPath": "patches/notification-center/changes.patch",
+        "changesPatchSha256": "475707ab333f615294e3dece1d8533e1b4333b04d30d4b4cfe016acb6990ce76",
+        "changesPatchBytes": 243131,
+        "importedCommit": "b49d76a046f2d444fb54ed660477bb3d10f3e944",
+        "importedTree": "ebc863936ceedcb7fd74dd768e8b0381c201240c",
+        "filesTouchedCount": 52
+      }
+    },
+    {
+      "order": 7,
+      "id": "patch-updates",
+      "title": "Patch updates",
+      "summary": "On a desktop build made by T3 Patcher (with <T3 home>/userdata/patcher/installed.json), the sidebar's update pill reads the feed of every patch repository that's on (the patcher's feeds.json, else the record's feeds, else its feed), in order: the first's version wins a patch two list, and a feed it can't read (or a repository with none) leaves out the later ones too, failing the check when it is the first; with no feed to check, earlier offers are cleared and offers newer versions of installed patches, brand-new published patches (enabled by default unless turned off in stack.json), and new T3 Code versions; Update runs the patcher's update command (rebuild with every enabled patch, check, install, relaunch) instead of electron-updater, showing its steps live. On Android builds, checks the published android-release.json manifest on launch, on foreground resume, and from Settings → About, streams and SHA-256 verifies the APK natively via T3ApkUpdater, and launches Android's system package installer for in-place upgrades. T3CODE_PATCH_UPDATE_FEED replaces the desktop feeds with one, T3CODE_UPDATE_STARTUP_DELAY_MS overrides the startup poll delay in tests and journeys, T3CODE_ANDROID_VERSION_CODE sets Android versionCode, and T3CODE_ANDROID_UPDATE_MANIFEST_URL overrides the Android release manifest URL.",
+      "version": 11,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "desktop update tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/desktop/src/updates/DesktopPatchUpdates.test.ts apps/desktop/src/updates/DesktopUpdates.patched.test.ts apps/desktop/src/updates/DesktopUpdates.test.ts apps/desktop/src/updates/DesktopRemoteUpdates.test.ts apps/desktop/src/app/DesktopApp.test.ts"
+        },
+        {
+          "name": "web update tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/state/desktopPatchUpdate.test.ts apps/web/src/components/sidebar/patchUpdate.logic.test.ts apps/web/src/components/sidebar/SidebarPatchUpdatePill.browser.test.tsx apps/web/src/components/sidebar/SidebarUpdatePill.browser.test.tsx"
+        },
+        {
+          "name": "mobile android apk updater tests",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/updates/android-apk-updater.test.ts app.config.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "patch_updates",
+          "proves": "On a patched build (an installed record in a throwaway T3 home) with update checks on against local feeds only, the sidebar's update pill offers a newer journey-kit, a brand-new published patch (added, version 1), and the next T3 Code version after the build's own, while skipping a patch turned off in stack.json; Update runs the record's command with --t3 <next>, --relaunch <the app's pid> and the record's PATH, and the popover then lists what the run itself updates and its steps in words as they run and pass.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/patch-updates.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/patch-updates/patch.json",
+        "patchJsonSha256": "e6ed10b127dc4c5c084c6947b95aa635c63feab1c0278cb783ab33543d66d27a",
+        "changesPatchPath": "patches/patch-updates/changes.patch",
+        "changesPatchSha256": "cf6af1119a98eb5c1cfba1b76fdd52344a38bf98da2db5942d350e0d0d10d21e",
+        "changesPatchBytes": 192602,
+        "importedCommit": "0948087ad9229537a1943bac0a2230699af6f8ec",
+        "importedTree": "27e01dc3a2f081be7b8499796c4fcfdc2a66d197",
+        "filesTouchedCount": 47
+      }
+    },
+    {
+      "order": 8,
+      "id": "picks",
+      "title": "Picks",
+      "summary": "Agents ask the owner for blind RLHF, reference-selection, and pairwise/multi-way media or text judgments in T3 Code itself. A new MCP tool, request_picks, takes a batch of 1-200 questions, each with 2-4 image/video options (absolute paths) or 2-4 UTF-8 text options (inline text or .md/.txt/source paths up to 64 KB, rendered as GFM Markdown or monospace plain text via optional format, never mixing text and visual media in the same question) and an optional exact display box, plus an optional required flag for batches the agent can't go on without; it returns pending at once, while refusing delegated child threads so the parent thread asks instead. The server shuffles each question's options, deduplicates and stores files and text payloads under bounded per-file timeouts, and the Picks inbox (a sidebar item with the open count, and a /picks page across connected environments whose cards open a batch and show its first prompt, progress bar, CTA and Not sent once every answer is in) shows them by place only, one question at a time, with the thread sidebar hidden. Inside a calibrated #181b20 neutral darkroom viewport, options sit on unified #2a2e36 stages over #21252c plinths as pure radio choices: visual media shrink-wraps to natural size within stated caps (480, 320 or 240 px for 2, 3 or 4 options, never upscaled) or frames unclipped inside a stepped neutral mat at the agent's exact box, with a synchronized multi-candidate detail loupe (Z, 2.5x or 4x pixelated), while text options sit on fluid reading plates (2 side by side, 3-4 in a 2x2 grid, or single-plate blink when narrow) with per-option word/line counts, unbiased off-by-default word-level diff highlighting (D, pairwise LCS or multi-way shared tokens), rendered Markdown vs raw source toggle (M), proportional scroll locking across options (Sync scroll), and normal drag-to-copy text selection that never triggers an accidental pick. Videos have no controls, start together and are driven by a unified dark-surface studio transport bar and Space, S (half speed), R (replay) and comma or period (one frame). Each question offers radio choices for its options (1-4) plus Can't tell (0) when allowed, without auto-advancing or auto-submitting on selection, and a single Send picks submit button (Cmd/Ctrl+Enter) enabled once all questions are answered; B toggles side-by-side vs blink; F/Shift+F cycles blink options; N opens a rationale note on the question on screen; Shift+N opens the note of the last one answered; U jumps to the next blank; ? opens the keyboard shortcuts popover; arrows and a high-contrast progress strip move between questions. Each answer is saved as it is made; Send picks records the batch answered and wakes the asking thread with one message listing every answer unblinded, plus the same as JSON, and the thread's card lists what was sent. Each inbox row (desktop) and card (mobile) has a Delete action that, after a confirmation naming what the agent will do, closes the batch as deleted and wakes the asking thread with one message saying so, plus JSON: an optional batch tells the agent to continue without it, a required one tells it to ask the owner what to do next; the thread's card then reads You deleted the picks. Batches are a pick_request turn item on the asking thread, held open across automatic settlement and closed without a wake when the thread is explicitly stopped, settled, archived or deleted. Server entrypoints default UV_THREADPOOL_SIZE to 16 so slow or blocked external-volume reads cannot starve the libuv worker pool, and the open-batch partial index is created idempotently at startup rather than as a numbered migration.",
+      "version": 15,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "server picks tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/picks/PickRequests.test.ts apps/server/src/picks/pickWake.test.ts apps/server/src/provider/AgentContextBudget.test.ts"
+        },
+        {
+          "name": "client picks logic and permissions",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest packages/client-runtime/src/picks.test.ts packages/client-runtime/src/state/commandPermissions.test.ts"
+        },
+        {
+          "name": "picker layout, keys, video, text diff and Send picks",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/picks/PickerView.browser.test.tsx apps/web/src/components/picks/PickerView.inspector.browser.test.tsx"
+        },
+        {
+          "name": "mobile picks layout and navigation tabs",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/picks/picksLayout.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "picks",
+          "proves": "A fixture ACP agent calls request_picks twice on the built app's real /mcp endpoint with its thread's credential; the sidebar shows 2 waiting; at 1100x780 the owner opens the batch of 640x480 boxes, which shows one option at a time, flips to option 2 with F, selects radio choices for both questions without auto-submitting (showing Send picks enabled), and the inbox marks it Not sent beside the fresh batch; the owner selects a radio choice for the other batch's first question at default size, leaves for the inbox (1 of 4 answered, Resume) and reopens it at question 2's four options, selects 0 (can't tell), moves to the 160x160 pixelated video pair playing with no controls, adds a note with N, selects option 1, moves to question 4 comparing inline and file-backed Markdown drafts side by side, toggles word-level diff highlights with D, selects option 1, and clicks the single Send picks submit button; the asking thread shows the Sent 4 picks card listing each answer and the note, the wake, and the agent replying with every answer unblinded from the wake's JSON; back in the inbox the owner deletes the unsent, required frame batch with the row's Delete button, the confirmation says the agent will stop and ask what to do next, the inbox empties, and the thread shows You deleted the picks, the Picks deleted notice, and the agent replying from the wake's JSON that the required batch was deleted and asking what to do next.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/picks.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/picks/patch.json",
+        "patchJsonSha256": "9ef26445e4958779543cbbdc9d48610966bd4898fa32222ec475a2fff4f874b0",
+        "changesPatchPath": "patches/picks/changes.patch",
+        "changesPatchSha256": "d348a2645a6291b3cba7a799430441d2c92d918d101887c3064b0f75866a77a1",
+        "changesPatchBytes": 1037497,
+        "importedCommit": "2f6f257c2c8ceaed50d7c0afb7f221e36bba253b",
+        "importedTree": "892405cdd448ca81ad36e58bfa149d5bd15abe60",
+        "filesTouchedCount": 119
+      }
+    },
+    {
+      "order": 9,
+      "id": "sticky-section-headers",
+      "title": "Sticky section headers",
+      "summary": "Adds sticky section headers for Active, Working, Snoozed, and Settled thread groups in the mobile thread list (both Expo mobile and mobile-nitro) with green Active and red Settled status dots and tinted count pills, pinned scroll offsets, and localized active-thread counts, renders the desktop Active section header row and thread count matching Working, Snoozed, and Settled, and includes Archduke as a built-in stock theme with its light/dark palettes, sidebar colors, and Signal Badges sidebar CSS.",
+      "version": 3,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "client-runtime threadListV2 sticky header logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest packages/client-runtime/src/state/threadListV2.test.ts"
+        },
+        {
+          "name": "desktop Active section header, thread count, and stock Archduke theme",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/sidebar/SidebarListMarkers.browser.test.tsx apps/web/src/themeBoot.test.ts"
+        },
+        {
+          "name": "mobile useThreadListV2 sticky headers and Archduke theme variants",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/threads/useThreadListV2.test.tsx src/lib/mobileTheme.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "sticky_section_headers",
+          "proves": "Launches the built desktop app under the built-in stock Archduke theme, verifies the sidebar Active section header chip, fading rule, and live thread count pill match the seeded active threads, and confirms Archduke appears in Settings -> Appearance.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/sticky-section-headers.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/sticky-section-headers/patch.json",
+        "patchJsonSha256": "6d64f8828cfb5919bbcfbaafb8968ab937d0ba3eec02dc364cce3db343878841",
+        "changesPatchPath": "patches/sticky-section-headers/changes.patch",
+        "changesPatchSha256": "ee04d30e7f8118a1fa04465b72b1aa95fd9b69d22568fc6926724d9daae3ff24",
+        "changesPatchBytes": 115645,
+        "importedCommit": "c303f6d339cb28e11db66858ca31bb0ab07044b3",
+        "importedTree": "cef2d692358f65677c2174575bf21f18705b47b9",
+        "filesTouchedCount": 35
+      }
+    },
+    {
+      "order": 10,
+      "id": "supernova-workspace",
+      "title": "Supernova workspace",
+      "summary": "Adds a Studio / Focus switch beside the chat panel toggles (Focus hides the sidebar and the thread details and right panels and sets larger reading type; switching never remounts the conversation, so the draft and scroll position stay put, and opening the sidebar any other way reads as Studio), All / Needs you / Running filters with live counts under the sidebar search (Needs you: pending approvals or questions and failed runs; Running: working threads; the choice persists, search still reaches every thread), a 'Next · <thread>' link in the conversation footer that walks the open threads needing you while Needs you is on, and under each finished turn's answer the turn's real file edits inline with a toggle between the diff and the resulting code (copyable) plus each test command's result (XCTest, Swift Testing, Vitest/Jest, pytest, cargo, go) with expandable cases, read from the turn's file_change and command_execution items. Web and desktop only; includes the Supernova · Parallax theme with light and dark Appearance previews. Installing it keeps your current theme selected.",
+      "version": 3,
+      "themePreset": "supernova",
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "Supernova light and dark Prism arc previews",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/settings/SupernovaPreview.browser.test.tsx"
+        },
+        {
+          "name": "workspace filters, queue and turn review logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/supernova/workspace.logic.test.ts apps/web/src/supernova/turnReview.logic.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "supernova_workspace",
+          "proves": "A fixture ACP agent leaves a reviewed edit with a test run, a pending approval, a failed run, a running turn and a long answer in the built desktop app's folder sidebar; the owner sees the turn's diff lines inline, switches to the resulting code and back, expands the three passing test cases, sees Needs you 2 and Running 1, filters Needs you to the approval and the failure, follows Next from the approval to the failure and sees it wrap back, filters Running to the working thread, types a draft and scrolls a long answer, switches to Focus (sidebar collapsed, reading type, draft and scroll kept) in dark and light and back to Studio (sidebar restored, draft and scroll kept), and finds the Needs you filter still chosen after a reload.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/supernova-workspace.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/supernova-workspace/patch.json",
+        "patchJsonSha256": "acff67329a19aa91ae471c0fcda741e0972e8464dedd45c5dd7298f102947846",
+        "changesPatchPath": "patches/supernova-workspace/changes.patch",
+        "changesPatchSha256": "4ed540902f0b416b24f723feed8372cb550eab200ae38cc2b5e5144aa63fdc1e",
+        "changesPatchBytes": 104869,
+        "importedCommit": "b54376e9384f29e10e01e59400362f9ec6ac35b2",
+        "importedTree": "f70727e1888b352897570159ab4e30cde8c1458c",
+        "filesTouchedCount": 32
+      }
+    },
+    {
+      "order": 11,
+      "id": "thread-move",
+      "title": "Move thread to project",
+      "summary": "Adds the t3_thread_move MCP tool and thread.project.move orchestration command so agents and MCP clients can move an existing thread into another project. Moving preserves the thread's id, title, and message history, remembers the worktree and branch the thread leaves behind in each project and restores them when it moves back while that folder is still a git worktree of the project's repository, otherwise points its workspace at the destination project's root, detaches idle provider sessions immediately while allowing active-turn self-moves to finish and detach once the turn and any background agents or commands it left running end (a follow-up turn never reuses a session still draining in the previous workspace), moves bound scheduled tasks in the same commit as the move while rejecting stale clientRequestId replays, keeps local workflow waits following an agent that moves its own thread, allows moves only when every run is terminal or running with an open provider session (rejecting preparing, starting, queued, waiting, or other non-terminal runs) and keeps a preparation that finishes after a move from binding the previous project's worktree, treats moving to the current project as an idempotent no-op, and rejects unknown threads or projects without modifying state.",
+      "version": 7,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "thread move MCP and orchestrator tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/mcp/toolkits/thread/move.test.ts apps/server/src/mcp/toolkits/core.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "thread_move",
+          "proves": "Agents call t3_thread_move over the real /mcp endpoint both externally and via self-move (omitting threadId mid-turn) to move threads from Project Alpha to Project Beta; threads keep their id, title, and message history, finish and report self-moves without aborting the turn or breaking waiters, handle same-project no-ops cleanly, reject unknown thread or project ids, run their next turn in Project Beta's workspace root, and display pre-move and post-move turns in the built app.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/thread-move.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/thread-move/patch.json",
+        "patchJsonSha256": "40abba1a925f817914fa7b65e95b82a22473d1844ba5d0819862fa1ede30e1b2",
+        "changesPatchPath": "patches/thread-move/changes.patch",
+        "changesPatchSha256": "34adb2130d3fb461140ef1df53f0eb9cd4dd3ec5c55e3aa4ce052c40661b63d4",
+        "changesPatchBytes": 120437,
+        "importedCommit": "5832d6b284b12caec3555f6390b63868a06aa332",
+        "importedTree": "80b2fe06f7b7a4b10d4afc39a3357abd9c0c820a",
+        "filesTouchedCount": 20
+      }
+    },
+    {
+      "order": 12,
+      "id": "thread-tags",
+      "title": "Thread tags",
+      "summary": "Tag threads and see one collapsible section per tag below the desktop sidebar's status sections, with tag chips and an Add tag popover in the chat header and Tags… in the thread menu. Tags live on the server's thread (thread.tag.set, matched ignoring case, bumping updatedAt) and tag colors in each environment's server settings, so every client and linked environment sees the same tags and colors; sections merge by name across environments. Settings → Sidebar adds Tag section rows: Normal / Compact, where Compact rows expand in place.",
+      "version": 2,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "thread tag names, colors, server settings merge, sidebar tag grouping (examples and property), menu and settings search",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest packages/contracts/src/threadTags.test.ts packages/shared/src/threadTagColors.test.ts apps/web/src/components/sidebar/threadTagSections.logic.test.ts apps/web/src/components/threadActionMenu.tags.test.ts apps/web/src/components/settings/settingsSearch.test.ts"
+        },
+        {
+          "name": "thread.tag.set orchestration (case-insensitive, bumps updatedAt)",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/orchestration-v2/runtimeLayer.test.ts"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "thread_tags",
+          "proves": "Launches the built app with seeded tagged threads (Release on two active and one settled thread, merged ignoring case; Desktop on one) and verifies tag sections sit directly below the status sections (first tag header within one section gap of the last status element, with Settled collapsed and expanded) with correct counts, colors from server settings and --sidebar-tag-color, and a tagged thread shows in both its status section and each tag section; creates a Perf tag with a chosen color from the chat header's Add tag popover (the same popover as the row menu's Tags…), confirms the new section, the JSON array at payload_json $.tags, a bumped updated_at in orchestration_v2_projection_threads, and the color in server settings; reloads and sees the same sections and colors; removes the last Perf tag from its header chip and the section disappears; switches Settings → Tag section rows to Compact, sees every tag row slim while status sections keep cards, expands one with its chevron, and the expansion follows the thread and survives collapsing the section.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/thread-tags.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/thread-tags/patch.json",
+        "patchJsonSha256": "e67bd58d78346d5708be52bce925dcfbb531575f0520702ef9f3bd5bf1963efb",
+        "changesPatchPath": "patches/thread-tags/changes.patch",
+        "changesPatchSha256": "7b9606b56b82ce63e268887b9e579c0c6f2bc9291cdc10a5e521a336544daa83",
+        "changesPatchBytes": 130722,
+        "importedCommit": "2d5fe9acb0ab66bbc22d876737e4b16a3536a3fe",
+        "importedTree": "5d56731813b237a42a5c0464bc1c636d9b66c82d",
+        "filesTouchedCount": 41
+      }
+    },
+    {
+      "order": 13,
+      "id": "thread-visibility",
+      "title": "Hidden automation threads",
+      "summary": "Adds an optional hidden boolean parameter to MCP t3_thread_launch and an optional includeHidden boolean parameter to MCP t3_thread_list so external automation drivers can launch background worker threads without cluttering the desktop sidebar, mobile thread list, search, Link to thread pickers, pull request and issue linked-thread lists, archived thread lists, OS/toast/push notifications, or desktop and mobile notification centers. Hidden threads remain directly accessible by threadId and t3-thread:// links via t3_thread_read, t3_thread_wait, t3_thread_send, and direct routes, preserve clientRequestId idempotent replay, leave ordinary launches unchanged regardless of title, and participate in t3_project_delete non-empty guards and force cascade deletion.",
+      "version": 3,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "hidden thread MCP, search, projection, linked-thread, and budget tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/mcp/toolkits/thread/visibility.test.ts apps/server/src/mcp/toolkits/project/handlers.test.ts apps/server/src/provider/AgentContextBudget.test.ts apps/server/src/orchestration-v2/ThreadManagementService.test.ts apps/server/src/pullRequest/linkedThreads.test.ts apps/server/src/issue/linkedThreads.test.ts"
+        },
+        {
+          "name": "desktop sidebar and notification coordinator visibility tests",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/Sidebar.logic.test.ts"
+        },
+        {
+          "name": "mobile thread list and notification visibility tests",
+          "run": ". \"$T3_PATCHER_ENV\" && pnpm --dir apps/mobile exec vp test run src/features/threads/threadListV2.test.ts"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "thread_visibility",
+          "proves": "Launches hidden automation threads via MCP t3_thread_launch (with clientRequestId replay, completion, failure, follow-up send, settlement, and t3_project_delete guard/cascade) alongside an ordinary visible thread; verifies hidden threads never appear in the desktop sidebar (even after reload), Notification Center badge/popover, or Settings > Archived threads once archived, while remaining openable via direct thread link with full message history.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/thread-visibility.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/thread-visibility/patch.json",
+        "patchJsonSha256": "08bf1419dbc25540af8f94ca658df86808cf0270f69e99c01f882d47df39ceed",
+        "changesPatchPath": "patches/thread-visibility/changes.patch",
+        "changesPatchSha256": "304140a71b88244f2ef8940ae324e097f12a4b2975b5a85d2d1948f8f611d1ed",
+        "changesPatchBytes": 81701,
+        "importedCommit": "9cd6f53f01ccfe3e4713012dedaf156f4c11489e",
+        "importedTree": "d1997d33a9594c442150d0a9c76af87d84ed91ac",
+        "filesTouchedCount": 24
+      }
+    },
+    {
+      "order": 14,
+      "id": "turn-bookmarks",
+      "title": "Turn bookmarks",
+      "summary": "Server-synced per-thread assistant turn bookmarks across linked environments, with a top-right header bookmark button (disabled when empty), Theo jump popover, minimap highlights, and previous/next shortcuts.",
+      "version": 3,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "server turn bookmarks SQLite persistence and live stream",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/server/src/turnBookmarks/TurnBookmarks.test.ts"
+        },
+        {
+          "name": "turn bookmark store, cross-machine sync, minimap items, and keybindings",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/turnBookmarkStore.test.ts apps/web/src/components/chat/timelineMinimapItems.test.ts"
+        },
+        {
+          "name": "turn bookmarks header button, popover, and minimap UI",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/chat/ThreadBookmarksControl.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "turn_bookmarks",
+          "proves": "Runs a 3-turn thread in the built app, verifies the top-right bookmark button is visible and disabled when empty, bookmarks finished turns from the response action bar, verifies highlighted strips on the left-gutter TimelineMinimap, opens the header bookmark count pill popover with the Theo emblem to jump to and highlight a bookmarked turn, steps between bookmarks with Mod+Alt+Down, verifies server SQLite persistence and fresh-client rehydration after clearing localStorage, and verifies Chat: Previous/Next Bookmark in Settings -> Keybindings.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/turn-bookmarks.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/turn-bookmarks/patch.json",
+        "patchJsonSha256": "48e2a94143b0715c6e75d5b3d2600cca9fa0bdee861635bb0e85eae0a5c94071",
+        "changesPatchPath": "patches/turn-bookmarks/changes.patch",
+        "changesPatchSha256": "a0a9090ad86151a5a97b9b8e308767dd0c3c7deda24b93310c15b27045832959",
+        "changesPatchBytes": 189794,
+        "importedCommit": "47675a80f51b313596bf47773bb0e76581af199c",
+        "importedTree": "b4f90cff02ec23b4f7c9352d0dcd4dfb3b7a6fb0",
+        "filesTouchedCount": 40
+      }
+    },
+    {
+      "order": 15,
+      "id": "work-timestamps",
+      "title": "Work timestamps",
+      "summary": "Each finished turn's fold row in the thread timeline names when the work ended, next to how long it took: \"Worked for 3m 30s · 9:42 PM EST\", \"You stopped after 12s · 9:42 PM EST\", and \"Continued for …\" on the rows below a steer. The time is the instant the duration is measured to, in the system's locale (12- or 24-hour) and time zone, without seconds, with the month and day added when the turn ended before today; the label gains its date at local midnight. Rows still working, and rows without a duration, show no time. The label strings take the time as a placeholder, translated in every web catalog.",
+      "version": 7,
+      "base": {
+        "version": "0.1.16",
+        "commit": "64fe9a63cd58b36bf61ef950796c1a2f7fcfcbff"
+      },
+      "checks": [
+        {
+          "name": "fold label logic",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/chat/MessagesTimeline.logic.test.ts"
+        },
+        {
+          "name": "fold row and midnight rollover",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs vitest apps/web/src/components/chat/MessagesTimeline.browser.test.tsx"
+        },
+        {
+          "name": "translations",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/check.mjs i18n"
+        }
+      ],
+      "journeys": [
+        {
+          "name": "work_timestamps",
+          "proves": "A fixture ACP agent runs a turn with a finished tool call between two messages in the built app; the thread's fold row reads \"Worked for <duration> · <time>\", where the time is a minute the turn ended in, formatted in the Mac's own locale and time zone (with the date only when that minute isn't today), without seconds.",
+          "run": ". \"$T3_PATCHER_ENV\" && node patcher/journeys/work-timestamps.mjs"
+        }
+      ],
+      "source": {
+        "patcherRevision": "f507e0019b97156a61d87a45759b8afc568b0cab",
+        "patchJsonPath": "patches/work-timestamps/patch.json",
+        "patchJsonSha256": "31a3a7c52e63ebf20bb96d0a9ad5ae1475e9376f923888d164d8c21df2a980b2",
+        "changesPatchPath": "patches/work-timestamps/changes.patch",
+        "changesPatchSha256": "8047e71a652ae340e438faf77b2747651e70e5ef545fbca7ce89d50074ade453",
+        "changesPatchBytes": 40387,
+        "importedCommit": "eaa3784ca1f87217f72a547b6469efc4e94e922a",
+        "importedTree": "c240ad5a0307ae1c936a17ca623a25324bda1f6e",
+        "filesTouchedCount": 18
+      }
+    }
+  ]
+}
