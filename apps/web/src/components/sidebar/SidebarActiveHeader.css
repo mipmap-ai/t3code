@@ -1,0 +1,95 @@
+/* Aligns the desktop Active section header with Working, Snoozed, and Settled in
+   sidebar-status-colors, including already-installed copies in <userdata>/themes/. */
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]:has(> [data-testid="sidebar-active-header-row"]) {
+  height: 32px !important;
+  margin-bottom: 0 !important;
+  padding: 0 !important;
+  background: none !important;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  li[data-thread-item]
+  + [data-testid="sidebar-pinned-divider"]:has(> [data-testid="sidebar-active-header-row"]) {
+  margin-top: 8px;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]:has(> [data-testid="sidebar-active-header-row"])::before,
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]:has(> [data-testid="sidebar-active-header-row"])::after {
+  content: none !important;
+  display: none !important;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]
+  > [data-testid="sidebar-active-header-row"] {
+  padding-left: 0 !important;
+  color: var(--sb-strong) !important;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]
+  > [data-testid="sidebar-active-header-row"]
+  > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 10px 0 8px;
+  border-radius: 6px;
+  background: var(--sb-tab);
+  box-shadow: inset 0 0 0 2px var(--sb-hollow);
+  color: var(--sb-on) !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.07em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]
+  > [data-testid="sidebar-active-header-row"]
+  > span:first-child::before {
+  content: "\2713";
+  content: "\2713" / "";
+  font-family: var(--sb-glyph-font);
+  font-size: calc(var(--sb-gs) * 0.76);
+  font-weight: 900;
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]
+  > [data-testid="sidebar-active-header-row"]
+  > span[aria-hidden] {
+  height: 2px !important;
+  border-radius: 1px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklab, var(--sb-strong) 60%, transparent),
+    color-mix(in oklab, var(--sb-strong) 12%, transparent)
+  ) !important;
+  visibility: visible !important;
+}
+
+html[data-theme-id="sidebar-status-colors"]
+  [data-testid="sidebar-pinned-divider"]
+  > [data-testid="sidebar-active-header-row"]
+  > span[data-testid="sidebar-active-count"] {
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--sb-strong) 60%, transparent);
+  color: var(--sb-strong) !important;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}

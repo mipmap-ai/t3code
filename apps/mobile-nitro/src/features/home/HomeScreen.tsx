@@ -153,6 +153,7 @@ import {
 import { PendingTaskRow } from "./PendingTaskRow.tsx";
 import { useScreenSize } from "../thread/embedWidth.ts";
 import {
+  ActiveSectionHeader,
   HomeEmptyState,
   ListEmptyCard,
   ProjectFolderHeader,
@@ -215,6 +216,10 @@ type Rows = {
     readonly onPress: () => void;
     readonly sidebarPane: boolean;
   };
+  activeHeader: {
+    readonly count: number;
+    readonly sidebarPane: boolean;
+  };
   shelf: {
     readonly kind: ShelfKind;
     readonly count: number;
@@ -257,6 +262,9 @@ const chatRenderers: ListRenderers<Rows> = {
     return <ProjectFolderHeader {...headerProps} />;
   },
   projectFolderMore: ({ item }) => <ProjectFolderMoreRow {...item.data} />,
+  activeHeader: ({ item }) => (
+    <ActiveSectionHeader count={item.data.count} sidebarPane={item.data.sidebarPane} />
+  ),
   shelf: ({ item }) => (
     <ShelfHeader
       kind={item.data.kind}
@@ -372,6 +380,8 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
   projectFolderMore: (left, right) =>
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.sidebarPane === right.data.sidebarPane,
+  activeHeader: (left, right) =>
+    left.data.count === right.data.count && left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
     left.data.count === right.data.count &&
     left.data.expanded === right.data.expanded &&
@@ -927,6 +937,7 @@ function ChatsContent() {
         settledCount: layout.settledCount,
         settledShelfExpanded,
         settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+        showActiveHeader: searchQuery.trim().length === 0,
         snoozeLabelNow,
         snoozeEnvironmentIds,
         moveAvailability,
@@ -938,6 +949,7 @@ function ChatsContent() {
       workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
+      searchQuery,
       snoozeLabelNow,
       snoozeEnvironmentIds,
       moveAvailability,
@@ -1369,6 +1381,15 @@ function ChatsContent() {
             hiddenCount: entry.hiddenCount,
             sidebarPane: inSidebar,
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
+          },
+        });
+      } else if (entry.type === "v2-active-header") {
+        listRows.push({
+          type: "activeHeader",
+          key: entry.key,
+          data: {
+            count: entry.count,
+            sidebarPane: inSidebar,
           },
         });
       } else {

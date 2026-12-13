@@ -4,6 +4,7 @@ import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
   type ProjectFolderDot,
 } from "@t3tools/client-runtime/state/thread-list";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { msg, plural, part } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -15,6 +16,8 @@ import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme, type Theme } from "../../ui/theme.ts";
 
+const ACTIVE_LABEL = msg({ context: "thread list section" })`Active`;
+
 const SHELF_LABELS = {
   working: msg({ context: "thread list section" })`Working`,
   snoozed: msg({ context: "thread list section" })`Snoozed`,
@@ -25,7 +28,81 @@ const SHELF_LABELS = {
 const SIDEBAR_EDGE_INSET = 18.5;
 export const SHELF_MIN_HEIGHT = 32;
 
-/** apps/mobile's ThreadListV2ShelfHeader: a label, the shelf's count, and a disclosure chevron. */
+export function ActiveSectionHeader(props: {
+  readonly count: number;
+  readonly sidebarPane?: boolean;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const sidebarPane = props.sidebarPane === true;
+  const edge = sidebarPane ? SIDEBAR_EDGE_INSET : 20;
+  const labelColor = sidebarPane ? theme.drawerForeground : theme.foreground;
+  const ruleColor = sidebarPane ? theme.drawerBorder : theme.border;
+  const activePillBg = themeColorWithAlpha(theme.online, theme.appearance === "dark" ? 0.16 : 0.12);
+  return (
+    <View
+      style={{ background: sidebarPane ? theme.drawer : theme.screen }}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 10,
+        minHeight: 48,
+        paddingTop: 12,
+        paddingBottom: 8,
+        paddingLeft: edge,
+        paddingRight: edge,
+      }}
+    >
+      <View
+        layout={{
+          width: 16,
+          height: 16,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <View
+          style={{
+            background: theme.online,
+            cornerRadius: 5,
+          }}
+          layout={{ width: 10, height: 10 }}
+        />
+      </View>
+      <Text
+        fontSize={18}
+        fontWeight="bold"
+        color={labelColor}
+        numberOfLines={1}
+        iosRenderer="core-text"
+      >
+        {m(ACTIVE_LABEL)}
+      </Text>
+      <View
+        style={{ background: activePillBg, cornerRadius: 999 }}
+        layout={{
+          paddingLeft: 10,
+          paddingRight: 10,
+          paddingTop: 2,
+          paddingBottom: 2,
+        }}
+      >
+        <Text
+          fontSize={12}
+          fontWeight="bold"
+          color={theme.done}
+          numberOfLines={1}
+          iosRenderer="core-text"
+        >
+          {String(props.count)}
+        </Text>
+      </View>
+      <View style={{ background: ruleColor }} layout={{ flex: 1, height: 1 }} />
+    </View>
+  );
+}
+
+/** apps/mobile's ThreadListV2ShelfHeader: semantic dot, label, count pill, hairline rule, and chevron. */
 export function ShelfHeader(props: {
   readonly kind: keyof typeof SHELF_LABELS;
   readonly count: number;
@@ -36,33 +113,113 @@ export function ShelfHeader(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const color = props.sidebarPane === true ? theme.drawerForegroundMuted : theme.muted;
+  const sidebarPane = props.sidebarPane === true;
+  const edge = sidebarPane ? SIDEBAR_EDGE_INSET : 20;
+  const isWorking = props.kind === "working";
+  const isSnoozed = props.kind === "snoozed";
+  const isSettled = props.kind === "settled";
+  const labelColor = sidebarPane ? theme.drawerForeground : theme.foreground;
+  const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  const ruleColor = sidebarPane ? theme.drawerBorder : theme.border;
+  const chevronColor = sidebarPane ? theme.drawerForegroundMuted : theme.secondary;
+  const workingPillBg = themeColorWithAlpha(
+    theme.working,
+    theme.appearance === "dark" ? 0.16 : 0.12,
+  );
+  const workingHaloBg = themeColorWithAlpha(theme.working, 0.24);
   return (
     <Pressable
       onPress={props.onToggle}
+      style={{ background: sidebarPane ? theme.drawer : theme.screen }}
       layout={{
         flexDirection: "row",
         alignItems: "center",
         gap: 8,
         minHeight: SHELF_MIN_HEIGHT,
-        paddingLeft: props.sidebarPane === true ? SIDEBAR_EDGE_INSET : 20,
-        paddingRight: props.sidebarPane === true ? SIDEBAR_EDGE_INSET : 20,
+        paddingLeft: edge,
+        paddingRight: edge,
       }}
     >
+      {isWorking ? (
+        <View
+          style={{ background: workingHaloBg, cornerRadius: 8 }}
+          layout={{
+            width: 16,
+            height: 16,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <View
+            style={{ background: theme.working, cornerRadius: 5 }}
+            layout={{ width: 10, height: 10 }}
+          />
+        </View>
+      ) : (
+        <View
+          layout={{
+            width: 16,
+            height: 16,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <View
+            style={{
+              background: isSnoozed ? theme.warningForeground : theme.danger,
+              cornerRadius: 5,
+            }}
+            layout={{ width: 10, height: 10 }}
+          />
+        </View>
+      )}
       <Text
-        fontSize={13}
-        fontWeight="medium"
-        color={color}
+        fontSize={18}
+        fontWeight="bold"
+        color={labelColor}
         numberOfLines={1}
         iosRenderer="core-text"
-        layout={{ flex: 1 }}
       >
         {m(SHELF_LABELS[props.kind])}
       </Text>
-      <Text fontSize={13} color={color}>
-        {String(props.count)}
-      </Text>
-      <Icon name={props.expanded ? "chevron.down" : "chevron.right"} size={12} color={color} />
+      <View
+        style={{
+          background: isWorking ? workingPillBg : isSettled ? theme.dangerBackground : theme.subtle,
+          cornerRadius: 999,
+        }}
+        layout={{
+          paddingLeft: 10,
+          paddingRight: 10,
+          paddingTop: 2,
+          paddingBottom: 2,
+        }}
+      >
+        <Text
+          fontSize={12}
+          fontWeight="bold"
+          color={isWorking ? theme.working : isSettled ? theme.danger : mutedColor}
+          numberOfLines={1}
+          iosRenderer="core-text"
+        >
+          {String(props.count)}
+        </Text>
+      </View>
+      <View style={{ background: ruleColor }} layout={{ flex: 1, height: 1 }} />
+      <View
+        style={{ background: theme.subtle, cornerRadius: 14 }}
+        layout={{
+          width: 28,
+          height: 28,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon
+          name={props.expanded ? "chevron.down" : "chevron.right"}
+          size={13}
+          color={chevronColor}
+        />
+      </View>
     </Pressable>
   );
 }

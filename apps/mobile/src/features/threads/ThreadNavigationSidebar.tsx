@@ -89,6 +89,7 @@ import {
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
+  ThreadListV2ActiveHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
@@ -96,6 +97,7 @@ import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import {
+  collectThreadListStickyHeaderIndices,
   isThreadListV2ListItem,
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
@@ -428,6 +430,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         ]
       : threadListV2Items;
   const listItems: readonly SidebarListItem[] = insertThreadListShelfSpacer(baseListItems);
+  const stickyHeaderIndices = collectThreadListStickyHeaderIndices(listItems);
   const iosListPaddingBottom = Math.max(noticeClearance, Math.max(insets.bottom, 16) + 16);
   const androidListPaddingBottom = Math.max(
     // The list ends this inset above the bottom the notice measures from.
@@ -684,6 +687,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "v2-active-header":
+        return <ThreadListV2ActiveHeader count={item.count} pane="sidebar" />;
       case "v2-working-shelf":
         return (
           <ThreadListV2WorkingShelfHeader
@@ -815,6 +820,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 renderScrollComponent={NativeScrollView}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
+                stickyHeaderIndices={stickyHeaderIndices}
                 drawDistance={500}
                 estimatedItemSize={64}
                 maintainVisibleContentPosition={maintainVisibleContentPosition}
@@ -884,6 +890,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 onLoad={shelfAnchor.sync}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
+                stickyHeaderIndices={stickyHeaderIndices}
                 drawDistance={500}
                 estimatedItemSize={64}
                 maintainVisibleContentPosition={maintainVisibleContentPosition}

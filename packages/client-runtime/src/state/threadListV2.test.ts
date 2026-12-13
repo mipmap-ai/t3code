@@ -51,10 +51,12 @@ describe("buildThreadListV2Items", () => {
     const rows = buildThreadListV2ListItems({
       ...layout,
       pendingTasks: [],
+      showActiveHeader: true,
       workingShelfExpanded: true,
       settledShelfExpanded: false,
     });
     expect(rows.map((row) => (row.type === "v2-thread" ? row.item.thread.id : row.type))).toEqual([
+      "v2-active-header",
       pinned!.id,
       active!.id,
       "v2-working-shelf",
@@ -62,5 +64,10 @@ describe("buildThreadListV2Items", () => {
       "v2-settled-shelf",
       settledOpen!.id,
     ]);
+    expect(rows[0]).toEqual({
+      type: "v2-active-header",
+      key: "v2-active-header",
+      count: 2,
+    });
   });
 });

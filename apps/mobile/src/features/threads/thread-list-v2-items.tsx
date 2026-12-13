@@ -388,12 +388,15 @@ function ThreadListV2Section(props: {
   const sidebarPane = props.pane === "sidebar";
   return (
     <View
-      className={cn("mb-1.5 mt-4 flex-row items-center gap-2.5", sidebarPane ? "px-3" : "px-5")}
+      className={cn(
+        "flex-row items-center gap-2.5 pb-2 pt-3.5",
+        sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
+      )}
     >
       <Text
         className={cn(
-          "text-xs font-t3-medium",
-          sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-tertiary",
+          "shrink-0 text-lg font-t3-bold",
+          sidebarPane ? "text-drawer-foreground" : "text-foreground",
         )}
       >
         {props.label}
@@ -408,6 +411,55 @@ const ThreadListV2SectionDivider = memo(function ThreadListV2SectionDivider(prop
   readonly pane?: "screen" | "sidebar";
 }) {
   return <ThreadListV2Section {...props} />;
+});
+
+const ACTIVE_HEADER_COPY = {
+  label: msg({ context: "thread list section" })`Active`,
+  count: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count }} active thread`,
+        other: part`${{ count }} active threads`,
+      },
+    )}`,
+} as const;
+
+export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(props: {
+  readonly count: number;
+  readonly pane?: "screen" | "sidebar";
+}) {
+  const m = useMessages();
+  const sidebarPane = props.pane === "sidebar";
+  return (
+    <View
+      accessibilityLabel={m(ACTIVE_HEADER_COPY.count({ count: props.count }))}
+      accessibilityRole="header"
+      className={cn(
+        "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3",
+        sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
+      )}
+    >
+      <View className="h-4 w-4 shrink-0 items-center justify-center">
+        <View className="h-2.5 w-2.5 rounded-full bg-adaptive-emerald-600-400" />
+      </View>
+      <Text
+        className={cn(
+          "shrink-0 text-lg font-t3-bold",
+          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+        )}
+        numberOfLines={1}
+      >
+        {m(ACTIVE_HEADER_COPY.label)}
+      </Text>
+      <View className="shrink-0 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5">
+        <Text className="text-xs font-t3-bold tabular-nums text-adaptive-emerald-700-300">
+          {props.count}
+        </Text>
+      </View>
+      <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
+    </View>
+  );
 });
 
 type ThreadListV2ShelfHeaderProps = {
@@ -468,7 +520,9 @@ function ThreadListV2ShelfHeader(
   const m = useMessages();
   const copy = SHELF_COPY[props.kind];
   const sidebarPane = props.pane === "sidebar";
-  const textToneClassName = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
+  const isWorking = props.kind === "working";
+  const isSnoozed = props.kind === "snoozed";
+  const isSettled = props.kind === "settled";
   return (
     <Pressable
       accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
@@ -478,27 +532,70 @@ function ThreadListV2ShelfHeader(
         disabled: props.disabled,
         expanded: props.expanded,
       }}
-      className={cn("min-h-8 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}
+      className={cn(
+        "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3.5",
+        sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
+      )}
       disabled={props.disabled}
       onPress={props.onToggle}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
+      {isWorking ? (
+        <View className="h-4 w-4 shrink-0 items-center justify-center rounded-full bg-adaptive-sky-500-a25-400-a25">
+          <View className="h-2.5 w-2.5 rounded-full bg-adaptive-sky-600-400" />
+        </View>
+      ) : (
+        <View className="h-4 w-4 shrink-0 items-center justify-center">
+          <View
+            className={cn(
+              "h-2.5 w-2.5 rounded-full",
+              isSnoozed ? "bg-warning-foreground" : "bg-danger-foreground",
+            )}
+          />
+        </View>
+      )}
       <Text
-        className={cn("min-w-0 flex-1 text-xs font-t3-medium", textToneClassName)}
+        className={cn(
+          "shrink-0 text-lg font-t3-bold",
+          sidebarPane ? "text-drawer-foreground" : "text-foreground",
+        )}
         numberOfLines={1}
       >
         {m(copy.label)}
       </Text>
-      <Text className={cn("shrink-0 text-xs tabular-nums", textToneClassName)}>{props.count}</Text>
-      <SymbolView
-        name="chevron.down"
-        size={12}
-        tintColorClassName={
-          sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
-        }
-        type="monochrome"
-        style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
-      />
+      <View
+        className={cn(
+          "shrink-0 rounded-full px-2.5 py-0.5",
+          isWorking ? "bg-adaptive-sky-500-a12-a16" : isSettled ? "bg-danger" : "bg-subtle",
+        )}
+      >
+        <Text
+          className={cn(
+            "text-xs font-t3-bold tabular-nums",
+            isWorking
+              ? "text-adaptive-sky-700-300"
+              : isSettled
+                ? "text-danger-foreground"
+                : sidebarPane
+                  ? "text-drawer-foreground-muted"
+                  : "text-foreground-muted",
+          )}
+        >
+          {props.count}
+        </Text>
+      </View>
+      <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
+      <View className="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle">
+        <SymbolView
+          name="chevron.down"
+          size={13}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-secondary"
+          }
+          type="monochrome"
+          style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
+        />
+      </View>
     </Pressable>
   );
 }

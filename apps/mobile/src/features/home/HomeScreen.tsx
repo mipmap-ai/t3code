@@ -8,6 +8,7 @@ import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
+import { useSharedValue } from "react-native-reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "../threads/threadListAnimations";
 import {
   type EnvironmentProject,
@@ -82,6 +83,7 @@ import {
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
+  ThreadListV2ActiveHeader,
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
@@ -91,6 +93,7 @@ import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
+  collectThreadListStickyHeaderIndices,
   isThreadListV2ListItem,
   threadListV2ListItemsAreEqual,
   THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
@@ -590,6 +593,8 @@ export function HomeScreen(props: HomeScreenProps) {
     onBeforeEnterSelection: () => openSwipeableRef.current?.close(),
   });
   const homeListItems = insertThreadListShelfSpacer(threadListV2Items);
+  const stickyHeaderIndices = collectThreadListStickyHeaderIndices(homeListItems);
+  const listScrollOffset = useSharedValue(Platform.OS === "ios" ? -contentTopInset : 0);
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
@@ -708,6 +713,11 @@ export function HomeScreen(props: HomeScreenProps) {
         onToggleShowAll: toggleProjectFolderShowAll,
         pane: sidebarSurface ? "sidebar" : "screen",
       });
+    }
+    if (item.type === "v2-active-header") {
+      return (
+        <ThreadListV2ActiveHeader count={item.count} pane={sidebarSurface ? "sidebar" : "screen"} />
+      );
     }
     if (item.type === "v2-working-shelf") {
       return (
@@ -1041,6 +1051,13 @@ export function HomeScreen(props: HomeScreenProps) {
                 onTouchCancel={(event) => trackListTouches(event, false)}
                 renderScrollComponent={Platform.OS === "ios" ? renderHomeScrollView : undefined}
                 data={homeListItems}
+                sharedValues={{ scrollOffset: listScrollOffset }}
+                stickyHeaderIndices={stickyHeaderIndices}
+                stickyHeaderConfig={
+                  Platform.OS === "ios" && contentTopInset > 0
+                    ? { offset: contentTopInset }
+                    : undefined
+                }
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) =>

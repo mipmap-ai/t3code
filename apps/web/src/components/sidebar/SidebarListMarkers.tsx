@@ -8,6 +8,7 @@ import {
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";
+import "./SidebarActiveHeader.css";
 import { SIDEBAR_SORTABLE_DRAG_DISABLED } from "./SidebarThreadRow";
 
 function SortableSidebarMarker(props: {
@@ -16,6 +17,7 @@ function SortableSidebarMarker(props: {
   children?: ReactNode;
   revealOverflow?: boolean;
   "data-testid"?: string;
+  "data-active-count"?: number | undefined;
 }) {
   const { node, setNodeRef, transform, transition } = useSortable({
     id: sidebarMarkerId(props.marker),
@@ -33,6 +35,7 @@ function SortableSidebarMarker(props: {
       ref={setNodeRef}
       data-thread-selection-safe
       data-testid={props["data-testid"]}
+      data-active-count={props["data-active-count"]}
       className={cn("list-none", props.className)}
       style={{
         transform: CSS.Translate.toString(transform),
@@ -80,12 +83,18 @@ export function SidebarDragBoundary(props: {
   label: string;
   visible: boolean;
   isDropTarget: boolean;
+  activeCount?: number | undefined;
 }) {
+  const showActiveHeader = !props.visible && props.activeCount !== undefined;
   return (
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      className={cn("pointer-events-none relative mx-0.5 -mb-px", props.visible ? "h-6" : "h-0")}
+      data-active-count={props.activeCount}
+      className={cn(
+        "pointer-events-none relative mx-0.5",
+        props.visible ? "-mb-px h-6" : showActiveHeader ? "h-8" : "-mb-px h-0",
+      )}
     >
       {props.visible ? (
         <div className="sidebar-drag-boundary-label absolute inset-x-2 top-1 flex h-4 items-center gap-2">
@@ -104,6 +113,28 @@ export function SidebarDragBoundary(props: {
               props.isDropTarget ? "bg-primary/50" : "bg-sidebar-foreground/25",
             )}
           />
+          {props.activeCount !== undefined ? (
+            <span
+              data-testid="sidebar-active-count"
+              className={cn(
+                "shrink-0 text-xs font-normal tabular-nums",
+                props.isDropTarget ? "text-primary" : "text-sidebar-foreground/80",
+              )}
+            >
+              {props.activeCount}
+            </span>
+          ) : null}
+        </div>
+      ) : showActiveHeader ? (
+        <div
+          data-testid="sidebar-active-header-row"
+          className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground"
+        >
+          <span className="min-w-0 truncate">{props.label}</span>
+          <span aria-hidden className="invisible h-px min-w-2 flex-1 bg-sidebar-border/50" />
+          <span data-testid="sidebar-active-count" className="font-normal tabular-nums">
+            {props.activeCount}
+          </span>
         </div>
       ) : null}
     </SortableSidebarMarker>

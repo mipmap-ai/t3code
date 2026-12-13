@@ -708,6 +708,7 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     buildThreadListV2ListItems({
       items: ids,
       pendingTasks: [],
+      showActiveHeader: true,
       settledCount: 1,
       settledShelfExpanded: true,
       settledShelfHeaderIndex: ids.length - 1,

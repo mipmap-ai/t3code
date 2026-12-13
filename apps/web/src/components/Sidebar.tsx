@@ -4034,6 +4034,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               label={gt({ context: "sidebar section" })`Active`}
                               visible={from !== null}
                               isDropTarget={dragTargetSection === "active"}
+                              activeCount={activeThreads.length}
                             />,
                           );
                           break;

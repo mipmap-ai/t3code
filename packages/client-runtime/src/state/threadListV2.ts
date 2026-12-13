@@ -524,6 +524,12 @@ export interface ThreadListV2PendingListItem<
   readonly showTrailingDivider: boolean;
 }
 
+export interface ThreadListV2ActiveHeaderListItem {
+  readonly type: "v2-active-header";
+  readonly key: "v2-active-header";
+  readonly count: number;
+}
+
 export interface ThreadListV2WorkingShelfListItem {
   readonly type: "v2-working-shelf";
   readonly key: "v2-working-shelf";
@@ -571,6 +577,7 @@ export type ThreadListV2ListItem<P extends ThreadListPendingTask = ThreadListPen
   | ThreadListV2PendingListItem<P>
   | ThreadListV2ProjectFolderListItem
   | ThreadListV2ProjectFolderMoreListItem
+  | ThreadListV2ActiveHeaderListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
   | ThreadListV2SettledShelfListItem;
@@ -665,6 +672,8 @@ export function threadListV2ListItemsAreEqual<P extends ThreadListPendingTask>(
     case "v2-project-folder":
     case "v2-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "v2-active-header":
+      return previous.type === "v2-active-header" && previous.count === item.count;
     case "v2-working-shelf":
       return (
         previous.type === "v2-working-shelf" &&
@@ -725,6 +734,7 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
   readonly settledCount?: number;
   readonly settledShelfExpanded?: boolean;
   readonly settledShelfHeaderIndex?: number | null;
+  readonly showActiveHeader?: boolean;
   readonly snoozeLabelNow?: string;
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly queuedThreadKeys?: ReadonlySet<string>;
@@ -782,11 +792,22 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
   const shelfDisabled = input.shelfPreferencesLoading === true;
+  const activeItems =
+    input.projectFolders != null
+      ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
+      : threadItems.slice(0, activeEnd);
   const result: ThreadListV2ListItem<P>[] = [
     ...pendingItems,
-    ...(input.projectFolders != null
-      ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
-      : threadItems.slice(0, activeEnd)),
+    ...(input.showActiveHeader === true && input.projectFolders == null && activeEnd > 0
+      ? [
+          {
+            type: "v2-active-header" as const,
+            key: "v2-active-header" as const,
+            count: activeEnd,
+          },
+        ]
+      : []),
+    ...activeItems,
   ];
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({

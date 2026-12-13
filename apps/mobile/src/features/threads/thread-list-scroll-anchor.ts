@@ -53,6 +53,7 @@ export function isSimpleActiveInsertion<ItemT extends ScrollAnchorItem>(
       if (
         item.type !== "v2-thread" &&
         item.type !== "v2-pending" &&
+        item.type !== "v2-active-header" &&
         item.type !== "v2-project-folder" &&
         item.type !== "v2-project-folder-more"
       ) {

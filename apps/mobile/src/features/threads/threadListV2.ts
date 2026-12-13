@@ -402,6 +402,12 @@ export interface ThreadListV2PendingListItem {
   readonly showTrailingDivider: boolean;
 }
 
+export interface ThreadListV2ActiveHeaderListItem {
+  readonly type: "v2-active-header";
+  readonly key: "v2-active-header";
+  readonly count: number;
+}
+
 export interface ThreadListV2WorkingShelfListItem {
   readonly type: "v2-working-shelf";
   readonly key: "v2-working-shelf";
@@ -432,6 +438,7 @@ export type ThreadListV2ListItem =
   | ThreadListV2PendingListItem
   | ThreadListV2ProjectFolderListItem
   | ThreadListV2ProjectFolderMoreListItem
+  | ThreadListV2ActiveHeaderListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
   | ThreadListV2SettledShelfListItem;
@@ -444,10 +451,29 @@ export function isThreadListV2ListItem(value: {
     value.type === "v2-pending" ||
     value.type === "v2-project-folder" ||
     value.type === "v2-project-folder-more" ||
+    value.type === "v2-active-header" ||
     value.type === "v2-working-shelf" ||
     value.type === "v2-snoozed-shelf" ||
     value.type === "v2-settled-shelf"
   );
+}
+
+export function collectThreadListStickyHeaderIndices(
+  items: ReadonlyArray<{ readonly type: string }>,
+): number[] | undefined {
+  const indices: number[] = [];
+  for (let index = 0; index < items.length; index++) {
+    const type = items[index]?.type;
+    if (
+      type === "v2-active-header" ||
+      type === "v2-working-shelf" ||
+      type === "v2-snoozed-shelf" ||
+      type === "v2-settled-shelf"
+    ) {
+      indices.push(index);
+    }
+  }
+  return indices.length > 0 ? indices : undefined;
 }
 
 /** Compare rebuilt items by content so minute ticks and partition runs do not re-render every mounted row. */
@@ -486,6 +512,8 @@ export function threadListV2ListItemsAreEqual(
     case "v2-project-folder":
     case "v2-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "v2-active-header":
+      return previous.type === "v2-active-header" && previous.count === item.count;
     case "v2-working-shelf":
       return (
         previous.type === "v2-working-shelf" &&
@@ -551,6 +579,7 @@ export function buildThreadListV2ListItems(input: {
   readonly pinReorderEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly activeReorderEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly workingShelfEnabled?: boolean;
+  readonly showActiveHeader?: boolean;
   readonly queuedThreadKeys?: ReadonlySet<string>;
   readonly moveAvailability?: ReadonlyMap<string, ThreadMoveAvailability>;
   readonly shelfPreferencesLoading?: boolean;
@@ -613,11 +642,22 @@ export function buildThreadListV2ListItems(input: {
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
   const shelfDisabled = input.shelfPreferencesLoading === true;
+  const activeItems =
+    input.projectFolders != null
+      ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
+      : threadItems.slice(0, activeEnd);
   const result: ThreadListV2ListItem[] = [
     ...pendingItems,
-    ...(input.projectFolders != null
-      ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
-      : threadItems.slice(0, activeEnd)),
+    ...(input.showActiveHeader === true && input.projectFolders == null && activeEnd > 0
+      ? [
+          {
+            type: "v2-active-header" as const,
+            key: "v2-active-header" as const,
+            count: activeEnd,
+          },
+        ]
+      : []),
+    ...activeItems,
   ];
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
