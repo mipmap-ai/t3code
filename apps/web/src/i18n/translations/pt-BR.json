@@ -10116,6 +10116,9 @@
       }
     ]
   ],
+  "7492f887eef9f219": ["Você parou após ", ["duration"], " · ", ["time"]],
+  "8c04dca53da3db24": ["Trabalhou por ", ["duration"], " · ", ["time"]],
+  "d498c5f4f2ce78dc": ["Continuou por ", ["duration"], " · ", ["time"]],
   "42b5d2e261922d73": "Tentativa substituída",
   "c2cd1abeed1da46d": "Compactação do contexto",
   "b155a9a21242207e": "Contexto de",

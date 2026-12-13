@@ -10036,6 +10036,9 @@
       }
     ]
   ],
+  "7492f887eef9f219": ["Du stoppade efter ", ["duration"], " · ", ["time"]],
+  "8c04dca53da3db24": ["Arbetade i ", ["duration"], " · ", ["time"]],
+  "d498c5f4f2ce78dc": ["Fortsatte i ", ["duration"], " · ", ["time"]],
   "42b5d2e261922d73": "Ersatt försök",
   "c2cd1abeed1da46d": "Kontextkomprimering",
   "b155a9a21242207e": "Kontext från",

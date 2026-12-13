@@ -9,8 +9,11 @@ import {
   deriveMessagesTimelineRowsWithState,
   type StableMessagesTimelineRowsState,
   type MessagesTimelineRow,
+  type WorkEndTimeFormat,
+  workEndTimeFormat,
 } from "./MessagesTimeline.logic";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import { useDeadlinePassed } from "../../hooks/useDeadline";
 
 const EMPTY_TIMELINE_RUNS: ReadonlyArray<HandoffTimelineRun> = [];
 
@@ -74,6 +77,37 @@ function createRowsProjector() {
     current = { identity, locale, projection };
     return projection.rows;
   };
+}
+
+function readSystemLocale(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const tag = window.desktopBridge?.getSystemLocale()?.trim();
+  if (!tag) return undefined;
+  try {
+    Intl.DateTimeFormat.supportedLocalesOf([tag]);
+    return tag;
+  } catch {
+    return undefined;
+  }
+}
+
+function readWorkEndTimeFormat() {
+  const now = new Date();
+  const nextDay = new Date(now);
+  nextDay.setHours(24, 0, 0, 0);
+  const locale = readSystemLocale();
+  return {
+    nextDayMs: nextDay.getTime(),
+    format: workEndTimeFormat(locale === undefined ? { now } : { now, locale }),
+  };
+}
+
+/** Rebuilt at local midnight, so a turn that ended yesterday gains its date. */
+export function useWorkEndTimeFormat(): WorkEndTimeFormat {
+  const [state, setState] = useState(readWorkEndTimeFormat);
+  const nextDayPassed = useDeadlinePassed(state.nextDayMs);
+  if (nextDayPassed) setState(readWorkEndTimeFormat);
+  return state.format;
 }
 
 /**

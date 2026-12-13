@@ -9922,6 +9922,9 @@
       }
     ]
   ],
+  "7492f887eef9f219": ["You stopped after ", ["duration"], " · ", ["time"]],
+  "8c04dca53da3db24": ["Worked for ", ["duration"], " · ", ["time"]],
+  "d498c5f4f2ce78dc": ["Continued for ", ["duration"], " · ", ["time"]],
   "42b5d2e261922d73": "Superseded attempt",
   "c2cd1abeed1da46d": "Context compaction",
   "b155a9a21242207e": "Context from",

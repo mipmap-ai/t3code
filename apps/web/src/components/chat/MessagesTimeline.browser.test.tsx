@@ -52,6 +52,7 @@ import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { useWorkEndTimeFormat } from "./useTimelineRows";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
 const environmentQuery = vi.hoisted(() => ({
@@ -147,6 +148,14 @@ vi.mock(import("~/state/session"), async (original) => {
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 const CREATED_AT = "2026-03-17T19:12:28.000Z";
+// The fold row names when the turn ended in this browser's own zone; CREATED_AT is an earlier day.
+const WORKED_AT_CREATED_AT = `Worked for 1ms · ${new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+}).format(new Date(CREATED_AT))}`;
 
 type TimelineProps = ComponentProps<typeof MessagesTimeline>;
 type Entry = TimelineProps["timelineEntries"][number];
@@ -417,7 +426,7 @@ describe("MessagesTimeline work rows", () => {
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
       container,
     });
-    const heading = screen.getByRole("button", { name: /^Worked for/ });
+    const heading = screen.getByRole("button", { name: WORKED_AT_CREATED_AT, exact: true });
     await expect.element(heading).toHaveStyle({ pointerEvents: "auto" });
     const viewport = props.listRef.current!.getScrollableNode()!;
     const distanceFromEnd = () =>
@@ -767,6 +776,70 @@ describe("MessagesTimeline work rows", () => {
     await userEvent.keyboard(" ");
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(consoleError).not.toHaveBeenCalled();
+  });
+});
+
+describe("useWorkEndTimeFormat", () => {
+  function WorkEndTime(props: { readonly endIso: string }) {
+    return <output>{useWorkEndTimeFormat()(props.endIso)}</output>;
+  }
+
+  it("adds the date to a turn that ended yesterday once local midnight passes", async () => {
+    const endedAt = new Date(2026, 2, 17, 23, 58);
+    const time: Intl.DateTimeFormatOptions = {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    };
+    using _timers = fakeTimers({ now: new Date(2026, 2, 17, 23, 59) });
+    await using screen = await render(<WorkEndTime endIso={endedAt.toISOString()} />);
+    const shown = () => screen.getByRole("status").element().textContent;
+    await vi.waitFor(() =>
+      expect(shown()).toBe(new Intl.DateTimeFormat(undefined, time).format(endedAt)),
+    );
+
+    await act(() => vi.advanceTimersByTime(2 * 60_000));
+
+    const withDate: Intl.DateTimeFormatOptions = { ...time, month: "short", day: "numeric" };
+    await vi.waitFor(() =>
+      expect(shown()).toBe(new Intl.DateTimeFormat(undefined, withDate).format(endedAt)),
+    );
+  });
+
+  it("uses the OS locale from desktopBridge.getSystemLocale when available", async () => {
+    const endedAt = new Date(2026, 2, 17, 23, 58);
+    const time: Intl.DateTimeFormatOptions = {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    };
+    using _timers = fakeTimers({ now: new Date(2026, 2, 17, 23, 59) });
+    using _bridge = stubGlobal("desktopBridge", {
+      getSystemLocale: () => "en-US-u-hc-h23",
+    });
+    await using screen = await render(<WorkEndTime endIso={endedAt.toISOString()} />);
+    const shown = () => screen.getByRole("status").element().textContent;
+    await vi.waitFor(() =>
+      expect(shown()).toBe(new Intl.DateTimeFormat("en-US-u-hc-h23", time).format(endedAt)),
+    );
+  });
+
+  it("falls back to the runtime locale when desktopBridge.getSystemLocale is invalid", async () => {
+    const endedAt = new Date(2026, 2, 17, 23, 58);
+    const time: Intl.DateTimeFormatOptions = {
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    };
+    using _timers = fakeTimers({ now: new Date(2026, 2, 17, 23, 59) });
+    using _bridge = stubGlobal("desktopBridge", {
+      getSystemLocale: () => "not_a_valid_locale!!!",
+    });
+    await using screen = await render(<WorkEndTime endIso={endedAt.toISOString()} />);
+    const shown = () => screen.getByRole("status").element().textContent;
+    await vi.waitFor(() =>
+      expect(shown()).toBe(new Intl.DateTimeFormat(undefined, time).format(endedAt)),
+    );
   });
 });
 

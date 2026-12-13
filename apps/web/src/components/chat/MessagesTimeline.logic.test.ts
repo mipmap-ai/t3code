@@ -32,9 +32,31 @@ import {
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
+  workEndTimeFormat,
   workEntryDisplayLabel,
   workEntryIsVisibleInGroup,
 } from "./MessagesTimeline.logic";
+
+// Shows the instant a fold label was given, so a test can tell which end it used.
+const endInstant = (endIso: string) => endIso;
+
+describe("workEndTimeFormat", () => {
+  it.each([
+    ["en-US", "America/New_York", "2026-11-25T15:00:00Z", "2026-11-26T02:42:59Z", "9:42 PM EST"],
+    [
+      "en-US",
+      "America/New_York",
+      "2026-11-25T15:00:00Z",
+      "2026-11-24T02:42:00Z",
+      "Nov 23, 9:42 PM EST",
+    ],
+    ["en-GB", "Europe/London", "2026-11-25T08:00:00Z", "2026-11-25T21:42:10Z", "21:42 GMT"],
+    ["en-GB", "Europe/London", "2026-11-25T08:00:00Z", "2026-11-24T23:59:00Z", "24 Nov, 23:59 GMT"],
+    ["en-US", "America/New_York", "2026-11-25T15:00:00Z", "unknown", null],
+  ] as const)("in %s at %s on %s formats %s as %j", (locale, timeZone, now, endIso, expected) => {
+    expect(workEndTimeFormat({ now: new Date(now), locale, timeZone })(endIso)).toEqual(expected);
+  });
+});
 
 describe("deriveMessagesTimelineRows", () => {
   it.each(["waiting"] as const)(
@@ -384,6 +406,133 @@ describe("deriveMessagesTimelineRows", () => {
     expect(userRow?.revertTurnCount).toBe(0);
   });
 
+  it("folds the first assistant message and settled work before the terminal response", () => {
+    const timelineEntries = [
+      {
+        id: "user-entry",
+        kind: "message" as const,
+        createdAt: "2026-01-01T00:00:00Z",
+        message: {
+          id: "user-1" as never,
+          role: "user" as const,
+          text: "Build it",
+          runId: null,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+          streaming: false,
+        },
+      },
+      {
+        id: "assistant-first-entry",
+        kind: "message" as const,
+        createdAt: "2026-01-01T00:00:05Z",
+        message: {
+          id: "assistant-first" as never,
+          role: "assistant" as const,
+          text: "Synthetic deployment checklist\n1. Confirm the deployment is ready.",
+          runId: "turn-1" as never,
+          createdAt: "2026-01-01T00:00:05Z",
+          updatedAt: "2026-01-01T00:00:06Z",
+          streaming: false,
+        },
+      },
+      {
+        id: "work-entry-1",
+        kind: "work" as const,
+        createdAt: "2026-01-01T00:00:08Z",
+        entry: {
+          id: "work-1",
+          createdAt: "2026-01-01T00:00:08Z",
+          runId: "turn-1" as never,
+          label: "Ran command",
+          tone: "tool" as const,
+        },
+      },
+      {
+        id: "assistant-final-entry",
+        kind: "message" as const,
+        createdAt: "2026-01-01T00:00:20Z",
+        message: {
+          id: "assistant-final" as never,
+          role: "assistant" as const,
+          text: "Done",
+          runId: "turn-1" as never,
+          createdAt: "2026-01-01T00:00:20Z",
+          updatedAt: "2026-01-01T00:00:22Z",
+          streaming: false,
+        },
+      },
+    ];
+
+    const rowsWith = (formatWorkEndTime: (endIso: string) => string | null) =>
+      deriveMessagesTimelineRows({
+        timelineEntries,
+        isWorking: false,
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+        formatWorkEndTime,
+      });
+    const foldLabel = (rows: ReadonlyArray<MessagesTimelineRow>) =>
+      rows.find((row) => row.kind === "turn-fold")?.label;
+    const collapsedRows = rowsWith(endInstant);
+
+    const foldRow = collapsedRows.find(
+      (row): row is Extract<(typeof collapsedRows)[number], { kind: "turn-fold" }> =>
+        row.kind === "turn-fold",
+    );
+    expect(foldRow?.runId).toBe("turn-1");
+    expect(foldRow?.expanded).toBe(false);
+    expect(foldRow?.label).toBe("Worked for 22s · 2026-01-01T00:00:22Z");
+    expect(
+      foldLabel(
+        rowsWith(
+          workEndTimeFormat({
+            now: new Date("2026-01-01T12:00:00Z"),
+            locale: "en-US",
+            timeZone: "America/New_York",
+          }),
+        ),
+      ),
+    ).toBe("Worked for 22s · Dec 31, 7:00 PM EST");
+    expect(
+      foldLabel(
+        rowsWith(
+          workEndTimeFormat({
+            now: new Date("2026-01-01T12:00:00Z"),
+            locale: "en-GB",
+            timeZone: "UTC",
+          }),
+        ),
+      ),
+    ).toBe("Worked for 22s · 00:00 UTC");
+    expect(collapsedRows.map((row) => row.id)).toEqual([
+      "user-entry",
+      "turn-fold:turn-1",
+      "assistant-final-entry",
+    ]);
+
+    const expandedRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      expandedRunIds: new Set(["turn-1" as never]),
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(expandedRows.map((row) => row.id)).toEqual([
+      "user-entry",
+      "turn-fold:turn-1",
+      "assistant-first-entry",
+      "work-entry-1",
+      "assistant-final-entry",
+    ]);
+    expect(
+      expandedRows.find((row) => row.kind === "turn-fold" && row.expanded === true),
+    ).toBeDefined();
+  });
+
   it.each([1])("folds %i completed activities after the terminal response", (count) => {
     const runId = RunId.make("turn-1");
     const timelineEntries = [
@@ -553,6 +702,7 @@ describe("deriveMessagesTimelineRows", () => {
         expandedRunIds,
         turnDiffSummaries: [],
         supportsConversationRollback: false,
+        formatWorkEndTime: endInstant,
       });
 
     const segmentKey = RunId.make(`${runId}:steer:steer`);
@@ -565,8 +715,11 @@ describe("deriveMessagesTimelineRows", () => {
       "final",
       "late-subagent",
     ]);
-    expect(collapsed[1]).toMatchObject({ label: "Worked for 30s" });
-    expect(collapsed[3]).toMatchObject({ label: "Continued for 20s", createdAt: time(10) });
+    expect(collapsed[1]).toMatchObject({ label: `Worked for 30s · ${time(30)}` });
+    expect(collapsed[3]).toMatchObject({
+      label: `Continued for 20s · ${time(30)}`,
+      createdAt: time(10),
+    });
 
     expect(rows(new Set([segmentKey])).map((row) => row.id)).toEqual([
       "prompt",
@@ -2032,6 +2185,7 @@ describe("v2 run and attempt history", () => {
         isWorking: false,
         turnDiffSummaries: [],
         supportsConversationRollback: false,
+        formatWorkEndTime: endInstant,
       });
 
       const foldedRunIds = rows.flatMap((row) => (row.kind === "turn-fold" ? [row.runId] : []));
@@ -2039,7 +2193,7 @@ describe("v2 run and attempt history", () => {
       expect(foldedRunIds).toContain("turn-1");
       expect(rows.some((row) => row.id === "stopped-work-1")).toBe(false);
       expect(rows.find((row) => row.id === "turn-fold:turn-1")).toMatchObject({
-        label: expectedLabel,
+        label: `${expectedLabel} · ${time(lastWorkStatus === "cancelled" ? lastWorkEnd : 5)}`,
       });
     },
   );

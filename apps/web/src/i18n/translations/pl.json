@@ -25603,5 +25603,8 @@
   "dded58272f20fa02": "Czat: Następna zakładka",
   "e0f01dbe6af93284": ["Tura ", ["turn"], " · ", ["time"]],
   "e4cadc6a8a6245da": "Usuń zakładkę",
-  "fa2ff3f89b54b6e4": ["Zakładki w wątku (", ["count"], ")"]
+  "fa2ff3f89b54b6e4": ["Zakładki w wątku (", ["count"], ")"],
+  "7492f887eef9f219": ["Zatrzymano po ", ["duration"], " · ", ["time"]],
+  "8c04dca53da3db24": ["Pracowano przez ", ["duration"], " · ", ["time"]],
+  "d498c5f4f2ce78dc": ["Kontynuowano przez ", ["duration"], " · ", ["time"]]
 }

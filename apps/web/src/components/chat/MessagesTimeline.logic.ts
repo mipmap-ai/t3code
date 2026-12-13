@@ -522,6 +522,36 @@ function computeElapsedMs(startIso: string, endIso: string): number | null {
   return Math.max(0, end - start);
 }
 
+/** Formats when a turn's work ended, or returns null for an unreadable instant. */
+export type WorkEndTimeFormat = (endIso: string) => string | null;
+
+export function workEndTimeFormat(clock: {
+  readonly now: Date;
+  readonly locale?: string;
+  readonly timeZone?: string;
+}): WorkEndTimeFormat {
+  const time: Intl.DateTimeFormatOptions = {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  };
+  const { locale, timeZone } = clock;
+  const today = new Intl.DateTimeFormat(locale, { ...time, timeZone });
+  const otherDay = new Intl.DateTimeFormat(locale, {
+    ...time,
+    month: "short",
+    day: "numeric",
+    timeZone,
+  });
+  const localDate = new Intl.DateTimeFormat("en-US", { dateStyle: "short", timeZone });
+  const todayDate = localDate.format(clock.now);
+  return (endIso) => {
+    const end = Date.parse(endIso);
+    if (!Number.isFinite(end)) return null;
+    return (localDate.format(end) === todayDate ? today : otherDay).format(end);
+  };
+}
+
 function maxIsoTimestamp(a: string | null, b: string | null): string | null {
   if (a === null) return b;
   if (b === null) return a;
@@ -1354,6 +1384,7 @@ function deriveTurnFolds(input: {
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
   resolve: MessageResolver;
+  formatWorkEndTime: WorkEndTimeFormat | null;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
   // Interrupt events stay out of turn groups, but a stopped turn ran until its stop landed.
@@ -1471,21 +1502,28 @@ function deriveTurnFolds(input: {
     const stoppedAt = stoppedAtByRunId.get(runId) ?? null;
     const lastWorkEnd = timelineEntryEnd(lastTurnEntry);
     const lastEntryEnd = maxIsoTimestamp(lastWorkEnd, stoppedAt) ?? lastWorkEnd;
-    const elapsedMs =
+    const [startedAt, endedAt] =
       input.latestRun?.runId === runId && input.latestRun.startedAt && input.latestRun.completedAt
-        ? computeElapsedMs(input.latestRun.startedAt, input.latestRun.completedAt)
-        : computeElapsedMs(
+        ? [input.latestRun.startedAt, input.latestRun.completedAt]
+        : [
             group.startBoundary ?? firstEntry.createdAt,
             maxIsoTimestamp(terminalEntry?.message.updatedAt ?? null, lastEntryEnd) ?? lastEntryEnd,
-          );
+          ];
+    const elapsedMs = computeElapsedMs(startedAt, endedAt);
     const { resolve } = input;
+    const endTime = (endIso: string) => input.formatWorkEndTime?.(endIso) ?? null;
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
+    const time = duration === null ? null : endTime(endedAt);
     const label = isStoppedTurn
       ? duration
-        ? resolve(msg`You stopped after ${{ duration }}`)
+        ? time
+          ? resolve(msg`You stopped after ${{ duration }} · ${{ time }}`)
+          : resolve(msg`You stopped after ${{ duration }}`)
         : resolve(msg("You stopped this response"))
       : duration
-        ? resolve(msg`Worked for ${{ duration }}`)
+        ? time
+          ? resolve(msg`Worked for ${{ duration }} · ${{ time }}`)
+          : resolve(msg`Worked for ${{ duration }}`)
         : resolve(msg("Worked"));
 
     // The top row keeps the whole turn's time, steers included. Work after a
@@ -1506,16 +1544,16 @@ function deriveTurnFolds(input: {
       const entries = group.entries.slice(startIndex, group.steerSegments[index + 1]?.startIndex);
       const anchorEntry = entries[0];
       if (anchorEntry === undefined || !hidesNonCompactionWork(entries)) continue;
-      const segmentMs = computeElapsedMs(
-        steer.createdAt,
+      const segmentEnd =
         entries
           .filter((entry) => !lateSubagentIds.has(entry.id))
           .map(timelineEntryEnd)
           .reduce<string | null>(
             maxIsoTimestamp,
             index === group.steerSegments.length - 1 ? stoppedAt : null,
-          ) ?? steer.createdAt,
-      );
+          ) ?? steer.createdAt;
+      const segmentMs = computeElapsedMs(steer.createdAt, segmentEnd);
+      const segmentTime = segmentMs === null ? null : endTime(segmentEnd);
       foldsByAnchorEntryId.set(anchorEntry.id, {
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
@@ -1523,9 +1561,13 @@ function deriveTurnFolds(input: {
         hiddenEntryIds: segmentHiddenIds(entries),
         entryIds: new Set(entries.map((entry) => entry.id)),
         label:
-          segmentMs !== null
-            ? resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`)
-            : resolve(msg("Continued")),
+          segmentMs === null
+            ? resolve(msg("Continued"))
+            : segmentTime
+              ? resolve(
+                  msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }} · ${{ time: segmentTime }}`,
+                )
+              : resolve(msg`Continued for ${{ duration: formatDuration(segmentMs, resolve) }}`),
       });
     }
   }
@@ -1848,6 +1890,7 @@ function deriveTimelineTurnFolds(
       ),
     ]),
     resolve: m,
+    formatWorkEndTime: null,
   });
 }
 
@@ -1873,6 +1916,8 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    /** The fold rows' end time; keep it referentially stable so rows memoize. */
+    formatWorkEndTime?: WorkEndTimeFormat;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
@@ -1945,6 +1990,7 @@ export function deriveMessagesTimelineRows(
             ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
           ]),
           resolve,
+          formatWorkEndTime: input.formatWorkEndTime ?? null,
         });
   const standaloneTrailingWorkEntryIds =
     turnGroups === null
