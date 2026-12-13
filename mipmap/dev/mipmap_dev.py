@@ -841,17 +841,34 @@ def _run_with_vitest_lock(repo_root: pathlib.Path, fn: Callable[[], _T]) -> _T:
             os.close(fd)
 
 
+def _resolve_standalone_command(repo_root: pathlib.Path, check: dict[str, Any]) -> tuple[str, bool]:
+    """Return (command, needs_vitest_lock) so checks work standalone even without patcher/check.mjs."""
+    cmd = check["command"]
+    kind = check.get("kind")
+    has_patcher_check = (repo_root / "patcher" / "check.mjs").is_file()
+
+    if not has_patcher_check:
+        if cmd == "node patcher/check.mjs i18n" or kind == "i18n":
+            return "node scripts/i18n-check.ts", False
+        if cmd.startswith("node patcher/check.mjs vitest "):
+            rest = cmd[len("node patcher/check.mjs vitest ") :].strip()
+            if rest:
+                return f"vp test run {rest}", True
+
+    return cmd, kind == "mobile-vitest"
+
+
 def default_command_runner(
     repo_root: pathlib.Path,
     check: dict[str, Any],
     env: dict[str, str],
 ) -> tuple[int, str, str]:
-    """Execute a check command in the downstream repo without stack replay."""
+    """Execute a check command in the downstream repo without stack replay or external patcher."""
     run_env = dict(env)
     bin_dir = str(repo_root / "node_modules" / ".bin")
     run_env["PATH"] = f"{bin_dir}:{run_env.get('PATH', '')}" if run_env.get("PATH") else bin_dir
 
-    cmd = check["command"]
+    cmd, needs_lock = _resolve_standalone_command(repo_root, check)
     patcher_env = run_env.get("T3_PATCHER_ENV", "").strip()
     if patcher_env and pathlib.Path(patcher_env).is_file():
         shell_cmd = f'. {shlex.quote(patcher_env)} && {cmd}'
@@ -869,8 +886,8 @@ def default_command_runner(
         )
 
     # node patcher/check.mjs vitest already acquires patcher-vitest.lock internally;
-    # mobile-vitest runs vp directly, so serialize it on the same lock to prevent races.
-    if check.get("kind") == "mobile-vitest":
+    # mobile-vitest and standalone vp fallback run vp directly, so serialize on the same lock.
+    if needs_lock:
         res = _run_with_vitest_lock(repo_root, _exec)
     else:
         res = _exec()

@@ -1959,6 +1959,634 @@ class OngoingDriftTests(unittest.TestCase):
                     [(e["kind"], e.get("path")) for e in res_bad_base["refresh"]["verificationErrors"]],
                 )
 
+    def test_multi_feature_translation_moves_and_per_feature_attribution(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-sync-multi-i18n-") as tmpdir:
+            root = Path(tmpdir)
+            base_en = json.dumps({"base.ok": "OK"}, indent=2) + "\n"
+            patcher = root / "patcher"
+            patcher.mkdir()
+            _git(patcher, ["init", "-q", "-b", "main"])
+
+            alpha_m1 = {"id": "alpha", "title": "Alpha", "summary": "A", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            beta_m1 = {"id": "beta", "title": "Beta", "summary": "B", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            alpha_pj1 = (json.dumps(alpha_m1, indent=2) + "\n").encode("utf-8")
+            beta_pj1 = (json.dumps(beta_m1, indent=2) + "\n").encode("utf-8")
+            alpha_p1 = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1 +1,2 @@\n"
+                " base\n"
+                "+alpha1\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,3 +1,4 @@\n"
+                " {\n"
+                '-  "base.ok": "OK"\n'
+                '+  "base.ok": "OK",\n'
+                '+  "a.v1": "Alpha1"\n'
+                " }\n"
+            ).encode("utf-8")
+            beta_p1 = (
+                "diff --git a/beta.txt b/beta.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/beta.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+beta1\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,4 +1,5 @@\n"
+                " {\n"
+                '   "base.ok": "OK",\n'
+                '-  "a.v1": "Alpha1"\n'
+                '+  "a.v1": "Alpha1",\n'
+                '+  "b.v1": "Beta1"\n'
+                " }\n"
+            ).encode("utf-8")
+            idx0 = (json.dumps({"patches": [{"id": "alpha"}, {"id": "beta"}]}, indent=2) + "\n").encode("utf-8")
+            imp_rev = _commit_files(
+                patcher,
+                {
+                    "patches/index.json": idx0,
+                    "patches/alpha/patch.json": alpha_pj1,
+                    "patches/alpha/changes.patch": alpha_p1,
+                    "patches/beta/patch.json": beta_pj1,
+                    "patches/beta/changes.patch": beta_p1,
+                },
+                "initial alpha and beta",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", imp_rev])
+
+            fork = root / "fork"
+            fork.mkdir()
+            _git(fork, ["init", "-q", "-b", "main"])
+            merge_base = _commit_files(fork, {"app.txt": "base\n"}, "merge base")
+            _git(fork, ["checkout", "-q", "-b", "upstream-branch"])
+            upstream_commit = _commit_files(fork, {"upstream.txt": "up\n", "i18n/en.json": base_en}, "upstream")
+            _git(fork, ["update-ref", "refs/mipmap/upstream-base", upstream_commit])
+            _git(fork, ["checkout", "-q", "main"])
+            fork_commit = _commit_files(fork, {"fork.txt": "fork\n"}, "fork")
+            _git(fork, ["update-ref", "refs/mipmap/fork-base", fork_commit])
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            _git(fork, ["merge", "--no-ff", "-q", "-m", "merge upstream", upstream_commit], env_extra=env)
+            merge_commit = _git(fork, ["rev-parse", "HEAD"])
+            merge_tree = _git(fork, ["rev-parse", "HEAD^{tree}"])
+            c1 = _commit_files(
+                fork,
+                {
+                    "app.txt": "base\nalpha1\n",
+                    "i18n/en.json": json.dumps({"base.ok": "OK", "a.v1": "Alpha1"}, indent=2) + "\n",
+                },
+                "import alpha",
+            )
+            t1 = _git(fork, ["rev-parse", f"{c1}^{{tree}}"])
+            c2 = _commit_files(
+                fork,
+                {
+                    "beta.txt": "beta1\n",
+                    "i18n/en.json": json.dumps({"base.ok": "OK", "a.v1": "Alpha1", "b.v1": "Beta1"}, indent=2) + "\n",
+                },
+                "import beta",
+            )
+            t2 = _git(fork, ["rev-parse", f"{c2}^{{tree}}"])
+
+            manifest0: dict[str, Any] = {
+                "schemaVersion": 1,
+                "generatedBy": "test",
+                "patcher": {
+                    "revision": imp_rev,
+                    "shortRevision": imp_rev[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx0),
+                    "patchCount": 2,
+                },
+                "bases": {
+                    "fork": {"ref": "origin/main", "commit": fork_commit},
+                    "upstream": {"version": "0.1.0", "commit": upstream_commit},
+                    "mergeBase": merge_base,
+                    "mergeCommit": merge_commit,
+                    "mergeTree": merge_tree,
+                },
+                "stackComparison": {
+                    "importedPatchesTipCommit": c2,
+                    "importedPatchesTipTree": t2,
+                    "unaccountedCount": 0,
+                },
+                "features": [
+                    {
+                        "order": 1,
+                        **alpha_m1,
+                        "source": {
+                            "patcherRevision": imp_rev,
+                            "patchJsonSha256": cd.sha256_bytes(alpha_pj1),
+                            "changesPatchSha256": cd.sha256_bytes(alpha_p1),
+                            "importedCommit": c1,
+                            "importedTree": t1,
+                        },
+                    },
+                    {
+                        "order": 2,
+                        **beta_m1,
+                        "source": {
+                            "patcherRevision": imp_rev,
+                            "patchJsonSha256": cd.sha256_bytes(beta_pj1),
+                            "changesPatchSha256": cd.sha256_bytes(beta_p1),
+                            "importedCommit": c2,
+                            "importedTree": t2,
+                        },
+                    },
+                ],
+            }
+            anchor = _commit_files(fork, {cd.MANIFEST_PATH: json.dumps(manifest0, indent=2) + "\n"}, "anchor")
+            _git(fork, ["update-ref", "refs/mipmap/import-tip", anchor])
+
+            # Downstream extracts translations to per-feature catalogs, leaving base i18n/en.json at upstream.
+            c_ext = _commit_files(
+                fork,
+                {
+                    "i18n/en.json": base_en,
+                    "i18n/features/alpha/en.json": json.dumps({"a.v1": "Alpha1"}, indent=2) + "\n",
+                    "i18n/features/beta/en.json": json.dumps({"b.v1": "Beta1"}, indent=2) + "\n",
+                },
+                "extract translations",
+            )
+
+            # Step 1 (multi-feature update where ONLY alpha changes translation keys; beta only changes beta.txt).
+            alpha_m2 = {**alpha_m1, "version": 2}
+            beta_m2 = {**beta_m1, "version": 2}
+            alpha_pj2 = (json.dumps(alpha_m2, indent=2) + "\n").encode("utf-8")
+            beta_pj2 = (json.dumps(beta_m2, indent=2) + "\n").encode("utf-8")
+            alpha_p2 = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1 +1,2 @@\n"
+                " base\n"
+                "+alpha2\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,3 +1,4 @@\n"
+                " {\n"
+                '-  "base.ok": "OK"\n'
+                '+  "base.ok": "OK",\n'
+                '+  "a.v2": "Alpha2"\n'
+                " }\n"
+            ).encode("utf-8")
+            beta_p2 = (
+                "diff --git a/beta.txt b/beta.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/beta.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+beta2\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,4 +1,5 @@\n"
+                " {\n"
+                '   "base.ok": "OK",\n'
+                '-  "a.v2": "Alpha2"\n'
+                '+  "a.v2": "Alpha2",\n'
+                '+  "b.v1": "Beta1"\n'
+                " }\n"
+            ).encode("utf-8")
+            rev_s1 = _commit_files(
+                patcher,
+                {
+                    "patches/alpha/patch.json": alpha_pj2,
+                    "patches/alpha/changes.patch": alpha_p2,
+                    "patches/beta/patch.json": beta_pj2,
+                    "patches/beta/changes.patch": beta_p2,
+                },
+                "step1 alpha+beta only alpha changes i18n",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_s1])
+
+            manifest_s1 = json.loads(json.dumps(manifest0))
+            manifest_s1["features"][0]["version"] = 2
+            manifest_s1["features"][0]["source"].update(
+                {"patcherRevision": rev_s1, "patchJsonSha256": cd.sha256_bytes(alpha_pj2), "changesPatchSha256": cd.sha256_bytes(alpha_p2)}
+            )
+            manifest_s1["features"][1]["version"] = 2
+            manifest_s1["features"][1]["source"].update(
+                {"patcherRevision": rev_s1, "patchJsonSha256": cd.sha256_bytes(beta_pj2), "changesPatchSha256": cd.sha256_bytes(beta_p2)}
+            )
+            manifest_s1["refreshes"] = [
+                {
+                    "patcherRevision": rev_s1,
+                    "shortRevision": rev_s1[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx0),
+                    "features": [
+                        {
+                            "id": "alpha",
+                            "fromVersion": 1,
+                            "toVersion": 2,
+                            "patchJsonSha256": cd.sha256_bytes(alpha_pj2),
+                            "changesPatchSha256": cd.sha256_bytes(alpha_p2),
+                        },
+                        {
+                            "id": "beta",
+                            "fromVersion": 1,
+                            "toVersion": 2,
+                            "patchJsonSha256": cd.sha256_bytes(beta_pj2),
+                            "changesPatchSha256": cd.sha256_bytes(beta_p2),
+                        },
+                    ],
+                    "updatedPaths": ["app.txt", "beta.txt", "i18n/en.json"],
+                    "movedTranslations": {"i18n/en.json": "i18n/features/alpha/en.json"},
+                }
+            ]
+            _git(fork, ["checkout", "-q", "-b", "s1-clean", c_ext])
+            c_s1_clean = _commit_files(
+                fork,
+                {
+                    "app.txt": "base\nalpha2\n",
+                    "beta.txt": "beta2\n",
+                    "i18n/features/alpha/en.json": json.dumps({"a.v2": "Alpha2"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(manifest_s1, indent=2) + "\n",
+                },
+                "apply s1",
+            )
+            res_s1 = cd.check_ongoing_drift(repo=fork, ref="s1-clean", patcher_repo=patcher)
+            self.assertTrue(res_s1["ok"], res_s1)
+
+            # Step 2: BOTH alpha and beta change different keys in i18n/en.json in the SAME step!
+            alpha_m3 = {**alpha_m2, "version": 3}
+            beta_m3 = {**beta_m2, "version": 3}
+            alpha_pj3 = (json.dumps(alpha_m3, indent=2) + "\n").encode("utf-8")
+            beta_pj3 = (json.dumps(beta_m3, indent=2) + "\n").encode("utf-8")
+            alpha_p3 = (
+                "diff --git a/app.txt b/app.txt\n"
+                "--- a/app.txt\n"
+                "+++ b/app.txt\n"
+                "@@ -1 +1,2 @@\n"
+                " base\n"
+                "+alpha2\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,3 +1,5 @@\n"
+                " {\n"
+                '-  "base.ok": "OK"\n'
+                '+  "base.ok": "OK",\n'
+                '+  "a.v2": "Alpha2",\n'
+                '+  "a.v3": "Alpha3"\n'
+                " }\n"
+            ).encode("utf-8")
+            beta_p3 = (
+                "diff --git a/beta.txt b/beta.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/beta.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+beta2\n"
+                "diff --git a/i18n/en.json b/i18n/en.json\n"
+                "--- a/i18n/en.json\n"
+                "+++ b/i18n/en.json\n"
+                "@@ -1,5 +1,7 @@\n"
+                " {\n"
+                '   "base.ok": "OK",\n'
+                '   "a.v2": "Alpha2",\n'
+                '-  "a.v3": "Alpha3"\n'
+                '+  "a.v3": "Alpha3",\n'
+                '+  "b.v1": "Beta1",\n'
+                '+  "b.v2": "Beta2"\n'
+                " }\n"
+            ).encode("utf-8")
+            rev_s2 = _commit_files(
+                patcher,
+                {
+                    "patches/alpha/patch.json": alpha_pj3,
+                    "patches/alpha/changes.patch": alpha_p3,
+                    "patches/beta/patch.json": beta_pj3,
+                    "patches/beta/changes.patch": beta_p3,
+                },
+                "step2 both alpha and beta add i18n keys",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev_s2])
+
+            def _make_s2_manifest(moved_spec: Any) -> dict[str, Any]:
+                m = json.loads(json.dumps(manifest_s1))
+                m["features"][0]["version"] = 3
+                m["features"][0]["source"].update(
+                    {"patcherRevision": rev_s2, "patchJsonSha256": cd.sha256_bytes(alpha_pj3), "changesPatchSha256": cd.sha256_bytes(alpha_p3)}
+                )
+                m["features"][1]["version"] = 3
+                m["features"][1]["source"].update(
+                    {"patcherRevision": rev_s2, "patchJsonSha256": cd.sha256_bytes(beta_pj3), "changesPatchSha256": cd.sha256_bytes(beta_p3)}
+                )
+                m["refreshes"].append(
+                    {
+                        "patcherRevision": rev_s2,
+                        "shortRevision": rev_s2[:7],
+                        "indexJsonSha256": cd.sha256_bytes(idx0),
+                        "features": [
+                            {
+                                "id": "alpha",
+                                "fromVersion": 2,
+                                "toVersion": 3,
+                                "patchJsonSha256": cd.sha256_bytes(alpha_pj3),
+                                "changesPatchSha256": cd.sha256_bytes(alpha_p3),
+                            },
+                            {
+                                "id": "beta",
+                                "fromVersion": 2,
+                                "toVersion": 3,
+                                "patchJsonSha256": cd.sha256_bytes(beta_pj3),
+                                "changesPatchSha256": cd.sha256_bytes(beta_p3),
+                            },
+                        ],
+                        "updatedPaths": ["i18n/en.json"],
+                        "movedTranslations": moved_spec,
+                    }
+                )
+                return m
+
+            # 2a. Clean multi-feature movedTranslations dict -> PASSES.
+            m_s2_clean = _make_s2_manifest(
+                {
+                    "i18n/en.json": {
+                        "alpha": "i18n/features/alpha/en.json",
+                        "beta": "i18n/features/beta/en.json",
+                    }
+                }
+            )
+            _git(fork, ["checkout", "-q", "-b", "s2-clean", c_s1_clean])
+            c_s2_clean = _commit_files(
+                fork,
+                {
+                    "i18n/features/alpha/en.json": json.dumps({"a.v2": "Alpha2", "a.v3": "Alpha3"}, indent=2) + "\n",
+                    "i18n/features/beta/en.json": json.dumps({"b.v1": "Beta1", "b.v2": "Beta2"}, indent=2) + "\n",
+                    cd.MANIFEST_PATH: json.dumps(m_s2_clean, indent=2) + "\n",
+                },
+                "apply s2 multi-feature i18n",
+            )
+            res_s2 = cd.check_ongoing_drift(repo=fork, ref="s2-clean", patcher_repo=patcher)
+            self.assertTrue(res_s2["ok"], res_s2)
+            self.assertIn("i18n/features/alpha/en.json", res_s2["refresh"]["verifiedPaths"])
+            self.assertIn("i18n/features/beta/en.json", res_s2["refresh"]["verifiedPaths"])
+
+            # 2b. Single-string movedTranslations when 2 features changed keys -> fails closed as ambiguous.
+            _git(fork, ["checkout", "-q", "-b", "s2-ambiguous", c_s2_clean])
+            _commit_files(
+                fork,
+                {cd.MANIFEST_PATH: json.dumps(_make_s2_manifest({"i18n/en.json": "i18n/features/alpha/en.json"}), indent=2) + "\n"},
+                "ambiguous string mapping",
+            )
+            res_amb = cd.check_ongoing_drift(repo=fork, ref="s2-ambiguous", patcher_repo=patcher)
+            self.assertFalse(res_amb["ok"])
+            self.assertIn(
+                "refresh_moved_translation_ambiguous_owner",
+                [e["kind"] for e in res_amb["refresh"]["verificationErrors"]],
+            )
+
+            # 2c. Omitting beta from movedTranslations dict -> fails closed as unreviewed.
+            _git(fork, ["checkout", "-q", "-b", "s2-missing-owner", c_s2_clean])
+            _commit_files(
+                fork,
+                {cd.MANIFEST_PATH: json.dumps(_make_s2_manifest({"i18n/en.json": {"alpha": "i18n/features/alpha/en.json"}}), indent=2) + "\n"},
+                "omit beta owner",
+            )
+            res_mo = cd.check_ongoing_drift(repo=fork, ref="s2-missing-owner", patcher_repo=patcher)
+            self.assertFalse(res_mo["ok"])
+            self.assertIn(
+                "refresh_moved_translation_unreviewed",
+                [e["kind"] for e in res_mo["refresh"]["verificationErrors"]],
+            )
+
+            # 2d. Putting beta's key in alpha's file instead of beta's -> caught as missing key on beta.
+            _git(fork, ["checkout", "-q", "-b", "s2-swapped-keys", c_s2_clean])
+            _commit_files(
+                fork,
+                {
+                    "i18n/features/alpha/en.json": json.dumps({"a.v2": "Alpha2", "a.v3": "Alpha3", "b.v2": "Beta2"}, indent=2) + "\n",
+                    "i18n/features/beta/en.json": json.dumps({"b.v1": "Beta1"}, indent=2) + "\n",
+                },
+                "misattribute b.v2 to alpha",
+            )
+            res_sw = cd.check_ongoing_drift(repo=fork, ref="s2-swapped-keys", patcher_repo=patcher)
+            self.assertFalse(res_sw["ok"])
+            self.assertEqual(
+                [(e["kind"], e["targetPath"], e["key"]) for e in res_sw["refresh"]["verificationErrors"]],
+                [("refresh_translation_key_missing", "i18n/features/beta/en.json", "b.v2")],
+            )
+
+            # 2e. Verify update_refresh_digests.py --from-index 0 works across multi-feature range.
+            m_path = root / "range-manifest.json"
+            m_path.write_text(json.dumps(m_s2_clean, indent=2) + "\n", encoding="utf-8")
+            _git(fork, ["checkout", "-q", "s2-clean"])
+            rc_urd = urd.main(
+                [
+                    "--base-repo",
+                    str(fork),
+                    "--base-ref",
+                    c_ext,
+                    "--manifest",
+                    str(m_path),
+                    "--patcher-repo",
+                    str(patcher),
+                    "--from-index",
+                    "0",
+                    "--write",
+                ]
+            )
+            self.assertEqual(rc_urd, 0)
+            updated_m = json.loads(m_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                updated_m["refreshes"][1]["movedTranslations"]["i18n/en.json"],
+                {"alpha": "i18n/features/alpha/en.json", "beta": "i18n/features/beta/en.json"},
+            )
+
+    def test_order_rule_replay_for_added_feature_sorting_before_existing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-sync-order-rule-") as tmpdir:
+            root = Path(tmpdir)
+            patcher = root / "patcher"
+            patcher.mkdir()
+            _git(patcher, ["init", "-q", "-b", "main"])
+
+            tt_m1 = {"id": "thread-tags", "title": "Thread tags", "summary": "T", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            tt_pj1 = (json.dumps(tt_m1, indent=2) + "\n").encode("utf-8")
+            tt_p1 = (
+                "diff --git a/tags.txt b/tags.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/tags.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+tags1\n"
+            ).encode("utf-8")
+            idx0 = (json.dumps({"patches": [{"id": "thread-tags"}]}, indent=2) + "\n").encode("utf-8")
+            imp_rev = _commit_files(
+                patcher,
+                {"patches/index.json": idx0, "patches/thread-tags/patch.json": tt_pj1, "patches/thread-tags/changes.patch": tt_p1},
+                "initial thread-tags",
+            )
+
+            fork = root / "fork"
+            fork.mkdir()
+            _git(fork, ["init", "-q", "-b", "main"])
+            mb = _commit_files(fork, {"base.txt": "base\n"}, "mb")
+            _git(fork, ["checkout", "-q", "-b", "up"])
+            up_c = _commit_files(fork, {"up.txt": "up\n"}, "up")
+            _git(fork, ["update-ref", "refs/mipmap/upstream-base", up_c])
+            _git(fork, ["checkout", "-q", "main"])
+            fk_c = _commit_files(fork, {"fk.txt": "fk\n"}, "fk")
+            _git(fork, ["update-ref", "refs/mipmap/fork-base", fk_c])
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            _git(fork, ["merge", "--no-ff", "-q", "-m", "merge", up_c], env_extra=env)
+            mc = _git(fork, ["rev-parse", "HEAD"])
+            mt = _git(fork, ["rev-parse", "HEAD^{tree}"])
+            c1 = _commit_files(fork, {"tags.txt": "tags1\n"}, "import thread-tags")
+            t1 = _git(fork, ["rev-parse", f"{c1}^{{tree}}"])
+
+            manifest0: dict[str, Any] = {
+                "schemaVersion": 1,
+                "generatedBy": "test",
+                "patcher": {
+                    "revision": imp_rev,
+                    "shortRevision": imp_rev[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx0),
+                    "orderRule": cd.ORDER_RULE_DEFAULT_ALPHA,
+                    "patchCount": 1,
+                },
+                "bases": {
+                    "fork": {"ref": "origin/main", "commit": fk_c},
+                    "upstream": {"version": "0.1.0", "commit": up_c},
+                    "mergeBase": mb,
+                    "mergeCommit": mc,
+                    "mergeTree": mt,
+                },
+                "stackComparison": {"importedPatchesTipCommit": c1, "importedPatchesTipTree": t1, "unaccountedCount": 0},
+                "features": [
+                    {
+                        "order": 1,
+                        **tt_m1,
+                        "source": {
+                            "patcherRevision": imp_rev,
+                            "patchJsonSha256": cd.sha256_bytes(tt_pj1),
+                            "changesPatchSha256": cd.sha256_bytes(tt_p1),
+                            "importedCommit": c1,
+                            "importedTree": t1,
+                        },
+                    }
+                ],
+            }
+            anchor = _commit_files(fork, {cd.MANIFEST_PATH: json.dumps(manifest0, indent=2) + "\n"}, "anchor")
+            _git(fork, ["update-ref", "refs/mipmap/import-tip", anchor])
+
+            # Step 1: add supernova-mobile (sorts BEFORE thread-tags alphabetically) creating mobile_tags.txt.
+            sm_m1 = {"id": "supernova-mobile", "title": "Supernova mobile", "summary": "SM", "version": 1, "base": "0.1.0", "checks": [], "journeys": []}
+            sm_pj1 = (json.dumps(sm_m1, indent=2) + "\n").encode("utf-8")
+            sm_p1 = (
+                "diff --git a/mobile_tags.txt b/mobile_tags.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/mobile_tags.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+sm1\n"
+            ).encode("utf-8")
+            idx1 = (json.dumps({"patches": [{"id": "supernova-mobile"}, {"id": "thread-tags"}]}, indent=2) + "\n").encode("utf-8")
+            rev1 = _commit_files(
+                patcher,
+                {"patches/index.json": idx1, "patches/supernova-mobile/patch.json": sm_pj1, "patches/supernova-mobile/changes.patch": sm_p1},
+                "add supernova-mobile",
+            )
+
+            # Step 2: update thread-tags to patch mobile_tags.txt (requires supernova-mobile applied first!).
+            tt_m2 = {**tt_m1, "version": 2}
+            tt_pj2 = (json.dumps(tt_m2, indent=2) + "\n").encode("utf-8")
+            tt_p2 = (
+                "diff --git a/mobile_tags.txt b/mobile_tags.txt\n"
+                "--- a/mobile_tags.txt\n"
+                "+++ b/mobile_tags.txt\n"
+                "@@ -1 +1,2 @@\n"
+                " sm1\n"
+                "+tt2\n"
+                "diff --git a/tags.txt b/tags.txt\n"
+                "new file mode 100644\n"
+                "--- /dev/null\n"
+                "+++ b/tags.txt\n"
+                "@@ -0,0 +1 @@\n"
+                "+tags1\n"
+            ).encode("utf-8")
+            rev2 = _commit_files(
+                patcher,
+                {"patches/thread-tags/patch.json": tt_pj2, "patches/thread-tags/changes.patch": tt_p2},
+                "update thread-tags patching mobile_tags.txt",
+            )
+            _git(patcher, ["update-ref", "refs/remotes/origin/main", rev2])
+
+            manifest2 = json.loads(json.dumps(manifest0))
+            manifest2["features"][0]["version"] = 2
+            manifest2["features"][0]["source"].update(
+                {"patcherRevision": rev2, "patchJsonSha256": cd.sha256_bytes(tt_pj2), "changesPatchSha256": cd.sha256_bytes(tt_p2)}
+            )
+            manifest2["features"].append(
+                {
+                    "order": 2,
+                    **sm_m1,
+                    "source": {
+                        "patcherRevision": rev1,
+                        "patchJsonSha256": cd.sha256_bytes(sm_pj1),
+                        "changesPatchSha256": cd.sha256_bytes(sm_p1),
+                        "addedInRefreshRevision": rev1,
+                    },
+                }
+            )
+            manifest2["refreshes"] = [
+                {
+                    "patcherRevision": rev1,
+                    "shortRevision": rev1[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx1),
+                    "features": [
+                        {
+                            "id": "supernova-mobile",
+                            "action": "add",
+                            "fromVersion": None,
+                            "toVersion": 1,
+                            "patchJsonSha256": cd.sha256_bytes(sm_pj1),
+                            "changesPatchSha256": cd.sha256_bytes(sm_p1),
+                        }
+                    ],
+                    "updatedPaths": ["mobile_tags.txt"],
+                },
+                {
+                    "patcherRevision": rev2,
+                    "shortRevision": rev2[:7],
+                    "indexJsonSha256": cd.sha256_bytes(idx1),
+                    "features": [
+                        {
+                            "id": "thread-tags",
+                            "fromVersion": 1,
+                            "toVersion": 2,
+                            "patchJsonSha256": cd.sha256_bytes(tt_pj2),
+                            "changesPatchSha256": cd.sha256_bytes(tt_p2),
+                        }
+                    ],
+                    "updatedPaths": ["mobile_tags.txt"],
+                },
+            ]
+            _commit_files(
+                fork,
+                {"mobile_tags.txt": "sm1\ntt2\n", cd.MANIFEST_PATH: json.dumps(manifest2, indent=2) + "\n"},
+                "apply ordered refreshes",
+            )
+            res = cd.check_ongoing_drift(repo=fork, ref="HEAD", patcher_repo=patcher)
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["refresh"]["treeReplayVerified"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -24,6 +24,166 @@ from typing import Any
 MANIFEST_PATH = "mipmap/features.json"
 MANIFEST_SCHEMA_VERSION = 1
 DEFAULT_PATCHER_REF = "origin/main"
+ORDER_RULE_DEFAULT_ALPHA = "duplicate-view, journey-kit, then remaining alphabetical"
+
+
+def _order_active_features(active_order: list[str], order_rule: str | None) -> list[str]:
+    """Order active feature IDs according to the manifest's patcher.orderRule when declared."""
+    if order_rule == ORDER_RULE_DEFAULT_ALPHA:
+        seen = set(active_order)
+        lead = [fid for fid in ("duplicate-view", "journey-kit") if fid in seen]
+        rest = sorted(fid for fid in seen if fid not in ("duplicate-view", "journey-kit"))
+        return lead + rest
+    return list(active_order)
+
+
+def _compute_json_diff(
+    old_obj: dict[str, Any],
+    new_obj: dict[str, Any],
+) -> tuple[dict[str, Any], set[str], dict[str, Any]]:
+    """Return (set_keys, removed_keys, prev_values_for_modified_or_removed)."""
+    set_keys: dict[str, Any] = {}
+    prev_vals: dict[str, Any] = {}
+    for k, v in new_obj.items():
+        if k not in old_obj or old_obj[k] != v:
+            set_keys[k] = v
+            if k in old_obj:
+                prev_vals[k] = old_obj[k]
+    removed_keys: set[str] = set()
+    for k, old_v in old_obj.items():
+        if k not in new_obj:
+            removed_keys.add(k)
+            prev_vals[k] = old_v
+    return set_keys, removed_keys, prev_vals
+
+
+def _compute_step_json_deltas(
+    *,
+    replay_repo: Path,
+    src_path: str,
+    prev_tree: str,
+    cur_tree: str,
+    step_feature_ids: list[str],
+    prev_fid_trees: dict[str, tuple[str, str]] | None,
+    cur_fid_trees: dict[str, tuple[str, str]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+    """Attribute JSON translation catalog key deltas in a step to individual features.
+
+    Returns ({fid: {"setKeys": ..., "removedKeys": ..., "prevVals": ...}}, error_or_None).
+    Fails closed if JSON is invalid, two features mutate the same key in one step, or
+    per-feature deltas do not exactly account for the step's total prev_tree -> cur_tree delta.
+    """
+    total_old, old_err = _read_tree_json_object(replay_repo, None, prev_tree, src_path)
+    total_new, new_err = _read_tree_json_object(replay_repo, None, cur_tree, src_path)
+    if old_err == "missing":
+        total_old = {}
+        old_err = None
+    if old_err is not None or new_err is not None or total_old is None or total_new is None:
+        return {}, {
+            "kind": "refresh_translation_source_invalid",
+            "path": src_path,
+            "detail": old_err or new_err,
+        }
+
+    total_set, total_del, total_prev_vals = _compute_json_diff(total_old, total_new)
+    if len(step_feature_ids) == 1:
+        fid = step_feature_ids[0]
+        if not total_set and not total_del:
+            return {}, None
+        return {
+            fid: {
+                "setKeys": total_set,
+                "removedKeys": total_del,
+                "prevVals": total_prev_vals,
+            }
+        }, None
+
+    per_fid: dict[str, dict[str, Any]] = {}
+    key_owner: dict[str, str] = {}
+    union_set: dict[str, Any] = {}
+    union_del: set[str] = set()
+
+    for sfid in step_feature_ids:
+        if prev_fid_trees is not None and sfid in prev_fid_trees:
+            p_bt, p_at = prev_fid_trees[sfid]
+            p_old, p_err1 = _read_tree_json_object(replay_repo, None, p_bt, src_path)
+            p_new, p_err2 = _read_tree_json_object(replay_repo, None, p_at, src_path)
+            if p_err1 == "missing":
+                p_old = {}
+                p_err1 = None
+            if p_err2 == "missing":
+                p_new = {}
+                p_err2 = None
+            if p_err1 is not None or p_err2 is not None or p_old is None or p_new is None:
+                return {}, {
+                    "kind": "refresh_translation_source_invalid",
+                    "path": src_path,
+                    "featureId": sfid,
+                    "detail": p_err1 or p_err2,
+                }
+            p_set, p_del, _ = _compute_json_diff(p_old, p_new)
+        else:
+            p_set, p_del = {}, set()
+
+        if sfid in cur_fid_trees:
+            c_bt, c_at = cur_fid_trees[sfid]
+            c_old, c_err1 = _read_tree_json_object(replay_repo, None, c_bt, src_path)
+            c_new, c_err2 = _read_tree_json_object(replay_repo, None, c_at, src_path)
+            if c_err1 == "missing":
+                c_old = {}
+                c_err1 = None
+            if c_err2 == "missing":
+                c_new = {}
+                c_err2 = None
+            if c_err1 is not None or c_err2 is not None or c_old is None or c_new is None:
+                return {}, {
+                    "kind": "refresh_translation_source_invalid",
+                    "path": src_path,
+                    "featureId": sfid,
+                    "detail": c_err1 or c_err2,
+                }
+            c_set, c_del, _ = _compute_json_diff(c_old, c_new)
+        else:
+            c_set, c_del = {}, set()
+
+        fid_set = {k: v for k, v in c_set.items() if k not in p_set or p_set[k] != v}
+        fid_del = {k for k in p_set if k not in c_set} | (c_del - p_del)
+        if not fid_set and not fid_del:
+            continue
+
+        fid_prev_vals: dict[str, Any] = {}
+        for k in set(fid_set) | fid_del:
+            if k in key_owner:
+                return {}, {
+                    "kind": "refresh_moved_translation_key_conflict",
+                    "path": src_path,
+                    "key": k,
+                    "featureIds": sorted({key_owner[k], sfid}),
+                }
+            key_owner[k] = sfid
+            if k in p_set:
+                fid_prev_vals[k] = p_set[k]
+            elif k in total_prev_vals:
+                fid_prev_vals[k] = total_prev_vals[k]
+
+        union_set.update(fid_set)
+        union_del.update(fid_del)
+        per_fid[sfid] = {
+            "setKeys": fid_set,
+            "removedKeys": fid_del,
+            "prevVals": fid_prev_vals,
+        }
+
+    if union_set != total_set or union_del != total_del:
+        return {}, {
+            "kind": "refresh_moved_translation_attribution_mismatch",
+            "path": src_path,
+            "featureIds": list(step_feature_ids),
+            "unattributedSetKeys": sorted(k for k in total_set if k not in union_set or union_set[k] != total_set[k]),
+            "unattributedRemovedKeys": sorted(total_del - union_del),
+        }
+
+    return per_fid, None
 
 
 class DriftError(RuntimeError):
@@ -1038,10 +1198,13 @@ def _verify_refreshes(
                 for f in cur_features
                 if isinstance(f, dict) and isinstance(f.get("id"), str) and not _is_post_import_added_feature(f)
             ]
+        patcher_meta = manifest.get("patcher") if isinstance(manifest.get("patcher"), dict) else {}
+        order_rule = patcher_meta.get("orderRule") if isinstance(patcher_meta.get("orderRule"), str) else None
 
         with tempfile.TemporaryDirectory(prefix="mipmap-refresh-replay-") as tmpdir:
             replay_repo = init_replay_bare_repo(repo, Path(tmpdir))
             prev_tree = initial_tip_tree
+            prev_fid_trees: dict[str, tuple[str, str]] | None = None
             step_trees: list[str] = [initial_tip_tree]
             touched_paths: set[str] = set()
             moved_src_paths: set[str] = set()
@@ -1055,6 +1218,7 @@ def _verify_refreshes(
 
             for idx, entry, step_rev, step_specs in validated_steps:
                 prev_active_specs = dict(active_specs)
+                prev_active_order = list(active_order)
                 feats = entry.get("features") if isinstance(entry.get("features"), list) else []
                 step_feature_ids: list[str] = []
                 for f_entry in feats:
@@ -1066,6 +1230,7 @@ def _verify_refreshes(
                             active_specs[fid] = step_specs[fid]
                         if f_entry.get("action") == "add" and fid not in active_order:
                             active_order.append(fid)
+                active_order = _order_active_features(active_order, order_rule)
 
                 cur_tree: str | None = merge_tree
                 cur_fid_trees: dict[str, tuple[str, str]] = {}
@@ -1102,24 +1267,34 @@ def _verify_refreshes(
                     replay_ok = False
                     break
 
-                def _step_path_owners(target_p: str) -> list[str]:
-                    if len(step_feature_ids) == 1:
-                        return list(step_feature_ids)
-                    owners: list[str] = []
-                    for sfid in step_feature_ids:
-                        touched = False
-                        if sfid in cur_fid_trees:
-                            bt, at = cur_fid_trees[sfid]
-                            b_blob = _read_tree_blobs(replay_repo, None, bt, [target_p]).get(target_p)
-                            a_blob = _read_tree_blobs(replay_repo, None, at, [target_p]).get(target_p)
-                            if b_blob != a_blob:
-                                touched = True
-                        if not touched and sfid in prev_active_specs:
-                            if target_p in _patch_touched_paths(prev_active_specs[sfid].changes_patch_bytes):
-                                touched = True
-                        if touched:
-                            owners.append(sfid)
-                    return owners
+                def _ensure_prev_fid_trees() -> dict[str, tuple[str, str]]:
+                    nonlocal prev_fid_trees
+                    if prev_fid_trees is not None:
+                        return prev_fid_trees
+                    rebuilt: dict[str, tuple[str, str]] = {}
+                    t_cur = merge_tree
+                    assert t_cur is not None
+                    for pfid in prev_active_order:
+                        pspec = prev_active_specs.get(pfid)
+                        if pspec is None:
+                            continue
+                        p_bt = t_cur
+                        t_cur = _replay_patch_tree(replay_repo, t_cur, pspec.changes_patch_bytes)
+                        rebuilt[pfid] = (p_bt, t_cur)
+                    prev_fid_trees = rebuilt
+                    return rebuilt
+
+                def _step_json_deltas(target_p: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any] | None]:
+                    p_trees = _ensure_prev_fid_trees() if len(step_feature_ids) > 1 else prev_fid_trees
+                    return _compute_step_json_deltas(
+                        replay_repo=replay_repo,
+                        src_path=target_p,
+                        prev_tree=prev_tree,
+                        cur_tree=cur_tree,
+                        step_feature_ids=step_feature_ids,
+                        prev_fid_trees=p_trees,
+                        cur_fid_trees=cur_fid_trees,
+                    )
 
                 rec_tree = entry.get("replayedTree")
                 if isinstance(rec_tree, str) and rec_tree != cur_tree:
@@ -1160,8 +1335,25 @@ def _verify_refreshes(
                     if not isinstance(step_moved_raw, dict):
                         errors.append({"kind": "invalid_refresh_moved_translations", "index": idx})
                     else:
-                        for src_path, dst_path in sorted(step_moved_raw.items()):
-                            if not isinstance(src_path, str) or not src_path.strip() or not isinstance(dst_path, str) or not dst_path.strip():
+                        for src_path, dst_spec in sorted(step_moved_raw.items()):
+                            if not isinstance(src_path, str) or not src_path.strip():
+                                errors.append(
+                                    {"kind": "invalid_refresh_moved_translations", "index": idx, "path": src_path}
+                                )
+                                continue
+                            is_str_dst = isinstance(dst_spec, str) and bool(dst_spec.strip())
+                            is_map_dst = (
+                                isinstance(dst_spec, dict)
+                                and len(dst_spec) > 0
+                                and all(
+                                    isinstance(k, str)
+                                    and bool(k.strip())
+                                    and isinstance(v, str)
+                                    and bool(v.strip())
+                                    for k, v in dst_spec.items()
+                                )
+                            )
+                            if not is_str_dst and not is_map_dst:
                                 errors.append(
                                     {"kind": "invalid_refresh_moved_translations", "index": idx, "path": src_path}
                                 )
@@ -1172,86 +1364,134 @@ def _verify_refreshes(
                                         "kind": "refresh_moved_translation_not_in_step",
                                         "index": idx,
                                         "path": src_path,
-                                        "targetPath": dst_path,
+                                        "targetPath": dst_spec,
                                     }
                                 )
                                 continue
                             if src_path in all_merged_paths:
                                 errors.append({"kind": "refresh_path_conflict", "index": idx, "path": src_path})
                                 continue
-                            owners = _step_path_owners(src_path)
-                            if len(owners) != 1:
-                                errors.append(
-                                    {
-                                        "kind": "refresh_moved_translation_ambiguous_owner",
-                                        "index": idx,
-                                        "path": src_path,
-                                        "targetPath": dst_path,
-                                        "featureIds": owners,
-                                    }
-                                )
+
+                            per_fid_deltas, attr_err = _step_json_deltas(src_path)
+                            if attr_err is not None:
+                                errors.append({"index": idx, **attr_err})
                                 continue
-                            owner_fid = owners[0]
-                            prev_target = moved_by_feature.get((src_path, owner_fid))
-                            if prev_target is not None and prev_target != dst_path:
-                                errors.append(
-                                    {
-                                        "kind": "refresh_moved_translation_target_changed",
-                                        "index": idx,
-                                        "path": src_path,
-                                        "featureId": owner_fid,
-                                        "previousTargetPath": prev_target,
-                                        "targetPath": dst_path,
-                                    }
-                                )
+                            owners = sorted(per_fid_deltas.keys())
+                            if is_str_dst:
+                                if len(owners) != 1:
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_moved_translation_ambiguous_owner",
+                                            "index": idx,
+                                            "path": src_path,
+                                            "targetPath": dst_spec,
+                                            "featureIds": owners,
+                                        }
+                                    )
+                                    continue
+                                fid_to_dst = {owners[0]: dst_spec}
+                            else:
+                                assert isinstance(dst_spec, dict)
+                                missing_owners = sorted(set(owners) - set(dst_spec.keys()))
+                                extra_owners = sorted(set(dst_spec.keys()) - set(owners))
+                                if missing_owners:
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_moved_translation_unreviewed",
+                                            "index": idx,
+                                            "path": src_path,
+                                            "featureIds": missing_owners,
+                                        }
+                                    )
+                                    continue
+                                if extra_owners:
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_moved_translation_unexpected_owner",
+                                            "index": idx,
+                                            "path": src_path,
+                                            "featureIds": extra_owners,
+                                        }
+                                    )
+                                    continue
+                                fid_to_dst = dict(dst_spec)
+
+                            mapping_ok = True
+                            for owner_fid, dst_path in sorted(fid_to_dst.items()):
+                                prev_target = moved_by_feature.get((src_path, owner_fid))
+                                if prev_target is not None and prev_target != dst_path:
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_moved_translation_target_changed",
+                                            "index": idx,
+                                            "path": src_path,
+                                            "featureId": owner_fid,
+                                            "previousTargetPath": prev_target,
+                                            "targetPath": dst_path,
+                                        }
+                                    )
+                                    mapping_ok = False
+                                    continue
+                                existing_owner = target_owner.get(dst_path)
+                                if existing_owner is not None and existing_owner != (src_path, owner_fid):
+                                    errors.append(
+                                        {
+                                            "kind": "refresh_moved_translation_target_conflict",
+                                            "index": idx,
+                                            "path": src_path,
+                                            "featureId": owner_fid,
+                                            "targetPath": dst_path,
+                                            "existingSourcePath": existing_owner[0],
+                                            "existingFeatureId": existing_owner[1],
+                                        }
+                                    )
+                                    mapping_ok = False
+                                    continue
+                            if not mapping_ok:
                                 continue
-                            existing_owner = target_owner.get(dst_path)
-                            if existing_owner is not None and existing_owner != (src_path, owner_fid):
-                                errors.append(
-                                    {
-                                        "kind": "refresh_moved_translation_target_conflict",
-                                        "index": idx,
-                                        "path": src_path,
-                                        "featureId": owner_fid,
-                                        "targetPath": dst_path,
-                                        "existingSourcePath": existing_owner[0],
-                                        "existingFeatureId": existing_owner[1],
-                                    }
-                                )
-                                continue
+
                             step_moved_keys.add(src_path)
                             moved_src_paths.add(src_path)
-                            moved_by_feature[(src_path, owner_fid)] = dst_path
-                            target_owner[dst_path] = (src_path, owner_fid)
-                            target_deltas.setdefault(dst_path, []).append(
-                                {
-                                    "stepIndex": idx,
-                                    "featureId": owner_fid,
-                                    "srcPath": src_path,
-                                    "dstPath": dst_path,
-                                    "prevTree": prev_tree,
-                                    "curTree": cur_tree,
-                                }
-                            )
+                            for owner_fid, dst_path in sorted(fid_to_dst.items()):
+                                moved_by_feature[(src_path, owner_fid)] = dst_path
+                                target_owner[dst_path] = (src_path, owner_fid)
+                                fdelta = per_fid_deltas[owner_fid]
+                                target_deltas.setdefault(dst_path, []).append(
+                                    {
+                                        "stepIndex": idx,
+                                        "featureId": owner_fid,
+                                        "srcPath": src_path,
+                                        "dstPath": dst_path,
+                                        "setKeys": fdelta["setKeys"],
+                                        "removedKeys": fdelta["removedKeys"],
+                                        "prevVals": fdelta["prevVals"],
+                                    }
+                                )
 
                 for u_path in sorted(step_path_set - step_moved_keys):
                     if u_path in moved_src_paths:
                         if u_path in step_merged_key_set:
                             continue
-                        owners = _step_path_owners(u_path)
-                        if len(owners) == 1 and (u_path, owners[0]) in moved_by_feature:
-                            owner_fid = owners[0]
-                            dst_path = moved_by_feature[(u_path, owner_fid)]
-                            target_deltas.setdefault(dst_path, []).append(
-                                {
-                                    "stepIndex": idx,
-                                    "featureId": owner_fid,
-                                    "srcPath": u_path,
-                                    "dstPath": dst_path,
-                                    "prevTree": prev_tree,
-                                    "curTree": cur_tree,
-                                }
-                            )
+                        per_fid_deltas, attr_err = _step_json_deltas(u_path)
+                        if attr_err is not None:
+                            errors.append({"index": idx, **attr_err})
+                            continue
+                        owners = sorted(per_fid_deltas.keys())
+                        if owners and all((u_path, o_fid) in moved_by_feature for o_fid in owners):
+                            for owner_fid in owners:
+                                dst_path = moved_by_feature[(u_path, owner_fid)]
+                                fdelta = per_fid_deltas[owner_fid]
+                                target_deltas.setdefault(dst_path, []).append(
+                                    {
+                                        "stepIndex": idx,
+                                        "featureId": owner_fid,
+                                        "srcPath": u_path,
+                                        "dstPath": dst_path,
+                                        "setKeys": fdelta["setKeys"],
+                                        "removedKeys": fdelta["removedKeys"],
+                                        "prevVals": fdelta["prevVals"],
+                                    }
+                                )
                         else:
                             errors.append(
                                 {
@@ -1342,6 +1582,7 @@ def _verify_refreshes(
                 touched_paths.update(step_paths)
                 step_trees.append(cur_tree)
                 prev_tree = cur_tree
+                prev_fid_trees = cur_fid_trees
 
             for u_idx, u_path, u_fids in step_unmoved_touches:
                 if u_path in moved_src_paths:
@@ -1431,44 +1672,22 @@ def _verify_refreshes(
                             expected_keys: dict[str, Any] = {}
                             removed_keys: set[str] = set()
                             prior_vals_by_key: dict[str, list[Any]] = {}
-                            source_valid = True
 
                             for delta in deltas:
-                                old_obj, old_err = _read_tree_json_object(replay_repo, None, delta["prevTree"], path)
-                                new_obj, new_err = _read_tree_json_object(replay_repo, None, delta["curTree"], path)
-                                if old_err == "missing":
-                                    old_obj = {}
-                                    old_err = None
-                                if old_err is not None or new_err is not None or old_obj is None or new_obj is None:
-                                    errors.append(
-                                        {
-                                            "kind": "refresh_translation_source_invalid",
-                                            "index": delta["stepIndex"],
-                                            "featureId": delta["featureId"],
-                                            "path": path,
-                                            "targetPath": target_path,
-                                            "detail": old_err or new_err,
-                                        }
-                                    )
-                                    source_valid = False
-                                    break
-
-                                for k, v in new_obj.items():
-                                    if k not in old_obj or old_obj[k] != v:
-                                        if k in old_obj and old_obj[k] != v:
-                                            prior_vals_by_key.setdefault(k, []).append(old_obj[k])
-                                        if k in expected_keys and expected_keys[k] != v:
-                                            prior_vals_by_key.setdefault(k, []).append(expected_keys[k])
-                                        expected_keys[k] = v
-                                        removed_keys.discard(k)
-                                for k in old_obj:
-                                    if k not in new_obj:
-                                        if k in expected_keys:
-                                            prior_vals_by_key.setdefault(k, []).append(expected_keys.pop(k))
-                                        removed_keys.add(k)
-
-                            if not source_valid:
-                                continue
+                                d_prev_vals = delta.get("prevVals", {})
+                                for k, v in delta["setKeys"].items():
+                                    if k in d_prev_vals and d_prev_vals[k] != v:
+                                        prior_vals_by_key.setdefault(k, []).append(d_prev_vals[k])
+                                    if k in expected_keys and expected_keys[k] != v:
+                                        prior_vals_by_key.setdefault(k, []).append(expected_keys[k])
+                                    expected_keys[k] = v
+                                    removed_keys.discard(k)
+                                for k in delta["removedKeys"]:
+                                    if k in expected_keys:
+                                        prior_vals_by_key.setdefault(k, []).append(expected_keys.pop(k))
+                                    elif k in d_prev_vals:
+                                        prior_vals_by_key.setdefault(k, []).append(d_prev_vals[k])
+                                    removed_keys.add(k)
 
                             target_obj, target_err = _read_tree_json_object(git_dir, cwd, ref_commit, target_path)
                             if target_err == "missing":
