@@ -2,8 +2,15 @@ import { AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { toastManager } from "../components/ui/toast";
-import { showThreadUndoNotice, useThreadUndoNotice } from "./showThreadUndoNotice";
-import * as ThreadUndo from "./threadUndo";
+import {
+  releaseThreadUndoShortcut,
+  showThreadUndoNotice,
+  threadUndoClaimsShortcut,
+  useThreadUndoNotice,
+} from "./showThreadUndoNotice";
+import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
+
+vi.mock("../lib/announce", () => ({ announce: vi.fn(), cancelAnnouncement: vi.fn() }));
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -38,5 +45,16 @@ describe("thread undo notice", () => {
     expect(undo).not.toHaveBeenCalled();
     await notice().undo();
     expect(undo).toHaveBeenCalledOnce();
+  });
+
+  it("claims mod+z from text fields until the user types, then again for a new notice", () => {
+    const { options } = setup();
+    expect(threadUndoClaimsShortcut()).toBe(false);
+    showThreadUndoNotice(options);
+    expect(threadUndoClaimsShortcut()).toBe(true);
+    releaseThreadUndoShortcut();
+    expect(threadUndoClaimsShortcut()).toBe(false);
+    showThreadUndoNotice({ ...options, claim: ThreadUndo.begin("pin", "env/next") });
+    expect(threadUndoClaimsShortcut()).toBe(true);
   });
 });

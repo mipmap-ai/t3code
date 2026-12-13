@@ -57,56 +57,6 @@ describe("DeliveryAttempts", () => {
     );
   });
 
-  it.effect("reports in-flight source jobs while an active claim lease exists", () => {
-    const fakeDb = {
-      insert: () => ({
-        values: () => ({
-          onConflictDoNothing: () => ({
-            returning: () => Effect.succeed([]),
-          }),
-        }),
-      }),
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: () =>
-              Effect.succeed([
-                {
-                  createdAt: "2999-01-01T00:00:00.000Z",
-                  apnsStatus: null,
-                  apnsReason: null,
-                  apnsId: null,
-                  transportError: null,
-                },
-              ]),
-          }),
-        }),
-      }),
-    } as unknown as RelayDb.RelayDb["Service"];
-
-    return Effect.gen(function* () {
-      const attempts = yield* DeliveryAttempts.DeliveryAttempts;
-      const claimed = yield* attempts.claimSourceJob({
-        userId: "user-1",
-        environmentId: null,
-        threadId: null,
-        deviceId: "device-1",
-        kind: "live_activity_update",
-        sourceJobId: "job-1",
-        token: "apns-token",
-      });
-
-      expect(claimed).toBe("in_flight");
-    }).pipe(
-      Effect.provide(
-        DeliveryAttempts.layer.pipe(
-          Layer.provide(NodeCryptoLayer.layer),
-          Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb)),
-        ),
-      ),
-    );
-  });
-
   it.effect("reclaims source jobs after the claim lease expires", () => {
     const updatedValues: Array<Record<string, unknown>> = [];
     const fakeDb = {

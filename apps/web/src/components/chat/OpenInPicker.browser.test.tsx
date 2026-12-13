@@ -65,7 +65,11 @@ vi.mock(import("../../remoteOpen"), async (importOriginal) => ({
 }));
 
 import { OpenInPicker } from "./OpenInPicker";
-import { useOpenFavoriteEditorShortcut } from "./OpenInPickerShortcut";
+import type { FileManagerAction } from "./OpenInPicker.logic";
+import {
+  registerOpenFavoriteEditorCommand,
+  useOpenFavoriteEditorShortcut,
+} from "./OpenInPickerShortcut";
 
 const primary = EnvironmentId.make("primary");
 const selected = EnvironmentId.make("selected");
@@ -87,11 +91,14 @@ async function setup() {
   stack.use(_platform);
   const _storage = { [Symbol.dispose]: () => window.localStorage.clear() };
   stack.use(_storage);
+  // The app registers this command at startup (appInit).
+  const _openFavorite = { [Symbol.dispose]: registerOpenFavoriteEditorCommand() };
+  stack.use(_openFavorite);
   const screen = stack.use(await renderUi(null));
   async function renderPicker(
     availableEditors: readonly EditorId[] = editors,
     panel = false,
-    { openInCwd = "/work/project", revealFileManager = false } = {},
+    { openInCwd = "/work/project", fileManagerAction = "open" as FileManagerAction } = {},
   ) {
     await act(async () => {
       for (const listener of state.listeners) listener();
@@ -101,7 +108,7 @@ async function setup() {
           keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
           availableEditors={availableEditors}
           openInCwd={openInCwd}
-          revealFileManager={revealFileManager}
+          fileManagerAction={fileManagerAction}
           displayMode={panel ? "panel" : "toolbar"}
           compact={!panel}
         />
@@ -135,13 +142,13 @@ async function setup() {
     return event;
   }
 
-  function FavoriteEditorFallback() {
+  function FavoriteEditorFallback({ openInCwd = "/work/project" }: { openInCwd?: string }) {
     useOpenFavoriteEditorShortcut({
       enabled: true,
       environmentId: selected,
       keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
       availableEditors: editors,
-      openInCwd: "/work/project",
+      openInCwd,
     });
     return null;
   }
@@ -166,18 +173,60 @@ describe("host editor access", () => {
     const { renderPicker, byLabel, primaryButton, click, pressOpenFavorite } = fixture;
     state.allowed.add(selected);
     await renderPicker();
-    // Revoke without rerendering: the mounted button and shortcut must re-check the grant.
+    // Revoke without rerendering to exercise execution-time grant checks.
     state.allowed.delete(selected);
     state.allowed.add(primary);
     await click(primaryButton());
-    const event = await pressOpenFavorite();
+    // The shortcut is consumed and opens nothing once the grant is gone.
+    expect((await pressOpenFavorite()).defaultPrevented).toBe(true);
     expect(state.run).not.toHaveBeenCalled();
     expect(state.setPreferred).not.toHaveBeenCalled();
-    expect(event.defaultPrevented).toBe(false);
 
     await renderPicker();
     expect(primaryButton().disabled).toBe(true);
     expect(byLabel("Choose editor").disabled).toBe(true);
     expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
+  });
+});
+
+describe("previewed file targets", () => {
+  it("opens a file whose name ends in a number as an exact path", async () => {
+    await using fixture = await setup();
+    const {
+      screen,
+      renderPicker,
+      primaryButton,
+      click,
+      pressOpenFavorite,
+      FavoriteEditorFallback,
+    } = fixture;
+    state.allowed.add(selected);
+    const exact = {
+      environmentId: selected,
+      input: { cwd: "/work/report.txt:12", editor: "vscode", position: {} },
+    };
+
+    await renderPicker(editors, false, { openInCwd: "/work/report.txt:12" });
+    await click(primaryButton());
+    expect(state.run).toHaveBeenLastCalledWith(exact);
+
+    state.run.mockClear();
+    await act(async () =>
+      screen.rerender(<FavoriteEditorFallback openInCwd="/work/report.txt:12" />),
+    );
+    await pressOpenFavorite();
+    expect(state.run).toHaveBeenLastCalledWith(exact);
+  });
+});
+
+describe("no detected editor", () => {
+  it("keeps an icon on the compact open button", async () => {
+    await using fixture = await setup();
+    const { renderPicker, primaryButton } = fixture;
+    state.allowed.add(selected);
+    state.clientEditors = [];
+
+    await renderPicker([]);
+    expect(primaryButton().querySelector("svg")).not.toBeNull();
   });
 });

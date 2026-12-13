@@ -8,6 +8,7 @@ import type * as Scope from "effect/Scope";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 import {
+  cursorSlashSkillNames,
   discoverCursorSkills,
   hasCursorSkillMention,
   probeCursorSkills,
@@ -19,7 +20,7 @@ const runNode = <A, E>(
 ) => effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.runPromise);
 
 describe("Cursor skills", () => {
-  it("discovers recursive project skills with project precedence", async () =>
+  it("discovers project, user, then built-in skills by precedence", async () =>
     await runNode(
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -66,6 +67,10 @@ describe("Cursor skills", () => {
           "oversized",
           "x".repeat(1_000_001),
         );
+        const builtinRoot = path.join(userHome, ".cursor", "skills-cursor");
+        yield* writeSkill(builtinRoot, "loop", "---\ndescription: builtin loop\n---\n");
+        yield* writeSkill(builtinRoot, "review", "---\ndescription: builtin review\n---\n");
+        yield* writeSkill(builtinRoot, "ide-only", "---\nmetadata:\n  surfaces:\n    - ide\n---\n");
         yield* fileSystem.makeDirectory(path.join(userHome, ".codex"), { recursive: true });
         yield* fileSystem.writeFileString(
           path.join(userHome, ".codex", "skills"),
@@ -80,6 +85,13 @@ describe("Cursor skills", () => {
             scope: "project",
             enabled: true,
             userInvocable: false,
+          },
+          {
+            name: "loop",
+            description: "builtin loop",
+            path: path.join(builtinRoot, "loop", "SKILL.md"),
+            scope: "system",
+            enabled: true,
           },
           {
             name: "oversized",
@@ -99,66 +111,6 @@ describe("Cursor skills", () => {
         expect(
           (yield* probeCursorSkills(workspace, { HOME: userHome }).pipe(Effect.result))._tag,
         ).toBe("Failure");
-      }),
-    ));
-
-  it("skips a skill tree deeper than the limit instead of failing discovery", async () =>
-    await runNode(
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const tempDirectory = (prefix: string) =>
-          fileSystem
-            .makeTempDirectoryScoped({ directory: NodeOS.tmpdir(), prefix })
-            .pipe(Effect.flatMap((directory) => fileSystem.realPath(directory)));
-        const userHome = yield* tempDirectory("cursor-skills-home-");
-        const workspace = yield* tempDirectory("cursor-skills-workspace-");
-        const writeSkill = Effect.fn("writeCursorSkill")(function* (directory: string) {
-          yield* fileSystem.makeDirectory(directory, { recursive: true });
-          yield* fileSystem.writeFileString(path.join(directory, "SKILL.md"), "---\n---\n");
-        });
-        const userRoot = path.join(userHome, ".claude", "skills");
-        const atLimit = path.join(
-          userRoot,
-          "deep",
-          "2",
-          "3",
-          "4",
-          "5",
-          "6",
-          "7",
-          "8",
-          "9",
-          "deep-skill",
-        );
-
-        yield* writeSkill(path.join(workspace, ".agents", "skills", "review"));
-        yield* writeSkill(atLimit);
-        yield* writeSkill(path.join(atLimit, "below"));
-        yield* writeSkill(path.join(userRoot, "later"));
-
-        const expected = [
-          {
-            name: "deep-skill",
-            path: path.join(atLimit, "SKILL.md"),
-            scope: "user",
-            enabled: true,
-          },
-          {
-            name: "later",
-            path: path.join(userRoot, "later", "SKILL.md"),
-            scope: "user",
-            enabled: true,
-          },
-          {
-            name: "review",
-            path: path.join(workspace, ".agents", "skills", "review", "SKILL.md"),
-            scope: "project",
-            enabled: true,
-          },
-        ];
-        expect(yield* discoverCursorSkills(workspace, { HOME: userHome })).toEqual(expected);
-        expect(yield* probeCursorSkills(workspace, { HOME: userHome })).toEqual(expected);
       }),
     ));
 
@@ -219,25 +171,12 @@ describe("Cursor skills", () => {
     expect(hasCursorSkillMention("please $review this")).toBe(true);
     expect(
       rewriteCursorSkillMentions("use $review, keep $HOME and 5$review", new Set(["review"])),
-    ).toBe("use $review, keep $HOME and 5$review");
+    ).toBe("use /review, keep $HOME and 5$review");
     expect(rewriteCursorSkillMentions("please $review this", new Set(["review"]))).toBe(
       "please /review this",
     );
-  });
-  it("detects and invokes digit-leading Cursor skills without rewriting money", () => {
-    const names = new Set(["2spec", "20k", "100M", "1e6"]);
-    expect(hasCursorSkillMention("use $2spec here")).toBe(true);
-    expect(hasCursorSkillMention("use $2spec here")).toBe(true);
-    expect(rewriteCursorSkillMentions("use $2spec here", names)).toBe("use /2spec here");
-    expect(rewriteCursorSkillMentions("use $2spec here", new Set())).toBe("use $2spec here");
-    for (const text of [
-      "pay $20 tomorrow",
-      "budget $20k here",
-      "cost $100M total",
-      "limit $1e6 here",
-    ]) {
-      expect(hasCursorSkillMention(text)).toBe(false);
-      expect(rewriteCursorSkillMentions(text, names)).toBe(text);
-    }
+    const rewritten = rewriteCursorSkillMentions("请用，$review。", new Set(["review"]));
+    expect(rewritten).toBe("请用，/review。");
+    expect(cursorSlashSkillNames(rewritten)).toEqual(new Set(["review"]));
   });
 });

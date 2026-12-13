@@ -1,7 +1,9 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ProviderReplayEntry,
-  type ProviderInstanceEnvironment,
+  ProviderInstanceId,
+  type ResolvedProviderInstanceEnvironment,
   type ProviderReplayTranscript,
   type ProviderReplayEntry as ProviderReplayEntryType,
 } from "@t3tools/contracts";
@@ -14,6 +16,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import type { ProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { ProviderAdapterDriverCreateError } from "@t3tools/provider-core/server/adapterDriver";
@@ -112,21 +115,20 @@ function replayValueMatches(expected: unknown, actual: unknown): boolean {
   return Object.is(expected, actual);
 }
 
-const ADAPTER_REQUEST_ID = /^t3-\d+$/u;
+const ADAPTER_REQUEST_ID = /^t3-(?:prompt-)?\d+$/u;
 
 function adapterRequestId(frame: unknown): string | undefined {
   const id = isRecord(frame) ? frame.id : undefined;
   return typeof id === "string" && ADAPTER_REQUEST_ID.test(id) ? id : undefined;
 }
 
-/**
- * Compares a recorded request against the adapter's own request id, so the
- * correlation Pi recorded holds without pinning counter values. Any other id,
- * such as the Pi request id an `extension_ui_response` must echo, stays exact.
- */
+/** Rebind adapter request ids without pinning counters; provider ids that responses must echo stay exact. */
 function withRequestId(expected: unknown, actual: unknown): unknown {
   const actualId = adapterRequestId(actual);
-  return isRecord(expected) && adapterRequestId(expected) !== undefined && actualId !== undefined
+  return isRecord(expected) &&
+    actualId !== undefined &&
+    (adapterRequestId(expected) !== undefined ||
+      (expected.type === "prompt" && expected.id === undefined))
     ? { ...expected, id: actualId }
     : expected;
 }
@@ -181,13 +183,7 @@ interface PiReplayProcess {
   open: boolean;
 }
 
-/**
- * Independent adapter fibers (skill discovery beside thread setup, a settle
- * probe beside a steer) can reach stdin in a different order than recorded, so
- * a write that matches a later outbound record of the same turn is held until
- * the transcript reaches it. A write that matches nothing before the next
- * turn-starting record fails immediately.
- */
+/** Adapter fibers can reorder stdin writes; hold matches within the turn until reached, and fail unmatched writes. */
 class PiReplayController {
   private cursor = 0;
   private failure: unknown = null;
@@ -196,9 +192,12 @@ class PiReplayController {
     [];
   private readonly processes: Array<PiReplayProcess> = [];
   private readonly transcript: PiRpcReplayTranscript;
+  private readonly replayGate: ProviderReplayGate | undefined;
+  private readonly releasedGates = new Set<number>();
 
-  constructor(transcript: PiRpcReplayTranscript) {
+  constructor(transcript: PiRpcReplayTranscript, replayGate?: ProviderReplayGate) {
     this.transcript = transcript;
+    this.replayGate = replayGate;
   }
 
   spawn(
@@ -315,6 +314,19 @@ class PiReplayController {
       if (entry?.type !== "emit_inbound") return emitted;
       const process = this.processes[entryProcess(entry) - 1];
       if (process === undefined) return emitted;
+      const label = entryLabel(entry);
+      if (this.replayGate !== undefined && !this.releasedGates.has(this.cursor)) {
+        const gateIndex = this.cursor;
+        const released = this.replayGate.beforeEmit(label);
+        // Only gated labels are marked reached; the rest emit now.
+        if (label !== undefined && this.replayGate.hasReached(label)) {
+          void released.then(() => {
+            this.releasedGates.add(gateIndex);
+            this.advance();
+          });
+          return emitted;
+        }
+      }
       this.cursor += 1;
       emitted = true;
       if (!process.open) continue;
@@ -349,6 +361,7 @@ function makePiReplaySpawner(
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(REPLAY_PID),
         exitCode: Effect.never,
+        exitStatus: Effect.never,
         isRunning: Effect.succeed(true),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -372,25 +385,25 @@ export function layer<E, R>(input: {
   readonly spawner: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner, E, R>;
   readonly binaryPath: string;
   readonly launchArgs: string;
-  readonly environment?: ProviderInstanceEnvironment;
+  readonly environment?: ResolvedProviderInstanceEnvironment;
 }) {
-  return ProviderAdapterRegistry.layerFromDrivers({
-    drivers: [PiAdapterV2Driver],
-    configMap: {
-      [PI_PROVIDER]: {
-        driver: PI_PROVIDER,
-        enabled: true,
-        config: { binaryPath: input.binaryPath, launchArgs: input.launchArgs },
-        ...(input.environment === undefined ? {} : { environment: input.environment }),
+  return ProviderAdapterRegistry.layerFromAdaptersEffect(
+    PiAdapterV2Driver.create({
+      instanceId: ProviderInstanceId.make(PI_PROVIDER),
+      environment: input.environment ?? [],
+      displayName: undefined,
+      enabled: true,
+      config: {
+        ...PiAdapterV2Driver.defaultConfig(),
+        binaryPath: input.binaryPath,
+        launchArgs: input.launchArgs,
       },
-    },
-  }).pipe(
+    }).pipe(Effect.map((adapter) => [adapter])),
+  ).pipe(
     Layer.provide(input.spawner),
     Layer.provide(
-      Layer.mergeAll(
-        TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
-        NodeServices.layer,
-        IdAllocator.layer,
+      Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   );
@@ -418,7 +431,7 @@ export const PiOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
           }),
       ),
     ),
-  makeProviderAdapterRegistryLayer: (transcript) =>
+  makeProviderAdapterRegistryLayer: (transcript, options) =>
     layer({
       scenario: transcript.scenario,
       binaryPath: "pi",
@@ -426,7 +439,7 @@ export const PiOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
       spawner: Layer.effect(
         ChildProcessSpawner.ChildProcessSpawner,
         Effect.gen(function* () {
-          const controller = new PiReplayController(transcript);
+          const controller = new PiReplayController(transcript, options?.replayGate);
           yield* Effect.addFinalizer(() => Effect.sync(() => controller.assertComplete()));
           return makePiReplaySpawner(controller);
         }),

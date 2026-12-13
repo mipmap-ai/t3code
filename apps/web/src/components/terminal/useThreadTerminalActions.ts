@@ -17,6 +17,8 @@ import { terminalEnvironment } from "../../state/terminal";
 import { useKnownTerminalSessions } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { closingTerminalIds, holdTerminalIdWhileClosing } from "./closingTerminals";
+import { terminalInputWriter } from "./terminalInputWriter";
 
 /** Where a new terminal starts. Omitted fields fall back to the thread's project and worktree. */
 export interface TerminalLaunchLocation {
@@ -24,12 +26,7 @@ export interface TerminalLaunchLocation {
   readonly worktreePath: string | null;
 }
 
-/**
- * Opens and closes a thread's terminal sessions. Every surface that hosts a
- * terminal (the drawer, a right panel tab, the setup flow, script runs) goes
- * through here, so ids are allocated from one view of the thread's terminals
- * and every new session starts with the same cwd and environment.
- */
+/** Allocate terminal ids and launch locations centrally so all surfaces share one view of sessions. */
 export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
   const openTerminalCommand = useAtomCommand(terminalEnvironment.open, "terminal open");
   const writeTerminal = useAtomCommand(terminalEnvironment.write, "terminal write");
@@ -59,10 +56,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
   const canWrite = () =>
     threadRef !== null && readEnvironmentScope(threadRef.environmentId, AuthTerminalOperateScope);
 
-  // Every client-side id source participates: the server list lags fresh opens,
-  // and an id collision attaches two viewports to one PTY session. Without a
-  // readable session list the next free number may already be taken on the
-  // server, so the id gets a unique suffix.
+  // Server lists lag and colliding ids share a PTY; without read access, suffix ids to avoid unseen sessions.
   const allocateTerminalId = () => {
     const ids = new Set([
       ...(knownSessions ?? []).map((session) => session.target.terminalId),
@@ -70,6 +64,7 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
       ...panelSurfaces.flatMap((surface) =>
         surface.kind === "terminal" ? surface.terminalIds : [],
       ),
+      ...(threadRef ? closingTerminalIds(threadRef) : []),
     ]);
     const canReuse =
       knownSessions !== null &&
@@ -89,16 +84,13 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
         }
       : null;
 
-  /**
-   * Starts a session for `terminalId` on the server. `place` records the id in
-   * the surface that will show it, before the open resolves, so the viewport
-   * mounts while the session starts.
-   */
+  /** place mounts the destination before the server open resolves. */
   const launchTerminal = (input: {
     readonly place: (terminalId: string) => void;
     readonly terminalId?: string;
     readonly location?: TerminalLaunchLocation | null;
     readonly extraEnv?: Record<string, string>;
+    readonly stopOnSettle?: boolean;
     readonly size?: { readonly cols: number; readonly rows: number };
   }) => {
     if (!threadRef || !canWrite() || !project) return null;
@@ -119,17 +111,18 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
           ...(input.extraEnv ? { extraEnv: input.extraEnv } : {}),
         }),
         ...input.size,
+        ...(input.stopOnSettle !== undefined ? { stopOnSettle: input.stopOnSettle } : {}),
       },
     });
     return { terminalId, result };
   };
 
   /** Ends a session and deletes its history. A failed close falls back to typing `exit`. */
-  const closeTerminalSession = (terminalId: string) => {
-    if (!threadRef || !canWrite()) return;
-    const environmentId = threadRef.environmentId;
-    const threadId = threadRef.threadId;
-    void (async () => {
+  const closeTerminalSession = (terminalId: string, target = threadRef) => {
+    if (!target || !readEnvironmentScope(target.environmentId, AuthTerminalOperateScope)) return;
+    const environmentId = target.environmentId;
+    const threadId = target.threadId;
+    void holdTerminalIdWhileClosing(target, terminalId, async () => {
       const closeResult = await closeTerminalCommand({
         environmentId,
         input: { threadId, terminalId, deleteHistory: true },
@@ -141,15 +134,26 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
       ) {
         await writeTerminal({ environmentId, input: { threadId, terminalId, data: "exit\n" } });
       }
-    })();
+    });
   };
 
-  const writeToTerminal = (terminalId: string, data: string) => {
+  /** Splits input longer than one `terminal.write`, queued behind input typed into the drawer. */
+  const writeToTerminal = async (terminalId: string, data: string) => {
     if (!threadRef || !canWrite()) return null;
-    return writeTerminal({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, terminalId, data },
-    });
+    const { environmentId, threadId } = threadRef;
+    const results: Array<Awaited<ReturnType<typeof writeTerminal>>> = [];
+    await terminalInputWriter(JSON.stringify([environmentId, threadId, terminalId]))(
+      data,
+      async (chunk, framing) => {
+        const result = await writeTerminal({
+          environmentId,
+          input: { threadId, terminalId, data: chunk, ...framing },
+        });
+        results.push(result);
+        return result._tag === "Success";
+      },
+    );
+    return results.find((result) => result._tag === "Failure") ?? results.at(-1) ?? null;
   };
 
   return {

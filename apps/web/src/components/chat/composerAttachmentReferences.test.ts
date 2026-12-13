@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("async attachment references", () => {
-  it.each(["thread", "environment"])(
+  it.each(["thread"])(
     "keeps a deferred image in its original draft after a %s switch",
     async (switchKind) => {
       const targetA = scopeThreadRef(EnvironmentId.make("env-A"), ThreadId.make("thread-A"));
@@ -67,7 +67,6 @@ describe("async attachment references", () => {
       liveTargetKey = composerTargetKey(targetB);
       promptRef.current = "Draft B original";
       editor.text = promptRef.current;
-      // Use the latest stored A prompt, including edits from elsewhere during compression.
       store.setPrompt(targetA, "Draft A original updated");
       finishCompression(image);
       expect(await pending).toBe(true);

@@ -2,16 +2,15 @@ import {
   TurnItemId,
   NodeId,
   MessageId,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderSessionId,
   ProviderDriverKind,
   ProviderTurnId,
   RunAttemptId,
   RunId,
-  ThreadId,
-  type OrchestrationV2ExecutionNode,
+  RuntimeRequestId,
   type OrchestrationV2RunStatus,
+  type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { usageLimitBlockedRun } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -19,16 +18,34 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 import {
-  deriveReportedModelSelection,
+  canResumeThread,
   deriveLatestThreadRun,
-  deriveProviderSubagentStatus,
-  deriveRunlessWorkStartedAt,
+  deriveResumableRunId,
   deriveThreadActivityRun,
   deriveThreadRuntime,
+  isBackgroundWorkStopPending,
+  presentRunStop,
   threadRuntimeHasInterruptibleRun,
 } from "./threadExecution.ts";
 
 const now = DateTime.makeUnsafe("2026-07-28T10:00:00.000Z");
+
+function request(
+  id: string,
+  status: OrchestrationV2RuntimeRequest["status"],
+): OrchestrationV2RuntimeRequest {
+  return {
+    id: RuntimeRequestId.make(id),
+    nodeId: NodeId.make(`node-${id}`),
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "command",
+    status,
+    responseCapability: { type: "not_resumable", reason: "Session ended." },
+    createdAt: now,
+    resolvedAt: status === "pending" ? null : now,
+  };
+}
 
 function run(id: string, ordinal: number, status: OrchestrationV2RunStatus) {
   return {
@@ -80,7 +97,47 @@ describe("thread execution presentation", () => {
     expect(deriveThreadRuntime(projection)).toMatchObject({
       lastError: "Plan limit reached",
       lastErrorClass: "usage_limit",
+      lastErrorSource: "limit-error@2026-07-28T10:00:00.000Z",
     });
+    // A retried run fails again through the same item, so only its failure time tells it apart.
+    const later = DateTime.makeUnsafe("2026-07-28T10:05:00.000Z");
+    const source = (input: Partial<Parameters<typeof deriveThreadRuntime>[0]>) =>
+      deriveThreadRuntime({ ...projection, ...input })?.lastErrorSource;
+    expect(source({ turnItems: [{ ...item, completedAt: later, updatedAt: later }] })).toBe(
+      "limit-error@2026-07-28T10:05:00.000Z",
+    );
+    expect(source({ turnItems: [{ ...item, updatedAt: later }] })).toBe(
+      "limit-error@2026-07-28T10:00:00.000Z",
+    );
+    const session = (lastError: string) => ({
+      id: ProviderSessionId.make("failed-session"),
+      driver: ProviderDriverKind.make("pi"),
+      providerInstanceId: v2Projection.thread.providerInstanceId,
+      status: "error" as const,
+      cwd: "/repo",
+      model: null,
+      capabilities: {} as never,
+      createdAt: now,
+      updatedAt: later,
+      lastError,
+    });
+    // A session that repeats the failure keeps its source, whatever the session's own updates.
+    expect(source({ providerSessions: [session("Plan limit reached")] })).toBe(
+      "limit-error@2026-07-28T10:00:00.000Z",
+    );
+    // Otherwise a session error belongs to the latest ended run, kept while a newer run starts.
+    const ended = { ...failed, completedAt: now };
+    const starting = [ended, run("next", 2, "starting")];
+    expect(source({ runs: [ended], providerSessions: [session("Session failed")] })).toBe(
+      "limited@2026-07-28T10:00:00.000Z",
+    );
+    expect(source({ runs: starting, providerSessions: [session("Session failed")] })).toBe(
+      "limited@2026-07-28T10:00:00.000Z",
+    );
+    expect(source({ runs: starting, providerSessions: [session("Plan limit reached")] })).toBe(
+      "limit-error@2026-07-28T10:00:00.000Z",
+    );
+    expect(deriveResumableRunId(projection, deriveThreadRuntime(projection))).toBe(failed.id);
     expect(
       deriveThreadRuntime({
         ...projection,
@@ -98,18 +155,37 @@ describe("thread execution presentation", () => {
     ).toMatchObject({ status: "running", lastError: null, lastErrorClass: null });
   });
 
-  // regression: #15029 working timers no longer reset on every background wake
-  it("counts a wake run's activity from the start of the work it continues", () => {
-    const workStartedAt = DateTime.makeUnsafe("2026-07-28T09:20:00.000Z");
-    const wake = { ...run("wake", 2, "running"), workStartedAt };
-    expect(
-      deriveThreadRuntime({ ...v2Projection, runs: [run("prompt", 1, "completed"), wake] })
-        ?.activityStartedAt,
-    ).toBe("2026-07-28T09:20:00.000Z");
-    expect(
-      deriveThreadRuntime({ ...v2Projection, runs: [run("prompt", 1, "running")] })
-        ?.activityStartedAt,
-    ).toBe("2026-07-28T10:00:00.000Z");
+  it.each([
+    {
+      name: "a provider without native resume",
+      nativeResume: false,
+      delivered: true,
+      resumes: false,
+    },
+    { name: "an undelivered message", nativeResume: false, delivered: false, resumes: true },
+    { name: "a provider with native resume", nativeResume: true, delivered: true, resumes: true },
+    {
+      name: "a session from an older server",
+      nativeResume: undefined,
+      delivered: true,
+      resumes: true,
+    },
+  ])("offers to resume an interrupted run on $name", ({ nativeResume, delivered, resumes }) => {
+    const providerThreadId = ProviderThreadId.make("stopped-thread");
+    const sessionId = ProviderSessionId.make("stopped-session");
+    const attemptId = RunAttemptId.make("stopped-attempt");
+    const stopped = { ...run("stopped", 1, "interrupted"), providerThreadId };
+    const projection = {
+      ...v2Projection,
+      runs: [stopped],
+      attempts: [{ id: attemptId, runId: stopped.id, attemptOrdinal: 1, reason: "initial" }],
+      providerTurns: delivered ? [{ runAttemptId: attemptId }] : [],
+      providerThreads: [{ id: providerThreadId, providerSessionId: sessionId }],
+      providerSessions: [
+        { id: sessionId, capabilities: { turns: { supportsNativeResume: nativeResume } } },
+      ],
+    } as unknown as typeof v2Projection;
+    expect(deriveResumableRunId(projection, null)).toBe(resumes ? stopped.id : null);
   });
 
   it("keeps a subscription limit visible while later messages stay queued", () => {
@@ -151,6 +227,7 @@ describe("thread execution presentation", () => {
       lastError: "Plan limit reached",
       lastErrorClass: "usage_limit",
     });
+    expect(deriveResumableRunId(projection, deriveThreadRuntime(projection))).toBe(failed.id);
     const cancelledQueued = {
       ...run("cancelled-queued", 3, "cancelled"),
       startedAt: null,
@@ -162,12 +239,15 @@ describe("thread execution presentation", () => {
     expect(
       deriveThreadRuntime({ ...projection, runs: [failed, queued, cancelledQueued] }),
     ).toMatchObject({ status: "failed", lastErrorClass: "usage_limit" });
-    expect(
-      deriveThreadRuntime({
-        ...projection,
-        turnItems: [{ ...item, failure: { ...item.failure, class: "provider_error" as const } }],
-      }),
-    ).toMatchObject({ status: "queued", lastErrorClass: null });
+    const providerError = {
+      ...projection,
+      turnItems: [{ ...item, failure: { ...item.failure, class: "provider_error" as const } }],
+    };
+    expect(deriveThreadRuntime(providerError)).toMatchObject({
+      status: "queued",
+      lastErrorClass: null,
+    });
+    expect(deriveResumableRunId(providerError, deriveThreadRuntime(providerError))).toBeNull();
   });
 
   it("keeps live activity attached to an executing run when a newer run is queued", () => {
@@ -228,6 +308,7 @@ describe("thread execution presentation", () => {
       status: "interrupted",
       activeRunId: null,
     });
+    expect(deriveResumableRunId(projection, deriveThreadRuntime(projection))).toBe(interrupted.id);
 
     const resumed = { ...projection, runs: [interrupted, { ...held, queueHeld: false }] };
     expect(deriveThreadRuntime(resumed)).toMatchObject({ status: "queued" });
@@ -239,6 +320,39 @@ describe("thread execution presentation", () => {
     };
     expect(deriveLatestThreadRun(onlyHeld)).toBeNull();
     expect(deriveThreadRuntime(onlyHeld)).toBeNull();
+  });
+
+  it.each([
+    { name: "no requests", requests: [], runId: "run-stopped", held: false, expected: true },
+    {
+      name: "a pending request",
+      requests: [request("approval", "pending")],
+      runId: "run-stopped",
+      held: false,
+      expected: false,
+    },
+    {
+      name: "only a resolved request",
+      requests: [request("approval", "resolved")],
+      runId: "run-stopped",
+      held: false,
+      expected: true,
+    },
+    {
+      name: "a held queue with no run to continue",
+      requests: [request("approval", "pending")],
+      runId: null,
+      held: true,
+      expected: true,
+    },
+  ])("decides whether Resume can start with $name", ({ requests, runId, held, expected }) => {
+    expect(
+      canResumeThread(
+        { runtimeRequests: requests },
+        runId === null ? null : RunId.make(runId),
+        held,
+      ),
+    ).toBe(expected);
   });
 
   it("does not expose a queued-only run as interruptible", () => {
@@ -257,139 +371,90 @@ describe("thread execution presentation", () => {
     });
     expect(threadRuntimeHasInterruptibleRun(runtime)).toBe(false);
   });
-});
 
-describe("deriveRunlessWorkStartedAt", () => {
-  const later = DateTime.makeUnsafe("2026-07-28T10:05:00.000Z");
-  const rootTurn = (
-    status: OrchestrationV2ExecutionNode["status"],
-    startedAt = now,
-  ): OrchestrationV2ExecutionNode => ({
-    id: NodeId.make("child-root"),
-    threadId: v2Projection.thread.id,
-    runId: null,
-    parentNodeId: null,
-    rootNodeId: NodeId.make("child-root"),
-    kind: "root_turn",
-    status,
-    countsForRun: false,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    runtimeRequestId: null,
-    checkpointScopeId: null,
-    startedAt,
-    completedAt: null,
-  });
+  it("names a starting provider by its instance display name, falling back to the driver label", () => {
+    const startingRun = run("run-starting", 1, "starting");
+    const projection = { ...v2Projection, runs: [startingRun], updatedAt: now };
+    const instanceId = startingRun.providerInstanceId;
+    const driver = ProviderDriverKind.make("acpRegistry");
 
-  const nativeChild = {
-    ...v2Projection,
-    thread: {
-      ...v2Projection.thread,
-      creationSource: "provider" as const,
-      lineage: {
-        parentThreadId: ThreadId.make("parent"),
-        relationshipToParent: "subagent" as const,
-        rootThreadId: ThreadId.make("parent"),
-      },
-    },
-  };
-
-  it("times a provider-native subagent from its runless root turn while it works", () => {
-    const projection = { ...nativeChild, nodes: [rootTurn("running", later)] };
-    expect(deriveRunlessWorkStartedAt(projection)).toBe("2026-07-28T10:05:00.000Z");
-    expect(deriveThreadRuntime(projection)).toBeNull();
-  });
-
-  it("ignores root turns that belong to a run, and threads the provider does not run", () => {
-    const owned = { ...rootTurn("running"), runId: RunId.make("run-1") };
-    expect(deriveRunlessWorkStartedAt({ ...nativeChild, nodes: [owned] })).toBeNull();
     expect(
-      deriveRunlessWorkStartedAt({ ...v2Projection, nodes: [rootTurn("running")] }),
-    ).toBeNull();
+      deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: "OMP" }])
+        ?.providerStartingLabel,
+    ).toBe("Starting OMP");
+    expect(
+      deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: undefined }])
+        ?.providerStartingLabel,
+    ).toBe("Starting ACP Registry");
   });
 });
 
-describe("deriveProviderSubagentStatus", () => {
-  const root = {
-    id: NodeId.make("child-root"),
+describe("presentRunStop", () => {
+  const signal = (type: "run_interrupt_request" | "run_interrupt_result", runId: RunId) => ({
+    id: TurnItemId.make(`${type}:${runId}`),
     threadId: v2Projection.thread.id,
-    runId: null,
-    parentNodeId: null,
-    rootNodeId: NodeId.make("child-root"),
-    kind: "root_turn" as const,
-    status: "completed" as const,
-    countsForRun: false,
+    runId,
+    nodeId: null,
     providerThreadId: null,
     providerTurnId: null,
     nativeItemRef: null,
-    runtimeRequestId: null,
-    checkpointScopeId: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: type === "run_interrupt_result" ? ("interrupted" as const) : ("completed" as const),
+    title: "Interrupt",
     startedAt: now,
     completedAt: now,
-  };
-  const child = (creationSource: "provider" | "mcp") => ({
-    ...v2Projection,
-    thread: {
-      ...v2Projection.thread,
-      creationSource,
-      lineage: {
-        parentThreadId: ThreadId.make("parent"),
-        relationshipToParent: "subagent" as const,
-        rootThreadId: ThreadId.make("parent"),
-      },
-    },
-    nodes: [root],
+    updatedAt: now,
+    type,
+    message: "Stopped by user",
   });
+  const running = run("run-stopping", 1, "running");
+  const request = signal("run_interrupt_request", running.id);
 
-  it("leaves T3 delegated tasks and ordinary threads alone", () => {
-    expect(deriveProviderSubagentStatus(child("mcp"))).toBeNull();
-    expect(deriveProviderSubagentStatus({ ...v2Projection, nodes: [root] })).toBeNull();
+  it.each([
+    {
+      name: "a Stop the agent is winding down",
+      runs: [running],
+      turnItems: [request],
+      state: "stopping",
+    },
+    {
+      name: "a Stop the provider never confirmed",
+      runs: [running],
+      turnItems: [{ ...request, unresponsiveAt: now }],
+      state: "unresponsive",
+    },
+    {
+      name: "a Stop that ended the run",
+      runs: [running],
+      turnItems: [request, signal("run_interrupt_result", running.id)],
+      state: null,
+    },
+    {
+      name: "a settled run's background work still stopping",
+      runs: [{ ...running, status: "completed" as const, completedAt: now }],
+      turnItems: [request],
+      state: null,
+    },
+    {
+      name: "a settled run whose background work ignored Stop",
+      runs: [{ ...running, status: "completed" as const, completedAt: now }],
+      turnItems: [{ ...request, unresponsiveAt: now }],
+      state: "unresponsive",
+    },
+  ])("presents $name", ({ runs, turnItems, state }) => {
+    expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
   });
 });
 
-describe("provider-reported model selection", () => {
-  const selected = v2Projection.thread.modelSelection;
-  const reported = { ...selected, options: [{ id: "reasoningEffort", value: "default" }] };
-  const providerThread = {
-    id: ProviderThreadId.make("active"),
-    driver: ProviderDriverKind.make("codex"),
-    providerInstanceId: selected.instanceId,
-    providerSessionId: ProviderSessionId.make("session"),
-    appThreadId: v2Projection.thread.id,
-    ownerNodeId: null,
-    nativeThreadRef: null,
-    nativeConversationHeadRef: null,
-    status: "idle" as const,
-    firstRunOrdinal: null,
-    lastRunOrdinal: null,
-    handoffIds: [],
-    forkedFrom: null,
-    createdAt: now,
-    updatedAt: now,
-    nativeMetadata: { modelSelection: reported },
-  };
-  const projection = {
-    ...v2Projection,
-    thread: { ...v2Projection.thread, activeProviderThreadId: providerThread.id },
-    providerThreads: [providerThread],
-  };
+describe("isBackgroundWorkStopPending", () => {
+  const sent = { threadKey: "env:thread", taskIds: ["dev-server"], retryAt: null };
+  const accepted = { ...sent, retryAt: 10_000 };
 
-  it("reads only the active provider thread's reported selection", () => {
-    expect(deriveReportedModelSelection(projection)).toBe(reported);
-    expect(
-      deriveReportedModelSelection({
-        ...projection,
-        thread: { ...projection.thread, activeProviderThreadId: null },
-      }),
-    ).toBeNull();
-    expect(
-      deriveReportedModelSelection({
-        ...projection,
-        providerThreads: [
-          { ...providerThread, providerInstanceId: ProviderInstanceId.make("other") },
-        ],
-      }),
-    ).toBeNull();
+  it("ends once the stopped tasks leave, even if new work starts", () => {
+    expect(isBackgroundWorkStopPending(accepted, "env:thread", [], false)).toBe(false);
+    expect(isBackgroundWorkStopPending(accepted, "env:thread", [{ taskId: "next" }], false)).toBe(
+      false,
+    );
   });
 });

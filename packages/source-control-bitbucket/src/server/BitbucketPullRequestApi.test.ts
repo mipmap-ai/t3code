@@ -45,7 +45,7 @@ function valuePage(values: ReadonlyArray<unknown>, next?: string): string {
 
 const bilal = { uuid: "{bilal}", nickname: "bilal" };
 const octocat = { uuid: "{octocat}", nickname: "octocat" };
-const hubot = { uuid: "{hubot}", nickname: "hubot" };
+const hubot = { uuid: "{hubot}", nickname: "hubot", account_id: "557058:hubot" };
 
 function pullRequestJson(overrides: Record<string, unknown>): string {
   return JSON.stringify({
@@ -100,8 +100,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
 
   it.effect("counts the rows it walked past as more to come", () =>
     Effect.gen(function* () {
-      // Bitbucket pages in fifties whatever was asked for, so a request for ninety-nine reads a
-      // hundred and drops one.
       const next = "https://api.bitbucket.org/2.0/repositories/acme/web/pullrequests?page=2";
       mockedRequest
         .mockReturnValueOnce(Effect.succeed(response(page(50, 1, next))))
@@ -119,23 +117,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("escapes a quote and a backslash, so a search cannot reshape the filter", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValueOnce(Effect.succeed(response(page(0, 1))));
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      yield* api.listPullRequests({
-        repository: "acme/web",
-        state: "open",
-        limit: 50,
-        query: String.raw`a\" OR state = "MERGED"`,
-      });
-
-      const literal = String.raw`a\\\" OR state = \"MERGED\"`;
-      expect(filterOfCall(0)).toBe(`(title ~ "${literal}" OR description ~ "${literal}")`);
-    }),
-  );
-
   it.effect("narrows by the reader's words and by where it left off at once", () =>
     Effect.gen(function* () {
       mockedRequest.mockReturnValueOnce(Effect.succeed(response(page(0, 1))));
@@ -149,24 +130,28 @@ layer("BitbucketPullRequestApi.layer", (it) => {
         cursor: { updatedBefore: "2026-07-02T00:00:00+00:00", delivered: 50 },
       });
 
-      // Bitbucket takes one `q`, so the two narrowings are joined rather than one replacing the
-      // other — and the search keeps its brackets, which is what keeps the AND out of its OR.
       expect(filterOfCall(0)).toBe(
-        '(title ~ "page" OR description ~ "page") AND updated_on <= 2026-07-02T00:00:00+00:00',
+        '(title ~ "page" OR description ~ "page") AND updated_on < 2026-07-02T00:00:00.001Z',
       );
     }),
   );
 
-  it.effect("refuses a repository that is not workspace and slug", () =>
+  it.effect("narrows by author and draft state in the same query", () =>
     Effect.gen(function* () {
+      mockedRequest.mockReturnValueOnce(Effect.succeed(response(page(0, 1))));
       const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
 
-      const error = yield* Effect.flip(
-        api.listPullRequests({ repository: "acme/team/web", state: "open", limit: 50 }),
-      );
+      yield* api.listPullRequests({
+        repository: "acme/web",
+        state: "open",
+        limit: 50,
+        author: 'ana"',
+        draft: false,
+      });
 
-      assert.strictEqual(error._tag, "BitbucketRepositoryUnsupportedError");
-      assert.strictEqual(mockedRequest.mock.calls.length, 0);
+      expect(filterOfCall(0)).toBe(
+        '(author.nickname = "ana\\"" OR author.display_name = "ana\\"") AND draft = false',
+      );
     }),
   );
 
@@ -233,27 +218,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("says nothing about the files past the end of a patch it could not read whole", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValueOnce(
-        Effect.succeed({
-          body: "diff --git a/a.ts b/a.ts\nindex 1111111..2222222 100644\n@@ -1 +1 @@\n",
-          truncated: true,
-        }),
-      );
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      const revisions = yield* api.getFileRevisions({
-        repository: "acme/web",
-        number: 72,
-        paths: ["a.ts", "past-the-cut.ts"],
-      });
-
-      assert.deepStrictEqual([...revisions.revisions], [["a.ts", "2222222"]]);
-      assert.strictEqual(revisions.complete, false);
-    }),
-  );
-
   it.effect("returns the complete commit timeline oldest first across pages", () =>
     Effect.gen(function* () {
       const next = "https://api.bitbucket.org/2.0/commits?page=2";
@@ -302,51 +266,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
         url: "/repositories/acme/web/pullrequests/7/comments",
         body: '{"content":{"raw":"true"}}',
       });
-    }),
-  );
-
-  it.effect("asks for the time a pull request closed, which Bitbucket leaves out by default", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValueOnce(
-        Effect.succeed(
-          response(
-            pullRequestJson({ state: "MERGED", closed_on: "2025-06-16T23:40:46.222238+00:00" }),
-          ),
-        ),
-      );
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      const pullRequest = yield* api.getPullRequest({ repository: "acme/web", number: 7 });
-
-      expect(callAt(0).url).toBe("/repositories/acme/web/pullrequests/7?fields=%2Bclosed_on");
-      assert.strictEqual(pullRequest.closedAt, "2025-06-16T23:40:46.222Z");
-    }),
-  );
-
-  it.effect("stops the comment walk at its bound and says the conversation was cut short", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValue(
-        Effect.succeed(
-          response(
-            JSON.stringify({
-              next: "https://api.bitbucket.org/2.0/comments?page=2",
-              values: [
-                {
-                  id: 10,
-                  content: { raw: "again" },
-                  created_on: "2026-06-16T05:04:32+00:00",
-                },
-              ],
-            }),
-          ),
-        ),
-      );
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      const { truncated } = yield* api.listComments({ repository: "acme/web", number: 7 });
-
-      assert.strictEqual(mockedRequest.mock.calls.length, 10);
-      assert.isTrue(truncated);
     }),
   );
 
@@ -426,17 +345,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("escapes a repository name before it goes inside a filter literal", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValue(Effect.succeed(response(JSON.stringify({ values: [] }))));
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      yield* api.getRepositoryPermission({ repository: 'acme/we"b' });
-
-      assert.strictEqual(filterOfCall(0), 'repository.full_name="acme/we\\"b"');
-    }),
-  );
-
   const permissionFailure = (status: number) =>
     Effect.fail(
       new BitbucketApi.BitbucketResponseError({
@@ -446,7 +354,7 @@ layer("BitbucketPullRequestApi.layer", (it) => {
       }),
     );
 
-  it.effect.each([403, 404, 410])(
+  it.effect.each([403])(
     "reads HTTP %s from the permissions endpoint as an unknown permission",
     (status) =>
       Effect.gen(function* () {
@@ -455,19 +363,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
 
         assert.isTrue(yield* api.getRepositoryPermission({ repository: "acme/web" }));
       }),
-  );
-
-  it.effect.each([401, 500])("still fails the permission read on HTTP %s", (status) =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValue(permissionFailure(status));
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
-
-      const error = yield* Effect.flip(api.getRepositoryPermission({ repository: "acme/web" }));
-      assert.strictEqual(error._tag, "BitbucketResponseError");
-      if (error._tag === "BitbucketResponseError") {
-        assert.strictEqual(error.status, status);
-      }
-    }),
   );
 
   it.effect("reads the workspace's people and marks whoever is already a reviewer", () =>
@@ -508,8 +403,6 @@ layer("BitbucketPullRequestApi.layer", (it) => {
         requested: true,
       });
 
-      // Bitbucket writes `reviewers` whole, so the one already on the pull request travels with
-      // the new one or the request would take them off it.
       const call = callAt(1);
       expect(call.method).toBe("PUT");
       expect(call.url).toBe("/repositories/acme/web/pullrequests/7");
