@@ -24,7 +24,7 @@ from mipmap.delivery.constants import (
 from mipmap.delivery.errors import DeliveryError, PolicyViolationError
 from mipmap.delivery.features_adapter import load_feature_catalog
 from mipmap.delivery.identity import validate_source_tree
-from mipmap.delivery.install import install_release, install_status, rollback_install
+from mipmap.delivery.install import AppRunningError, install_release, install_status, rollback_install
 from mipmap.delivery.pipeline import PipelineConfig, run_pipeline
 
 _FORBIDDEN_CLI_FLAGS = frozenset({"--signed", "--notarize", "--publish", "--official-updater"})
@@ -306,7 +306,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         raise PolicyViolationError(f"unknown command: {args.command!r}")
     except DeliveryError as exc:
-        print(json.dumps({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
+        error = "InstallError" if isinstance(exc, AppRunningError) else type(exc).__name__
+        print(json.dumps({"error": error, "message": str(exc)}), file=sys.stderr)
         return 2
 
 
