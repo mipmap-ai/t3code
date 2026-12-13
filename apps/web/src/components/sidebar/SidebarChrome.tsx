@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChartNoAxesColumnIcon,
+  ScaleIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -16,6 +22,7 @@ import {
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { useOpenPicks } from "../../state/picks";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -223,13 +230,15 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  count,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  count?: number;
 }) {
   return (
-    <SidebarMenuItem className="shrink-0">
+    <SidebarMenuItem className="relative shrink-0">
       <SharedTooltipTrigger
         render={
           <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
@@ -238,6 +247,14 @@ function SidebarUtilityItem({
         }
         label={label}
       />
+      {count === undefined || count === 0 ? null : (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-3xs leading-4 font-medium text-primary-foreground tabular-nums"
+        >
+          {count}
+        </span>
+      )}
     </SidebarMenuItem>
   );
 }
@@ -253,6 +270,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
+  const openPicks = useOpenPicks().length;
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -272,6 +290,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const handleSettingsClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
+  };
+  const handlePicksClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/picks" });
   };
 
   const handleUsageClick = () => {
@@ -318,6 +340,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={<ScaleIcon />}
+            label={openPicks === 0 ? gt`Picks` : gt`Picks, ${{ count: openPicks }} waiting`}
+            onClick={handlePicksClick}
+            count={openPicks}
+          />
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}

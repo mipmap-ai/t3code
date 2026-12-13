@@ -50,6 +50,7 @@ import {
   type RenderFailureProps,
 } from "./components/RenderErrorBoundary";
 import { ArchivedThreadsRouteScreen } from "./features/archive/ArchivedThreadsRouteScreen";
+import { PickBatchScreen } from "./features/picks/PickBatchScreen";
 import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboardingRouteScreen";
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
@@ -770,6 +771,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadLocalPreview: createNativeStackScreen({
       screen: LocalPreviewRouteScreen,
       linking: "environments/:environmentId/local-preview",
+      options: immersiveRoute({ fullWidth: true }),
+    }),
+    PickBatch: createNativeStackScreen({
+      screen: PickBatchScreen,
+      linking: "picks/:environmentId/:threadId/:batchId",
       options: immersiveRoute({ fullWidth: true }),
     }),
     ThreadReview: createNativeStackScreen({

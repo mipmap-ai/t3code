@@ -39,6 +39,7 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { PeerLinkRequests } from "../peer/PeerLinkRequests.ts";
+import { PickRequests } from "../picks/PickRequests.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
 import { PreviewManager } from "../preview/Manager.ts";
@@ -91,6 +92,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(OrchestratorV2)({}),
   Layer.mock(PeerForwarding)({}),
   Layer.mock(PeerLinkRequests)({}),
+  Layer.mock(PickRequests)({}),
   Layer.mock(PeerLinks)({}),
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
@@ -156,7 +158,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
 
 // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
 it.effect(
-  "only t3_background_wait, request_secret, and send_to_user ask Claude Code to load them up front",
+  "only t3_background_wait, request_secret, send_to_user and request_picks ask Claude Code to load them up front",
   () =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
@@ -167,6 +169,7 @@ it.effect(
         ["t3_background_wait", { "anthropic/alwaysLoad": true }],
         ["request_secret", { "anthropic/alwaysLoad": true }],
         ["send_to_user", { "anthropic/alwaysLoad": true }],
+        ["request_picks", { "anthropic/alwaysLoad": true }],
       ]);
     }).pipe(Effect.provide(layerAdvertisedTools)),
 );

@@ -480,6 +480,12 @@ export function isLinkRequestActivityGroup(entry: ThreadFeedActivityGroup): bool
   );
 }
 
+export function isPickRequestActivityGroup(entry: ThreadFeedActivityGroup): boolean {
+  return (
+    entry.activities.length === 1 && entry.activities[0]?.projectedItem.item.type === "pick_request"
+  );
+}
+
 function isUserInputActivityGroup(entry: ThreadFeedActivityGroup): boolean {
   return entry.activities.some((activity) => activity.workEntry.questionAnswer !== undefined);
 }
@@ -524,7 +530,8 @@ function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
     item.type === "secret_request" ||
     item.type === "feedback_request" ||
     item.type === "handoff_request" ||
-    item.type === "link_request"
+    item.type === "link_request" ||
+    item.type === "pick_request"
   );
 }
 
@@ -652,6 +659,8 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
       return "computer";
     case "link_request":
       return "globe";
+    case "pick_request":
+      return "check";
   }
 }
 
@@ -734,6 +743,10 @@ function itemSummary(
       return resolve(msg("Move this thread"));
     case "link_request":
       return resolve(msg`Link ${{ target: linkRequestTargetName(item, resolve) }}`);
+    case "pick_request":
+      return resolve(
+        msg`Picks: ${{ title: item.title ?? "" }} · ${{ answered: item.answeredCount }}/${{ total: item.questionCount }}`,
+      );
     case "dynamic_tool": {
       const classified = classifyToolActivity({
         itemType: "dynamic_tool_call",
@@ -813,6 +826,8 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M): string | null {
       return item.preview.subject;
     case "handoff_request":
       return item.acceptedLabel ?? item.label ?? null;
+    case "pick_request":
+      return null;
     case "subagent":
       return item.result ?? item.progress ?? item.prompt;
     case "dynamic_tool":

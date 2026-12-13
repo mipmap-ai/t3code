@@ -15,6 +15,7 @@ import { EnvironmentSubagentAvatar, SubagentElapsed, V2LifecycleRow } from "./V2
 import { FeedbackRequestCard } from "./FeedbackRequestCard";
 import { HandoffRequestCard } from "./HandoffRequestCard";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { PickRequestCard } from "./PickRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
@@ -67,6 +68,9 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
         visibility={visibility}
       />
     );
+  }
+  if (item.type === "pick_request") {
+    return <PickRequestCard environmentId={ctx.activeThreadEnvironmentId} item={item} />;
   }
   const lifecycleRow = (
     <V2LifecycleRow

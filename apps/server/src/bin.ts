@@ -6,6 +6,9 @@ import * as NodeURL from "node:url";
 
 import { isEntrypoint } from "./entrypoint.ts";
 
+// Set before any async fs or DNS work initializes libuv's pool (default 4 threads).
+process.env.UV_THREADPOOL_SIZE ??= "16";
+
 // Loads the CLI outside the launcher's module graph. Packaged builds embed it as a raw asset.
 async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
   if (!NodeSea.isSea()) return import("./binMain.ts");

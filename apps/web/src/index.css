@@ -2868,3 +2868,54 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* The active Picks comparison workstation uses calibrated darkroom chrome in both themes so
+   bright surrounds never glare-adapt the rater's eye above or below the #181b20 stage. */
+[data-picker-darkroom] {
+  color-scheme: dark;
+  --background: #1c1f26;
+  --app-chrome-background: #1c1f26;
+  --toolbar-background: #1c1f26;
+  --toolbar-foreground: #f1f3f7;
+  --toolbar-border: rgb(255 255 255 / 10%);
+  --toolbar-control: #252932;
+  --toolbar-control-foreground: #f1f3f7;
+  --toolbar-control-hover: rgb(255 255 255 / 8%);
+  --surface-raised: #232730;
+  --foreground: #f1f3f7;
+  --card: #232730;
+  --card-foreground: #f1f3f7;
+  --popover: #232730;
+  --popover-foreground: #f1f3f7;
+  --primary: oklch(0.585 0.205 264);
+  --primary-foreground: #ffffff;
+  --secondary: rgb(255 255 255 / 10%);
+  --secondary-foreground: #f1f3f7;
+  --muted: rgb(255 255 255 / 7%);
+  --muted-foreground: #a1a8b5;
+  --placeholder: #8b93a2;
+  --secondary-label: #a1a8b5;
+  --icon-muted: #a1a8b5;
+  --accent: rgb(255 255 255 / 8%);
+  --accent-foreground: #f1f3f7;
+  --border: rgb(255 255 255 / 12%);
+  --input: rgb(255 255 255 / 16%);
+  --destructive-foreground: #fca5a5;
+  --warning-foreground: #fbbf24;
+  --warning-surface: rgb(251 191 36 / 16%);
+  --success-foreground: #34d399;
+  --contrast-toolbar-border: rgb(255 255 255 / 10%);
+  --contrast-toolbar-foreground: #f1f3f7;
+  --contrast-toolbar-control-foreground: #f1f3f7;
+  --contrast-input: rgb(255 255 255 / 16%);
+  --contrast-border: rgb(255 255 255 / 12%);
+  --contrast-foreground: #f1f3f7;
+  --contrast-muted-foreground: #a1a8b5;
+  --contrast-placeholder: #8b93a2;
+  --contrast-secondary-label: #a1a8b5;
+  --contrast-icon-muted: #a1a8b5;
+  --contrast-card-foreground: #f1f3f7;
+  --contrast-popover-foreground: #f1f3f7;
+  --contrast-accent-foreground: #f1f3f7;
+  --contrast-secondary-foreground: #f1f3f7;
+}

@@ -26,6 +26,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  PICK_TIE,
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
@@ -249,6 +250,7 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { pickRequestDeletedWake, pickRequestWake } from "../picks/pickWake.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -805,6 +807,10 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "pick_request.record":
+    case "pick_request.answer":
+    case "pick_request.complete":
+    case "pick_request.delete":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -6474,6 +6480,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (command.type === "thread.archive" || command.type === "thread.settle") {
       yield* closePendingLinkRequests({ command, events, threadId: command.threadId, now });
+      yield* closePendingPickRequests({ command, events, threadId: command.threadId, now });
     }
 
     if (liveSessions.length > 0) {
@@ -12833,6 +12840,331 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** The thread's pick batch `turnItemId`, read under the command's lock. */
+  const readPickRequest = Effect.fn("orchestrationV2.readPickRequest")(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      {
+        readonly type: "pick_request.answer" | "pick_request.complete" | "pick_request.delete";
+      }
+    >,
+  ) {
+    const records = yield* projectionStore
+      .getThreadRecords(command.threadId, ["turnItems"], {
+        turnItemTypes: ["pick_request"],
+        messageRoles: [],
+      })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const item = records.turnItems.find((candidate) => candidate.id === command.turnItemId);
+    if (item?.type !== "pick_request" || records.thread.deletedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Pick request ${command.turnItemId} was not found.`,
+      });
+    }
+    return { thread: records.thread, item };
+  });
+
+  /**
+   * Records a batch of picks an agent asked for. A retry finds the batch it
+   * already recorded and changes nothing.
+   */
+  const dispatchPickRequestRecord = Effect.fn("orchestrationV2.dispatch.pickRequestRecord")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "pick_request.record" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const projection = yield* projectionStore
+        .getRunCardRecords(command.threadId, command.runId, command.nodeId, "pick_request")
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+          ),
+        );
+      if (projection.turnItems.some((item) => item.id === command.turnItemId)) return;
+      const run = projection.runs.find((candidate) => candidate.id === command.runId);
+      if (
+        run === undefined ||
+        run.rootNodeId !== command.nodeId ||
+        !isActiveRun(run) ||
+        (yield* stopReachedRun(command, command.threadId, run.id))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Run ${command.runId} is not active.`,
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: command.runId,
+        nodeId: command.nodeId,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          type: "pick_request",
+          id: command.turnItemId,
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: command.nodeId,
+          providerThreadId: run.providerThreadId,
+          providerTurnId: providerTurnForRun(projection, run)?.id ?? null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: yield* nextTurnItemOrdinal(projection),
+          status: "waiting",
+          title: command.title,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          allowTie: command.allowTie,
+          required: command.required,
+          pickStatus: "pending",
+          questionCount: command.questions.length,
+          answeredCount: 0,
+          questions: command.questions,
+          answers: {},
+        },
+      });
+    },
+  );
+
+  /** Saves one answer to an open batch. Nobody is woken until the user finishes. */
+  const dispatchPickRequestAnswer = Effect.fn("orchestrationV2.dispatch.pickRequestAnswer")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "pick_request.answer" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { item } = yield* readPickRequest(command);
+      const refuse = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      if (item.pickStatus !== "pending") {
+        return yield* refuse(`Pick request ${item.id} is ${item.pickStatus}.`);
+      }
+      const question = item.questions?.find((candidate) => candidate.id === command.questionId);
+      const choice = command.answer.choice;
+      if (
+        question === undefined ||
+        (choice === PICK_TIE
+          ? !item.allowTie
+          : !question.options.some((option) => option.id === choice))
+      ) {
+        return yield* refuse(`${choice} is not a choice of ${command.questionId}.`);
+      }
+      const answers = { ...item.answers, [question.id]: command.answer };
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: {
+          ...item,
+          answers,
+          answeredCount: Object.keys(answers).length,
+          updatedAt: now,
+        },
+      });
+    },
+  );
+
+  /**
+   * Closes a fully answered batch and wakes its agent with every answer: it
+   * starts a turn, or follows the one running. A retry closes nothing twice.
+   */
+  const dispatchPickRequestComplete = Effect.fn("orchestrationV2.dispatch.pickRequestComplete")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "pick_request.complete" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const { thread, item } = yield* readPickRequest(command);
+      if (item.pickStatus === "answered") return;
+      const questions = item.questions ?? [];
+      const answers = item.answers ?? {};
+      if (
+        item.pickStatus !== "pending" ||
+        thread.archivedAt !== null ||
+        questions.some((question) => answers[question.id] === undefined)
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pick request ${item.id} is ${item.pickStatus === "pending" ? "not fully answered" : item.pickStatus}.`,
+        });
+      }
+      // Built before the batch closes: one the agent can't be sent stays open.
+      const wake = pickRequestWake({
+        batchId: item.id,
+        title: item.title ?? "",
+        questions,
+        answers,
+      });
+      if (wake === undefined) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pick request ${item.id}'s answers are too long to send.`,
+        });
+      }
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: {
+          ...item,
+          status: "completed",
+          pickStatus: "answered",
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* dispatchMessage(
+        {
+          type: "message.dispatch",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          messageId: command.messageId,
+          text: wake.text,
+          notification: wake.notification,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        },
+        events,
+        effects,
+      );
+    },
+  );
+
+  /**
+   * Closes an open batch the owner deleted without answering, and tells its agent: it
+   * continues without the picks, or asks the owner what next when it marked them required.
+   * A retry closes nothing twice.
+   */
+  const dispatchPickRequestDelete = Effect.fn("orchestrationV2.dispatch.pickRequestDelete")(
+    function* (
+      command: Extract<OrchestrationV2InternalCommand, { readonly type: "pick_request.delete" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    ) {
+      const { thread, item } = yield* readPickRequest(command);
+      if (item.pickStatus === "deleted") return;
+      if (item.pickStatus !== "pending" || thread.archivedAt !== null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pick request ${item.id} is ${item.pickStatus === "pending" ? "archived" : item.pickStatus}.`,
+        });
+      }
+      const wake = pickRequestDeletedWake({
+        batchId: item.id,
+        title: item.title ?? "",
+        required: item.required ?? false,
+      });
+      const now = yield* DateTime.now;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        ...(item.runId === null ? {} : { runId: item.runId }),
+        ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+        occurredAt: now,
+        payload: {
+          ...item,
+          status: "cancelled",
+          pickStatus: "deleted",
+          completedAt: now,
+          updatedAt: now,
+        },
+      });
+      yield* dispatchMessage(
+        {
+          type: "message.dispatch",
+          commandId: command.commandId,
+          threadId: command.threadId,
+          messageId: command.messageId,
+          text: wake.text,
+          notification: wake.notification,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        },
+        events,
+        effects,
+      );
+    },
+  );
+
+  /**
+   * Closes the pick batches still open. Stopping, settling or archiving the
+   * thread means the user is done with it, so nobody is woken.
+   */
+  const closePendingPickRequests = Effect.fn("orchestrationV2.closePendingPickRequests")(
+    function* (input: {
+      readonly command: OrchestrationV2ServerCommand;
+      readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+      readonly threadId: ThreadId;
+      readonly now: DateTime.Utc;
+    }) {
+      const { turnItems } = yield* projectionStore
+        .getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemTypes: ["pick_request"],
+          turnItemStatuses: ["waiting"],
+          messageRoles: [],
+        })
+        .pipe(mapDispatchError(input.command));
+      for (const item of turnItems) {
+        if (item.type !== "pick_request" || item.pickStatus !== "pending") continue;
+        yield* emit(
+          input.events,
+          input.command,
+        )({
+          type: "turn-item.updated",
+          threadId: input.threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt: input.now,
+          payload: {
+            ...item,
+            status: "cancelled",
+            pickStatus: "cancelled",
+            completedAt: input.now,
+            updatedAt: input.now,
+          },
+        });
+      }
+    },
+  );
+
   const dispatchRuntimeRequestRespond = Effect.fn("Orchestrator.dispatchRuntimeRequestRespond")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
@@ -15218,6 +15550,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
+    yield* closePendingPickRequests({ ...input, threadId: thread.id });
   });
 
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
@@ -17959,6 +18292,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: `Thread ${command.threadId} has a queued run that may still start.`,
           });
         }
+        const { turnItems: waitingPicks } = yield* projectionStore
+          .getThreadRecords(command.threadId, ["turnItems"], {
+            turnItemTypes: ["pick_request"],
+            turnItemStatuses: ["waiting"],
+            messageRoles: [],
+          })
+          .pipe(mapDispatchError(command));
+        if (
+          waitingPicks.some((item) => item.type === "pick_request" && item.pickStatus === "pending")
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: `Thread ${command.threadId} is waiting on picks.`,
+          });
+        }
         yield* dispatchThreadMutation(
           {
             type: "thread.settle",
@@ -18440,6 +18789,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "pick_request.record":
+        yield* dispatchPickRequestRecord(command, events);
+        break;
+      case "pick_request.answer":
+        yield* dispatchPickRequestAnswer(command, events);
+        break;
+      case "pick_request.complete":
+        yield* dispatchPickRequestComplete(command, events, effects);
+        break;
+      case "pick_request.delete":
+        yield* dispatchPickRequestDelete(command, events, effects);
         break;
       default:
         return yield* dispatchUnsupported(command);

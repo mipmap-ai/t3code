@@ -54,6 +54,7 @@ import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
 import { ThreadTitleRegenerationOutcome } from "./threadTitle.ts";
 import { ThreadToolOverrides } from "./agentTools.ts";
+import { PickAnswer, PickAnswers, PickRequestStatus, PickStoredQuestion } from "./picks.ts";
 import {
   OrchestrationSearchThreadsInput,
   OrchestrationSearchThreadsResult,
@@ -2115,6 +2116,22 @@ const OrchestrationV2FeedbackRequestFields = {
   feedbackStatus: AgentFeedbackRequestStatus,
 } as const;
 
+/**
+ * An agent asked the user for a batch of picks. `questions` and `answers` are
+ * left out on the wire; the Picks inbox reads them, blinded, with `picks.get`.
+ */
+const OrchestrationV2PickRequestFields = {
+  type: Schema.Literal("pick_request"),
+  allowTie: Schema.Boolean,
+  /** The agent can't go on without the answers. Missing on batches recorded before it existed. */
+  required: Schema.optionalKey(Schema.Boolean),
+  pickStatus: PickRequestStatus,
+  questionCount: PositiveInt,
+  answeredCount: NonNegativeInt,
+  questions: Schema.optionalKey(Schema.Array(PickStoredQuestion)),
+  answers: Schema.optionalKey(PickAnswers),
+} as const;
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2332,6 +2349,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     ...OrchestrationV2HandoffRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemBaseFields,
+    ...OrchestrationV2PickRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3388,6 +3409,10 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     ...OrchestrationV2HandoffRequestFields,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2TurnItemJsonBaseFields,
+    ...OrchestrationV2PickRequestFields,
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -4558,6 +4583,44 @@ const OrchestrationV2InternalCommand = Schema.Union([
         notification: OrchestrationV2Notification,
       }),
     ),
+  }),
+  /** Records a batch of picks an agent asked for, with its options already shuffled. */
+  Schema.Struct({
+    type: Schema.Literal("pick_request.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    turnItemId: TurnItemId,
+    title: TrimmedNonEmptyString,
+    allowTie: Schema.Boolean,
+    required: Schema.Boolean,
+    questions: Schema.Array(PickStoredQuestion),
+  }),
+  /** Saves one answer; nothing wakes until the batch is completed. */
+  Schema.Struct({
+    type: Schema.Literal("pick_request.answer"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    questionId: TrimmedNonEmptyString,
+    answer: PickAnswer,
+  }),
+  /** Closes a fully answered batch and tells its agent every answer. */
+  Schema.Struct({
+    type: Schema.Literal("pick_request.complete"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    messageId: MessageId,
+  }),
+  /** Closes an open batch the owner deleted unanswered, and tells its agent so. */
+  Schema.Struct({
+    type: Schema.Literal("pick_request.delete"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    turnItemId: TurnItemId,
+    messageId: MessageId,
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

@@ -486,6 +486,11 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
       const { summary: _summary, ...projected } = item;
       return projected;
     }
+    // The inbox reads the batch, blinded, with picks.get; clients of the thread need only counts.
+    case "pick_request": {
+      const { questions: _questions, answers: _answers, ...projected } = item;
+      return projected;
+    }
     case "command_execution": {
       const { output, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
@@ -635,6 +640,7 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
           : {}),
       };
     case "handoff":
+    case "pick_request":
       return projectTurnItemForWire(item);
     default:
       return item;

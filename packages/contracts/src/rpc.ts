@@ -48,6 +48,13 @@ import {
   ChatGptHandoffInput,
   ChatGptHandoffState,
 } from "./providerSetup.ts";
+import {
+  PicksAnswerInput,
+  PicksBatchInput,
+  PicksBatchView,
+  PicksError,
+  PicksListResult,
+} from "./picks.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -652,6 +659,11 @@ export const WS_METHODS = {
   peerLinksThreadItem: "peerLinks.threadItem",
   peerLinksPairClient: "peerLinks.pairClient",
   peerLinksPairLink: "peerLinks.pairLink",
+  picksList: "picks.list",
+  picksGet: "picks.get",
+  picksAnswer: "picks.answer",
+  picksComplete: "picks.complete",
+  picksDelete: "picks.delete",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1148,6 +1160,33 @@ const WsPeerLinksPairLinkRpc = Rpc.make(WS_METHODS.peerLinksPairLink, {
 const WsPeerLinksAnswerRequestRpc = Rpc.make(WS_METHODS.peerLinksAnswerRequest, {
   payload: PeerLinkRequestAnswerInput,
   error: Schema.Union([PeerLinkRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsPicksListRpc = Rpc.make(WS_METHODS.picksList, {
+  payload: Schema.Struct({}),
+  success: PicksListResult,
+  error: Schema.Union([PicksError, EnvironmentAuthorizationError]),
+});
+
+const WsPicksGetRpc = Rpc.make(WS_METHODS.picksGet, {
+  payload: PicksBatchInput,
+  success: PicksBatchView,
+  error: Schema.Union([PicksError, EnvironmentAuthorizationError]),
+});
+
+const WsPicksAnswerRpc = Rpc.make(WS_METHODS.picksAnswer, {
+  payload: PicksAnswerInput,
+  error: Schema.Union([PicksError, EnvironmentAuthorizationError]),
+});
+
+const WsPicksCompleteRpc = Rpc.make(WS_METHODS.picksComplete, {
+  payload: PicksBatchInput,
+  error: Schema.Union([PicksError, EnvironmentAuthorizationError]),
+});
+
+const WsPicksDeleteRpc = Rpc.make(WS_METHODS.picksDelete, {
+  payload: PicksBatchInput,
+  error: Schema.Union([PicksError, EnvironmentAuthorizationError]),
 });
 
 // No in-tree caller; installed Swift TestFlight builds still request it.
@@ -2758,6 +2797,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksThreadItemRpc,
   WsPeerLinksPairClientRpc,
   WsPeerLinksPairLinkRpc,
+  WsPicksListRpc,
+  WsPicksGetRpc,
+  WsPicksAnswerRpc,
+  WsPicksCompleteRpc,
+  WsPicksDeleteRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
   WsServerSearchAcpRegistryRpc,

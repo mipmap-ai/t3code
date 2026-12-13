@@ -125,6 +125,8 @@ import { ModelRoutingToolkit } from "./toolkits/modelRouting/tools.ts";
 import * as ModelRoutingHandlers from "./toolkits/modelRouting/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import { PicksToolkit } from "./toolkits/picks/tools.ts";
+import * as PicksHandlers from "./toolkits/picks/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1583,6 +1585,8 @@ const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandle
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerPicksToolkit = toolkitRegistration(PicksToolkit, PicksHandlers.layer);
+
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1690,6 +1694,7 @@ export const layerTools = Layer.mergeAll(
   layerModelRoutingToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerPicksToolkit,
 );
 
 const enabledWhenFallbackClient = {

@@ -45,6 +45,11 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
   toggleSidebar: () => void;
+  /**
+   * Shows or hides the desktop sidebar for now without writing the stored preference; null
+   * ends it. Toggling or `setOpen` ends it too.
+   */
+  overrideOpen: (open: boolean | null) => void;
   /** Runs before the desktop sidebar collapses. */
   onCollapse: (listener: () => void) => () => void;
 };
@@ -155,6 +160,8 @@ function moveFocusOutOfCollapsingSidebar() {
 interface SidebarOpenState {
   readonly open: boolean;
   readonly openMobile: boolean;
+  /** A temporary desktop visibility over `open`, which stays the stored preference. */
+  readonly override: boolean | null;
 }
 
 /** Per-provider open state, kept outside React so shortcuts can toggle it at event time. */
@@ -162,6 +169,7 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
   let state: SidebarOpenState = {
     open: readStoredSidebarOpen(storageKey) ?? defaultOpen,
     openMobile: false,
+    override: null,
   };
   const listeners = new Set<() => void>();
   const collapseListeners = new Set<() => void>();
@@ -169,17 +177,22 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     state = next;
     for (const listener of listeners) listener();
   };
-  const setOpen = (open: boolean) => {
-    if (!open && state.open) {
+  const visible = () => state.override ?? state.open;
+  const show = (next: SidebarOpenState) => {
+    const was = visible();
+    const now = next.override ?? next.open;
+    if (!now && was) {
       for (const listener of collapseListeners) listener();
       moveFocusOutOfCollapsingSidebar();
     }
-    if (open !== state.open) {
-      if (!isMobileViewport()) announceSidebarVisibility(open);
-      publish({ ...state, open });
-    }
+    if (now !== was && !isMobileViewport()) announceSidebarVisibility(now);
+    if (next.open !== state.open || next.override !== state.override) publish(next);
+  };
+  const setOpen = (open: boolean) => {
+    show({ ...state, open, override: null });
     if (storageKey) writeLocalStorageValue(storageKey, open, defaultOpen, Schema.Boolean);
   };
+  const overrideOpen = (override: boolean | null) => show({ ...state, override });
   const setOpenMobile = (openMobile: boolean) => {
     if (openMobile !== state.openMobile) publish({ ...state, openMobile });
   };
@@ -193,7 +206,8 @@ function createSidebarOpenStore(defaultOpen: boolean, storageKey: string | undef
     getSnapshot: () => state,
     setOpen,
     setOpenMobile,
-    toggle: () => (isMobileViewport() ? setOpenMobile(!state.openMobile) : setOpen(!state.open)),
+    overrideOpen,
+    toggle: () => (isMobileViewport() ? setOpenMobile(!state.openMobile) : setOpen(!visible())),
     onCollapse: (listener: () => void) => {
       collapseListeners.add(listener);
       return () => {
@@ -216,11 +230,13 @@ function SidebarProvider({
 }) {
   const isMobile = useMediaQuery(SIDEBAR_MOBILE_QUERY);
   const [store] = React.useState(() => createSidebarOpenStore(defaultOpen, storageKey));
-  const { open, openMobile } = React.useSyncExternalStore(
+  const snapshot = React.useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
     store.getSnapshot,
   );
+  const { openMobile } = snapshot;
+  const open = snapshot.override ?? snapshot.open;
   const [mobileSheetMounted, setMobileSheetMounted] = React.useState(false);
   if (openMobile && !mobileSheetMounted) {
     setMobileSheetMounted(true);
@@ -242,6 +258,7 @@ function SidebarProvider({
     setOpenMobile: store.setOpenMobile,
     state,
     toggleSidebar: store.toggle,
+    overrideOpen: store.overrideOpen,
     onCollapse: store.onCollapse,
   };
   const mobileContextValue = { isMobile, setOpenMobile: store.setOpenMobile };
