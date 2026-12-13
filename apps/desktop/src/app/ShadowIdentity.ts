@@ -11,12 +11,12 @@ import {
 
 export { isLiveT3HomePath, sanitizeAmbientT3HomeEnv };
 
-const SHADOW_APP_BASE_NAME = "Mipmap Desktop";
-export const SHADOW_APP_DISPLAY_NAME = "Mipmap Desktop";
-const SHADOW_APP_DEV_DISPLAY_NAME = "Mipmap Desktop (Dev)";
+const SHADOW_APP_BASE_NAME = "Ultra";
+export const SHADOW_APP_DISPLAY_NAME = SHADOW_APP_BASE_NAME;
+const SHADOW_APP_DEV_DISPLAY_NAME = `${SHADOW_APP_BASE_NAME} (Dev)`;
 // Electron strips spaces but keeps parentheses in its User-Agent token, breaking Turnstile in preview sessions.
-const SHADOW_APP_PROCESS_NAME = "Mipmap Desktop";
-const SHADOW_APP_DEV_PROCESS_NAME = "Mipmap Desktop Dev";
+const SHADOW_APP_PROCESS_NAME = SHADOW_APP_BASE_NAME;
+const SHADOW_APP_DEV_PROCESS_NAME = `${SHADOW_APP_BASE_NAME} Dev`;
 export const SHADOW_APP_COPYRIGHT =
   "Unofficial build based on the MIT-licensed T3 Code source code. Not affiliated with T3 Tools, Inc.";
 
@@ -35,10 +35,9 @@ const SHADOW_USER_DATA_DIR_NAME = "mipmap-desktop";
 const SHADOW_USER_DATA_DIR_NAME_DEV = "mipmap-desktop-dev";
 const SHADOW_EXPLICIT_HOME_USER_DATA_SUBDIR = "electron-user-data";
 
-export const SHADOW_UPDATES_DISABLED_REASON =
-  "Automatic updates are disabled in Mipmap Desktop builds.";
+export const SHADOW_UPDATES_DISABLED_REASON = "Automatic updates are disabled in Ultra builds.";
 export const SHADOW_CLI_COMMAND_DISABLED_REASON =
-  "Global t3 CLI installation is disabled in Mipmap Desktop builds to avoid overwriting the live t3 command.";
+  "Global t3 CLI installation is disabled in Ultra builds to avoid overwriting the live t3 command.";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
 

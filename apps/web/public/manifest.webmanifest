@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Mipmap Desktop",
-  "short_name": "Mipmap",
+  "name": "Ultra",
+  "short_name": "Ultra",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

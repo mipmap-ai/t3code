@@ -14,9 +14,9 @@ const layerShadowEnvironment = ShadowServices.layerDesktopEnvironment({
   platform: "darwin",
   processArch: "arm64",
   appVersion: "0.1.16",
-  appPath: "/Applications/Mipmap Desktop.app/Contents/Resources/app.asar",
+  appPath: "/Applications/Ultra.app/Contents/Resources/app.asar",
   isPackaged: true,
-  resourcesPath: "/Applications/Mipmap Desktop.app/Contents/Resources",
+  resourcesPath: "/Applications/Ultra.app/Contents/Resources",
   runningUnderArm64Translation: false,
 }).pipe(
   Layer.provide(

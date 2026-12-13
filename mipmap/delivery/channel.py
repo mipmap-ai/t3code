@@ -252,6 +252,7 @@ def _verify_release_complete(
     )
     identity = verify_app_identity(
         app_path,
+        allow_legacy_release=True,
         expected_version=record.get("shortVersion")
         if isinstance(record.get("shortVersion"), str)
         else None,

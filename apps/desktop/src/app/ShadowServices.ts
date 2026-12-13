@@ -117,7 +117,7 @@ function isAllowedLoopbackFeedOptions(options: ElectronUpdater.ElectronUpdaterFe
 
 /**
  * Shadow DesktopEnvironment: isolates default home (`~/.mipmap-desktop`), rejects ambient
- * `T3CODE_HOME` pointing to live `~/.t3`, and applies Mipmap Desktop identity fields.
+ * `T3CODE_HOME` pointing to live `~/.t3`, and applies Ultra identity fields.
  */
 export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnvironmentInput) =>
   Layer.effect(
@@ -162,7 +162,7 @@ export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnv
   ).pipe(Layer.provide(DesktopEnvironment.layer(input)));
 
 /**
- * Shadow DesktopAppIdentity: sets Mipmap Desktop process name, About panel with copyright,
+ * Shadow DesktopAppIdentity: sets Ultra process name, About panel with copyright,
  * isolated AppUserModelId, and isolated userData path.
  */
 export const layerDesktopAppIdentity = Layer.effect(
@@ -375,9 +375,7 @@ export const layerShadowPatcherLauncher = Layer.effect(
           : Effect.fail(
               new DesktopPatchUpdates.PatcherLaunchError({
                 command: input.command,
-                cause: new Error(
-                  "Patcher launch rejected outside isolated Mipmap Desktop shadow paths.",
-                ),
+                cause: new Error("Patcher launch rejected outside isolated Ultra shadow paths."),
               }),
             ),
       ),

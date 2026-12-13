@@ -50,7 +50,7 @@ export function isLiveT3HomePath(candidate: string, homeDirectory: string): bool
 }
 
 /**
- * Ensures the bundled Mipmap Desktop server CLI never falls back to live `~/.t3`
+ * Ensures the bundled Ultra server CLI never falls back to live `~/.t3`
  * or honors an ambient `T3CODE_HOME` pointing to/inside `~/.t3`.
  */
 export function sanitizeServerAmbientHome(

@@ -2962,12 +2962,12 @@ export function applyShadowPackagingConfig(input: {
   readonly joinPath: (...segments: ReadonlyArray<string>) => string;
 }): Record<string, unknown> {
   const updateChannel = resolveDesktopUpdateChannel(input.version);
-  const productName = updateChannel === "nightly" ? "Mipmap Desktop (Nightly)" : "Mipmap Desktop";
+  const productName = updateChannel === "nightly" ? "Ultra (Nightly)" : "Ultra";
   const next: Record<string, unknown> = {
     ...input.buildConfig,
     appId: "ai.mipmap.desktop",
     productName,
-    artifactName: "Mipmap-Desktop-${version}-${arch}.${ext}",
+    artifactName: "Ultra-${version}-${arch}.${ext}",
     publish: null,
   };
 
@@ -2983,7 +2983,7 @@ export function applyShadowPackagingConfig(input: {
       }
       macRecord.protocols = [
         {
-          name: "Mipmap Desktop",
+          name: "Ultra",
           schemes: ["mipmap-desktop", "mipmap-desktop-dev"],
         },
       ];
@@ -3004,10 +3004,10 @@ export function applyShadowPackagingConfig(input: {
       next.linux = {
         ...existingLinux,
         executableName: "mipmap-desktop",
-        synopsis: "Desktop GUI for coding agents (Mipmap Desktop)",
+        synopsis: "Desktop GUI for coding agents (Ultra)",
         protocols: [
           {
-            name: "Mipmap Desktop",
+            name: "Ultra",
             schemes: ["mipmap-desktop", "mipmap-desktop-dev"],
           },
         ],
@@ -4179,7 +4179,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "Mipmap Desktop is an isolated desktop build based on the MIT-licensed T3 Code source code.",
+      "Ultra is an isolated desktop build based on the MIT-licensed T3 Code source code.",
     license: "MIT",
     homepage: "https://t3.codes",
     author: "Mipmap",

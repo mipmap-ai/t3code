@@ -51,9 +51,9 @@ const defaultEnvironmentInput = {
   platform: "darwin",
   processArch: "arm64",
   appVersion: "0.1.15",
-  appPath: "/Applications/Mipmap Desktop.app/Contents/Resources/app.asar",
+  appPath: "/Applications/Ultra.app/Contents/Resources/app.asar",
   isPackaged: true,
-  resourcesPath: "/Applications/Mipmap Desktop.app/Contents/Resources",
+  resourcesPath: "/Applications/Ultra.app/Contents/Resources",
   runningUnderArm64Translation: false,
 } satisfies DesktopEnvironment.MakeDesktopEnvironmentInput;
 
@@ -125,7 +125,7 @@ const layerInMemoryElectronApp = (input: {
 }) =>
   Layer.succeed(ElectronApp.ElectronApp, {
     metadata: Effect.die("unexpected metadata read"),
-    name: Effect.succeed("Mipmap Desktop"),
+    name: Effect.succeed("Ultra"),
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
@@ -170,8 +170,8 @@ const inMemoryBackendInstance: DesktopBackendPool.DesktopBackendInstance = {
 };
 
 describe("ShadowIdentity and ShadowServices", () => {
-  it("uses Mipmap Desktop identity, bundle id, scheme, and home directory", () => {
-    assert.equal(SHADOW_APP_DISPLAY_NAME, "Mipmap Desktop");
+  it("uses Ultra identity, bundle id, scheme, and home directory", () => {
+    assert.equal(SHADOW_APP_DISPLAY_NAME, "Ultra");
     assert.equal(SHADOW_APP_BUNDLE_ID, "ai.mipmap.desktop");
     assert.equal(SHADOW_PROTOCOL_SCHEME, "mipmap-desktop");
     assert.equal(SHADOW_PROTOCOL_SCHEME_DEV, "mipmap-desktop-dev");
@@ -245,8 +245,8 @@ describe("ShadowIdentity and ShadowServices", () => {
       const env = yield* DesktopEnvironment.DesktopEnvironment;
       assert.equal(env.baseDir, "/Users/alice/.mipmap-desktop");
       assert.equal(env.stateDir, "/Users/alice/.mipmap-desktop/userdata");
-      assert.equal(env.displayName, "Mipmap Desktop");
-      assert.equal(env.branding.baseName, "Mipmap Desktop");
+      assert.equal(env.displayName, "Ultra");
+      assert.equal(env.branding.baseName, "Ultra");
       assert.equal(env.appUserModelId, "ai.mipmap.desktop");
       assert.equal(env.linuxDesktopEntryName, "ai.mipmap.desktop.desktop");
     }).pipe(Effect.provide(layerShadowEnvironment({ T3CODE_HOME: "/Users/alice/.t3" }))),
@@ -361,7 +361,7 @@ describe("ShadowIdentity and ShadowServices", () => {
     ),
   );
 
-  it.effect("configures Mipmap Desktop identity with copyright and isolated userData", () => {
+  it.effect("configures Ultra identity with copyright and isolated userData", () => {
     const setNameCalls: Array<string> = [];
     const aboutCalls: Array<Electron.AboutPanelOptionsOptions> = [];
     const userData = resolveShadowUserDataPath({
@@ -378,8 +378,8 @@ describe("ShadowIdentity and ShadowServices", () => {
       const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
       assert.equal(yield* identity.resolveUserDataPath, userData);
       yield* identity.configure;
-      assert.deepEqual(setNameCalls, ["Mipmap Desktop"]);
-      assert.equal(aboutCalls[0]?.applicationName, "Mipmap Desktop");
+      assert.deepEqual(setNameCalls, ["Ultra"]);
+      assert.equal(aboutCalls[0]?.applicationName, "Ultra");
       assert.equal(aboutCalls[0]?.copyright, SHADOW_APP_COPYRIGHT);
     }).pipe(
       Effect.ensuring(Effect.sync(() => DesktopUserData.configureUserDataPathResolver(undefined))),

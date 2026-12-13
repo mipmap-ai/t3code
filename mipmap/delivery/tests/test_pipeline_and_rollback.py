@@ -40,14 +40,14 @@ def _stub_build_command(short_version: str, payload_tag: str) -> CommandSpec:
     python_exe = shlex.quote(sys.executable)
     script = (
         "import os, plistlib; from pathlib import Path; "
-        "out = Path(os.environ['MIPMAP_BUILD_OUTPUT_DIR']) / 'mac-arm64' / 'Mipmap Desktop.app'; "
+        "out = Path(os.environ['MIPMAP_BUILD_OUTPUT_DIR']) / 'mac-arm64' / 'Ultra.app'; "
         "(out / 'Contents' / 'MacOS').mkdir(parents=True, exist_ok=True); "
         "(out / 'Contents' / 'Resources').mkdir(parents=True, exist_ok=True); "
-        f"plist = {{'CFBundleIdentifier': 'com.mipmap.desktop.shadow', 'CFBundleName': 'Mipmap Desktop', "
-        f"'CFBundleDisplayName': 'Mipmap Desktop', 'CFBundleShortVersionString': {short_version!r}, "
-        f"'CFBundleVersion': {short_version!r}, 'CFBundleExecutable': 'MipmapDesktop'}}; "
+        f"plist = {{'CFBundleIdentifier': 'com.mipmap.desktop.shadow', 'CFBundleName': 'Ultra', "
+        f"'CFBundleDisplayName': 'Ultra', 'CFBundleShortVersionString': {short_version!r}, "
+        f"'CFBundleVersion': {short_version!r}, 'CFBundleExecutable': 'Ultra'}}; "
         "(out / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(plist)); "
-        "exe = out / 'Contents' / 'MacOS' / 'MipmapDesktop'; "
+        "exe = out / 'Contents' / 'MacOS' / 'Ultra'; "
         f"exe.write_bytes(b'#!/bin/sh\\n# {payload_tag}\\nexit 0\\n'); exe.chmod(0o755); "
         f"(out / 'Contents' / 'Resources' / 'app.asar').write_bytes(b'payload-{payload_tag}')"
     )

@@ -50,6 +50,22 @@ class IdentityAndIntegrityTests(unittest.TestCase):
             ai_identity = verify_app_identity(ai_app, expected_version="0.1.16-shadow.1")
             self.assertEqual(ai_identity.bundle_id, "ai.mipmap.desktop")
 
+    def test_ultra_requires_matching_names_and_keeps_previous_releases_verifiable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = create_fake_app_bundle(
+                root, app_name="Mipmap Desktop.app", bundle_name="Mipmap Desktop",
+                display_name="Mipmap Desktop", executable_name="Mipmap Desktop",
+            )
+            with self.assertRaises(IdentityError):
+                verify_app_identity(old)
+            self.assertEqual(
+                verify_app_identity(old, allow_legacy_release=True).display_name, "Mipmap Desktop"
+            )
+            for name in ("Ultra (Nightly).app", "UltraClone.app"):
+                with self.assertRaises(IdentityError):
+                    verify_app_identity(create_fake_app_bundle(root, app_name=name))
+
     def test_rejects_t3_branding_and_official_updater_configs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-id-") as tmp:
             root = Path(tmp)

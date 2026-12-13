@@ -15,13 +15,12 @@
   <rect x="0" y="148" width="640" height="136" fill="url(#mipmap-dmg-nightly-band)"/>
   <line x1="0" y1="148" x2="640" y2="148" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1"/>
   <line x1="0" y1="284" x2="640" y2="284" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1"/>
-  <!-- Original geometric Mipmap mark -->
-  <svg x="32" y="23" width="24" height="20" viewBox="8 12 48 40">
-    <path d="M8 52V12H19L32 29L45 12H56V52H46V26L32 42L18 26V52H8Z" fill="#F8FAFC"/>
-    <path d="M29 46H35V52H29V46Z" fill="#38BDF8"/>
+  <svg x="32" y="23" width="24" height="20" viewBox="6 4 42 45">
+    <path d="M6 4H18V29C18 35 21 38 27 38C33 38 36 35 36 29V18L48 12V29C48 42 40 49 27 49C14 49 6 42 6 29Z" fill="#F8FAFC"/>
+    <path d="M36 4H48V8L36 14Z" fill="#38BDF8"/>
   </svg>
   <text x="608" y="38" fill="#7DD3FC" font-family="Helvetica" font-size="9" font-weight="600" text-anchor="end">NIGHTLY</text>
-  <text x="320" y="104" fill="#F8FAFC" font-family="Helvetica" font-size="22" font-weight="700" text-anchor="middle">Drag Mipmap Desktop into Applications.</text>
+  <text x="320" y="104" fill="#F8FAFC" font-family="Helvetica" font-size="22" font-weight="700" text-anchor="middle">Drag Ultra into Applications.</text>
   <path d="M270 214H368M355 203L368 214L355 225" stroke="#38BDF8" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
   <text x="320" y="367" fill="#94A3B8" font-family="Helvetica" font-size="12" font-weight="400" text-anchor="middle">Once copied, open it from Applications.</text>
 </svg>

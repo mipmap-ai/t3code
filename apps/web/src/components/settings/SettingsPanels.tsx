@@ -2666,7 +2666,7 @@ export function AboutSettingsPanel() {
       <SettingsSection id="about" title={gt`App`}>
         <SettingsRow
           title={gt`Unofficial build`}
-          description={gt`Mipmap Desktop is an unofficial, independent build based on the MIT-licensed T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
+          description={gt`Ultra is an unofficial, independent build based on the MIT-licensed T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
         />
         {primaryPolicy ? (
           <SettingsRow

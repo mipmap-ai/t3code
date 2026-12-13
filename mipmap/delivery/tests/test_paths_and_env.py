@@ -24,10 +24,10 @@ class PathsAndEnvTests(unittest.TestCase):
             Path("/"),
             Path("/tmp"),
             Path("/Applications"),
-            Path("/Applications/Mipmap Desktop.app"),
+            Path("/Applications/Ultra.app"),
             Path("/System/Library"),
             home,
-            home / "Applications" / "Mipmap Desktop.app",
+            home / "Applications" / "Ultra.app",
             home / "Library" / "Application Support" / "Mipmap",
             home / ".t3" / "userdata",
         ]

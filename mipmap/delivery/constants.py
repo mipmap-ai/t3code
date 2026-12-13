@@ -62,7 +62,8 @@ ALLOWED_AMBIENT_ENV_KEYS = frozenset(
     }
 )
 
-REQUIRED_BRAND_TOKEN = "mipmap"
+RELEASE_NAMES = ("Ultra", "Ultra (Nightly)")
+LEGACY_RELEASE_NAME = "Mipmap Desktop"
 
 FORBIDDEN_BRAND_PATTERNS = (
     re.compile(r"\bt3\s*code\b", re.IGNORECASE),

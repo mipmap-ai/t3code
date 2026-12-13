@@ -13,7 +13,7 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "Mipmap Desktop (Dev)" : "Mipmap Desktop";
+const APP_DISPLAY_NAME = isDevelopment ? "Ultra (Dev)" : "Ultra";
 const APP_BUNDLE_ID = isDevelopment
   ? `ai.mipmap.desktop.dev.${devBundleIdSuffix || "local"}`
   : "ai.mipmap.desktop";

@@ -18,7 +18,8 @@ from .constants import (
     FORBIDDEN_PLIST_UPDATER_KEYS,
     FORBIDDEN_UPDATER_RESOURCE_FILES,
     FORBIDDEN_UPDATER_URL_SUBSTRINGS,
-    REQUIRED_BRAND_TOKEN,
+    LEGACY_RELEASE_NAME,
+    RELEASE_NAMES,
 )
 from .errors import IdentityError, PolicyViolationError, TreeValidationError
 from .paths import assert_no_symlink_escape
@@ -192,6 +193,7 @@ def verify_app_identity(
     app_path: Path,
     *,
     expected_version: str | None = None,
+    allow_legacy_release: bool = False,
     allowed_bundle_id_prefixes: tuple[str, ...] = ALLOWED_BUNDLE_ID_PREFIXES,
 ) -> AppIdentity:
     if app_path.is_symlink():
@@ -229,20 +231,15 @@ def verify_app_identity(
     if not isinstance(display_name, str) or not display_name.strip():
         raise IdentityError("Info.plist CFBundleDisplayName must be a non-empty string")
 
-    for field_name, value in (("CFBundleName", bundle_name), ("CFBundleDisplayName", display_name)):
-        if _contains_forbidden_brand(value) is not None:
-            raise IdentityError(f"{field_name} violates fork branding policy: {value!r}")
-        if REQUIRED_BRAND_TOKEN not in value.lower():
-            raise IdentityError(
-                f"{field_name} ({value!r}) must identify the fork ({REQUIRED_BRAND_TOKEN!r})"
-            )
-
-    if _contains_forbidden_brand(app_path.name) is not None:
-        raise IdentityError(f".app bundle filename violates fork branding policy: {app_path.name!r}")
-    if REQUIRED_BRAND_TOKEN not in app_path.name.lower():
+    accepted_names = RELEASE_NAMES
+    if allow_legacy_release:
+        accepted_names = (*accepted_names, LEGACY_RELEASE_NAME)
+    if bundle_name not in accepted_names or display_name != bundle_name:
         raise IdentityError(
-            f".app bundle filename ({app_path.name!r}) must identify the fork ({REQUIRED_BRAND_TOKEN!r})"
+            f"unexpected fork identity: bundle {bundle_name!r}, display {display_name!r}"
         )
+    if app_path.name != f"{bundle_name}.app":
+        raise IdentityError(f"bundle filename does not match {bundle_name!r}: {app_path.name!r}")
 
     short_version = plist_data.get("CFBundleShortVersionString")
     if not isinstance(short_version, str) or not short_version.strip():

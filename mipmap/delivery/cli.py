@@ -45,7 +45,7 @@ def _reject_forbidden_flags(argv: Sequence[str]) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mipmap-delivery",
-        description="Isolated local macOS shadow artifact pipeline for Mipmap Desktop.",
+        description="Isolated local macOS shadow artifact pipeline for Ultra.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

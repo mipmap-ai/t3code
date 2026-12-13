@@ -902,10 +902,10 @@
       "mergedPaths": {
         "apps/web/src/components/sidebar/SidebarChrome.tsx": {
           "replayedBlob": "c7b8ed1a3bd0d6d25754e4cbd77c12459b615a31",
-          "nativeBlob": "324d0ab01ba4553350d0b09d4d33ed1d37ef051c",
-          "nativeSha256": "5a88fd3eca156163c46ddd267526a1e74c7a79ccc967d1e7efde6f64cf3b42cc",
+          "nativeBlob": "03b514a245247314662eff3b05dbe5fcf1242fb1",
+          "nativeSha256": "7e2c9562d17cb0cf998a305b3d038627e2274100a9f8d9bd5af62d81077a73fe",
           "preMergeBlob": "4e47ef4e109e4d69b9496953cd4b329bd63542e9",
-          "reason": "Merged tstack-loops sidebar pill into Mipmap's customized SidebarChrome.tsx."
+          "reason": "Merged the tstack-loops sidebar pill and used the shared Ultra app name in SidebarChrome.tsx."
         }
       }
     },
