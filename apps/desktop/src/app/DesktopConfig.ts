@@ -59,6 +59,13 @@ export const DesktopConfig = Config.all({
   appImagePath: trimmedString("APPIMAGE"),
   disableAutoUpdate: optionalBoolean("T3CODE_DISABLE_AUTO_UPDATE"),
   mockUpdates: optionalBoolean("T3CODE_DESKTOP_MOCK_UPDATES"),
+  /** Replaces the patch update feed of a patched build's installed record (tests and journeys). */
+  patchUpdateFeed: trimmedString("T3CODE_PATCH_UPDATE_FEED"),
+  /** Overrides the 15-second startup update poll delay in tests and journeys. */
+  updateStartupDelayMs: Config.Int("T3CODE_UPDATE_STARTUP_DELAY_MS").pipe(
+    Config.option,
+    Config.map(Option.filter((ms) => ms >= 0)),
+  ),
   mockUpdateServerPort: Config.Port("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(
     Config.withDefault(3000),
   ),

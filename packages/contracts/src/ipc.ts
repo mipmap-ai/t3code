@@ -370,6 +370,76 @@ export const DesktopUpdateActionResultSchema = Schema.Struct({
   state: DesktopUpdateStateSchema,
 });
 
+/** A patched build's update of one patch: its installed version and the one the feed publishes. */
+export const DesktopPatchUpdateItemSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  /** Null for a newly published patch that isn't installed yet. */
+  installedVersion: Schema.NullOr(Schema.Number),
+  availableVersion: Schema.Number,
+});
+export type DesktopPatchUpdateItem = typeof DesktopPatchUpdateItemSchema.Type;
+
+/** One step of the patcher's run, as its report says. */
+export const DesktopPatchUpdateStepSchema = Schema.Struct({
+  kind: Schema.String,
+  name: Schema.String,
+  status: Schema.Literals(["pending", "running", "passed", "failed", "skipped"]),
+  note: Schema.String,
+});
+export type DesktopPatchUpdateStep = typeof DesktopPatchUpdateStepSchema.Type;
+
+export const DesktopPatchUpdateStatusSchema = Schema.Literals([
+  "disabled",
+  "idle",
+  "checking",
+  "up-to-date",
+  "available",
+  "updating",
+  "error",
+]);
+export type DesktopPatchUpdateStatus = typeof DesktopPatchUpdateStatusSchema.Type;
+
+/**
+ * Patch updates on a build made by T3 Patcher: the patches with newer versions published, and the patcher's update
+ * run while it goes. `disabled` on any other build.
+ */
+/**
+ * What an update run changes, as its report says: "T3 Code" or a patch id, from one version to another; `from` is ""
+ * for an added patch, and `to` is "removed" for one left out.
+ */
+export const DesktopPatchUpdateChangeSchema = Schema.Struct({
+  name: Schema.String,
+  from: Schema.String,
+  to: Schema.String,
+});
+export type DesktopPatchUpdateChange = typeof DesktopPatchUpdateChangeSchema.Type;
+
+export const DesktopPatchUpdateStateSchema = Schema.Struct({
+  status: DesktopPatchUpdateStatusSchema,
+  updates: Schema.Array(DesktopPatchUpdateItemSchema),
+  /** Whether the installed record has an update command; without one, updates run from the command line. */
+  runnable: Schema.Boolean,
+  /** The T3 Code version the running update builds, when it updates T3 Code too. */
+  t3Version: Schema.NullOr(Schema.String),
+  /** What the running (or last) update changes, from its report; null until the report says (it may say nothing). */
+  changes: Schema.NullOr(Schema.Array(DesktopPatchUpdateChangeSchema)),
+  steps: Schema.Array(DesktopPatchUpdateStepSchema),
+  message: Schema.NullOr(Schema.String),
+  /** Whether `error` came from checking the feed or from an update run. */
+  errorContext: Schema.NullOr(Schema.Literals(["check", "update"])),
+  /** The update run's output. */
+  logPath: Schema.NullOr(Schema.String),
+  checkedAt: Schema.NullOr(Schema.String),
+});
+export type DesktopPatchUpdateState = typeof DesktopPatchUpdateStateSchema.Type;
+
+export const DesktopPatchUpdateActionResultSchema = Schema.Struct({
+  accepted: Schema.Boolean,
+  state: DesktopPatchUpdateStateSchema,
+});
+export type DesktopPatchUpdateActionResult = typeof DesktopPatchUpdateActionResultSchema.Type;
+
 export interface DesktopUpdateCheckResult {
   checked: boolean;
   state: DesktopUpdateState;
@@ -1270,6 +1340,10 @@ export interface DesktopBridge {
   /** With a version, installs only that downloaded build. */
   installUpdate: (expectedVersion?: string) => Promise<DesktopUpdateActionResult>;
   onUpdateState: (listener: (state: DesktopUpdateState) => void) => () => void;
+  getPatchUpdateState: () => Promise<DesktopPatchUpdateState>;
+  /** Runs T3 Patcher's update: every patch update, and the T3 Code update when there is one. */
+  runPatchUpdate: () => Promise<DesktopPatchUpdateActionResult>;
+  onPatchUpdateState: (listener: (state: DesktopPatchUpdateState) => void) => () => void;
   cliCommand: {
     getState: () => Promise<DesktopCliCommandState>;
     install: () => Promise<DesktopCliCommandState>;

@@ -17,6 +17,13 @@ import {
   registerHiddenUpdateTap,
   runAppUpdateCheck,
 } from "../updates/app-updates";
+import {
+  checkForAndroidApkUpdate,
+  downloadAndInstallAndroidApk,
+  formatDownloadProgress,
+  isAndroidSelfUpdateSupported,
+  useAndroidApkUpdateSnapshot,
+} from "../updates/android-apk-updater";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -127,6 +134,39 @@ function AppSettingsSection() {
     </View>
   );
 
+  const apkUpdate = useAndroidApkUpdateSnapshot();
+  const androidSelfUpdateSupported = isAndroidSelfUpdateSupported();
+  const apkBusy =
+    apkUpdate.state === "checking" ||
+    apkUpdate.state === "downloading" ||
+    apkUpdate.state === "installing";
+
+  function handleAndroidApkUpdatePress() {
+    if (apkBusy) return;
+    if (apkUpdate.state === "available" && apkUpdate.available) {
+      void downloadAndInstallAndroidApk(apkUpdate.available, { showErrors: true });
+      return;
+    }
+    void checkForAndroidApkUpdate({ promptIfAvailable: true, showErrors: true });
+  }
+
+  const apkRowLabel =
+    apkUpdate.state === "available" && apkUpdate.available
+      ? `${gt`Update ready`} · ${apkUpdate.available.versionName}`
+      : gt`Update ready`;
+  const apkRowStatus =
+    apkUpdate.state === "checking"
+      ? gt`Checking…`
+      : apkUpdate.state === "downloading"
+        ? formatDownloadProgress(apkUpdate.progress)
+        : apkUpdate.state === "installing"
+          ? gt`Install Now`
+          : apkUpdate.state === "available" && apkUpdate.available
+            ? `#${apkUpdate.available.versionCode}`
+            : apkUpdate.state === "current"
+              ? gt`Up to date`
+              : gt`Install Now`;
+
   return (
     <SettingsSection title={gt({ context: "settings section about this mobile app" })`App`}>
       <SettingsRow icon="internaldrive" label={gt`Client Storage`} target="SettingsClientStorage" />
@@ -137,6 +177,25 @@ function AppSettingsSection() {
         target="SettingsOpenSourceLicenses"
       />
       <SettingsRow icon="doc.text" label={gt`Legal`} fullScreenTarget="SettingsLegal" />
+      {androidSelfUpdateSupported ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={apkBusy}
+          onPress={handleAndroidApkUpdatePress}
+        >
+          <View className="flex-row items-center gap-4 p-4">
+            <SymbolView
+              name="arrow.down.circle"
+              size={22}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+              weight="regular"
+            />
+            <Text className="flex-1 text-lg text-foreground">{apkRowLabel}</Text>
+            <Text className="text-sm text-foreground-muted">{apkRowStatus}</Text>
+          </View>
+        </Pressable>
+      ) : null}
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={gt`Version ${{ version: versionLabel }}`}

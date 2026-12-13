@@ -7,6 +7,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import * as DesktopPatchUpdates from "../../updates/DesktopPatchUpdates.ts";
 import * as DesktopUpdates from "../../updates/DesktopUpdates.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
@@ -63,6 +64,10 @@ export const checkForUpdate = DesktopIpc.makeIpcMethod({
   result: DesktopUpdateCheckResultSchema,
   handler: Effect.fn("desktop.ipc.updates.check")(function* () {
     const updates = yield* DesktopUpdates.DesktopUpdates;
-    return yield* updates.check("web-ui");
+    const patchUpdates = yield* DesktopPatchUpdates.DesktopPatchUpdates;
+    const [result] = yield* Effect.all([updates.check("web-ui"), patchUpdates.check("web-ui")], {
+      concurrency: "unbounded",
+    });
+    return result;
   }),
 });

@@ -301,6 +301,9 @@ const config: ExpoConfig = {
   android: {
     icon: variant.assets.appIcon,
     package: variant.androidPackage,
+    ...(parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) !== undefined
+      ? { versionCode: parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) }
+      : {}),
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
@@ -501,6 +504,11 @@ const config: ExpoConfig = {
       projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
       observe: { endpointUrl: observeEndpointUrl },
     },
+    androidSelfUpdate: {
+      manifestUrl:
+        process.env.T3CODE_ANDROID_UPDATE_MANIFEST_URL?.trim() ||
+        "https://github.com/BrettHamlin/t3-patcher/releases/download/android-latest/android-release.json",
+    },
   },
   owner: "pingdotgg",
   experiments: {
@@ -508,5 +516,13 @@ const config: ExpoConfig = {
     reactCompiler: true,
   },
 };
+
+function parsePositiveInteger(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 export default config;

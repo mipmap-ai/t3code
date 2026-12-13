@@ -11,6 +11,7 @@ import { m } from "../../i18n/messages";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
+import { useDesktopPatchUpdateState } from "../../state/desktopPatchUpdate";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { usePrimaryManagedPolicy } from "../../state/managedPolicy";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -43,6 +44,8 @@ import {
 } from "./DesktopUpdateStatusIcon";
 import { SidebarUpdateReleaseNotes } from "./SidebarUpdateReleaseNotes";
 import { SidebarUpdateCapsule } from "./SidebarUpdateCapsule";
+import { SidebarPatchUpdatePill } from "./SidebarPatchUpdatePill";
+import { showsPatchUpdates } from "./patchUpdate.logic";
 import { UpdateEverythingDialog } from "./UpdateEverythingDialog";
 import type { UpdateEverythingRun, UpdateRunLocalState } from "./updateEverything.logic";
 import {
@@ -199,6 +202,12 @@ export async function installLocalUpdate(
 }
 
 export function SidebarUpdatePill() {
+  const patch = useDesktopPatchUpdateState();
+  const app = useDesktopUpdateState();
+  // A patched build updates through T3 Patcher, which keeps its patches.
+  if (isElectron && showsPatchUpdates(patch, app)) {
+    return <SidebarPatchUpdatePill patch={patch} app={app} />;
+  }
   return <SidebarUpdateControl />;
 }
 

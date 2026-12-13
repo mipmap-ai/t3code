@@ -23386,5 +23386,49 @@
   "2c13ce6f2dd29c6e": "Sync Across Machines",
   "1bb42d428fcb6392": "Sync now",
   "d84925ca89693166": "Git Ledger Remote",
-  "9031e7500b4a95fe": "Save remote"
+  "9031e7500b4a95fe": "Save remote",
+  "9cdc0d06877c203d": [
+    "Failed to read the initial patch update state after ",
+    ["count"],
+    " attempts."
+  ],
+  "bf09622273c62687": "Get patches",
+  "6560019f3f6d328c": "Get T3 Code source",
+  "9ea8943387109c5e": ["Get T3 Code ", ["version"], " source"],
+  "47f7914370b8a561": ["Apply ", ["name"]],
+  "c2247833a3a58b38": ["Check ", ["name"]],
+  "99f1e5f69f28deb9": ["Build ", ["name"]],
+  "5f3b0301a3f93205": ["Run journey ", ["name"]],
+  "92717fbbfdf3bec4": "Save rebased patches",
+  "dc426bf60229ffa3": "Updating with T3 Patcher…",
+  "444ab41555e49126": "Updates available",
+  "1625ab4d1dddaffb": ["added, version ", ["version"]],
+  "2bb7b38724e0c4a3": "removed",
+  "06061088ebfd8216": [
+    "Step ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "afa3fe6447bc4509": [
+    "Log: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b1da89bf7daab6e": "Update",
+  "91d39f6a872799c8": [
+    "Update from the command line: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

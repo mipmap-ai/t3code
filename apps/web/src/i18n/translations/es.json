@@ -23692,5 +23692,49 @@
   "2c13ce6f2dd29c6e": "Sincronización entre equipos",
   "1bb42d428fcb6392": "Sincronizar ahora",
   "d84925ca89693166": "Remoto del registro Git",
-  "9031e7500b4a95fe": "Guardar remoto"
+  "9031e7500b4a95fe": "Guardar remoto",
+  "9cdc0d06877c203d": [
+    "No se pudo leer el estado inicial de las actualizaciones de parches tras ",
+    ["count"],
+    " intentos."
+  ],
+  "bf09622273c62687": "Obtener parches",
+  "6560019f3f6d328c": "Obtener el código fuente de T3 Code",
+  "9ea8943387109c5e": ["Obtener el código fuente de T3 Code ", ["version"]],
+  "47f7914370b8a561": ["Aplicar ", ["name"]],
+  "c2247833a3a58b38": ["Comprobar ", ["name"]],
+  "99f1e5f69f28deb9": ["Compilar ", ["name"]],
+  "5f3b0301a3f93205": ["Ejecutar el recorrido ", ["name"]],
+  "92717fbbfdf3bec4": "Guardar parches reajustados",
+  "dc426bf60229ffa3": "Actualizando con T3 Patcher…",
+  "444ab41555e49126": "Actualizaciones disponibles",
+  "1625ab4d1dddaffb": ["añadido, versión ", ["version"]],
+  "2bb7b38724e0c4a3": "eliminado",
+  "06061088ebfd8216": [
+    "Paso ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "afa3fe6447bc4509": [
+    "Registro: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b1da89bf7daab6e": "Actualizar",
+  "91d39f6a872799c8": [
+    "Actualiza desde la línea de comandos: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

@@ -300,6 +300,15 @@ export const listen: Effect.Effect<
               );
               return false;
             case "download":
+              // Nothing to prepare on a patched build, and retrying won't change that.
+              if (updates.installsThroughPatcher) {
+                yield* publishReport(
+                  state,
+                  { outcome: "failed", reason: DesktopUpdates.PATCHED_BUILD_UPDATES },
+                  request.requestId,
+                );
+                return true;
+              }
               attempts = { ...attempts, downloads: attempts.downloads + 1 };
               yield* updates.download.pipe(
                 Effect.flatMap((result) => {

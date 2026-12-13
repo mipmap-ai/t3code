@@ -25338,5 +25338,49 @@
   "7f485d3cbfd284c9": "Wyczyść wszystko",
   "43818b2cd4cc9e86": "Brak powiadomień",
   "5d84e5d629a61e37": "Alerty pojawiają się tutaj, gdy inny wątek zakończy pracę, napotka błąd lub będzie wymagał Twojej reakcji.",
-  "b4d739ae2f709d72": "Prośba o wybory"
+  "b4d739ae2f709d72": "Prośba o wybory",
+  "9cdc0d06877c203d": [
+    "Nie udało się odczytać początkowego stanu aktualizacji łatek po ",
+    ["count"],
+    " próbach."
+  ],
+  "bf09622273c62687": "Pobierz łatki",
+  "6560019f3f6d328c": "Pobierz kod źródłowy T3 Code",
+  "9ea8943387109c5e": ["Pobierz kod źródłowy T3 Code ", ["version"]],
+  "47f7914370b8a561": ["Zastosuj ", ["name"]],
+  "c2247833a3a58b38": ["Sprawdź ", ["name"]],
+  "99f1e5f69f28deb9": ["Zbuduj ", ["name"]],
+  "5f3b0301a3f93205": ["Uruchom scenariusz ", ["name"]],
+  "92717fbbfdf3bec4": "Zapisz przebazowane łatki",
+  "dc426bf60229ffa3": "Aktualizowanie przez T3 Patcher…",
+  "444ab41555e49126": "Dostępne aktualizacje",
+  "1625ab4d1dddaffb": ["dodano, wersja ", ["version"]],
+  "2bb7b38724e0c4a3": "usunięto",
+  "06061088ebfd8216": [
+    "Krok ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "afa3fe6447bc4509": [
+    "Log: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b1da89bf7daab6e": "Zaktualizuj",
+  "91d39f6a872799c8": [
+    "Zaktualizuj z wiersza poleceń: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

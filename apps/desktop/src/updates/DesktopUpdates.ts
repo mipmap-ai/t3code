@@ -40,6 +40,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
+import * as DesktopPatchUpdates from "./DesktopPatchUpdates.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
@@ -71,6 +72,10 @@ const UPDATE_CHECK_WAIT = Duration.seconds(90);
 // The Windows installer can take over a minute to replace the app (Defender scans the payload), and
 // an old-version launch in that window is not a failed install.
 const INSTALL_APPLY_GRACE_MS = 5 * 60_000;
+
+/** What a download says on a build made by T3 Patcher, which installs new versions itself. */
+export const PATCHED_BUILD_UPDATES =
+  "This build is updated by T3 Patcher: use Update in the sidebar's update menu to build and install it.";
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
 
@@ -205,6 +210,8 @@ export class DesktopUpdates extends Context.Service<
   DesktopUpdates,
   {
     readonly getState: Effect.Effect<DesktopUpdateState>;
+    /** A build made by T3 Patcher: it downloads nothing, and installs new versions through the patcher. */
+    readonly installsThroughPatcher: boolean;
     readonly isActionActive: Effect.Effect<boolean>;
     readonly isInstallActive: Effect.Effect<boolean>;
     readonly subscribe: Effect.Effect<
@@ -409,6 +416,10 @@ export const make = Effect.gen(function* () {
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
   // Any user can set the mock flag, so it never replaces an administrator's update source.
   const mockUpdates = config.mockUpdates && policy.message === null;
+  // A build made by T3 Patcher: the plain app from electron-updater would drop its patches, so the patcher builds
+  // and installs a new T3 Code version, with every patch, instead. The check still runs, to offer the version.
+  const patchUpdates = yield* DesktopPatchUpdates.DesktopPatchUpdates;
+  const patched = Option.isSome(patchUpdates.installed);
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
@@ -492,7 +503,7 @@ export const make = Effect.gen(function* () {
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
       (appUpdateYmlConfig) =>
-        Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined,
+        Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined || patched,
     ),
   );
 
@@ -1183,10 +1194,13 @@ export const make = Effect.gen(function* () {
       Effect.forkScoped,
     );
 
+  const startupDelay: Duration.Input = Option.match(config.updateStartupDelayMs, {
+    onNone: () => AUTO_UPDATE_STARTUP_DELAY,
+    onSome: Duration.millis,
+  });
+
   const startUpdatePollers: Effect.Effect<void, never, Scope.Scope> = Effect.gen(function* () {
-    yield* forkPoller("startup", (poll) =>
-      Effect.sleep(AUTO_UPDATE_STARTUP_DELAY).pipe(Effect.andThen(poll)),
-    );
+    yield* forkPoller("startup", (poll) => Effect.sleep(startupDelay).pipe(Effect.andThen(poll)));
     yield* forkPoller("poll", (poll) =>
       Effect.sleep(AUTO_UPDATE_POLL_INTERVAL).pipe(Effect.andThen(poll), Effect.forever),
     );
@@ -1384,8 +1398,17 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  // On a patched build, downloading or installing the offered version runs the patcher's update with it instead.
+  const updateThroughPatcher = Effect.gen(function* () {
+    const state = yield* Ref.get(updateStateRef);
+    const t3Version = isOffered(state) ? (state.downloadedVersion ?? state.availableVersion) : null;
+    const { accepted } = yield* patchUpdates.run({ t3Version });
+    return { accepted, completed: false, state: yield* Ref.get(updateStateRef) };
+  }).pipe(Effect.withSpan("desktop.updates.updateThroughPatcher"));
+
   return DesktopUpdates.of({
     getState: Ref.get(updateStateRef),
+    installsThroughPatcher: patched,
     isActionActive: activeUpdateAction.pipe(Effect.map(Option.isSome)),
     isInstallActive: activeUpdateAction.pipe(
       Effect.map((action) => Option.isSome(action) && action.value === "install"),
@@ -1409,6 +1432,7 @@ export const make = Effect.gen(function* () {
         void Effect.runPromiseWith(context)(effect);
       };
 
+      yield* patchUpdates.configure;
       const appUpdateYmlConfig = yield* readAppUpdateYml;
       yield* Ref.set(appUpdateYmlConfigRef, appUpdateYmlConfig);
 
@@ -1444,6 +1468,13 @@ export const make = Effect.gen(function* () {
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: policy.feedUrl,
+        } as ElectronUpdater.ElectronUpdaterFeedUrl);
+      } else if (patched && Option.isNone(appUpdateYmlConfig)) {
+        // A patched build has no app-update.yml; it checks the releases the plain app would.
+        yield* electronUpdater.setFeedURL({
+          provider: "github",
+          owner: "pingdotgg",
+          repo: "t3code",
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       }
 
@@ -1585,6 +1616,15 @@ export const make = Effect.gen(function* () {
       };
     }),
     download: Effect.gen(function* () {
+      // A patched build downloads nothing: its Update runs the patcher, which builds and installs the version.
+      if (patched) {
+        const state = yield* Ref.get(updateStateRef);
+        return {
+          accepted: false,
+          completed: false,
+          state: { ...state, message: PATCHED_BUILD_UPDATES },
+        };
+      }
       const result = yield* downloadAvailableUpdate(true);
       return {
         accepted: result.accepted,
@@ -1592,11 +1632,15 @@ export const make = Effect.gen(function* () {
         state: yield* Ref.get(updateStateRef),
       };
     }).pipe(Effect.withSpan("desktop.updates.download")),
-    install: installWithExpectedVersion().pipe(
-      Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
-    ),
+    install: patched
+      ? updateThroughPatcher
+      : installWithExpectedVersion().pipe(
+          Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
+        ),
     installPrepared: Effect.fn("DesktopUpdates.installPrepared")(function (expectedVersion) {
-      return installWithExpectedVersion(expectedVersion);
+      return patched
+        ? updateThroughPatcher.pipe(Effect.map((result) => ({ ...result, failed: false })))
+        : installWithExpectedVersion(expectedVersion);
     }),
   });
 });

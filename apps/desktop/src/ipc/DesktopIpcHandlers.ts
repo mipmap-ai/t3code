@@ -40,6 +40,7 @@ import {
   installUpdate,
   setUpdateChannel,
 } from "./methods/updates.ts";
+import { getPatchUpdateState, runPatchUpdate } from "./methods/patchUpdates.ts";
 import {
   getAppBranding,
   isCustomFrontend,
@@ -194,6 +195,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(downloadUpdate);
   yield* ipc.handle(installUpdate);
   yield* ipc.handle(checkForUpdate);
+  yield* ipc.handle(getPatchUpdateState);
+  yield* ipc.handle(runPatchUpdate);
   yield* ipc.handle(getCliCommandState);
   yield* ipc.handle(installCliCommand);
   yield* ipc.handle(uninstallCliCommand);

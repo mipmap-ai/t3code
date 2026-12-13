@@ -16,6 +16,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import * as DesktopPatchUpdates from "./DesktopPatchUpdates.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 
@@ -45,6 +46,8 @@ export interface UpdatesHarnessOptions {
   readonly savedChannel?: DesktopAppSettings.DesktopSettings["updateChannel"];
   /** Adds a WSL backend beside the primary, as on a Windows host with WSL enabled. */
   readonly wslBackend?: boolean;
+  /** A build made by T3 Patcher, with this installed record. */
+  readonly patched?: DesktopPatchUpdates.InstalledRecord;
 }
 
 export function makeHarness(options: UpdatesHarnessOptions = {}) {
@@ -58,6 +61,7 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   const listeners = new Map<string, Set<(...args: readonly unknown[]) => void>>();
   const sentStates: DesktopUpdateState[] = [];
   const installSteps: string[] = [];
+  const patcherRuns: Array<string | null> = [];
 
   const addListener = (eventName: string, listener: (...args: readonly unknown[]) => void) => {
     const eventListeners = listeners.get(eventName) ?? new Set();
@@ -302,8 +306,34 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
       }),
   });
 
+  const noPatchUpdates = {
+    status: "disabled",
+    updates: [],
+    runnable: false,
+    t3Version: null,
+    changes: null,
+    steps: [],
+    message: null,
+    errorContext: null,
+    logPath: null,
+    checkedAt: null,
+  } as const;
+  const layerPatchUpdates = Layer.succeed(DesktopPatchUpdates.DesktopPatchUpdates, {
+    installed: Option.fromNullishOr(options.patched),
+    getState: Effect.succeed(noPatchUpdates),
+    configure: Effect.void,
+    check: () => Effect.succeed(noPatchUpdates),
+    run: ({ t3Version }) =>
+      Effect.sync(() => {
+        patcherRuns.push(t3Version);
+        installSteps.push("patcher");
+        return { accepted: true, state: noPatchUpdates };
+      }),
+  } satisfies DesktopPatchUpdates.DesktopPatchUpdates["Service"]);
+
   const layer = DesktopUpdates.layer.pipe(
     Layer.provide(layerFileSystem),
+    Layer.provide(layerPatchUpdates),
     Layer.provide(DesktopUpdatePolicy.layerTest(options.policy)),
     Layer.provideMerge(layerUpdater),
     Layer.provideMerge(layerPowerMonitor),
@@ -329,6 +359,8 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
     checkCount: () => checkCount,
     quitAndInstalls: () => quitAndInstallCount,
     installSteps,
+    /** The T3 Code version of each patcher update a patched build ran, or null for patches only. */
+    patcherRuns,
     updateRestartMarkers,
     updateInProgressMarker: () =>
       [...updateMarkerContents].find(([path]) => path.endsWith("/desktop-update-in-progress"))?.[1],

@@ -153,6 +153,53 @@ describe("DesktopRemoteUpdates", () => {
     );
   });
 
+  it.effect(
+    "fails a remote prepare on a patched build, saying T3 Patcher installs its updates",
+    () => {
+      const harness = makeHarness({
+        env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
+        patched: {
+          t3Version: "1.2.3",
+          patches: [{ id: "journey-kit", version: 1 }],
+          installedAt: "2026-11-24T10:00:00.000Z",
+          feed: "https://raw.githubusercontent.com/BrettHamlin/t3-patcher/main/patches/index.json",
+          update: {
+            command: ["/usr/bin/python3", "/repo/scripts/patcher.py", "update"],
+            cwd: "/repo",
+            path: "/usr/bin",
+          },
+        },
+      });
+
+      return runRemoteUpdatesTest(harness, ({ reports, requests }) =>
+        Effect.gen(function* () {
+          yield* Queue.offer(requests, request("req-patched"));
+          yield* settle;
+          harness.emit("update-available", { version: "1.2.4" });
+          yield* settle;
+          yield* TestClock.adjust("5 seconds");
+          yield* settle;
+          assert.deepStrictEqual(
+            {
+              terminals: terminalReports(reports).map((report) => [
+                report.requestId,
+                report.outcome,
+                report.reason,
+              ]),
+              downloads: harness.downloadCount(),
+              patcherRuns: harness.patcherRuns,
+            },
+            {
+              terminals: [["req-patched", "failed", DesktopUpdates.PATCHED_BUILD_UPDATES]],
+              downloads: 0,
+              patcherRuns: [],
+            },
+          );
+        }),
+      );
+    },
+  );
+
   it.effect("does not renew the preparation lease when a retry recovers its token", () => {
     const harness = makeHarness();
 
