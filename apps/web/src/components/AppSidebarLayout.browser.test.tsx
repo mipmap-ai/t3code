@@ -42,6 +42,7 @@ describe("sidebar toggle shortcut", () => {
     await userEvent.click(screen.getByRole("button", { name: "Outside" }));
     await userEvent.keyboard("{Control>}b{/Control}");
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
+    await expect.element(screen.getByTestId("notification-center-trigger")).toBeVisible();
   });
 
   it("aligns the sidebar toggle icon with the sidebar icon column on Linux", async () => {

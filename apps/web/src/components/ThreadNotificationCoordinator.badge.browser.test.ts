@@ -6,6 +6,11 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
+import { readLocalStorageValue } from "../hooks/useLocalStorage";
+import {
+  NOTIFICATION_CENTER_STORAGE_KEY,
+  NotificationCenterItemsSchema,
+} from "../notificationCenter";
 import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.logic";
 
 const state = vi.hoisted(() => ({
@@ -221,6 +226,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 // starting the service.
 function setup() {
   vi.clearAllMocks();
+  window.localStorage.removeItem(NOTIFICATION_CENTER_STORAGE_KEY);
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
   const testRegistry = registry;
@@ -505,4 +511,54 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
     }),
   );
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("records background alerts in the notification center even when OS/toast alerts are off, skips the focused active thread, marks opened threads read, and prunes removed environments", async () => {
+  await using app = setup();
+  state.mode = "off";
+  state.inApp = false;
+  focused = true;
+  state.shells.set(
+    "one",
+    shell({ id: "viewed", title: "Viewed" }, { id: "bg", title: "Background" }),
+  );
+  state.shells.set("two", shell({ id: "remote", title: "Remote" }));
+  app.openThread("one", "viewed");
+  app.start();
+
+  const completed = {
+    latestTurn: { turnId: "turn-done", state: "completed", completedAt: "2026-09-13T07:02:00Z" },
+  };
+  state.shells.set(
+    "one",
+    shell(
+      { id: "viewed", title: "Viewed", ...completed },
+      { id: "bg", title: "Background", ...completed },
+    ),
+  );
+  state.shells.set("two", shell({ id: "remote", title: "Remote", hasPendingApprovals: true }));
+
+  const stored = () =>
+    readLocalStorageValue(NOTIFICATION_CENTER_STORAGE_KEY, [], NotificationCenterItemsSchema);
+  expect(
+    stored().map((item) => ({
+      threadId: item.threadId,
+      category: item.category,
+      unread: item.readAt === null,
+    })),
+  ).toEqual([
+    { threadId: "remote", category: "approval", unread: true },
+    { threadId: "bg", category: "completion", unread: true },
+  ]);
+
+  app.openThread("one", "bg");
+  expect(
+    stored().map((item) => ({ threadId: item.threadId, unread: item.readAt === null })),
+  ).toEqual([
+    { threadId: "remote", unread: true },
+    { threadId: "bg", unread: false },
+  ]);
+
+  app.setEnvironmentIds(["one"]);
+  expect(stored().map((item) => item.threadId)).toEqual(["bg"]);
 });

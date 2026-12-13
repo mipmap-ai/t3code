@@ -5,6 +5,10 @@ import { CircleAlertIcon, CircleCheckIcon } from "lucide-react";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 
 import { getClientSettings } from "~/hooks/useSettings";
+import {
+  markStoredGuideNotificationsRead,
+  recordNotificationCenterItem,
+} from "~/notificationCenter";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
   hasDesktopNotifications,
@@ -45,11 +49,37 @@ export function startGuideRunNotifications(
       else stop();
     }
   };
+  const markShownGuidesRead = () => {
+    if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+    const now = new Date().toISOString();
+    const chosen = useGuideRunStore.getState().pageDetailTabs;
+    for (const [key, tab] of Object.entries(chosen)) {
+      if (tab === "guide" && isGuideShown(key)) {
+        markStoredGuideNotificationsRead(key, now);
+      }
+    }
+    for (const element of document.querySelectorAll<HTMLElement>("[data-guide-shown]")) {
+      const shownKey = element.dataset.guideShown;
+      if (shownKey) markStoredGuideNotificationsRead(shownKey, now);
+    }
+  };
   sync(useGuideRunStore.getState().watches);
   const unsubscribe = useGuideRunStore.subscribe((state, previous) => {
     if (state.watches !== previous.watches) sync(state.watches);
+    if (state.pageDetailTabs !== previous.pageDetailTabs) markShownGuidesRead();
   });
+  const unsubscribeRoute =
+    typeof router.subscribe === "function"
+      ? router.subscribe("onResolved", markShownGuidesRead)
+      : undefined;
+  if (typeof window !== "undefined") {
+    window.addEventListener("focus", markShownGuidesRead);
+  }
   return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("focus", markShownGuidesRead);
+    }
+    unsubscribeRoute?.();
     unsubscribe();
     for (const stop of running.values()) stop();
     running.clear();
@@ -96,7 +126,32 @@ function watchGuideRun(
       watch.title ??
       observedPullRequestTitle(registry, watch.environmentId, watch.reference) ??
       `${watch.reference.repository} #${watch.reference.number}`;
+    const createdAt = new Date().toISOString();
+    const outcomeStamp =
+      failure !== null
+        ? data.run?._tag === "Failed"
+          ? data.run.failedAt
+          : createdAt
+        : (data.guide?.generatedAt ?? createdAt);
+    recordNotificationCenterItem({
+      id: `guide:${runKey}:${failure === null ? "ready" : "failed"}:${outcomeStamp}`,
+      environmentId: watch.environmentId,
+      threadId: null,
+      projectId: watch.reference.projectId,
+      threadTitle: body,
+      category: failure === null ? "guide-ready" : "guide-failed",
+      createdAt,
+      readAt: null,
+      target: {
+        kind: "pull-request-guide",
+        runKey,
+        repository: watch.reference.repository,
+        number: watch.reference.number,
+        host: watch.reference.host ?? null,
+      },
+    });
     const open = () => {
+      markStoredGuideNotificationsRead(runKey, new Date().toISOString());
       useGuideRunStore.getState().showPageDetailTab(runKey, "guide");
       void router.navigate({
         to: "/pull-requests",

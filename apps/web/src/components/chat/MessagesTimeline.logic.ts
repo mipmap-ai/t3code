@@ -3275,3 +3275,48 @@ export function sameRowsInput(
   }
   return Object.keys(left).length === Object.keys(right).length;
 }
+
+export function findTimelineRowIndexForRunId(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  runId: RunId,
+): number {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (
+      row?.kind === "message" &&
+      row.message.role === "assistant" &&
+      (row.message.runId === runId || row.projectedItem?.item.runId === runId)
+    ) {
+      return index;
+    }
+    if (row?.kind === "proposed-plan" && row.proposedPlan.runId === runId) {
+      return index;
+    }
+  }
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (!row) continue;
+    if (
+      row.kind === "message" &&
+      (row.message.runId === runId || row.projectedItem?.item.runId === runId)
+    ) {
+      return index;
+    }
+    if ((row.kind === "turn-fold" || row.kind === "attempt-fold") && row.runId === runId) {
+      return index;
+    }
+    if (row.kind === "work-toggle" && row.runId === runId) {
+      return index;
+    }
+    if (row.kind === "work" && row.groupedEntries.some((entry) => entry.runId === runId)) {
+      return index;
+    }
+    if (row.kind === "work-live" && row.entry.runId === runId) {
+      return index;
+    }
+    if (row.kind === "event" && row.projectedItem.item.runId === runId) {
+      return index;
+    }
+  }
+  return -1;
+}

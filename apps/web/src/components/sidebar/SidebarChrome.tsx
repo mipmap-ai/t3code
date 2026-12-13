@@ -32,7 +32,9 @@ import {
   SidebarMenuItem,
   SidebarTrigger,
   useSidebarMobile,
+  useSidebarVisibility,
 } from "../ui/sidebar";
+import { NotificationCenterButton } from "../NotificationCenterPopover";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { IssueGlyph } from "../issue/issuePresentation";
@@ -53,6 +55,8 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const isSidebarVisible = useSidebarVisibility();
   const gt = useGT();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
@@ -96,6 +100,16 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           </div>
         ) : null}
       </div>
+      {isSidebarVisible ? (
+        <div className="relative z-10 ml-auto flex shrink-0 items-center">
+          <NotificationCenterButton
+            onBackdrop={backdropVariant !== null}
+            onNavigate={() => {
+              if (isMobile) setOpenMobile(false);
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -122,6 +136,7 @@ export function SidebarBrandWidthProbe({
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
         <SidebarBrandMark onBackdrop={false} />
         {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+        <div className="ml-1 w-[var(--workspace-titlebar-control-size)]" />
       </div>
     </div>
   );

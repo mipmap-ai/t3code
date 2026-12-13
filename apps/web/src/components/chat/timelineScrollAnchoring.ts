@@ -113,6 +113,10 @@ export function readTimelinePosition(threadKey: string) {
   return rememberedTimelinePositions.get(threadKey);
 }
 
+export function forgetTimelinePosition(threadKey: string): void {
+  rememberedTimelinePositions.delete(threadKey);
+}
+
 export function rememberTimelinePosition(
   threadKey: string,
   position: RememberedTimelinePosition,

@@ -99,6 +99,12 @@ import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
+  consumeNotificationTimelineReveal,
+  peekNotificationTimelineReveal,
+  subscribeNotificationTimelineReveal,
+} from "~/notificationCenter";
+import {
+  findTimelineRowIndexForRunId,
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
@@ -153,7 +159,11 @@ import {
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
-import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
+import {
+  measuredEndOffset,
+  settleListScroll,
+  startTimelinePositionRestore,
+} from "./useTimelinePositionRestore";
 import {
   attachTimelineViewport,
   nextListOpening,
@@ -1026,6 +1036,42 @@ const ConversationTimeline = memo(function ConversationTimeline({
     );
   });
 
+  const applyPendingNotificationReveal = useStableCallback(() => {
+    const pending = peekNotificationTimelineReveal(listIdentityKey);
+    if (!pending) return;
+    const list = listRef.current;
+    if (!list || restoringThreadPosition || list.getState().data !== rows) return;
+    const isEarlierRun =
+      pending.runId !== null && latestRun !== null && latestRun.runId !== pending.runId;
+    if (isEarlierRun && pending.runId !== null) {
+      if (rows.length === 0) return;
+      const targetIndex = findTimelineRowIndexForRunId(rows, pending.runId);
+      if (targetIndex >= 0) {
+        consumeNotificationTimelineReveal(listIdentityKey, pending.requestId);
+        navigateTimeline();
+        void list.scrollToIndex({
+          index: targetIndex,
+          animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+          viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+        });
+        return;
+      }
+      if (syncing || detailBehindShell) return;
+    }
+    if (rows.length === 0 && unmatchedPendingApprovals.length === 0 && footer === null) return;
+    consumeNotificationTimelineReveal(listIdentityKey, pending.requestId);
+    viewportRef.current?.navigate({ releasesFollow: false });
+    onIsAtEndChange(true);
+    const animated = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => {
+      const currentList = listRef.current;
+      if (!currentList) return;
+      void Promise.resolve(currentList.scrollToEnd?.({ animated })).then(() =>
+        settleListScroll(currentList, measuredEndOffset, () => listRef.current !== currentList),
+      );
+    });
+  });
+
   const minimapRefreshFrameRef = useRef<number | null>(null);
   const scheduleMinimapRefresh = useStableCallback(() => {
     if (minimapRefreshFrameRef.current !== null) return;
@@ -1033,6 +1079,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     minimapRefreshFrameRef.current = requestAnimationFrame(() => {
       minimapRefreshFrameRef.current = null;
       refreshMinimap();
+      applyPendingNotificationReveal();
     });
   });
 
@@ -1499,6 +1546,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
     const detachViewport = viewport ? onViewportAttach?.(viewport) : undefined;
     const stopRememberingRelease = viewport?.onFollowReleased(rememberReleasedPosition);
+    const stopNotificationReveal = subscribeNotificationTimelineReveal(() => {
+      applyPendingNotificationReveal();
+    });
     let contentSizeFrame: number | null = null;
     // LegendList lays rows out from layout effects; the next frame sees them settled.
     let scheduledData: unknown = null;
@@ -1530,6 +1580,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       stopRememberingRelease?.();
       cancelAutoLoadSettleFrame();
       headerSizeRef.current = 0;
+      stopNotificationReveal();
       if (contentSizeFrame !== null) cancelAnimationFrame(contentSizeFrame);
       detachViewport?.();
       viewport?.dispose();

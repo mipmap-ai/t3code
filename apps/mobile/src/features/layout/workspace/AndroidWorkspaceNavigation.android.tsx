@@ -1,4 +1,9 @@
 import {
+  toggleNotificationCenter,
+  useNotificationCenterOpen,
+  useNotificationCenterUnreadCount,
+} from "../../notifications/notificationCenter";
+import {
   NAVIGATION_TAB_LABELS,
   selectedNavigationTab,
   visibleNavigationTabs,
@@ -60,11 +65,15 @@ interface NativeNavigationProps extends ViewProps {
   readonly unselectedColor: number;
   readonly actionColor: number;
   readonly actionContentColor: number;
+  readonly notificationsTitle: string;
+  readonly notificationsUnreadCount: number;
+  readonly notificationsSelected: boolean;
   readonly onTabSelected: (
     event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
   ) => void;
   readonly onNewThread: () => void;
   readonly onOverlayChange: (event: NativeSyntheticEvent<{ readonly overlay: boolean }>) => void;
+  readonly onNotificationsPress: () => void;
 }
 
 const TAB_TITLES = {
@@ -104,6 +113,8 @@ export function AndroidWorkspaceNavigation(props: {
   const { layout } = useAdaptiveWorkspaceLayout();
   const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
   const { scale, fabSize } = useAndroidControlSizing();
+  const unreadNotificationCount = useNotificationCenterUnreadCount();
+  const notificationsOpen = useNotificationCenterOpen();
   const window = useWindowDimensions();
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
@@ -154,6 +165,9 @@ export function AndroidWorkspaceNavigation(props: {
         unselectedColor={nativeColor(unselectedColor)}
         actionColor={nativeColor(colors["--color-primary"])}
         actionContentColor={nativeColor(colors["--color-primary-foreground"])}
+        notificationsTitle={gt`Notifications`}
+        notificationsUnreadCount={unreadNotificationCount}
+        notificationsSelected={notificationsOpen}
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;
@@ -183,6 +197,10 @@ export function AndroidWorkspaceNavigation(props: {
           props.onNewThread();
         }}
         onOverlayChange={(event) => props.onOverlayChange?.(event.nativeEvent.overlay)}
+        onNotificationsPress={() => {
+          Keyboard.dismiss();
+          toggleNotificationCenter();
+        }}
         style={
           rail
             ? { flex: 1 }

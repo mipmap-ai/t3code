@@ -19,8 +19,13 @@ import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { useControlTheme } from "./useControlTheme";
 import { useToolbarLayout } from "./useToolbarLayout";
+import {
+  toggleNotificationCenter,
+  useNotificationCenterUnreadCount,
+} from "../../features/notifications/notificationCenter";
 
 const SEARCH_ICON = require("../../../assets/icons/search.xml");
+const NOTIFICATIONS_ICON = require("../../../assets/icons/notifications.xml");
 const FILTER_ICON = require("../../../assets/icons/filter.xml");
 const FILTER_FILLED_ICON = require("../../../assets/icons/filter-filled.xml");
 // Material TopAppBar: 48dp icon buttons, the last one 4dp from the end.
@@ -138,6 +143,11 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const { colors } = useControlTheme();
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
+  const unreadNotifications = useNotificationCenterUnreadCount();
+  const notificationsLabel =
+    unreadNotifications > 0
+      ? gt`Notifications, ${{ count: unreadNotifications }} unread`
+      : gt`Notifications`;
   const filterMenu = filter ? (
     <AndroidAnchoredMenu
       actions={filter.actions}
@@ -204,7 +214,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 </View>
               </RNHostView>
             }
-            // Both slots always exist: Expo UI applies a child insert or removal a frame before the
+            // All three slots always exist: Expo UI applies a child insert or removal a frame before the
             // other children's new props, so changing the slot count drew the wrong glyph mid-switch.
             nativeActions={
               <>
@@ -220,6 +230,15 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 >
                   <Icon source={SEARCH_ICON} size={24} tint={search ? tint : "transparent"} />
                 </IconButton>
+                <IconButton
+                  onClick={toggleNotificationCenter}
+                  modifiers={[
+                    size(ACTION_SIZE, ACTION_SIZE),
+                    semantics({ contentDescription: notificationsLabel }),
+                  ]}
+                >
+                  <Icon source={NOTIFICATIONS_ICON} size={24} tint={tint} />
+                </IconButton>
                 <Box contentAlignment="center" modifiers={[size(ACTION_SIZE, ACTION_SIZE)]}>
                   <Icon
                     source={filter?.customized ? FILTER_FILLED_ICON : FILTER_ICON}
@@ -230,6 +249,25 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
               </>
             }
           />
+          {unreadNotifications > 0 ? (
+            <View
+              pointerEvents="none"
+              className="absolute min-w-[16px] items-center justify-center rounded-full bg-danger px-1"
+              style={{
+                right: ACTION_END_INSET + ACTION_SIZE + 6,
+                top: (height - ACTION_SIZE) / 2 + 6,
+                height: 16,
+              }}
+            >
+              <AppText
+                textRole="caption"
+                className="font-t3-bold text-white"
+                style={{ fontSize: 10, lineHeight: 14 }}
+              >
+                {unreadNotifications > 99 ? "99+" : String(unreadNotifications)}
+              </AppText>
+            </View>
+          ) : null}
           {filter ? (
             <View
               className="absolute"

@@ -119,7 +119,16 @@ class T3WorkspaceNavigationModule : Module() {
       Prop("actionContentColor") { view: T3WorkspaceNavigationView, value: Int ->
         view.actionContentColor = value
       }
-      Events("onTabSelected", "onNewThread", "onOverlayChange")
+      Prop("notificationsTitle") { view: T3WorkspaceNavigationView, value: String ->
+        view.notificationsTitle = value
+      }
+      Prop("notificationsUnreadCount") { view: T3WorkspaceNavigationView, value: Int ->
+        view.notificationsUnreadCount = value
+      }
+      Prop("notificationsSelected") { view: T3WorkspaceNavigationView, value: Boolean ->
+        view.notificationsSelected = value
+      }
+      Events("onTabSelected", "onNewThread", "onOverlayChange", "onNotificationsPress")
     }
   }
 }
@@ -135,6 +144,7 @@ class T3WorkspaceNavigationView(
   private val onTabSelected by EventDispatcher()
   private val onNewThread by EventDispatcher()
   private val onOverlayChange by EventDispatcher()
+  private val onNotificationsPress by EventDispatcher()
   var tabs by mutableStateOf(listOf("threads", "pullRequests", "issues", "usage", "settings"))
   var tabTitles by mutableStateOf(emptyMap<String, String>())
   var expandedTabTitles by mutableStateOf(emptyMap<String, String>())
@@ -154,6 +164,9 @@ class T3WorkspaceNavigationView(
   var unselectedColor by mutableStateOf(0)
   var actionColor by mutableStateOf(0)
   var actionContentColor by mutableStateOf(0)
+  var notificationsTitle by mutableStateOf("Notifications")
+  var notificationsUnreadCount by mutableStateOf(0)
+  var notificationsSelected by mutableStateOf(false)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     // Fabric measures the replacement bar before attaching it on a fold.
@@ -344,6 +357,10 @@ class T3WorkspaceNavigationView(
           }
         }
         Spacer(Modifier.weight(1f))
+        notificationsRailItem(fraction) {
+          expanded = false
+          onNotificationsPress(emptyMap<String, Any>())
+        }
       }
     }
   }
@@ -442,6 +459,59 @@ class T3WorkspaceNavigationView(
       else -> R.drawable.t3_settings
     }
   )
+
+  @Composable
+  private fun notificationsRailItem(fraction: Float, onClick: () -> Unit) {
+    val selected = notificationsSelected
+    val count = notificationsUnreadCount
+    val tint = Color(if (selected) selectedColor else unselectedColor)
+    Box(
+      Modifier
+        .padding(start = RAIL_INSET, bottom = 4.dp)
+        .height(ITEM_HEIGHT)
+        .width(lerp(ITEM_HEIGHT, EXPANDED_RAIL_WIDTH - RAIL_INSET * 2, fraction))
+        .clip(CircleShape)
+        .background(if (selected) Color(indicatorColor) else Color.Transparent)
+        .selectable(selected = selected, role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = notificationsTitle },
+    ) {
+      Row(
+        Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (count > 0) {
+          androidx.compose.material3.BadgedBox(
+            badge = {
+              androidx.compose.material3.Badge {
+                Text(if (count > 99) "99+" else count.toString())
+              }
+            },
+          ) {
+            Icon(
+              painterResource(R.drawable.t3_notifications),
+              contentDescription = null,
+              tint = tint,
+            )
+          }
+        } else {
+          Icon(
+            painterResource(R.drawable.t3_notifications),
+            contentDescription = null,
+            tint = tint,
+          )
+        }
+        Text(
+          notificationsTitle,
+          Modifier.padding(start = 12.dp).alpha(labelAlpha(fraction)).clearAndSetSemantics {},
+          color = tint,
+          style = MaterialTheme.typography.labelLarge,
+          fontSize = (14 * textScale).sp,
+          maxLines = 1,
+          softWrap = false,
+        )
+      }
+    }
+  }
 
   private companion object {
     // Material's 80dp compact rail, minus 8dp: still a 48dp touch target with 12dp margins.

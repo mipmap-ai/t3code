@@ -107,6 +107,8 @@ import { PaneContext } from "../../components/ui/Pane";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
 import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
 import { WorkspaceInspectorSheet } from "./workspace-inspector-sheet";
+import { NotificationCenterHost } from "../notifications/NotificationCenterHost";
+import { NotificationCenterSideSheet } from "../notifications/NotificationCenterSideSheet";
 import type { InspectorContent } from "./inspector-panes";
 import {
   WorkspaceContentWidthContext,
@@ -1180,7 +1182,9 @@ function AdaptiveWorkspaceLayoutContent(
           onClosed={handleWorkspaceInspectorClosed}
         />
       </PaneContext>
+      <NotificationCenterSideSheet enabled={layout.usesSplitView} />
       {inspectorSheet}
+      <NotificationCenterHost />
       {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
         // Its trailing inset clips the old rail as soon as Android fits the workspace to a cover display.
         <View
