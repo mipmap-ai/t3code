@@ -70,6 +70,11 @@ const babel: {
 } = require("@babel/core");
 const babelConfig = require("./babel.config.js")({ cache: () => {} });
 const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
+const verifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
 
 export default defineConfig({
   resolve: {
@@ -77,6 +82,8 @@ export default defineConfig({
     alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
   },
   test: {
+    fileParallelism: verifyWorkers > 1,
+    maxWorkers: verifyWorkers,
     hookTimeout: 60_000,
     testTimeout: 60_000,
     projects: [

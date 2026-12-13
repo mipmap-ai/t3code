@@ -183,6 +183,7 @@ interface BuildCliInput {
   readonly buildVersion: Option.Option<string>;
   readonly outputDir: Option.Option<string>;
   readonly skipBuild: Option.Option<boolean>;
+  readonly bundlesOnly: Option.Option<boolean>;
   readonly keepStage: Option.Option<boolean>;
   readonly signed: Option.Option<boolean>;
   readonly verbose: Option.Option<boolean>;
@@ -954,6 +955,7 @@ interface ResolvedBuildOptions {
   readonly version: string | undefined;
   readonly outputDir: string;
   readonly skipBuild: boolean;
+  readonly bundlesOnly: boolean;
   readonly keepStage: boolean;
   readonly signed: boolean;
   readonly verbose: boolean;
@@ -1683,6 +1685,7 @@ const BuildEnvConfig = Config.all({
   version: Config.String("T3CODE_DESKTOP_VERSION").pipe(Config.option),
   outputDir: Config.String("T3CODE_DESKTOP_OUTPUT_DIR").pipe(Config.option),
   skipBuild: Config.Boolean("T3CODE_DESKTOP_SKIP_BUILD").pipe(Config.withDefault(false)),
+  bundlesOnly: Config.Boolean("T3CODE_DESKTOP_BUNDLES_ONLY").pipe(Config.withDefault(false)),
   keepStage: Config.Boolean("T3CODE_DESKTOP_KEEP_STAGE").pipe(Config.withDefault(false)),
   signed: Config.Boolean("T3CODE_DESKTOP_SIGNED").pipe(Config.withDefault(false)),
   verbose: Config.Boolean("T3CODE_DESKTOP_VERBOSE").pipe(Config.withDefault(false)),
@@ -1763,6 +1766,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   );
 
   const skipBuild = resolveBooleanFlag(input.skipBuild, env.skipBuild);
+  const bundlesOnly = resolveBooleanFlag(input.bundlesOnly, env.bundlesOnly);
   const keepStage = resolveBooleanFlag(input.keepStage, env.keepStage);
   const signed = resolveBooleanFlag(input.signed, env.signed);
   const verbose = resolveBooleanFlag(input.verbose, env.verbose);
@@ -1789,6 +1793,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     version,
     outputDir,
     skipBuild,
+    bundlesOnly,
     keepStage,
     signed,
     verbose,
@@ -2264,17 +2269,62 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     const probeRoot = yield* fs.makeTempDirectoryScoped({
       prefix: "t3code-bundle-selfcheck-",
     });
-    const extractedApp = path.join(probeRoot, "extracted");
     const probeApp = path.join(probeRoot, "app");
     yield* Effect.try({
-      try: () => extractAll(input.asarPath, extractedApp),
+      try: () => extractAll(input.asarPath, probeApp),
       catch: (cause) =>
         new BundleNotSelfContainedError({
           exitCode: -1,
           output: `Could not extract ${input.asarPath} for the bundle self-containment check: ${String(cause)}`,
         }),
     });
-    yield* copyDirectoryPreservingSymlinks(extractedApp, probeApp);
+    const rebaseExtractedLinks = Effect.fn("build-desktop-artifact.rebaseExtractedLinks")(
+      function* (
+        directory: string,
+      ): Effect.fn.Return<void, PlatformError | BundleNotSelfContainedError> {
+        const entries = yield* Effect.tryPromise({
+          try: () => NodeFSP.readdir(directory, { withFileTypes: true }),
+          catch: (cause) =>
+            new BundleNotSelfContainedError({
+              exitCode: -1,
+              output: `Could not read extracted directory ${directory}: ${String(cause)}`,
+            }),
+        });
+        for (const entry of entries) {
+          const entryPath = path.join(directory, entry.name);
+          if (entry.isSymbolicLink()) {
+            const linkTarget = yield* fs.readLink(entryPath);
+            const absoluteTarget = path.isAbsolute(linkTarget)
+              ? linkTarget
+              : path.resolve(path.dirname(entryPath), linkTarget);
+            const relativeToProbe = path.relative(probeApp, absoluteTarget);
+            if (
+              relativeToProbe === ".." ||
+              relativeToProbe.startsWith(`..${path.sep}`) ||
+              path.isAbsolute(relativeToProbe)
+            ) {
+              return yield* new BundleNotSelfContainedError({
+                exitCode: -1,
+                output: `Refusing to copy symlink ${entryPath}: its target ${absoluteTarget} escapes the packaged tree.`,
+              });
+            }
+            const rebasedTarget = path.join(probeApp, relativeToProbe);
+            yield* fs.remove(entryPath, { recursive: true, force: true });
+            yield* Effect.tryPromise({
+              try: () => NodeFSP.symlink(rebasedTarget, entryPath, "junction"),
+              catch: (cause) =>
+                new BundleNotSelfContainedError({
+                  exitCode: -1,
+                  output: `Could not isolate ${entryPath}: ${String(cause)}`,
+                }),
+            });
+          } else if (entry.isDirectory()) {
+            yield* rebaseExtractedLinks(entryPath);
+          }
+        }
+      },
+    );
+    yield* rebaseExtractedLinks(probeApp);
 
     // Ancestor node_modules could satisfy missing packaged dependencies and hide a broken stage.
     for (const candidate of ancestorNodeModulesPaths(probeApp, path.sep)) {
@@ -2515,7 +2565,14 @@ export const stageAppleSpeech = Effect.fn("stageAppleSpeech")(function* (input: 
   readonly verbose: boolean;
 }) {
   if (input.platform !== "mac") return;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const cachedBinary = path.join(
+    input.repoRoot,
+    "native/apple-speech/build",
+    input.arch,
+    "t3-apple-speech",
+  );
   yield* runCommand(
     ChildProcess.make(
       "node",
@@ -2523,13 +2580,15 @@ export const stageAppleSpeech = Effect.fn("stageAppleSpeech")(function* (input: 
         path.join(input.repoRoot, "apps/desktop/scripts/build-apple-speech.mjs"),
         "--arch",
         input.arch,
-        "--output",
-        path.join(input.stageResourcesDir, "apple-speech", "t3-apple-speech"),
       ],
       { cwd: input.repoRoot },
     ),
     { label: "build macOS Apple Speech helper", verbose: input.verbose },
   );
+  const destination = path.join(input.stageResourcesDir, "apple-speech", "t3-apple-speech");
+  yield* fs.makeDirectory(path.dirname(destination), { recursive: true });
+  yield* fs.copyFile(cachedBinary, destination);
+  yield* fs.chmod(destination, 0o755);
 });
 
 const generateMacIconSet = Effect.fn("build-desktop-artifact.generateMacIconSet")(function* (
@@ -2544,22 +2603,30 @@ const generateMacIconSet = Effect.fn("build-desktop-artifact.generateMacIconSet"
   yield* fs.makeDirectory(iconsetDir, { recursive: true });
 
   const iconSizes = [16, 32, 128, 256, 512] as const;
-  for (const size of iconSizes) {
-    yield* runCommand(
-      ChildProcess.make(
-        {},
-      )`sips -z ${size} ${size} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}.png`)}`,
-      { label: `sips icon ${size}x${size}`, verbose },
-    );
-
-    const retinaSize = size * 2;
-    yield* runCommand(
-      ChildProcess.make(
-        {},
-      )`sips -z ${retinaSize} ${retinaSize} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}@2x.png`)}`,
-      { label: `sips icon ${size}x${size}@2x`, verbose },
-    );
-  }
+  yield* Effect.forEach(
+    iconSizes,
+    (size) => {
+      const retinaSize = size * 2;
+      return Effect.all(
+        [
+          runCommand(
+            ChildProcess.make(
+              {},
+            )`sips -z ${size} ${size} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}.png`)}`,
+            { label: `sips icon ${size}x${size}`, verbose },
+          ),
+          runCommand(
+            ChildProcess.make(
+              {},
+            )`sips -z ${retinaSize} ${retinaSize} ${sourcePng} --out ${path.join(iconsetDir, `icon_${size}x${size}@2x.png`)}`,
+            { label: `sips icon ${size}x${size}@2x`, verbose },
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+    },
+    { concurrency: "unbounded", discard: true },
+  );
 
   yield* runCommand(ChildProcess.make({})`iconutil -c icns ${iconsetDir} -o ${targetIcns}`, {
     label: "iconutil icns",
@@ -2574,6 +2641,7 @@ const stageMacIcons = Effect.fn("build-desktop-artifact.stageMacIcons")(function
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const repoRoot = yield* RepoRoot;
   if (!(yield* fs.exists(sourcePng))) {
     return yield* new DesktopIconSourceMissingError({
       platform: "mac",
@@ -2581,12 +2649,23 @@ const stageMacIcons = Effect.fn("build-desktop-artifact.stageMacIcons")(function
     });
   }
 
+  const iconPngPath = path.join(stageResourcesDir, "icon.png");
+  const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
+  const sourceHash = NodeCrypto.createHash("sha256")
+    .update(yield* fs.readFile(sourcePng))
+    .digest("hex");
+  const cacheDir = path.join(repoRoot, "node_modules/.cache/patcher-mac-icons", sourceHash);
+  const cachedPng = path.join(cacheDir, "icon.png");
+  const cachedIcns = path.join(cacheDir, "icon.icns");
+  if ((yield* fs.exists(cachedPng)) && (yield* fs.exists(cachedIcns))) {
+    yield* fs.copyFile(cachedPng, iconPngPath);
+    yield* fs.copyFile(cachedIcns, iconIcnsPath);
+    return;
+  }
+
   const tmpRoot = yield* fs.makeTempDirectoryScoped({
     prefix: "t3code-icon-build-",
   });
-
-  const iconPngPath = path.join(stageResourcesDir, "icon.png");
-  const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
 
   yield* runCommand(ChildProcess.make({})`sips -z 512 512 ${sourcePng} --out ${iconPngPath}`, {
     label: "sips mac icon",
@@ -2594,6 +2673,11 @@ const stageMacIcons = Effect.fn("build-desktop-artifact.stageMacIcons")(function
   });
 
   yield* generateMacIconSet(sourcePng, iconIcnsPath, tmpRoot, path, verbose);
+  yield* Effect.gen(function* () {
+    yield* fs.makeDirectory(cacheDir, { recursive: true });
+    yield* fs.copyFile(iconPngPath, cachedPng);
+    yield* fs.copyFile(iconIcnsPath, cachedIcns);
+  }).pipe(Effect.ignore);
 });
 
 export const stageDesktopDmgBackground = Effect.fn("stageDesktopDmgBackground")(function* (
@@ -3907,159 +3991,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
-  if (!options.skipBuild) {
-    yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
-    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
-  }
-
-  const requiredBuildInputs = [
-    { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
-    { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
-    { artifact: "server-dist", artifactPath: distDirs.serverDist },
-  ] as const;
-  for (const input of requiredBuildInputs) {
-    if (!(yield* fs.exists(input.artifactPath))) {
-      return yield* new MissingDesktopBuildInputError({
-        ...input,
-        buildCommand: "vp run build:desktop",
-      });
-    }
-  }
-
-  // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
-  {
-    // The bundle is minified, so its module paths survive only in the source maps.
-    const sourceMapNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
-      entry.endsWith(".mjs.map"),
-    );
-    let totalModules = 0;
-    const inlined = new Set<string>();
-    const inlinedPackages = new Set<string>();
-    for (const sourceMapName of sourceMapNames) {
-      const sourceMap = yield* decodeServerSourceMap(
-        yield* fs.readFileString(path.join(distDirs.serverDist, sourceMapName)),
-      );
-      const scan = findInlinedExternalPackages(sourceMap.sources);
-      totalModules += scan.moduleCount;
-      for (const name of scan.inlined) inlined.add(name);
-      for (const name of scan.inlinedPackages) inlinedPackages.add(name);
-    }
-    if (inlined.size > 0) {
-      return yield* new InlinedExternalPackageError({
-        packages: [...inlined].sort(),
-      });
-    }
-    // Zero modules means the scan failed (no source maps), not that the bundle is clean.
-    if (totalModules === 0) {
-      return yield* new InlinedExternalPackageError({
-        packages: ["<no source-mapped modules found; the bundle scan needs updating>"],
-      });
-    }
-    const nativeInlined: string[] = [];
-    for (const name of [...inlinedPackages].sort()) {
-      const packageDir = yield* findStorePackageDirectory(repoRoot, name);
-      if (packageDir === null) continue;
-      if (yield* hasNativeLoaderMarkers(packageDir)) nativeInlined.push(name);
-    }
-    if (nativeInlined.length > 0) {
-      return yield* new InlinedNativePackageError({ packages: nativeInlined });
-    }
-
-    if (!inlinedPackages.has(BUNDLE_SELF_CONTAINED_SENTINEL)) {
-      return yield* new ExternalizedBundleError({
-        sentinel: BUNDLE_SELF_CONTAINED_SENTINEL,
-        inlinedPackageCount: inlinedPackages.size,
-      });
-    }
-  }
-
-  if (!(yield* fs.exists(bundledClientEntry))) {
-    return yield* new MissingDesktopBuildInputError({
-      artifact: "bundled-server-client",
-      artifactPath: bundledClientEntry,
-      buildCommand: "vp run build:desktop",
-    });
-  }
-
-  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
-  yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
-
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {
     yield* fs.makeDirectory(path.join(stageAppDir, "apps/server"), { recursive: true });
   }
-
-  yield* Effect.log("[desktop-artifact] Staging release app...");
-  yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
-  yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
-  if (options.platform === "linux") {
-    const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
-    yield* fs.makeDirectory(extensionDir, { recursive: true });
-    for (const file of gnomeCaptureBundle.files) {
-      yield* fs.copyFile(
-        path.join(repoRoot, "apps/desktop/gnome-extension", file),
-        path.join(extensionDir, file),
-      );
-    }
-  }
-  if (options.platform === "mac" && options.target === "dmg") {
-    yield* stageDesktopDmgBackground(
-      stageResourcesDir,
-      resolveDesktopUpdateChannel(appVersion),
-      options.verbose,
-    );
-  }
-  if (options.platform !== "win") {
-    yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
-  }
-  yield* stageResourceMonitor({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
-  if (options.platform === "linux") {
-    for (const backend of ["kde", "hyprland"] as const)
-      yield* stageLinuxCaptureHelper({
-        backend,
-        repoRoot,
-        stageResourcesDir,
-        arch: options.arch,
-        verbose: options.verbose,
-      });
-  }
-  yield* stageBrowserSecret({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
-  yield* stageAppleSpeech({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
-
-  yield* assertPlatformBuildResources(
-    options.platform,
-    stageResourcesDir,
-    {
-      macIconPng: path.join(repoRoot, iconAssets.macIconPng),
-      linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
-      windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
-    },
-    options.verbose,
-  );
-
-  // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
-  const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
-  yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
@@ -4154,9 +4089,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       electron: electronVersion,
     },
   };
-
-  const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
-  yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${stagePackageJsonString}\n`);
   const stageWorkspaceConfig = createStageWorkspaceConfig({
     platform: options.platform,
     arch: options.arch,
@@ -4164,29 +4096,226 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     patchedDependencies: stagePatchedDependencies,
     overrides: resolvedOverrides,
   });
-  const stageWorkspaceConfigString = yield* encodeStageWorkspaceConfig(stageWorkspaceConfig);
-  yield* fs.writeFileString(
-    path.join(stageAppDir, "pnpm-workspace.yaml"),
-    stageWorkspaceConfigString,
-  );
 
-  if (Object.keys(stagePatchedDependencies).length > 0) {
-    yield* fs.copy(path.join(repoRoot, "patches"), path.join(stageAppDir, "patches"));
+  const stageResourcesAndDeps = Effect.gen(function* () {
+    yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+    if (options.platform === "linux") {
+      const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
+      yield* fs.makeDirectory(extensionDir, { recursive: true });
+      for (const file of gnomeCaptureBundle.files) {
+        yield* fs.copyFile(
+          path.join(repoRoot, "apps/desktop/gnome-extension", file),
+          path.join(extensionDir, file),
+        );
+      }
+    }
+    yield* Effect.all(
+      [
+        options.platform === "mac" && options.target === "dmg"
+          ? stageDesktopDmgBackground(
+              stageResourcesDir,
+              resolveDesktopUpdateChannel(appVersion),
+              options.verbose,
+            )
+          : Effect.void,
+        stageResourceMonitor({
+          repoRoot,
+          stageResourcesDir,
+          platform: options.platform,
+          arch: options.arch,
+          verbose: options.verbose,
+        }),
+        options.platform === "linux"
+          ? Effect.forEach(
+              ["kde", "hyprland"] as const,
+              (backend) =>
+                stageLinuxCaptureHelper({
+                  backend,
+                  repoRoot,
+                  stageResourcesDir,
+                  arch: options.arch,
+                  verbose: options.verbose,
+                }),
+              { discard: true },
+            )
+          : Effect.void,
+        stageBrowserSecret({
+          repoRoot,
+          stageResourcesDir,
+          platform: options.platform,
+          arch: options.arch,
+          verbose: options.verbose,
+        }),
+        assertPlatformBuildResources(
+          options.platform,
+          stageResourcesDir,
+          {
+            macIconPng: path.join(repoRoot, iconAssets.macIconPng),
+            linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
+            windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
+          },
+          options.verbose,
+        ),
+        Effect.gen(function* () {
+          const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
+          yield* fs.writeFileString(
+            path.join(stageAppDir, "package.json"),
+            `${stagePackageJsonString}\n`,
+          );
+          const stageWorkspaceConfigString =
+            yield* encodeStageWorkspaceConfig(stageWorkspaceConfig);
+          yield* fs.writeFileString(
+            path.join(stageAppDir, "pnpm-workspace.yaml"),
+            stageWorkspaceConfigString,
+          );
+          if (Object.keys(stagePatchedDependencies).length > 0) {
+            yield* fs.copy(path.join(repoRoot, "patches"), path.join(stageAppDir, "patches"));
+          }
+          yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
+          const installCommand = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
+          yield* runCommand(
+            ChildProcess.make(installCommand.command, installCommand.args, {
+              cwd: stageAppDir,
+              shell: installCommand.shell,
+            }),
+            { label: "vp install --prod", verbose: options.verbose },
+          );
+          yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
+          yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
+        }),
+      ],
+      { concurrency: "unbounded" },
+    );
+  });
+
+  const canOverlapStagePrep = !options.skipBuild && (yield* fs.exists(distDirs.desktopResources));
+  if (canOverlapStagePrep) {
+    yield* Effect.log(
+      "[desktop-artifact] Building desktop/server/web artifacts and staging dependencies...",
+    );
+    yield* Effect.all(
+      [buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose), stageResourcesAndDeps],
+      { concurrency: 2 },
+    );
+  } else if (!options.skipBuild) {
+    yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
+    yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
   }
 
-  yield* Effect.log("[desktop-artifact] Installing staged production dependencies...");
-  const installCommand = yield* resolveSpawnCommand("vp", [...STAGE_INSTALL_ARGS]);
-  yield* runCommand(
-    ChildProcess.make(installCommand.command, installCommand.args, {
-      cwd: stageAppDir,
-      shell: installCommand.shell,
-    }),
-    { label: "vp install --prod", verbose: options.verbose },
+  const requiredBuildInputs = [
+    { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
+    { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
+    { artifact: "server-dist", artifactPath: distDirs.serverDist },
+  ] as const;
+  for (const input of requiredBuildInputs) {
+    if (!(yield* fs.exists(input.artifactPath))) {
+      return yield* new MissingDesktopBuildInputError({
+        ...input,
+        buildCommand: "vp run build:desktop",
+      });
+    }
+  }
+
+  // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
+  {
+    // The bundle is minified, so its module paths survive only in the source maps.
+    const sourceMapNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
+      entry.endsWith(".mjs.map"),
+    );
+    let totalModules = 0;
+    const inlined = new Set<string>();
+    const inlinedPackages = new Set<string>();
+    for (const sourceMapName of sourceMapNames) {
+      const sourceMap = yield* decodeServerSourceMap(
+        yield* fs.readFileString(path.join(distDirs.serverDist, sourceMapName)),
+      );
+      const scan = findInlinedExternalPackages(sourceMap.sources);
+      totalModules += scan.moduleCount;
+      for (const name of scan.inlined) inlined.add(name);
+      for (const name of scan.inlinedPackages) inlinedPackages.add(name);
+    }
+    if (inlined.size > 0) {
+      return yield* new InlinedExternalPackageError({
+        packages: [...inlined].sort(),
+      });
+    }
+    // Zero modules means the scan failed (no source maps), not that the bundle is clean.
+    if (totalModules === 0) {
+      return yield* new InlinedExternalPackageError({
+        packages: ["<no source-mapped modules found; the bundle scan needs updating>"],
+      });
+    }
+    const nativeInlined: string[] = [];
+    for (const name of [...inlinedPackages].sort()) {
+      const packageDir = yield* findStorePackageDirectory(repoRoot, name);
+      if (packageDir === null) continue;
+      if (yield* hasNativeLoaderMarkers(packageDir)) nativeInlined.push(name);
+    }
+    if (nativeInlined.length > 0) {
+      return yield* new InlinedNativePackageError({ packages: nativeInlined });
+    }
+
+    if (!inlinedPackages.has(BUNDLE_SELF_CONTAINED_SENTINEL)) {
+      return yield* new ExternalizedBundleError({
+        sentinel: BUNDLE_SELF_CONTAINED_SENTINEL,
+        inlinedPackageCount: inlinedPackages.size,
+      });
+    }
+  }
+
+  if (!(yield* fs.exists(bundledClientEntry))) {
+    return yield* new MissingDesktopBuildInputError({
+      artifact: "bundled-server-client",
+      artifactPath: bundledClientEntry,
+      buildCommand: "vp run build:desktop",
+    });
+  }
+
+  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
+  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
+  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+  yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+
+  if (!canOverlapStagePrep) {
+    yield* Effect.log("[desktop-artifact] Staging release app...");
+    yield* stageResourcesAndDeps;
+  }
+
+  const copyWithoutSourcemaps = (from: string, to: string) =>
+    Effect.tryPromise({
+      try: () =>
+        NodeFSP.cp(from, to, {
+          recursive: true,
+          force: true,
+          filter: (sourcePath) => !sourcePath.endsWith(".map"),
+        }),
+      catch: (cause) => new DesktopBuildArtifactCopyError({ from, to, cause }),
+    });
+  yield* Effect.all(
+    [
+      copyWithoutSourcemaps(
+        distDirs.desktopDist,
+        path.join(stageAppDir, "apps/desktop/dist-electron"),
+      ),
+      options.platform !== "win"
+        ? copyWithoutSourcemaps(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"))
+        : Effect.void,
+      stageAppleSpeech({
+        repoRoot,
+        stageResourcesDir,
+        platform: options.platform,
+        arch: options.arch,
+        verbose: options.verbose,
+      }),
+    ],
+    { concurrency: "unbounded" },
   );
-  yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
-  yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
   if (options.platform !== "win")
     yield* pruneOnnxBindings(stageAppDir, options.platform, options.arch);
+
+  // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
+  const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
+  yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
   if (options.platform === "win" && windowsServerAsarPath) {
     yield* stageWindowsServerSidecar({
@@ -4270,6 +4399,35 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     buildEnv.DEBUG = [buildEnv.DEBUG, ...debugNamespaces].filter(Boolean).join(",");
   }
 
+  let localElectronDist: string | undefined;
+  if (
+    options.platform === "mac" &&
+    hostPlatform === "darwin" &&
+    options.arch === (yield* HostProcess.Architecture)
+  ) {
+    const candidateDist = yield* Effect.try({
+      try: () => {
+        const desktopReq = NodeModule.createRequire(
+          path.join(repoRoot, "apps/desktop/package.json"),
+        );
+        return path.join(path.dirname(desktopReq.resolve("electron/package.json")), "dist");
+      },
+      catch: () => null,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (candidateDist !== null) {
+      const distVersion = yield* fs.readFileString(path.join(candidateDist, "version")).pipe(
+        Effect.map((raw) => raw.trim()),
+        Effect.orElseSucceed(() => ""),
+      );
+      if (
+        distVersion === electronVersion &&
+        (yield* fs.exists(path.join(candidateDist, "Electron.app")))
+      ) {
+        localElectronDist = candidateDist;
+      }
+    }
+  }
+
   yield* Effect.log(
     `[desktop-artifact] Building ${options.platform}/${options.target} (arch=${options.arch}, version=${appVersion})...`,
   );
@@ -4285,6 +4443,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     `--${options.arch}`,
     "--publish",
     "never",
+    ...(localElectronDist ? [`-c.electronDist=${localElectronDist}`] : []),
   ];
   const builderCommand = yield* resolveSpawnCommand("vp", builderArgs, { env: buildEnv });
   yield* runCommand(
@@ -4333,6 +4492,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     stageDistDir,
     options.outputDir,
     options.target === "dir",
+    !options.keepStage,
   );
 
   if (copiedArtifacts.length === 0) {
@@ -4352,6 +4512,15 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   options: ResolvedBuildOptions,
 ) {
   const repoRoot = yield* RepoRoot;
+  if (options.bundlesOnly) {
+    const appVersion =
+      options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
+    yield* withDesktopBuildLock(
+      repoRoot,
+      buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose),
+    );
+    return yield* Effect.log("[desktop-artifact] Built desktop/server/web bundles.");
+  }
   return yield* withDesktopBuildLock(repoRoot, buildDesktopArtifactUnlocked(options));
 });
 
@@ -4359,6 +4528,7 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
   stageDistDir: string,
   outputDir: string,
   includeDirectories = false,
+  moveFromStage = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -4377,7 +4547,7 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
     // overwrite a directory with a file or a file with a directory, and only merges into
     // an existing directory, so a stale entry of either type must go first.
     yield* fs.remove(to, { recursive: true, force: true });
-    yield* Effect.tryPromise({
+    const cpFallback = Effect.tryPromise({
       try: () =>
         NodeFSP.cp(from, to, {
           recursive: true,
@@ -4386,6 +4556,7 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
         }),
       catch: (cause) => new DesktopBuildArtifactCopyError({ from, to, cause }),
     });
+    yield* moveFromStage ? fs.rename(from, to).pipe(Effect.catch(() => cpFallback)) : cpFallback;
     copiedArtifacts.push(to);
   }
 
@@ -4420,6 +4591,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   skipBuild: Flag.Boolean("skip-build").pipe(
     Flag.withDescription(
       "Skip `vp run build:desktop` and use existing dist artifacts (env: T3CODE_DESKTOP_SKIP_BUILD).",
+    ),
+    Flag.optional,
+  ),
+  bundlesOnly: Flag.Boolean("bundles-only").pipe(
+    Flag.withDescription(
+      "Only run `vp run build:desktop` with the release manifests aligned, for a later --skip-build packaging (env: T3CODE_DESKTOP_BUNDLES_ONLY).",
     ),
     Flag.optional,
   ),

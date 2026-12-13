@@ -113,6 +113,11 @@ const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.t
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
 const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 4_000);
+const verifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
 
 const browserTestProject = {
   extends: true,
@@ -152,6 +157,9 @@ const browserTestProject = {
   test: {
     name: "browser",
     include: ["src/**/*.browser.test.{ts,tsx}"],
+    ...(verifyWorkers > 1 ? {} : { sequence: { groupOrder: 1 } }),
+    fileParallelism: verifyWorkers > 1,
+    maxWorkers: verifyWorkers,
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: ["./test/browserSetup.ts"],
@@ -159,7 +167,9 @@ const browserTestProject = {
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      // Full Chromium in new headless mode, not the headless shell: the shell draws no frames when the Mac has no
+      // active display (screen locked), so clicks wait forever. t3-patcher runs these tests on locked machines.
+      provider: playwright({ launchOptions: { channel: "chromium" } }),
       instances: [{ browser: "chromium" }],
       screenshotFailures: false,
       commands: {
@@ -546,6 +556,8 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      fileParallelism: verifyWorkers > 1,
+      maxWorkers: verifyWorkers,
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

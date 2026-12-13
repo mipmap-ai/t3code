@@ -38,6 +38,11 @@ if (!TELEMETRY_CHANNELS.includes(telemetryChannel)) {
 // tsdown SEA needs one chunk (sourcemaps count) and Node >=25.7, so package separately.
 // "bundle" emits the embedded CLI. "1" builds dist-exe/t3 from the bootstrap.
 const packMode = process.env.T3CODE_PACK_EXE;
+const serverVerifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
 const packBootstrap = packMode === "1";
 const packExecutable = packBootstrap || packMode === "bundle";
 const cliAssetDir = process.env.T3CODE_CLI_ASSET_DIR ?? "";
@@ -81,9 +86,13 @@ export default mergeConfig(
   defineConfig({
     run: {
       tasks: {
+        "pack:bundle": {
+          command: "vp pack",
+          cache: false,
+        },
         build: {
-          command: "node scripts/cli.ts build",
-          dependsOn: ["@t3tools/web#build"],
+          command: "node scripts/cli.ts build --skip-bundle",
+          dependsOn: ["@t3tools/web#build", "pack:bundle"],
           cache: false,
         },
       },
@@ -170,8 +179,9 @@ export default mergeConfig(
       },
     },
     test: {
-      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes.
-      fileParallelism: false,
+      // Parallel sqlite/git/worktree/orchestration tests introduce load-sensitive flakes across the full suite; bounded check:changed runs opt in via BSTACK_VERIFY_WORKERS.
+      fileParallelism: serverVerifyWorkers > 1,
+      maxWorkers: serverVerifyWorkers,
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: [
         "./src/testUtils/gitConfig.setup.ts",

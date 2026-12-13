@@ -17,6 +17,10 @@ import {
   type InputCategoryDigests,
   type Step,
 } from "./check-changed.ts";
+import {
+  computePatcherVerificationDigest,
+  readPassedVitestFiles,
+} from "./check-changed-command.ts";
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 
 describe("check:changed", () => {
@@ -440,4 +444,114 @@ it("reports which input category changed when files mutate during a passing run"
   expect(
     NodeFS.existsSync(NodePath.join(project.root, "node_modules/.cache/check-changed.json")),
   ).toBe(false);
+});
+
+it("records only Vitest-executed passing test files in the patcher receipt and fails fallback checks on omitted files", () => {
+  using project = launcherFixture();
+  project.write(
+    "patcher/check.mjs",
+    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "../patcher/check.mjs"), "utf8"),
+  );
+  const executedTest = "packages/example/executed.test.ts";
+  const omittedTest = "packages/example/omitted.browser.test.tsx";
+  const zeroAssertionTest = "packages/example/empty.test.ts";
+  project.write(executedTest, "export {};\n");
+  project.write(omittedTest, "export {};\n");
+  project.write(zeroAssertionTest, "export {};\n");
+  project.write(
+    "node_modules/vite-plus/cli.js",
+    `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    const args = process.argv.slice(2);
+    const outArg = args.find((arg) => arg.startsWith('--outputFile.json='));
+    if (args[0] === 'test' && outArg) {
+      const outPath = outArg.slice('--outputFile.json='.length);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      const omitFallback = process.env.OMIT_FALLBACK === '1';
+      const executed = omitFallback
+        ? []
+        : [
+            {
+              name: path.join(process.cwd(), ${JSON.stringify(executedTest)}),
+              status: 'passed',
+              assertionResults: [{ status: 'passed' }],
+            },
+            {
+              name: path.join(process.cwd(), ${JSON.stringify(zeroAssertionTest)}),
+              status: 'passed',
+              assertionResults: [{ status: 'skipped' }],
+            },
+          ];
+      fs.writeFileSync(outPath, JSON.stringify({ success: true, testResults: executed }));
+    }
+    process.exit(0);
+  `,
+  );
+  const vpBin = NodePath.join(project.root, "node_modules/.bin/vp");
+  NodeFS.mkdirSync(NodePath.dirname(vpBin), { recursive: true });
+  NodeFS.writeFileSync(vpBin, `#!/usr/bin/env node\nimport "../vite-plus/cli.js";\n`, {
+    mode: 0o755,
+  });
+
+  const run = project.run();
+  expect(run.status, run.stdout + run.stderr).toBe(0);
+  const receiptPath = NodePath.join(project.root, "node_modules/.cache/patcher-check-changed.json");
+  const receipt = JSON.parse(NodeFS.readFileSync(receiptPath, "utf8")) as {
+    treeDigest: string;
+    vitestTests: Array<string>;
+  };
+  expect(receipt.vitestTests).toEqual([executedTest]);
+  expect(
+    readPassedVitestFiles(NodePath.join(project.root, "missing-report.json"), project.root),
+  ).toEqual([]);
+
+  const hit = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["patcher/check.mjs", "vitest", executedTest],
+    { cwd: project.root, encoding: "utf8", env },
+  );
+  expect(hit.status, hit.stdout + hit.stderr).toBe(0);
+  expect(hit.stdout).toContain("already passed in check:changed");
+
+  const omittedFallback = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["patcher/check.mjs", "vitest", omittedTest],
+    { cwd: project.root, encoding: "utf8", env: { ...env, OMIT_FALLBACK: "1" } },
+  );
+  expect(omittedFallback.status).toBe(1);
+  expect(omittedFallback.stderr).toContain(omittedTest);
+});
+
+it("invalidates the patcher verification digest when ignored check inputs, CI, or pnpm lock state change, but not build outputs", () => {
+  using project = launcherFixture();
+  const { write } = project;
+  write(".gitignore", "node_modules/\n.env*\n.generated/\ndist/\ndist-electron/\nbuild/\n");
+  NodeChildProcess.execFileSync("git", ["add", ".gitignore"], { cwd: project.root, env });
+  NodeChildProcess.execFileSync("git", ["commit", "-m", "gitignore"], { cwd: project.root, env });
+
+  const baseDigest = computePatcherVerificationDigest(project.root, env);
+  write(".env.local", "VITE_CLERK_PUBLISHABLE_KEY=pk_test_1\n");
+  const envDigest = computePatcherVerificationDigest(project.root, env);
+  expect(envDigest).not.toBe(baseDigest);
+
+  write(".env.local", "VITE_CLERK_PUBLISHABLE_KEY=pk_test_2\n");
+  const envEditedDigest = computePatcherVerificationDigest(project.root, env);
+  expect(envEditedDigest).not.toBe(envDigest);
+
+  const ciDigest = computePatcherVerificationDigest(project.root, { ...env, CI: "true" });
+  expect(ciDigest).not.toBe(envEditedDigest);
+
+  write("node_modules/.pnpm/lock.yaml", "lockfileVersion: '9.0'\n");
+  const lockDigest = computePatcherVerificationDigest(project.root, env);
+  expect(lockDigest).not.toBe(envEditedDigest);
+
+  // Declaration files are check inputs, except in build output, which a build running beside the checks rewrites.
+  write("apps/web/dist/index.d.ts", "export {};\n");
+  write("apps/desktop/dist-electron/main.d.ts", "export {};\n");
+  write("native/apple-speech/build/speech.d.ts", "export {};\n");
+  expect(computePatcherVerificationDigest(project.root, env)).toBe(lockDigest);
+
+  write("apps/web/.generated/routes.d.ts", "export {};\n");
+  expect(computePatcherVerificationDigest(project.root, env)).not.toBe(lockDigest);
 });

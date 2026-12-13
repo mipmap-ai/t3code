@@ -113,7 +113,8 @@ it("closes a nested tooltip when exiting both nested and enclosing triggers dire
   await expect.element(page.getByText("Settle thread")).not.toBeInTheDocument();
 });
 
-it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
+// quarantine: #111 (BrettHamlin/t3-patcher) group-hover never applies on GitHub x86 Linux runners only
+it.skip("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
   await using screen = await render(
     <SharedTooltipProvider>
       <div className="group flex w-80 justify-end p-2">

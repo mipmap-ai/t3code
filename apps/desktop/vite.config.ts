@@ -10,6 +10,11 @@ import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
+const verifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
 
 // Install only bundle externals; the server bundle already carries its dependency tree.
 const isMainProcessExternal = (id: string) =>
@@ -59,16 +64,24 @@ const pageWorldFunction = (): Rolldown.Plugin => ({
 export default defineConfig({
   run: {
     tasks: {
-      build: {
+      "build:main": {
         command:
           "node scripts/build-browser-secret.mjs && node scripts/build-apple-speech.mjs && node scripts/build-preview-annotation-css.mjs && vp pack",
-        dependsOn: ["t3#build"],
+        cache: false,
+      },
+      build: {
+        command: 'node -e ""',
+        dependsOn: ["t3#build", "build:main"],
         cache: false,
       },
       // CI bundle jobs skip the Linux browser secret helper; packaging stages one per arch.
-      "build:bundle": {
+      "build:bundle:main": {
         command: "node scripts/build-preview-annotation-css.mjs && vp pack",
-        dependsOn: ["t3#build"],
+        cache: false,
+      },
+      "build:bundle": {
+        command: 'node -e ""',
+        dependsOn: ["t3#build", "build:bundle:main"],
         cache: false,
       },
       dev: {
@@ -150,7 +163,8 @@ export default defineConfig({
       entry: ["src/boot.ts", "src/compileCache.ts", "src/serverCompileCache.ts"],
       clean: false,
       deps: {
-        neverBundle: (id) => id === "./main.cjs" || id === "./compileCache.cjs",
+        neverBundle: (id) =>
+          id === "./main.cjs" || id === "./compileCache.cjs" || id === "electron",
       },
     },
     {
@@ -197,6 +211,8 @@ export default defineConfig({
     },
   ],
   test: {
+    fileParallelism: verifyWorkers > 1,
+    maxWorkers: verifyWorkers,
     // The Windows lane runs workspace suites concurrently; filesystem-heavy
     // desktop integration tests can exceed Vitest's 5 second default there.
     testTimeout: 15_000,

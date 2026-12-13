@@ -30,6 +30,11 @@ const TEST_CONFIG_PACKAGES = [
 // config. Packages that borrow this config (`--config ../../vite.config.ts`) run
 // from their own directory, as CI does, so they keep one plain project.
 const isRepoRootTestRun = process.cwd() === import.meta.dirname;
+const verifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
 
 // Setting up every package's project costs 5-20 s; a run that names test files
 // only needs the projects that own them.
@@ -288,6 +293,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    fileParallelism: verifyWorkers > 1,
+    maxWorkers: verifyWorkers,
     // Fixture subprocesses must not inherit the outer task runner’s cache policy.
     env: { VP_REMOTE_CACHE: "off", VP_REMOTE_CACHE_URL: "", T3_CACHED_TEST_INCLUDE: "" },
     include: cachedInclude ?? ["**/*.{test,spec,story}.?(c|m)[jt]s?(x)"],

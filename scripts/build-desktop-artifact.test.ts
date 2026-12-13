@@ -11,12 +11,18 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
   buildDesktopBundles,
+  resolveBuildOptions,
+  UnsupportedDesktopBuildArchitectureError,
+  ancestorNodeModulesPaths,
+  copyDirectoryPreservingSymlinks,
+  copyDesktopBuildArtifacts,
   BundleNotSelfContainedError,
   BuildCommandFailedError,
   readWorkspaceConfig,
@@ -1059,4 +1065,184 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }),
     ),
   );
+
+  it.effect("rejects universal builds on Linux and Windows before staging binaries", () =>
+    Effect.gen(function* () {
+      for (const platform of ["linux", "win"] as const) {
+        const error = yield* Effect.flip(
+          resolveBuildOptions({
+            platform: Option.some(platform),
+            target: Option.none(),
+            arch: Option.some("universal"),
+            buildVersion: Option.none(),
+            outputDir: Option.none(),
+            skipBuild: Option.none(),
+            bundlesOnly: Option.none(),
+            keepStage: Option.none(),
+            signed: Option.none(),
+            verbose: Option.none(),
+            mockUpdates: Option.none(),
+            mockUpdateServerPort: Option.none(),
+            wslRuntime: Option.none(),
+          }),
+        );
+
+        assert.instanceOf(error, UnsupportedDesktopBuildArchitectureError);
+        assert.deepStrictEqual(error.supportedArchitectures, ["x64", "arm64"]);
+      }
+    }),
+  );
+
+  it.effect("preserves explicit false boolean flags over true env defaults", () =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveBuildOptions({
+        platform: Option.some("mac"),
+        target: Option.none(),
+        arch: Option.some("arm64"),
+        buildVersion: Option.none(),
+        outputDir: Option.some("release-test"),
+        skipBuild: Option.some(false),
+        bundlesOnly: Option.some(false),
+        keepStage: Option.some(false),
+        signed: Option.some(false),
+        verbose: Option.some(false),
+        mockUpdates: Option.some(false),
+        mockUpdateServerPort: Option.none(),
+        wslRuntime: Option.none(),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromEnv({
+              env: {
+                T3CODE_DESKTOP_SKIP_BUILD: "true",
+                T3CODE_DESKTOP_BUNDLES_ONLY: "true",
+                T3CODE_DESKTOP_KEEP_STAGE: "true",
+                T3CODE_DESKTOP_SIGNED: "true",
+                T3CODE_DESKTOP_VERBOSE: "true",
+                T3CODE_DESKTOP_MOCK_UPDATES: "true",
+              },
+            }),
+          ),
+        ),
+      );
+
+      assert.equal(resolved.skipBuild, false);
+      assert.equal(resolved.bundlesOnly, false);
+      assert.equal(resolved.keepStage, false);
+      assert.equal(resolved.signed, false);
+      assert.equal(resolved.verbose, false);
+      assert.equal(resolved.mockUpdates, false);
+    }),
+  );
 });
+
+it("keeps the prefix of a UNC path instead of going relative", () => {
+  const paths = ancestorNodeModulesPaths("\\\\server\\share\\tmp\\app", "\\");
+  for (const candidate of paths) {
+    assert.ok(candidate.startsWith("\\\\server\\share"), candidate);
+  }
+  assert.deepStrictEqual(paths[0], "\\\\server\\share\\tmp\\node_modules");
+});
+
+it.effect.skipIf(!symlinksSupported)("rebases packaged links into the isolated tree", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-copy-symlinks-" });
+    const source = path.join(root, "source");
+    const destination = path.join(root, "destination");
+    const packageDir = path.join(source, "node_modules/.pnpm/example@1/node_modules/example");
+    const relativePackageLink = path.join(source, "node_modules/example-relative");
+    const absolutePackageLink = path.join(source, "node_modules/example-absolute");
+
+    yield* fs.makeDirectory(packageDir, { recursive: true });
+    yield* fs.writeFileString(path.join(packageDir, "index.js"), "module.exports = true;\n");
+    yield* fs.symlink(
+      path.join(".pnpm", "example@1", "node_modules", "example"),
+      relativePackageLink,
+    );
+    yield* fs.symlink(packageDir, absolutePackageLink);
+
+    yield* copyDirectoryPreservingSymlinks(source, destination);
+
+    const copiedPackage = path.join(
+      destination,
+      "node_modules/.pnpm/example@1/node_modules/example",
+    );
+    const resolvedCopiedPackage = yield* fs.realPath(copiedPackage);
+    assert.equal(
+      yield* fs.readLink(path.join(destination, "node_modules/example-relative")),
+      copiedPackage,
+    );
+    assert.equal(
+      yield* fs.readLink(path.join(destination, "node_modules/example-absolute")),
+      copiedPackage,
+    );
+    assert.equal(
+      yield* fs.realPath(path.join(destination, "node_modules/example-relative")),
+      resolvedCopiedPackage,
+    );
+    assert.equal(
+      yield* fs.realPath(path.join(destination, "node_modules/example-absolute")),
+      resolvedCopiedPackage,
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("preserves packaged app directories from the dir target", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dir-artifact-" });
+    const stage = path.join(root, "stage");
+    const output = path.join(root, "output");
+    const app = path.join("mac-arm64", "T3 Code.app", "Contents");
+    yield* fs.makeDirectory(path.join(stage, app), { recursive: true });
+    yield* fs.writeFileString(path.join(stage, app, "Info.plist"), "built-app");
+    yield* fs.writeFileString(path.join(stage, "builder-debug.yml"), "debug");
+    const copied = yield* copyDesktopBuildArtifacts(stage, output, true);
+    assert.include(copied, path.join(output, "mac-arm64"));
+    assert.equal(yield* fs.readFileString(path.join(output, app, "Info.plist")), "built-app");
+    assert.equal(yield* fs.readFileString(path.join(stage, app, "Info.plist")), "built-app");
+    yield* fs.remove(path.join(stage, app, "Info.plist"));
+    yield* fs.writeFileString(path.join(stage, app, "New.plist"), "rebuilt-app");
+    yield* copyDesktopBuildArtifacts(stage, output, true);
+    assert.isFalse(yield* fs.exists(path.join(output, app, "Info.plist")));
+    assert.equal(yield* fs.readFileString(path.join(output, app, "New.plist")), "rebuilt-app");
+    const filesOnly = yield* copyDesktopBuildArtifacts(stage, path.join(root, "files-only"));
+    assert.deepEqual(filesOnly, [path.join(root, "files-only", "builder-debug.yml")]);
+    assert.isFalse(yield* fs.exists(path.join(root, "files-only", "mac-arm64")));
+    yield* fs.remove(path.join(stage, "mac-arm64"), { recursive: true });
+    yield* fs.writeFileString(path.join(stage, "mac-arm64"), "flattened");
+    yield* copyDesktopBuildArtifacts(stage, output, true);
+    assert.equal(yield* fs.readFileString(path.join(output, "mac-arm64")), "flattened");
+    const movedOutput = path.join(root, "moved-output");
+    yield* copyDesktopBuildArtifacts(stage, movedOutput, true, true);
+    assert.equal(yield* fs.readFileString(path.join(movedOutput, "mac-arm64")), "flattened");
+    assert.isFalse(yield* fs.exists(path.join(stage, "mac-arm64")));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect.skipIf(!symlinksSupported)("preserves relative links when replacing dir artifacts", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dir-artifact-links-" });
+    const stage = path.join(root, "stage");
+    const output = path.join(root, "output");
+    const app = path.join("mac-arm64", "T3 Code.app", "Contents");
+    yield* fs.makeDirectory(path.join(stage, app), { recursive: true });
+    yield* fs.writeFileString(path.join(stage, app, "Info.plist"), "built-app");
+    yield* fs.symlink("Info.plist", path.join(stage, app, "Current"));
+    yield* copyDesktopBuildArtifacts(stage, output, true);
+    assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "Info.plist");
+    assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "built-app");
+
+    yield* fs.remove(path.join(stage, app, "Current"));
+    yield* fs.writeFileString(path.join(stage, app, "New.plist"), "rebuilt-app");
+    yield* fs.symlink("New.plist", path.join(stage, app, "Current"));
+    yield* copyDesktopBuildArtifacts(stage, output, true);
+    assert.equal(yield* fs.readLink(path.join(output, app, "Current")), "New.plist");
+    assert.equal(yield* fs.readFileString(path.join(output, app, "Current")), "rebuilt-app");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

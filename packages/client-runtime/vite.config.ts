@@ -1,9 +1,17 @@
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 
+const verifyWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.VITEST_MAX_WORKERS || process.env.BSTACK_VERIFY_WORKERS || "1", 10) ||
+    1,
+);
+
 export default defineConfig({
   test: {
     environment: "node",
+    fileParallelism: verifyWorkers > 1,
+    maxWorkers: verifyWorkers,
     include: ["src/**/*.test.ts"],
     setupFiles: [
       "../shared/src/testing/longTempDir.ts",

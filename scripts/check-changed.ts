@@ -41,7 +41,11 @@ import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
-import { vitePlusCommand } from "./check-changed-command.ts";
+import {
+  computePatcherVerificationDigest,
+  readPassedVitestFiles,
+  vitePlusCommand,
+} from "./check-changed-command.ts";
 
 const GiB = 1024 ** 3;
 
@@ -152,8 +156,22 @@ export const runSteps = Effect.fn("checkChanged.runSteps")(function* <R>(
 });
 
 const CacheEntry = Schema.fromJsonString(
-  Schema.Struct({ key: Schema.String, summary: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    key: Schema.String,
+    summary: Schema.Array(Schema.String),
+    executedVitestTests: Schema.optional(Schema.Array(Schema.String)),
+    i18nVerified: Schema.optional(Schema.Boolean),
+  }),
 );
+const PatcherReceipt = Schema.fromJsonString(
+  Schema.Struct({
+    treeDigest: Schema.String,
+    vitestTests: Schema.Array(Schema.String),
+  }),
+);
+const encodePatcherReceipt = Schema.encodeEffect(PatcherReceipt);
+const PatcherI18nReceipt = Schema.fromJsonString(Schema.Struct({ treeDigest: Schema.String }));
+const encodePatcherI18nReceipt = Schema.encodeEffect(PatcherI18nReceipt);
 const decodeCacheEntry = Schema.decodeEffect(CacheEntry);
 const encodeCacheEntry = Schema.encodeEffect(CacheEntry);
 
@@ -196,7 +214,8 @@ const envInput = /(^|\/)\.env[^/]*$/;
 const checkInput = new RegExp(
   `${generatedInput.source}|${declarationInput.source}|${envInput.source}`,
 );
-const inNodeModules = /(^|\/)node_modules\//;
+const inNodeModules =
+  /(^|\/)node_modules\/|(^|\/)(?:release|release-mock)\/|^apps\/[^/]+\/(?:dist|dist-electron)\/|^native\/[^/]+\/build\//;
 
 const INPUT_CATEGORY_LABELS = {
   tracked: "tracked files",
@@ -432,11 +451,56 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   });
   let snapshot = yield* inputSnapshot;
   const cachePath = inRoot("node_modules/.cache/check-changed.json");
+  const patcherReceiptPath = inRoot("node_modules/.cache/patcher-check-changed.json");
+  const patcherI18nReceiptPath = inRoot("node_modules/.cache/patcher-i18n.json");
+  const packages = readWorkspace();
+  const needsI18n = (changed: ReadonlyArray<string>) => {
+    const { affected } = decide(changed, packages, false);
+    return ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
+      affected.includes(app),
+    );
+  };
+  let runI18n = needsI18n(files);
+  const computePatcherDigest = Effect.try({
+    try: () => computePatcherVerificationDigest(root),
+    catch: (cause) => String(cause),
+  }).pipe(Effect.option);
+  const receiptDigestBefore = yield* computePatcherDigest;
+  const writePatcherReceipt = Effect.fn("checkChanged.writePatcherReceipt")(function* (
+    treeDigest: string,
+    coveredTests: ReadonlyArray<string>,
+    includeI18n: boolean,
+  ) {
+    const receiptTemp = `${patcherReceiptPath}.${process.pid}`;
+    yield* fs.makeDirectory(path.dirname(patcherReceiptPath), { recursive: true });
+    yield* fs.writeFileString(
+      receiptTemp,
+      yield* encodePatcherReceipt({ treeDigest, vitestTests: [...coveredTests] }),
+    );
+    yield* fs.rename(receiptTemp, patcherReceiptPath);
+    if (includeI18n) {
+      const i18nTemp = `${patcherI18nReceiptPath}.${process.pid}`;
+      yield* fs.writeFileString(i18nTemp, yield* encodePatcherI18nReceipt({ treeDigest }));
+      yield* fs.rename(i18nTemp, patcherI18nReceiptPath);
+    }
+  });
   // A missing or unreadable cache is a miss, never a failure.
   const cached = yield* fs
     .readFileString(cachePath)
     .pipe(Effect.flatMap(decodeCacheEntry), Effect.option);
-  if (Option.isSome(cached) && cached.value.key === snapshot.key) {
+  if (
+    Option.isSome(cached) &&
+    cached.value.key === snapshot.key &&
+    cached.value.executedVitestTests !== undefined &&
+    (!runI18n || cached.value.i18nVerified === true)
+  ) {
+    if (Option.isSome(receiptDigestBefore)) {
+      yield* writePatcherReceipt(
+        receiptDigestBefore.value,
+        cached.value.executedVitestTests,
+        runI18n,
+      ).pipe(Effect.ignore);
+    }
     yield* Console.log("Nothing changed since the last passing run.\n");
     for (const line of cached.value.summary) yield* Console.log(line);
     yield* Console.log("  cache: hit");
@@ -495,7 +559,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
-  const packages = readWorkspace();
   const { affected, outputs } = decide(files, packages, false);
 
   // Changed test files, and the test files beside a changed source file
@@ -515,6 +578,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   for (const test of docReaderTests(files)) tests.add(test);
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
+  if (files.includes("apps/web/vite.config.ts")) {
+    for (const browserTest of [
+      "apps/web/src/browser/BrowserProfileReporter.test.ts",
+      "apps/web/src/components/AppSidebarLayout.browser.test.tsx",
+    ]) {
+      if (yield* fs.exists(inRoot(browserTest))) tests.add(browserTest);
+    }
+  }
   const { vitestTests, nodeTests } = splitTests(tests);
 
   // React Compiler coverage compiles every client source file, so run only the
@@ -592,7 +663,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           if (yield* fs.exists(inRoot(manifest))) yield* copy(manifest);
         }
       }
-      for (const extra of ["apps/mobile/deps", "apps/web/deps", "patches", ".pnpmfile.cjs"]) {
+      // Without the lockfile pnpm re-resolves every range to its newest release, so a package
+      // published since the last lockfile change can fail strictPeerDependencies here alone.
+      for (const extra of [
+        "pnpm-lock.yaml",
+        "apps/mobile/deps",
+        "apps/web/deps",
+        "patches",
+        ".pnpmfile.cjs",
+      ]) {
         if (yield* fs.exists(inRoot(extra))) yield* copy(extra);
       }
       const result = yield* vp(["install", "--lockfile-only", "--ignore-scripts"], temp);
@@ -616,9 +695,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
-  const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
-    affected.includes(app),
-  );
+  runI18n = needsI18n(files);
   // The affected packages include dependents, so a change is checked against its callers too.
   // A change that affects every package checks the whole workspace, root files included.
   const affectedDirs = packages.filter((pkg) => affected.includes(pkg.name)).map((pkg) => pkg.dir);
@@ -630,6 +707,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
+  let executedVitestTests: Array<string> = [];
 
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
@@ -661,16 +739,48 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(affected.includes("@t3tools/marketing")
       ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
       : []),
+    ...(compilerApps.length > 0
+      ? [
+          command(`react compiler (${compilerFiles} files)`, [
+            "test",
+            "run",
+            "--no-cache",
+            "--fsModuleCachePath",
+            "node_modules/.vitest-cache-compiler",
+            ...compilerApps.map((app) => app.test),
+            "-t",
+            compilerApps.flatMap((app) => app.pattern).join("|"),
+          ]),
+        ]
+      : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
+    // Record only test files Vitest actually executed and marked passed (--passWithNoTests skips unmatched files).
     ...(vitestTests.length > 0
       ? [
           {
-            ...command(`test (${vitestTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...vitestTests,
-            ]),
+            name: `test (${vitestTests.length} files)`,
+            run: Effect.scoped(
+              Effect.gen(function* () {
+                const reportDir = yield* fs.makeTempDirectoryScoped({
+                  prefix: "t3-check-changed-vitest-",
+                });
+                const reportPath = path.join(reportDir, "vitest-report.json");
+                const result = yield* vp([
+                  "test",
+                  "run",
+                  "--passWithNoTests",
+                  "--reporter=default",
+                  "--reporter=json",
+                  `--outputFile.json=${reportPath}`,
+                  ...vitestTests,
+                ]);
+                if (result.ok) {
+                  executedVitestTests = readPassedVitestFiles(reportPath, root);
+                }
+                return result;
+              }),
+            ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message }))),
+            weight: Math.max(1, concurrency - 1),
             serial: true,
           },
         ]
@@ -683,20 +793,6 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
             "--test",
             ...nodeTests,
           ]),
-        ]
-      : []),
-    ...(compilerApps.length > 0
-      ? [
-          {
-            ...command(`react compiler (${compilerFiles} files)`, [
-              "test",
-              "run",
-              ...compilerApps.map((app) => app.test),
-              "-t",
-              compilerApps.flatMap((app) => app.pattern).join("|"),
-            ]),
-            serial: true,
-          },
         ]
       : []),
   ];
@@ -729,6 +825,16 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   yield* Console.log(`\n${summary.join("\n")}`);
 
   if (results.some((result) => result.outcome !== "pass")) return false;
+  const receiptDigestAfter = yield* computePatcherDigest;
+  if (
+    Option.isSome(receiptDigestBefore) &&
+    Option.isSome(receiptDigestAfter) &&
+    receiptDigestAfter.value === receiptDigestBefore.value
+  ) {
+    yield* writePatcherReceipt(receiptDigestAfter.value, executedVitestTests, runI18n).pipe(
+      Effect.ignore,
+    );
+  }
   // Recompute after a passing run so edits made during it are never cached as passing.
   const after = yield* inputSnapshot;
   if (after.key !== snapshot.key) {
@@ -740,7 +846,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const temp = `${cachePath}.${process.pid}`;
   const cachedOk = yield* Effect.gen(function* () {
     yield* fs.makeDirectory(path.dirname(cachePath), { recursive: true });
-    yield* fs.writeFileString(temp, yield* encodeCacheEntry({ key: snapshot.key, summary }));
+    yield* fs.writeFileString(
+      temp,
+      yield* encodeCacheEntry({
+        key: snapshot.key,
+        summary,
+        executedVitestTests,
+        i18nVerified: runI18n,
+      }),
+    );
     yield* fs.rename(temp, cachePath);
     return true;
   }).pipe(
