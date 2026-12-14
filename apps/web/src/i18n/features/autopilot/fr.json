@@ -1,0 +1,13 @@
+{
+  "337b3276e58b1090": "En attente de ressources",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Quand la machine est occupée, les nouveaux tours attendent que des ressources se libèrent. Les commandes en cours se terminent normalement.",
+  "b5a6922fe2de17dc": [
+    "Autopilot · ",
+    ["running"],
+    " en cours · ",
+    ["parked"],
+    " en attente de ressources"
+  ],
+  "c0630015241b6b83": "Économe"
+}

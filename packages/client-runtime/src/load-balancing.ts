@@ -1,4 +1,12 @@
-import type { HostResourcesSnapshot } from "@t3tools/contracts";
+import {
+  repositoryGroupingKeyOf,
+  resolveProjectProviderInstanceEnabled,
+  type EnvironmentId,
+  type HostResourcesSnapshot,
+  type ModelSelection,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import type { EnvironmentProject } from "./state/models.ts";
 
 /** Callers supply only connected machines hosting the project and selected provider. */
 export function chooseLoadBalancedEnvironment(
@@ -25,6 +33,7 @@ export function chooseLoadBalancedEnvironment(
       weight <= 0 ||
       now - sampledAt > 15_000 ||
       sampledAt > now + 5_000 ||
+      resources.autopilot?.critical ||
       resources.cpuUtilization === null ||
       resources.cpuUtilization >= 0.95 ||
       resources.totalMemoryBytes <= 0 ||
@@ -34,7 +43,11 @@ export function chooseLoadBalancedEnvironment(
     }
     const memoryAvailable = resources.availableMemoryBytes / resources.totalMemoryBytes;
     if (memoryAvailable <= 0.05) continue;
-    const score = weight * resources.cpuCount * (1 - resources.cpuUtilization) * memoryAvailable;
+    const load = resources.autopilot;
+    const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
+    const score =
+      (weight * resources.cpuCount * (1 - resources.cpuUtilization) * memoryAvailable) /
+      ((1 + backlog) * (load?.constrained ? 2 : 1));
     const stays = alwaysOn !== false;
     if (stays === selectedStays ? score > bestScore : stays) {
       selected = environmentId;
@@ -43,4 +56,74 @@ export function chooseLoadBalancedEnvironment(
     }
   }
   return selected;
+}
+
+export function hasSharedRepository(
+  project: EnvironmentProject | null,
+  projects: readonly EnvironmentProject[],
+) {
+  if (!project?.repositoryIdentity) return false;
+  const key = repositoryGroupingKeyOf(project.repositoryIdentity);
+  return projects.some(
+    (other) =>
+      other.environmentId !== project.environmentId &&
+      other.archivedAt == null &&
+      other.repositoryIdentity != null &&
+      repositoryGroupingKeyOf(other.repositoryIdentity) === key,
+  );
+}
+
+/** Automatic placement may only cross machines for a verified copy of the repository. */
+export async function pickBalancedProject(input: {
+  now: () => number;
+  project: EnvironmentProject;
+  projects: readonly EnvironmentProject[];
+  selection: ModelSelection;
+  connected: ReadonlySet<EnvironmentId>;
+  config: (id: EnvironmentId) => ServerConfig | null | undefined;
+  read: (id: EnvironmentId, signal: AbortSignal) => Promise<HostResourcesSnapshot | null>;
+}) {
+  const identity = input.project.repositoryIdentity;
+  if (!identity) return null;
+  const key = repositoryGroupingKeyOf(identity);
+  const eligible = new Map<EnvironmentId, EnvironmentProject>();
+  for (const project of input.projects) {
+    const id = project.environmentId;
+    if (
+      !input.connected.has(id) ||
+      project.archivedAt != null ||
+      !project.repositoryIdentity ||
+      repositoryGroupingKeyOf(project.repositoryIdentity) !== key ||
+      (id === input.project.environmentId && project.id !== input.project.id)
+    )
+      continue;
+    const config = input.config(id);
+    const provider = config?.providers.find((p) => p.instanceId === input.selection.instanceId);
+    if (
+      !config ||
+      !provider ||
+      !provider.installed ||
+      !provider.models.some(
+        (m) => m.slug === input.selection.model || m.aliases?.includes(input.selection.model),
+      ) ||
+      provider.status === "error" ||
+      provider.auth.status === "unauthenticated" ||
+      provider.availability === "unavailable" ||
+      !resolveProjectProviderInstanceEnabled(config.settings, project.id, provider.instanceId)
+    )
+      continue;
+    if (!eligible.has(id)) eligible.set(id, project);
+  }
+  const candidates = await Promise.all(
+    Array.from(eligible.keys(), async (environmentId) => ({
+      environmentId,
+      resources: await input.read(environmentId, AbortSignal.timeout(5000)).catch(() => null),
+      receivedAt: input.now(),
+      alwaysOn: input.config(environmentId)?.environment.alwaysOn,
+      weight: 1,
+    })),
+  );
+  const chosen = chooseLoadBalancedEnvironment(candidates, input.now());
+  const id = candidates.find((c) => c.environmentId === chosen)?.environmentId;
+  return id ? (eligible.get(id) ?? null) : null;
 }

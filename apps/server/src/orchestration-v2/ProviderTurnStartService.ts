@@ -416,6 +416,11 @@ const startFailureMessage = (error: Error): string => {
 };
 
 export interface ProviderTurnStartServiceV2Shape {
+  readonly setCapacityWait?: (
+    threadId: ThreadId,
+    runId: RunId,
+    waiting: boolean,
+  ) => Effect.Effect<void, ProviderTurnStartError>;
   readonly start: (input: {
     readonly threadId: ThreadId;
     readonly runId: RunId;
@@ -3408,6 +3413,37 @@ export const layer: Layer.Layer<
     );
     return ProviderTurnStartServiceV2.of({
       start: startWithWorkspaceLease,
+      setCapacityWait: Effect.fn("ProviderTurnStartService.setCapacityWait")(
+        function* (threadId, runId, waiting) {
+          const run = yield* projectionStore.getRun(threadId, runId);
+          if (
+            run?.status !== "starting" ||
+            !run.activeAttemptId ||
+            !!run.waitingForCapacity === waiting
+          )
+            return;
+          yield* eventSink.writeIfRunCurrent({
+            threadId,
+            runId,
+            activeAttemptId: run.activeAttemptId,
+            expectedStatus: "starting",
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "run.updated",
+                threadId,
+                runId,
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: yield* DateTime.now,
+                payload: { ...run, waitingForCapacity: waiting },
+              },
+            ],
+          });
+        },
+        (effect, _threadId, runId) =>
+          effect.pipe(Effect.mapError((cause) => new ProviderTurnStartError({ runId, cause }))),
+      ),
+
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
         function* ({ threadId, runId, attemptId, rootNodeId, message }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);

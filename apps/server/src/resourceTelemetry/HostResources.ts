@@ -29,12 +29,16 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import * as Option from "effect/Option";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { Autopilot } from "./Autopilot.ts";
 import * as Config from "../config.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
 
 export class HostResources extends Context.Service<
   HostResources,
   {
+    readonly autopilot?: Autopilot;
     readonly read: Effect.Effect<HostResourcesSnapshot>;
     /** Changes only; samples while someone listens. */
     readonly pressure: Stream.Stream<HostPressure>;
@@ -1205,7 +1209,32 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readPressure = Stream.runHead(pressure).pipe(
     Effect.map((latest) => (latest._tag === "Some" ? latest.value : CALM_HOST_PRESSURE)),
   );
-  return HostResources.of({ read: Cache.get(cache, "host"), pressure, readPressure });
+  const autopilot = new Autopilot();
+  const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
+  // Both idle routing probes and worker admission need a current pressure sample.
+  const refresh = yield* Effect.cachedWithTTL(
+    Effect.gen(function* () {
+      if (!settings) return;
+      const [host, current, mode] = yield* Effect.all(
+        [
+          Cache.get(cache, "host"),
+          readPressure,
+          settings.getSettings.pipe(
+            Effect.map((value) => value.autopilotMode),
+            Effect.orElseSucceed(() => "balanced" as const),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      autopilot.sample(host, current, mode, yield* Clock.currentTimeMillis);
+    }),
+    "2 seconds",
+  );
+  const read = refresh.pipe(
+    Effect.andThen(Cache.get(cache, "host")),
+    Effect.map((host) => ({ ...host, autopilot: autopilot.snapshot })),
+  );
+  return HostResources.of({ read, pressure, readPressure, autopilot });
 });
 
 export const layer = Layer.effect(HostResources, make());

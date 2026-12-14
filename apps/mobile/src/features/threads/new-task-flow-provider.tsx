@@ -1,3 +1,6 @@
+import { hasSharedRepository, pickBalancedProject } from "@t3tools/client-runtime/load-balancing";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { serverEnvironment } from "../../state/server";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -210,6 +213,8 @@ type NewTaskFlowContextValue = {
     readonly kind: "missing" | "pickProject";
   } | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
+  readonly pickAutoEnvironment: (() => Promise<EnvironmentProject | null>) | null;
+  readonly applyAutoEnvironment: (project: EnvironmentProject) => boolean;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (
@@ -622,11 +627,13 @@ export function NewTaskFlowProvider(
     });
   };
 
-  const selectEnvironment = (environmentId: EnvironmentId) => {
-    const match = resolveEnvironmentProjectMatch(
-      projects.filter((project) => project.environmentId === environmentId),
-      selectedProject,
-    );
+  const selectEnvironment = (environmentId: EnvironmentId, exactProject?: EnvironmentProject) => {
+    const match =
+      exactProject ??
+      resolveEnvironmentProjectMatch(
+        projects.filter((project) => project.environmentId === environmentId),
+        selectedProject,
+      );
     const draftKey = match
       ? carryDraftContentTo(match, {
           // A name or title match may be another repository, which must not receive the PR checkout.
@@ -1029,6 +1036,48 @@ export function NewTaskFlowProvider(
         ? { draftId: props.routeDraftId, kind: routeDraftResolution.kind }
         : null,
     selectEnvironment,
+    applyAutoEnvironment: (target: EnvironmentProject) => {
+      if (readFlow().projectKey !== selectedProjectKey || readFlow().draftKey !== activeDraftKey)
+        return false;
+      if (target.environmentId !== selectedEnvironmentId) {
+        if (!selectedModel) return false;
+        selectEnvironment(target.environmentId, target);
+        const key = readFlow().draftKey;
+        if (key) updateComposerDraftSettings(key, { modelSelection: selectedModel });
+      }
+      return true;
+    },
+    pickAutoEnvironment:
+      !isScratchDraft &&
+      selectedProject?.repositoryIdentity &&
+      selectedModel &&
+      !selectedWorktreePath &&
+      attachments.length === 0 &&
+      !selectedProjectDraft.context?.records.length &&
+      !selectedProjectDraft.workspaceSelection?.pullRequestReference &&
+      hasSharedRepository(selectedProject, projects)
+        ? () =>
+            pickBalancedProject({
+              now: Date.now,
+              project: selectedProject,
+              projects,
+              selection: selectedModel,
+              connected: new Set(
+                connectedEnvironments
+                  .filter((e) => e.connectionState === "connected")
+                  .map((e) => e.environmentId),
+              ),
+              config: (id) => serverConfigs.get(id),
+              read: async (environmentId, signal) => {
+                const result = await executeAtomQuery(
+                  appAtomRegistry,
+                  serverEnvironment.hostResources({ environmentId, input: {} }),
+                  { refresh: true, reportFailure: false, signal },
+                );
+                return result._tag === "Success" ? result.value : null;
+              },
+            })
+        : null,
     switchEnvironment,
     switchingToEnvironmentId,
     setSelectedModelKey,

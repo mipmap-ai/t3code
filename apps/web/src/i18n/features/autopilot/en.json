@@ -1,0 +1,13 @@
+{
+  "337b3276e58b1090": "Waiting for capacity",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Delay new turns when this machine is busy and resume them as capacity returns. Running commands finish normally.",
+  "b5a6922fe2de17dc": [
+    "Autopilot · ",
+    ["running"],
+    " running · ",
+    ["parked"],
+    " waiting for capacity"
+  ],
+  "c0630015241b6b83": "Conservative"
+}

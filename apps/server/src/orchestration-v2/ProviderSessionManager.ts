@@ -37,6 +37,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -733,8 +734,10 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
       }) => `${input.providerSessionId}\u0000${input.threadId}`;
-      const idleTimeoutFor = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) =>
-        Math.max(
+      const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
+      const autopilot = host?.autopilot;
+      const idleTimeoutFor = (runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime) => {
+        const timeout = Math.max(
           1,
           options.idleTimeoutMs ??
             runtime.idleTimeoutMs ??
@@ -743,6 +746,35 @@ export const layerWithOptions = (
               ? DEFAULT_IDLE_TIMEOUT_MS
               : NO_RESUME_IDLE_TIMEOUT_MS),
         );
+        const resumable =
+          runtime.canResumeAfterRestart ??
+          runtime.providerSession.capabilities.turns.supportsNativeResume === true;
+        return autopilot?.reclaimIdle && resumable ? Math.min(timeout, 15_000) : timeout;
+      };
+      const waitForIdleTimeout = Effect.fn("ProviderSessionManager.waitForIdleTimeout")(function* (
+        runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+      ) {
+        const timeout = idleTimeoutFor(runtime);
+        if (
+          !host ||
+          !autopilot ||
+          !(
+            runtime.canResumeAfterRestart ??
+            runtime.providerSession.capabilities.turns.supportsNativeResume === true
+          )
+        ) {
+          return yield* Effect.sleep(Duration.millis(timeout));
+        }
+        const deadline = (yield* Clock.currentTimeMillis) + timeout;
+        let remaining = timeout;
+        while (remaining > 0) {
+          yield* Effect.sleep(Duration.millis(Math.min(15_000, remaining)));
+          if ((yield* Clock.currentTimeMillis) >= deadline) return;
+          yield* host.read;
+          if (autopilot.reclaimIdle) return;
+          remaining = deadline - (yield* Clock.currentTimeMillis);
+        }
+      });
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
       interface PreparedMcpCredential {
         readonly mcpCredentialId: string | undefined;
@@ -2061,7 +2093,7 @@ export const layerWithOptions = (
 
         yield* cancelIdleFiber(entry.idleFiber);
         const generation = entry.idleGeneration + 1;
-        const idleFiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
+        const idleFiber = yield* waitForIdleTimeout(entry.runtime).pipe(
           Effect.andThen(releaseIfStillIdle({ providerSessionId, generation })),
           Effect.forkIn(layerScope),
         );
@@ -2420,7 +2452,7 @@ export const layerWithOptions = (
           const pending = entry.idleThreadUnloads.get(providerThreadId);
           if (pending === undefined) return;
           const generation = pending.generation + 1;
-          const fiber = yield* Effect.sleep(Duration.millis(idleTimeoutFor(entry.runtime))).pipe(
+          const fiber = yield* waitForIdleTimeout(entry.runtime).pipe(
             Effect.andThen(
               unloadIdleThread({
                 providerSessionId,

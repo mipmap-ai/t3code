@@ -547,6 +547,14 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "autopilot",
+    title: msg("Autopilot"),
+    to: "/settings/threads",
+    searchTerms: [msg("Machine load")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
     id: "snooze-limited-threads",
     title: msg("Snooze until limits reset"),
     to: "/settings/threads",

@@ -5,6 +5,7 @@ import {
   isWorktreeChangeBlocked,
   resolveBranchSelectionTarget,
   resolveDraftEnvModeAfterBranchChange,
+  shouldBalanceDraft,
   resolveEnvironmentSelectionAfterBranchChange,
   resolveBranchToolbarValue,
   resolveConfirmedSelectedRef,
@@ -37,6 +38,19 @@ describe("resolveDraftEnvModeAfterBranchChange", () => {
 });
 
 describe("resolveEnvironmentSelectionAfterBranchChange", () => {
+  it("requires picker consent when automatic routing is disabled", () => {
+    for (const current of [undefined, "auto", "explicit-auto", "manual"] as const) {
+      const selection = resolveEnvironmentSelectionAfterBranchChange({
+        automatic: true,
+        remoteBase: false,
+        current,
+      });
+      expect(shouldBalanceDraft(false, selection, "main")).toBe(current === "explicit-auto");
+      expect(shouldBalanceDraft(true, selection, "main")).toBe(current !== "manual");
+    }
+    expect(shouldBalanceDraft(false, undefined, null)).toBe(false);
+    expect(shouldBalanceDraft(true, undefined, "local-only")).toBe(false);
+  });
   it.each([
     ["a remote base keeps Auto balance", false, true, undefined, "auto"],
     ["a remote base keeps a hand-picked machine", false, true, "manual", "manual"],

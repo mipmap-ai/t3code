@@ -1,3 +1,5 @@
+import { CALM_HOST_PRESSURE, RunId, ThreadId } from "@t3tools/contracts";
+import { Autopilot, predictWork, type Work } from "./Autopilot.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import type * as NodeOS from "node:os";
@@ -792,4 +794,363 @@ describe("HostResources pressure on macOS", () => {
       ]);
     }).pipe(Effect.provide(layerDarwin(answersOnce(4)))),
   );
+});
+
+describe("Autopilot", () => {
+  const snapshot = {
+    sampledAt: 0,
+    availableMemoryBytes: 8 * 2 ** 30,
+    totalMemoryBytes: 16 * 2 ** 30,
+    cpuUtilization: 0.3,
+    cpuCount: 8,
+  };
+  const work = (name: string, text = "", background = false, since = 0): Work => ({
+    id: RunId.make(name),
+    threadId: ThreadId.make(name),
+    kind: predictWork(text),
+    parentThreadId: null,
+    background,
+    since,
+  });
+  it("admits nested dependencies without admitting a competing sibling at capacity one", () => {
+    const pilot = new Autopilot();
+    pilot.sample({ ...snapshot, cpuCount: 2 }, CALM_HOST_PRESSURE, "balanced", 0);
+    const root = work("root", "cargo build");
+    const child = { ...work("child", "cargo build"), parentThreadId: root.threadId };
+    const sibling = { ...work("sibling", "cargo build"), parentThreadId: root.threadId };
+    const leaf = { ...work("leaf", "cargo build"), parentThreadId: child.threadId };
+    for (const job of [root, child, sibling, leaf]) pilot.enqueue(job);
+    expect(pilot.admit(root.id, 0)).toBe(true);
+    expect(pilot.admit(child.id, 0)).toBe(true);
+    expect(pilot.admit(sibling.id, 0)).toBe(false);
+    expect(pilot.admit(leaf.id, 0)).toBe(true);
+    pilot.release(leaf.id);
+    pilot.release(child.id);
+    expect(pilot.admit(sibling.id, 5000)).toBe(true);
+  });
+  it("reserves build and test work for package manager commands", () => {
+    for (const tool of ["vp", "pnpm", "bun", "yarn"]) {
+      for (const action of ["build", "test"]) {
+        expect(predictWork(`${tool} ${action}`)).toBe(action);
+        expect(predictWork(`${tool} run ${action}`)).toBe(action);
+      }
+    }
+    expect(predictWork("npm run build")).toBe("build");
+    expect(predictWork("npm run test")).toBe("test");
+  });
+  it("admits a delegated child and its wake-up without a fixed delay under low disk", () => {
+    const pilot = new Autopilot();
+    pilot.sample(
+      { ...snapshot, cpuCount: 2 },
+      { ...CALM_HOST_PRESSURE, disk: "severe" },
+      "balanced",
+      0,
+    );
+    const parent = work("parent");
+    const child = { ...work("child", "", true), parentThreadId: parent.threadId };
+    pilot.enqueue(parent);
+    expect(pilot.admit(parent.id, 0)).toBe(true);
+    pilot.enqueue(child);
+    expect(pilot.admit(child.id, 5000)).toBe(true);
+    pilot.release(child.id);
+    pilot.release(parent.id);
+    const wake = work("wake", "", true, 10000);
+    pilot.enqueue(wake);
+    expect(pilot.admit(wake.id, 10000)).toBe(true);
+  });
+  it("keeps ordinary requests moving around idle approvals and low storage", () => {
+    const pilot = new Autopilot();
+    const first = work("one", "cargo build");
+    const second = work("two", "cargo build");
+    expect(predictWork("Build the settings screen and add tests")).toBe("general");
+    pilot.sample(
+      { ...snapshot, cpuCount: 2 },
+      { ...CALM_HOST_PRESSURE, disk: "severe" },
+      "balanced",
+      0,
+    );
+    pilot.enqueue(first);
+    pilot.enqueue(second);
+    expect(pilot.admit(first.id, 0)).toBe(true);
+    pilot.observeStatus(first.id, "waiting");
+    expect(pilot.admit(second.id, 5000)).toBe(true);
+    pilot.observeStatus(first.id, "running");
+    expect(pilot.snapshot.running).toBe(2);
+  });
+  it("replaces a same-id restart reservation and recovers after the final turn", () => {
+    const pilot = new Autopilot();
+    const run = work("restart", "cargo build");
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "balanced", 0);
+    pilot.enqueue(run);
+    expect(pilot.admit(run.id, 0)).toBe(true);
+    pilot.enqueue(run);
+    expect(pilot.snapshot).toMatchObject({ running: 0, parked: 1 });
+    expect(pilot.admit(run.id, 1)).toBe(true);
+    pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, memory: "severe" }, "balanced", 1000);
+    pilot.release(run.id);
+    pilot.sample({ ...snapshot, sampledAt: 20000 }, CALM_HOST_PRESSURE, "balanced", 20000);
+    expect(pilot.snapshot).toMatchObject({ running: 0, critical: false, constrained: false });
+  });
+  it("parks under critical pressure, drains gradually and forgets cancelled work", () => {
+    const pilot = new Autopilot();
+    const [a, b, c] = [work("a"), work("b"), work("c")] as const;
+    for (const job of [a, b, c]) pilot.enqueue(job);
+    pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, memory: "severe" }, "balanced", 0);
+    expect(pilot.admit(a.id, 0)).toBe(false);
+    pilot.release(a.id);
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "balanced", 16000);
+    expect(pilot.admit(b.id, 16000)).toBe(true);
+    expect(pilot.admit(c.id, 16000)).toBe(false);
+    expect(pilot.admit(c.id, 21000)).toBe(true);
+    expect(pilot.snapshot).toMatchObject({ running: 2, parked: 0 });
+  });
+  it("reopens multiple slots on recovery and keeps pressure limits on a busy host", () => {
+    const pilot = new Autopilot();
+    const jobs = Array.from({ length: 4 }, (_, i) => work(String(i)));
+    for (const job of jobs) pilot.enqueue(job);
+    pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, cpu: "elevated" }, "balanced", 0);
+    expect(jobs.map((job) => pilot.admit(job.id, 0))).toEqual([true, true, false, false]);
+    pilot.sample(
+      { ...snapshot, sampledAt: 5000, cpuUtilization: 0 },
+      CALM_HOST_PRESSURE,
+      "balanced",
+      5000,
+    );
+    expect(jobs.slice(2).map((job) => pilot.admit(job.id, 5000))).toEqual([true, true]);
+  });
+  it("leaves CPU headroom without stalling lone background work, children or aged requests", () => {
+    const pilot = new Autopilot();
+    pilot.sample({ ...snapshot, cpuUtilization: 0.96 }, CALM_HOST_PRESSURE, "balanced", 0);
+    const first = work("first", "", true);
+    const next = work("next", "", true);
+    const child = { ...work("child", "", true), parentThreadId: first.threadId };
+    for (const job of [first, next, child]) pilot.enqueue(job);
+    expect(pilot.admit(first.id, 0)).toBe(true);
+    expect(pilot.admit(next.id, 0)).toBe(false);
+    expect(pilot.admit(child.id, 0)).toBe(true);
+    pilot.release(child.id);
+    expect(pilot.admit(next.id, 30000)).toBe(true);
+  });
+  it("holds memory through delayed provider startup and expires from admission time", () => {
+    const pilot = new Autopilot();
+    const small = { ...snapshot, availableMemoryBytes: 2 * 2 ** 30 };
+    pilot.sample(small, CALM_HOST_PRESSURE, "balanced", 0);
+    const a = work("a", "vp test"),
+      b = work("b", "vp test");
+    pilot.enqueue(a);
+    pilot.enqueue(b);
+    expect(pilot.admit(a.id, 10000)).toBe(true);
+    expect(pilot.admit(b.id, 10000)).toBe(false);
+    for (const now of [15000, 30000, 60000]) {
+      pilot.sample({ ...small, sampledAt: now }, CALM_HOST_PRESSURE, "balanced", now);
+      expect(pilot.admit(b.id, now)).toBe(false);
+    }
+    expect(pilot.admit(b.id, 70000)).toBe(true);
+  });
+  it("credits a solo provider's growth without releasing the rest of its reservation", () => {
+    const pilot = new Autopilot();
+    const small = { ...snapshot, availableMemoryBytes: 3 * 2 ** 30 };
+    pilot.sample(small, CALM_HOST_PRESSURE, "balanced", 0);
+    const a = work("a", "vp test"),
+      b = work("b", "vp test");
+    pilot.enqueue(a);
+    pilot.enqueue(b);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    pilot.sample(
+      { ...small, availableMemoryBytes: 2 * 2 ** 30, sampledAt: 5000 },
+      CALM_HOST_PRESSURE,
+      "balanced",
+      5000,
+    );
+    expect(pilot.admit(b.id, 5000)).toBe(true);
+  });
+  it("charges only the unobserved portion of a starting turn", () => {
+    const pilot = new Autopilot();
+    const small = { ...snapshot, availableMemoryBytes: 2 * 2 ** 30 };
+    const a = work("a", "vp test"),
+      b = work("b", "vp test");
+    pilot.sample(small, CALM_HOST_PRESSURE, "balanced", 0);
+    pilot.enqueue(a);
+    pilot.enqueue(b);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    for (const [at, bytes] of [
+      [5000, 2 ** 29],
+      [10000, 2 ** 30],
+    ] as const) {
+      pilot.sample(
+        { ...small, sampledAt: at },
+        {
+          ...CALM_HOST_PRESSURE,
+          memory: "elevated",
+          heaviestAgents: [
+            { threadId: a.threadId, agent: "test", cpuCores: 0, memoryBytes: bytes },
+          ],
+        },
+        "balanced",
+        at,
+      );
+      expect(pilot.admit(b.id, at)).toBe(at === 10000);
+    }
+  });
+  it("uses measured solo growth to guard the next expensive turn", () => {
+    const pilot = new Autopilot();
+    const a = work("first", "vp test");
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "balanced", 0);
+    pilot.enqueue(a);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    pilot.sample(
+      { ...snapshot, sampledAt: 5000, availableMemoryBytes: 4 * 2 ** 30 },
+      CALM_HOST_PRESSURE,
+      "balanced",
+      5000,
+    );
+    pilot.release(a.id);
+    const light = work("light"),
+      b = work("next", "vp test");
+    pilot.enqueue(light);
+    pilot.enqueue(b);
+    expect(pilot.admit(light.id, 6000)).toBe(true);
+    pilot.sample(
+      { ...snapshot, sampledAt: 10000, availableMemoryBytes: 2 * 2 ** 30 },
+      CALM_HOST_PRESSURE,
+      "balanced",
+      10000,
+    );
+    expect(pilot.admit(b.id, 10000)).toBe(false);
+    pilot.release(light.id);
+    expect(pilot.admit(b.id, 10001)).toBe(true);
+  });
+  it("lets old memory estimates fall back toward their default on fresh samples", () => {
+    const pilot = new Autopilot();
+    const a = work("a", "vp test");
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "balanced", 0);
+    pilot.enqueue(a);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    const small = { ...snapshot, availableMemoryBytes: 2.5 * 2 ** 30 };
+    pilot.sample({ ...small, sampledAt: 5000 }, CALM_HOST_PRESSURE, "balanced", 5000);
+    pilot.release(a.id);
+    const light = work("light"),
+      b = work("b", "vp test");
+    pilot.enqueue(light);
+    pilot.enqueue(b);
+    expect(pilot.admit(light.id, 5000)).toBe(true);
+    expect(pilot.admit(b.id, 5000)).toBe(false);
+    for (let now = 10000; now <= 180000; now += 5000) {
+      pilot.sample({ ...small, sampledAt: now }, CALM_HOST_PRESSURE, "balanced", now);
+    }
+    expect(pilot.admit(b.id, 180000)).toBe(true);
+  });
+  it.each([2, 8])(
+    "drains peers for memory-starved work while allowing active dependencies on %i CPUs",
+    (cpuCount) => {
+      const pilot = new Autopilot();
+      pilot.sample(
+        { ...snapshot, cpuCount, availableMemoryBytes: 1.5 * 2 ** 30 },
+        CALM_HOST_PRESSURE,
+        "balanced",
+        0,
+      );
+      const first = work("first"),
+        build = work("build", "cargo build"),
+        later = work("later", "", true, 5000);
+      const child = { ...work("child", "", true, 5000), parentThreadId: first.threadId };
+      for (const job of [first, build, later, child]) pilot.enqueue(job);
+      expect(pilot.admit(first.id, 0)).toBe(true);
+      expect(pilot.admit(build.id, 0)).toBe(false);
+      expect(pilot.admit(later.id, 5000)).toBe(false);
+      expect(pilot.admit(child.id, 5000)).toBe(true);
+      pilot.release(child.id);
+      pilot.release(first.id);
+      expect(pilot.admit(build.id, 6000)).toBe(true);
+      pilot.release(build.id);
+      expect(pilot.admit(later.id, 7000)).toBe(true);
+    },
+  );
+  it("allows calm chats past a drain without letting arriving chats starve the build", () => {
+    const pilot = new Autopilot();
+    const low = { ...snapshot, cpuCount: 2, availableMemoryBytes: 1.8 * 2 ** 30 };
+    pilot.sample(low, CALM_HOST_PRESSURE, "balanced", 0);
+    const first = work("first"),
+      build = work("build", "cargo build", false, 100);
+    const chat = work("chat", "", false, 500);
+    pilot.enqueue(first);
+    expect(pilot.admit(first.id, 0)).toBe(true);
+    pilot.enqueue(build);
+    pilot.enqueue(chat);
+    expect(pilot.admit(build.id, 500)).toBe(false);
+    expect(pilot.admit(chat.id, 500)).toBe(true);
+    expect(pilot.admit(build.id, 40000)).toBe(false);
+    pilot.release(first.id);
+    expect(pilot.admit(build.id, 40000)).toBe(true);
+  });
+  it("keeps later chats behind a memory drain under real pressure", () => {
+    const pilot = new Autopilot();
+    pilot.sample(
+      { ...snapshot, availableMemoryBytes: 1.8 * 2 ** 30 },
+      { ...CALM_HOST_PRESSURE, memory: "elevated" },
+      "balanced",
+      0,
+    );
+    const first = work("first"),
+      build = work("build", "cargo build"),
+      chat = work("chat", "", false, 500);
+    for (const job of [first, build, chat]) pilot.enqueue(job);
+    expect(pilot.admit(first.id, 0)).toBe(true);
+    expect(pilot.admit(chat.id, 500)).toBe(false);
+    pilot.release(first.id);
+    expect(pilot.admit(build.id, 1000)).toBe(true);
+  });
+  it("paces only disk-heavy work when storage is the sole bottleneck", () => {
+    const pilot = new Autopilot();
+    pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, disk: "severe" }, "balanced", 0);
+    const a = work("a", "cargo build"),
+      b = work("b", "npm ci"),
+      c = work("c"),
+      d = work("d", "vp test");
+    for (const job of [a, b, c, d]) pilot.enqueue(job);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    expect(pilot.admit(b.id, 0)).toBe(false);
+    expect(pilot.admit(c.id, 0)).toBe(true);
+    expect(pilot.admit(d.id, 0)).toBe(true);
+    expect(pilot.admit(b.id, 5000)).toBe(true);
+    expect(pilot.reclaimIdle).toBe(false);
+  });
+  it("lets interactive work pass an ineligible build and ages background work", () => {
+    const pilot = new Autopilot();
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "balanced", 0);
+    const a = work("a", "cargo build"),
+      b = work("b", "xcodebuild"),
+      c = work("c", "", true),
+      d = work("d", "", false, 100);
+    for (const job of [a, b, c, d]) pilot.enqueue(job);
+    expect(pilot.admit(a.id, 100)).toBe(true);
+    expect(pilot.admit(b.id, 100)).toBe(false);
+    expect(pilot.admit(c.id, 100)).toBe(false);
+    expect(pilot.admit(d.id, 100)).toBe(true);
+    pilot.enqueue(work("late", "", false, 31000));
+    expect(pilot.admit(c.id, 31000)).toBe(true);
+    pilot.release(a.id);
+    expect(pilot.admit(b.id, 31000)).toBe(true);
+  });
+  it("reserves more capacity for a previously costly class and bypasses limits when off", () => {
+    const pilot = new Autopilot();
+    const a = work("a", "vp test"),
+      b = work("b", "vp test");
+    pilot.sample(snapshot, CALM_HOST_PRESSURE, "conservative", 0);
+    pilot.enqueue(a);
+    expect(pilot.admit(a.id, 0)).toBe(true);
+    pilot.sample(
+      { ...snapshot, sampledAt: 5000 },
+      {
+        ...CALM_HOST_PRESSURE,
+        heaviestAgents: [{ threadId: a.threadId, agent: "test", cpuCores: 3, memoryBytes: 0 }],
+      },
+      "conservative",
+      5000,
+    );
+    pilot.enqueue(b);
+    expect(pilot.admit(b.id, 5000)).toBe(false);
+    pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, cpu: "severe" }, "off", 5001);
+    expect(pilot.admit(b.id, 5001)).toBe(true);
+  });
 });

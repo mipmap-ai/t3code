@@ -132,6 +132,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
@@ -1844,6 +1845,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const commandPolicy = yield* CommandPolicyV2;
   const contextHandoffService = yield* ContextHandoffServiceV2;
   const eventSink = yield* EventSinkV2;
+  const autopilot = Option.getOrUndefined(yield* Effect.serviceOption(HostResources))?.autopilot;
   const commandReceipts = yield* CommandReceiptStoreV2;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -19781,6 +19783,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   yield* eventSink
     .stream({ afterSequence: terminalEventsAfterSequence, eventType: "run.updated" })
     .pipe(
+      Stream.tap((stored) =>
+        Effect.sync(() => {
+          if (!autopilot || stored.event.type !== "run.updated") return;
+          const run = stored.event.payload;
+          if (!isActiveRun(run)) autopilot.release(run.id);
+          else autopilot.observeStatus(run.id, run.status);
+        }),
+      ),
       Stream.filter(
         (stored) =>
           stored.event.type === "run.updated" &&

@@ -212,6 +212,18 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const { onSetEnvironmentPinned } = useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const [autoState, setAutoState] = useState<"idle" | "busy" | "failed">("idle");
+  const pickAuto = async () => {
+    if (!flow.pickAutoEnvironment || autoState === "busy") return;
+    setAutoState("busy");
+    const target = await flow.pickAutoEnvironment();
+    if (!navigation.isFocused()) {
+      setAutoState("idle");
+      return;
+    }
+    if (target && flow.applyAutoEnvironment(target)) navigation.goBack();
+    else setAutoState("failed");
+  };
   const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);
   const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);
   const renderRows = (environments: typeof flow.environments) => (
@@ -222,7 +234,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           environmentId={environment.environmentId}
           pinned={environment.isPinned}
           isLast={index === environments.length - 1}
-          disabled={flow.switchingToEnvironmentId !== null}
+          disabled={autoState === "busy" || flow.switchingToEnvironmentId !== null}
           onPress={() => {
             void Haptics.selectionAsync();
             void flow.switchEnvironment(environment.environmentId).then((switched) => {
@@ -253,6 +265,25 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           }}
           showsVerticalScrollIndicator={false}
         >
+          {flow.pickAutoEnvironment && (
+            <PickerSurface>
+              <SelectionRow
+                title={gt`Auto`}
+                selected={false}
+                isFirst
+                isLast
+                subtitle={
+                  autoState === "busy"
+                    ? gt`Checking…`
+                    : autoState === "failed"
+                      ? gt`Unavailable`
+                      : undefined
+                }
+                disabled={autoState === "busy" || flow.switchingToEnvironmentId !== null}
+                onPress={() => void pickAuto()}
+              />
+            </PickerSurface>
+          )}
           {pinnedEnvironments.length > 0 ? (
             <>
               <View className="gap-2">
