@@ -1,4 +1,8 @@
 import { CommandId, type RunId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import { predictWork } from "../resourceTelemetry/Autopilot.ts";
+import { isActiveRun } from "./CommandPolicy.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -9,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
@@ -122,6 +127,63 @@ export const layerExecutor: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
     const settings = yield* ServerSettings.ServerSettingsService;
+    const host = Option.getOrUndefined(yield* Effect.serviceOption(HostResources));
+    const pilot = host?.autopilot;
+    const sample = host ? Effect.asVoid(host.read) : Effect.void;
+    if (pilot) {
+      yield* Effect.gen(function* () {
+        while (true) {
+          yield* Effect.sleep("5 seconds");
+          if (pilot.snapshot.running > 0 || pilot.snapshot.constrained) yield* sample;
+        }
+      }).pipe(Effect.forkScoped);
+    }
+    const waitForCapacity = Effect.fn("Autopilot.waitForCapacity")(function* (
+      effect: EffectOutbox.OrchestrationEffectV2,
+      id: RunId,
+    ) {
+      if (!pilot) return;
+      const threadId = effect.threadId;
+      const message = yield* projectionStore.getRunMessage(threadId, id);
+      const run = yield* projectionStore.getRun(threadId, id);
+      if (!run || run.status !== "starting") return;
+      const thread = (yield* projectionStore.getThreadRecords(threadId, [])).thread;
+      const child =
+        run.delegatedTaskId !== undefined ||
+        thread.lineage.relationshipToParent === "subagent" ||
+        thread.delegatedFrom != null;
+      pilot.enqueue({
+        id,
+        threadId,
+        kind: predictWork(message?.text ?? ""),
+        parentThreadId: child
+          ? (thread.lineage.parentThreadId ?? thread.delegatedFrom?.threadId ?? null)
+          : null,
+        background: child || message?.createdBy !== "user" || message.scheduledTaskId !== undefined,
+        since: DateTime.toEpochMillis(run.requestedAt),
+      });
+      let notified = run.waitingForCapacity === true;
+      while (true) {
+        yield* sample;
+        if (pilot.admit(id, yield* Clock.currentTimeMillis)) {
+          if (notified && providerTurnStart.setCapacityWait)
+            yield* providerTurnStart.setCapacityWait(threadId, id, false);
+          return;
+        }
+        if (!notified && providerTurnStart.setCapacityWait) {
+          yield* providerTurnStart.setCapacityWait(threadId, id, true);
+          notified = true;
+        }
+        const parked = yield* WorkerParked;
+        if (parked) yield* Deferred.succeed(parked, undefined);
+        yield* Effect.sleep("2 seconds");
+        const current = yield* projectionStore.getRun(threadId, id);
+        if (current?.status !== "starting") {
+          pilot.release(id);
+          return;
+        }
+      }
+    });
     const startRun = (
       effect: EffectOutbox.OrchestrationEffectV2,
       runId: RunId,
@@ -159,6 +221,19 @@ export const layerExecutor: Layer.Layer<
             ),
         ),
       );
+    const governedStart = Effect.fn("Autopilot.start")(
+      function* (effect: EffectOutbox.OrchestrationEffectV2, id: RunId, willRetry: boolean) {
+        if (!pilot) return yield* startRun(effect, id, willRetry);
+        yield* waitForCapacity(effect, id);
+        yield* startRun(effect, id, willRetry);
+        const run = yield* projectionStore
+          .getRun(effect.threadId, id)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (!run || !isActiveRun(run)) pilot.release(id);
+      },
+      (execution, _effect, id) =>
+        execution.pipe(Effect.onError(() => Effect.sync(() => pilot?.release(id)))),
+    );
     return OrchestrationEffectExecutorV2.of({
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
         const willRetry = options?.willRetry ?? false;
@@ -274,7 +349,7 @@ export const layerExecutor: Layer.Layer<
                 ),
               );
           case "provider-turn.start":
-            return startRun(effect, effect.request.runId, willRetry).pipe(
+            return governedStart(effect, effect.request.runId, willRetry).pipe(
               Effect.mapError(
                 (cause) =>
                   new OrchestrationEffectExecutionError({
@@ -521,7 +596,7 @@ export const layerExecutor: Layer.Layer<
                 ),
                 Effect.andThen(
                   // Failed interruption or detach must not report the old process stopped.
-                  startRun(effect, effect.request.runId, willRetry),
+                  governedStart(effect, effect.request.runId, willRetry),
                 ),
                 Effect.mapError(
                   (cause) =>
@@ -1091,6 +1166,10 @@ export interface OrchestrationEffectDaemonOptions {
   readonly livenessPollIntervalMs?: number;
 }
 
+// Parked starts retain their cancellable outbox lease, but immediately yield the daemon slot.
+const WorkerParked = Context.Reference<Deferred.Deferred<void> | undefined>("t3/WorkerParked", {
+  defaultValue: () => undefined,
+});
 const DEFAULT_EFFECT_WORKER_CONCURRENCY = 4;
 const DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS = 30_000;
 // A provider request can go unanswered indefinitely. After this wait the slot claims other work
@@ -1116,7 +1195,9 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       // Notifications wake promptly; availableAt persists retry timing, and liveness polling recovers missed wakeups.
       const runWorker = Effect.gen(function* () {
         while (true) {
+          const parked = yield* Deferred.make<void>();
           const attempt = yield* worker.runOnce(claimLimits).pipe(
+            Effect.provideService(WorkerParked, parked),
             Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
             Effect.catchCause((cause) =>
               Effect.logWarning("Orchestration effect worker failed", cause).pipe(
@@ -1125,7 +1206,10 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
             ),
             Effect.forkIn(scope),
           );
-          const outcome = yield* Fiber.join(attempt).pipe(
+          const outcome = yield* Effect.raceFirst(
+            Fiber.join(attempt),
+            Deferred.await(parked).pipe(Effect.as("worked" as const)),
+          ).pipe(
             Effect.timeoutOption(EFFECT_WORKER_SLOT_WAIT),
             Effect.map(Option.getOrElse(() => "worked" as const)),
           );

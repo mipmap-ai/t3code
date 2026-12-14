@@ -3,7 +3,7 @@ import { mFallback, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
-import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
+import { chooseLoadBalancedEnvironment, hasSharedRepository } from "../load-balancing.ts";
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
@@ -24,6 +24,13 @@ describe("load balancing shared project machines", () => {
     totalMemoryBytes: 16_000,
   };
 
+  it("offers Auto only for a live repository copy on another machine", () => {
+    const here = makeProject("one", "/one");
+    const there = makeProject("two", "/two", { environmentId: EnvironmentId.make("other") });
+    expect(hasSharedRepository(here, [here])).toBe(false);
+    expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
+    expect(hasSharedRepository(here, [here, there])).toBe(true);
+  });
   it("compares three machines using free capacity and preference", () => {
     const candidates = [
       { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 }, weight: 1 },
@@ -32,6 +39,24 @@ describe("load balancing shared project machines", () => {
     ];
     expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("preferred");
     expect(chooseLoadBalancedEnvironment(candidates.slice(0, 2), now)).toBe("idle");
+  });
+
+  it("routes around critical pressure and outstanding reservations on otherwise idle hosts", () => {
+    const load = { running: 2, parked: 4, capacity: 2, constrained: true, critical: false };
+    expect(
+      chooseLoadBalancedEnvironment(
+        [
+          {
+            environmentId: "critical",
+            resources: { ...resources, autopilot: { ...load, critical: true } },
+            weight: 100,
+          },
+          { environmentId: "backlog", resources: { ...resources, autopilot: load }, weight: 2 },
+          { environmentId: "ready", resources, weight: 1 },
+        ],
+        now,
+      ),
+    ).toBe("ready");
   });
 
   it("rejects stale, unknown, excluded and saturated machines", () => {

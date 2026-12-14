@@ -1,0 +1,13 @@
+{
+  "337b3276e58b1090": "Warten auf freie Kapazität",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Neue Durchgänge warten bei hoher Auslastung und starten automatisch, sobald wieder Kapazität frei ist. Laufende Befehle werden normal beendet.",
+  "b5a6922fe2de17dc": [
+    "Autopilot · ",
+    ["running"],
+    " aktiv · ",
+    ["parked"],
+    " warten auf Kapazität"
+  ],
+  "c0630015241b6b83": "Sparsam"
+}

@@ -103,7 +103,7 @@ export function LoadBalancingSettings({
             value={loadPreferenceForWeight(
               settings.loadBalancingWeights[environment.environmentId],
             )}
-            disabled={!settingsHydrated || !settings.loadBalancingEnabled}
+            disabled={!settingsHydrated}
             onValueChange={(value) => {
               if (value === null) return;
               updateClientSettings({

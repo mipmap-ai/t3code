@@ -375,6 +375,12 @@ describe("thread execution presentation", () => {
   it("names a starting provider by its instance display name, falling back to the driver label", () => {
     const startingRun = run("run-starting", 1, "starting");
     const projection = { ...v2Projection, runs: [startingRun], updatedAt: now };
+    expect(
+      deriveThreadActivityRun({
+        ...projection,
+        runs: [{ ...startingRun, waitingForCapacity: true }],
+      })?.providerStartingLabel,
+    ).toBe("Waiting for capacity");
     const instanceId = startingRun.providerInstanceId;
     const driver = ProviderDriverKind.make("acpRegistry");
 

@@ -550,6 +550,7 @@ it("keeps a remote base the user picked when the draft switches to Auto balance"
     <Harness input={{ ...input, draftThread: store.getDraftSession(draftId) }} />,
   );
   await screen.getByRole("button", { name: "Auto balance" }).click();
+  expect(store.getDraftSession(draftId)?.environmentSelection).toBe("explicit-auto");
   expect(store.getDraftSession(draftId)?.branch).toBe("origin/release/next");
 });
 

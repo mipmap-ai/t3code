@@ -191,6 +191,11 @@ export function ThreadDetailsMachineLoad({
       showHeading={false}
       data-thread-details-compact-rows
     >
+      {snapshot.autopilot && snapshot.autopilot.parked > 0 ? (
+        <div className="mb-1 text-xs text-muted-foreground" role="status">
+          {gt`Autopilot · ${{ running: snapshot.autopilot.running }} running · ${{ parked: snapshot.autopilot.parked }} waiting for capacity`}
+        </div>
+      ) : null}
       <div className="grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs">
         <UsageRow
           label={gt({ context: "machine load row label" })`CPU`}
