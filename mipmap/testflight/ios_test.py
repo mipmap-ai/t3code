@@ -165,6 +165,46 @@ class UltraIosTestFlightTests(unittest.TestCase):
             },
         )
 
+    def test_notification_extension_has_independent_profile_and_entry_point(self) -> None:
+        config = ios.UltraIosTestFlightConfig(
+            team_id="AB12CD34EF",
+            signing_style="manual",
+            main_profile="Ultra iOS",
+            widget_profile="Ultra Widgets",
+            sharing_profile="Ultra Share",
+            notification_profile="Ultra Notifications",
+            build_number="18",
+            version="1.0.0",
+        )
+        self.assertEqual(config.prebuild_env({})["ULTRA_IOS_NOTIFICATION_EXTENSION"], "1")
+        self.assertEqual(
+            config.build_export_options()["provisioningProfiles"]["ai.mipmap.ultra.notifications"],
+            "Ultra Notifications",
+        )
+        self.assertIn(
+            "ULTRA_PROVISIONING_PROFILE_SPECIFIER_UltraNotifications = Ultra Notifications",
+            ios.render_archive_xcconfig(config),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ios_dir = _create_valid_ios_fixture(Path(tmp))
+            self.assertFalse(ios.audit_generated_ios_project(ios_dir, config)["ok"])
+            extension = ios_dir / ios.NOTIFICATION_TARGET
+            source = ios.mobile_dir(ios.repo_root_from_script()) / "plugins" / ios.NOTIFICATION_TARGET
+            extension.mkdir()
+            for name in ("Info.plist", "NotificationService.swift"):
+                (extension / name).write_bytes((source / name).read_bytes())
+            project = ios_dir / "Ultra.xcodeproj" / "project.pbxproj"
+            with project.open("a", encoding="utf-8") as fh:
+                fh.write('PRODUCT_BUNDLE_IDENTIFIER = "ai.mipmap.ultra.notifications";\n')
+                fh.write("/* UltraNotifications.appex in Copy Files */\n")
+            result = ios.sync_ios_bundle_versions(ios_dir, config)
+            self.assertEqual(result["targets"][ios.NOTIFICATION_TARGET]["CFBundleVersion"], "18")
+            report = ios.audit_generated_ios_project(ios_dir, config)
+            self.assertTrue(report["ok"], msg=report["errors"])
+            self.assertFalse(
+                ios.audit_generated_ios_project(ios_dir, ios.UltraIosTestFlightConfig())["ok"]
+            )
+
     def test_audit_passes_for_clean_generated_project(self) -> None:
         cfg = ios.UltraIosTestFlightConfig()
         with tempfile.TemporaryDirectory() as tmp:

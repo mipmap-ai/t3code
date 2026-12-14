@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">Alerty agentów</string>
+    <string name="ultra_open_thread">Otwórz wątek</string>
+    <string name="ultra_reply">Odpowiedz</string>
+    <string name="ultra_review">Sprawdź</string>
+    <string name="ultra_approval_title">Prośba o zatwierdzenie</string>
+    <string name="ultra_approval_message">Sprawdź prośbę w Ultra Code.</string>
+    <string name="ultra_question_title">Pytanie od agenta</string>
+    <string name="ultra_question_message">Potrzebna jest Twoja odpowiedź.</string>
+    <string name="ultra_progress_title">Zadanie w toku</string>
+    <string name="ultra_progress_message">Agent pracuje.</string>
+    <string name="ultra_completed_title">Zadanie ukończone</string>
+    <string name="ultra_completed_message">Wynik jest gotowy.</string>
+    <string name="ultra_failed_title">Zadanie nie powiodło się</string>
+    <string name="ultra_failed_message">Otwórz wątek, aby sprawdzić błąd.</string>
+</resources>

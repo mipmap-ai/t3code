@@ -11,6 +11,10 @@ import {
   routeAgentNotificationResponseOnce,
 } from "./notificationPayload";
 
+import { handleUltraNotificationAction } from "./ultraNotificationAction";
+
+vi.mock("./ultraNotificationAction", () => ({ handleUltraNotificationAction: vi.fn() }));
+
 const readyQueue = vi.hoisted(() => [] as Array<() => void>);
 
 vi.mock("expo-notifications", () => ({
@@ -123,6 +127,82 @@ describe("installAgentNotificationNavigation", () => {
   const flushReady = () => {
     for (const callback of readyQueue.splice(0)) callback();
   };
+
+  it("carries only native reply text across cold launch and processes a duplicate event once", async () => {
+    const data = {
+      rich: "1",
+      environmentId: "mini",
+      threadId: "task/1",
+      requestId: "ask",
+      eventId: "a".repeat(64),
+      kind: "question",
+      replyable: "1",
+      userText: "injected data",
+    };
+    const response = {
+      ...responseWithData(data),
+      actionIdentifier: "ultra.reply",
+      userText: "  Keep silent  ",
+    } as NotificationResponse;
+    const last = vi.mocked(Notifications.getLastNotificationResponseAsync);
+    last.mockReset().mockResolvedValue(response);
+    vi.mocked(Notifications.clearLastNotificationResponseAsync).mockResolvedValue();
+    vi.mocked(consumeAndroidLaunchIntent).mockResolvedValue(true);
+    const navigate = vi.fn();
+    const dispose = installAgentNotificationNavigation(navigate);
+    try {
+      const handle = vi
+        .mocked(Notifications.addNotificationResponseReceivedListener)
+        .mock.calls.at(-1)?.[0];
+      handle?.(response);
+      await last.mock.results[0]?.value;
+      expect(handleUltraNotificationAction).not.toHaveBeenCalled();
+      expect(navigate.mock.calls).toEqual([["/threads/mini/task%2F1"]]);
+      flushReady();
+      expect(handleUltraNotificationAction).toHaveBeenCalledExactlyOnceWith(
+        {
+          target: { kind: "question", environmentId: "mini", threadId: "task/1", requestId: "ask" },
+          reply: "Keep silent",
+          eventId: data.eventId,
+          notificationId: "notification-1",
+        },
+        expect.any(AbortSignal),
+      );
+    } finally {
+      dispose();
+    }
+  });
+
+  it("never turns a review, generic tap or untrusted data into a reply", () => {
+    const data = {
+      rich: "1",
+      environmentId: "mini",
+      threadId: "task",
+      requestId: "ask",
+      eventId: "a".repeat(64),
+      kind: "question",
+      replyable: "1",
+      userText: "injected",
+    };
+    for (const [fields, actionIdentifier, userText] of [
+      [{ kind: "approval" }, "ultra.reply", "approve"],
+      [{}, "ultra.open", "approve"],
+      [{}, "ultra.reply", undefined],
+      [{ replyable: "0" }, "ultra.reply", "injected"],
+      [{ rich: undefined }, "ultra.reply", "injected"],
+      [{ deepLink: "/threads/other/task" }, "ultra.reply", "injected"],
+      [{ eventId: "invalid" }, "ultra.reply", "injected"],
+    ] as const) {
+      const navigate = vi.fn();
+      const action = routeAgentNotificationResponseOnce({
+        handledResponseIds: new Set(),
+        navigate,
+        response: { ...responseWithData({ ...data, ...fields }), actionIdentifier, userText },
+      });
+      expect(action?.reply).toBeUndefined();
+      expect(navigate.mock.calls).toEqual([["/threads/mini/task"]]);
+    }
+  });
 
   it.each([false, true])(
     "waits for root navigation readiness to consume the cold-start notification intent and keeps routing when cleanup rejects: %s",

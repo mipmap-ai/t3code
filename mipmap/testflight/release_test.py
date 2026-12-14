@@ -281,6 +281,7 @@ class TestFlightReleaseTests(unittest.TestCase):
     def test_plan_validates_gates_profiles_and_redacts_secrets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = _SimulatedWorkspace(Path(tmp))
+            ws.write_settings({"iosNotificationProfile": "Ultra Notifications"})
             harness = _SimulatedHarness()
 
             plan = release.plan_release(
@@ -315,10 +316,14 @@ class TestFlightReleaseTests(unittest.TestCase):
             self.assertEqual(mac["packaging"]["profileName"], "Ultra Mac")
             self.assertEqual(mac["packaging"]["keychainPath"], str(ws.keychain_path))
 
-            # iOS manual profiles Ultra iOS / Ultra Widgets / Ultra Share, build 2
+            # iOS manual profiles including the optional notification service
             ios_plat = plan["platforms"]["ios"]
             self.assertEqual(ios_plat["action"], "build_and_upload")
             self.assertEqual(ios_plat["buildNumber"], "2")
+            self.assertEqual(
+                ios_plat["iosPlan"]["identity"]["notificationBundleId"],
+                "ai.mipmap.ultra.notifications",
+            )
             export_opts = ios_plat["iosPlan"]["exportOptionsPreview"]
             self.assertEqual(export_opts["signingStyle"], "manual")
             self.assertEqual(
@@ -327,6 +332,7 @@ class TestFlightReleaseTests(unittest.TestCase):
                     "ai.mipmap.ultra": "Ultra iOS",
                     "ai.mipmap.ultra.widgets": "Ultra Widgets",
                     "ai.mipmap.ultra.sharing": "Ultra Share",
+                    "ai.mipmap.ultra.notifications": "Ultra Notifications",
                 },
             )
 
@@ -449,6 +455,7 @@ class TestFlightReleaseTests(unittest.TestCase):
             self.assertEqual(prebuild_call["env"]["T3CODE_RELAY_URL"], "https://relay.mipmap.ai")
             self.assertEqual(prebuild_call["env"]["ULTRA_IOS_VERSION"], "1.0.0")
             self.assertEqual(prebuild_call["env"]["ULTRA_IOS_BUILD_NUMBER"], "2")
+            self.assertEqual(prebuild_call["env"]["ULTRA_IOS_NOTIFICATION_EXTENSION"], "0")
             self.assertNotIn("ANTHROPIC_API_KEY", prebuild_call["env"])
 
             # Verify archive xcconfig and ExportOptions.plist written with manual profiles

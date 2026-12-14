@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">智能体提醒</string>
+    <string name="ultra_open_thread">打开会话</string>
+    <string name="ultra_reply">回复</string>
+    <string name="ultra_review">查看请求</string>
+    <string name="ultra_approval_title">请求批准</string>
+    <string name="ultra_approval_message">请在 Ultra Code 中查看请求。</string>
+    <string name="ultra_question_title">智能体提问</string>
+    <string name="ultra_question_message">需要你回答。</string>
+    <string name="ultra_progress_title">任务进行中</string>
+    <string name="ultra_progress_message">智能体正在工作。</string>
+    <string name="ultra_completed_title">任务已完成</string>
+    <string name="ultra_completed_message">结果已就绪。</string>
+    <string name="ultra_failed_title">任务失败</string>
+    <string name="ultra_failed_message">打开会话查看错误。</string>
+</resources>

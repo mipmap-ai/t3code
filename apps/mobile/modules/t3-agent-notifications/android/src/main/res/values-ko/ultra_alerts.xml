@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">에이전트 알림</string>
+    <string name="ultra_open_thread">스레드 열기</string>
+    <string name="ultra_reply">답글</string>
+    <string name="ultra_review">검토</string>
+    <string name="ultra_approval_title">승인 요청</string>
+    <string name="ultra_approval_message">Ultra Code에서 요청을 검토하세요.</string>
+    <string name="ultra_question_title">에이전트 질문</string>
+    <string name="ultra_question_message">답변이 필요합니다.</string>
+    <string name="ultra_progress_title">작업 진행 중</string>
+    <string name="ultra_progress_message">에이전트가 작업 중입니다.</string>
+    <string name="ultra_completed_title">작업 완료</string>
+    <string name="ultra_completed_message">결과가 준비되었습니다.</string>
+    <string name="ultra_failed_title">작업 실패</string>
+    <string name="ultra_failed_message">스레드를 열어 오류를 확인하세요.</string>
+</resources>

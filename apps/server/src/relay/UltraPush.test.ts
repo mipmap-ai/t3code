@@ -3,6 +3,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EventId,
+  PlanId,
+  ProjectId,
+  TurnItemId,
   MessageId,
   NodeId,
   ProviderInstanceId,
@@ -13,7 +16,10 @@ import {
   EnvironmentId,
   ThreadId,
 } from "@t3tools/contracts";
-import { DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref } from "effect";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Base64 from "effect/encoding/Base64";
+import { jpegPreview, thumbnail } from "./UltraPushThumbnail.ts";
+import { DateTime, Result, Effect, Fiber, FileSystem, Layer, Option, Ref } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
 import { makeDpopKey } from "../auth/dpop.testkit.ts";
@@ -25,7 +31,16 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { layerUltraPushRoutes } from "../http.ts";
-import { candidate, isPaired, loadConfig, makeRegistry, payload, UltraPush } from "./UltraPush.ts";
+import {
+  previewText,
+  requestPreview,
+  candidate,
+  isPaired,
+  loadConfig,
+  makeRegistry,
+  payload,
+  UltraPush,
+} from "./UltraPush.ts";
 
 const sessionId = AuthSessionId.make("phone");
 const secondId = AuthSessionId.make("tablet");
@@ -41,6 +56,9 @@ const notice = {
   environmentId: EnvironmentId.make("env"),
   sourceId: "request",
 } as const;
+const context = { projectId: ProjectId.make("project"), title: "Project thread" };
+const current = Effect.succeed(context);
+const noPreview = () => Effect.succeed({});
 const fixture = Effect.gen(function* () {
   const data = yield* Ref.make(Option.none<Uint8Array>());
   const sent: Array<Effect.Success<ReturnType<typeof payload>>> = [];
@@ -59,7 +77,7 @@ const fixture = Effect.gen(function* () {
 });
 
 describe("Ultra push", () => {
-  it("emits only pending questions, approvals and finished or failed runs", () => {
+  it("derives prompts, progress and terminal states from active domain events", () => {
     const { threadId, environmentId } = notice;
     const now = DateTime.makeUnsafe(0);
     const base = { threadId, id: EventId.make("event"), occurredAt: now };
@@ -94,9 +112,72 @@ describe("Ultra push", () => {
       const event = { ...base, type: "run.updated", payload: { ...run, status } } as const;
       assert.equal(
         candidate(event, environmentId)?.kind,
-        status === "completed" || status === "failed" ? status : undefined,
+        status === "completed" || status === "failed"
+          ? status
+          : status === "running"
+            ? "progress"
+            : undefined,
       );
       assert.isNull(candidate({ ...event, cleanup: true }, environmentId));
+    }
+    const item = {
+      id: TurnItemId.make("item"),
+      threadId,
+      runId: run.id,
+      nodeId: request.nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+    } as const;
+    assert.deepEqual(
+      candidate(
+        {
+          ...base,
+          type: "turn-item.updated",
+          payload: {
+            ...item,
+            type: "todo_list",
+            planId: PlanId.make("plan"),
+            steps: [
+              { id: "1", text: "Build", status: "completed" },
+              { id: "2", text: "Test", status: "running" },
+            ],
+          },
+        },
+        environmentId,
+      ),
+      {
+        threadId,
+        environmentId,
+        kind: "progress",
+        sourceId: run.id,
+        stage: "steps",
+        progressCurrent: "1",
+        progressTotal: "2",
+        step: "Test",
+      },
+    );
+    const question = { id: "sound", header: "Alerts", question: "Play a sound?", options: [] };
+    const card = {
+      ...item,
+      type: "user_input_request",
+      requestId: request.id,
+      questions: [question],
+    } as const;
+    assert.deepEqual(requestPreview(card), { detail: question.question, replyable: true });
+    assert.deepEqual(requestPreview({ ...card, questions: [question, question] }), {});
+    for (const restriction of [{ allowCustomAnswer: false }, { multiSelect: true }]) {
+      assert.deepEqual(requestPreview({ ...card, questions: [{ ...question, ...restriction }] }), {
+        detail: question.question,
+        replyable: false,
+      });
     }
     for (const kind of ["command", "user_input", "auth_refresh"] as const) {
       const event = {
@@ -119,7 +200,7 @@ describe("Ultra push", () => {
       const registry = yield* create;
       yield* registry.register(sessionId, first);
       statuses.push(429, 503, 204);
-      const task = yield* Effect.forkChild(registry.deliver(notice, Effect.succeed(true)));
+      const task = yield* Effect.forkChild(registry.deliver(notice, current, noPreview));
       yield* TestClock.adjust("6 seconds");
       yield* Fiber.join(task);
       const expected = yield* payload(notice, first);
@@ -127,9 +208,137 @@ describe("Ultra push", () => {
       yield* registry.register(sessionId, second);
       yield* registry.register(secondId, second);
       yield* registry.unregister(sessionId);
-      yield* registry.deliver(notice, Effect.succeed(true));
+      yield* registry.deliver(notice, current, noPreview);
       assert.deepEqual(sent.slice(3), [yield* payload(notice, second)]);
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect("sends rich metadata only to capable clients and rechecks privacy on retries", () =>
+    Effect.gen(function* () {
+      const { create, sent, statuses } = yield* fixture;
+      const registry = yield* create;
+      const rich = {
+        ...first,
+        rich: true,
+        preferences: { ...first.preferences, previews: true, progress: true },
+      } as const;
+      const privatePhone = { ...rich, preferences: { ...rich.preferences, previews: false } };
+      const preview = { project: "Ultra", detail: "Choose a color", replyable: true };
+      const question = { ...notice, kind: "question", resumable: true } as const;
+      yield* registry.register(sessionId, rich);
+      statuses.push(503);
+      const task = yield* Effect.forkChild(
+        registry.deliver(question, current, () => Effect.succeed(preview)),
+      );
+      yield* TestClock.adjust("100 millis");
+      yield* registry.register(sessionId, privatePhone);
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(task);
+      assert.deepEqual(sent, [
+        yield* payload(question, rich, context, preview),
+        yield* payload(question, privatePhone, context, preview),
+      ]);
+      assert.deepInclude(sent[0], {
+        rich: "1",
+        requestId: "request",
+        replyable: "1",
+        project: "Ultra",
+        detail: "Choose a color",
+      });
+      assert.deepInclude(sent[1], { rich: "1", requestId: "request", replyable: "1" });
+      assert.notProperty(sent[1], "project");
+      assert.notProperty(sent[1], "detail");
+      assert.equal(sent[0]?.eventId, sent[1]?.eventId);
+      assert.equal(previewText("Authorization: Bearer sample", 180), undefined);
+      assert.equal(previewText("Yarn token=abc", 180), undefined);
+      assert.equal(previewText("Status\nready", 180), "Status ready");
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect("isolates progress by run and group and keeps legacy registrations generic", () =>
+    Effect.gen(function* () {
+      const { create, sent } = yield* fixture;
+      const registry = yield* create;
+      const rich = {
+        ...second,
+        rich: true,
+        preferences: { ...second.preferences, progress: true },
+      } as const;
+      yield* registry.register(sessionId, first);
+      yield* registry.register(secondId, rich);
+      const progress = {
+        ...notice,
+        kind: "progress",
+        stage: "steps",
+        progressCurrent: "2",
+        progressTotal: "4",
+      } as const;
+      yield* registry.deliver(progress, current, noPreview);
+      const tick = yield* payload(progress, rich, context);
+      assert.deepEqual(sent, [tick]);
+      assert.deepInclude(tick, { progressCurrent: "2", progressTotal: "4" });
+      const final = yield* payload({ ...notice, kind: "completed" }, rich, context, {
+        image: "private",
+      });
+      assert.notProperty(final, "image");
+      assert.notEqual(tick.eventId, final.eventId);
+      const elsewhere = yield* payload(progress, rich, {
+        ...context,
+        projectId: ProjectId.make("different"),
+      });
+      assert.isTrue("runId" in tick && "runId" in final && tick.runId === final.runId);
+      assert.isTrue(
+        "groupId" in tick && "groupId" in elsewhere && tick.groupId !== elsewhere.groupId,
+      );
+      assert.isTrue(
+        "groupId" in tick &&
+          typeof tick.groupId === "string" &&
+          /^[a-f0-9]{64}$/.test(tick.groupId),
+      );
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.live("confines rich thumbnails to their thread and strips JPEG metadata", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const id = "thread-12345678-1234-1234-1234-123456789abc";
+      const bytes = Result.getOrThrow(
+        Base64.decode(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        ),
+      );
+      const attachment = {
+        type: "image",
+        id,
+        name: "result.png",
+        mimeType: "image/png",
+        sizeBytes: bytes.length,
+      } as const;
+      yield* fs.writeFile(dir + "/" + id + ".png", bytes);
+      assert.isUndefined(yield* thumbnail(dir, ThreadId.make("unrelated"), attachment));
+      const image = yield* thumbnail(dir, notice.threadId, attachment);
+      if ((yield* HostProcess.Platform) !== "darwin") {
+        assert.isUndefined(image);
+        return;
+      }
+      assert.isDefined(image);
+      assert.isAtMost(image.length, 1800);
+      const jpeg = Result.getOrThrow(Base64.decode(image));
+      const tagged = new Uint8Array([
+        255,
+        216,
+        255,
+        225,
+        0,
+        6,
+        69,
+        120,
+        105,
+        102,
+        ...jpeg.subarray(2),
+      ]);
+      assert.equal(jpegPreview(tagged), image);
+      assert.isUndefined(jpegPreview(tagged.subarray(0, -2)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("only reads a private owner config with a fixed HTTPS path", () =>
@@ -199,9 +408,20 @@ describe("Ultra push", () => {
       assert.equal(yield* post("register", JSON.stringify({ ...first, sessionId: secondId })), 400);
       assert.equal(yield* post("register", "{}"), 400);
       assert.equal(yield* post("register", json), 204);
+      const registration = {
+        ...first,
+        rich: true,
+        preferences: { ...first.preferences, progress: true, previews: false },
+      };
+      assert.equal(yield* post("register", JSON.stringify(registration)), 204);
+      assert.equal(yield* post("register", JSON.stringify({ ...registration, rich: "1" })), 400);
       assert.equal(yield* post("unregister", json), 400);
       assert.equal(yield* post("unregister", "{}", "one-time-token", false), 204);
-      assert.deepEqual(writes, [paired.sessionId + "ios", paired.sessionId]);
+      assert.deepEqual(writes, [
+        paired.sessionId + "ios",
+        paired.sessionId + "ios",
+        paired.sessionId,
+      ]);
       const key = makeDpopKey();
       const pairing = yield* auth.issuePairingCredential({
         scopes: [AuthOrchestrationOperateScope],
@@ -213,6 +433,22 @@ describe("Ultra push", () => {
         { proofKeyThumbprint: key.thumbprint },
       );
       const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
+      const restricted = yield* post(
+        "register",
+        JSON.stringify(registration),
+        "one-time-token",
+        true,
+        {
+          authorization: "DPoP " + token,
+          dpop: key.sign({
+            method: "POST",
+            url: "https://example.test/api/ultra/push/register",
+            token,
+            iat,
+          }),
+        },
+      );
+      assert.equal(restricted, 403);
       for (const action of ["register", "unregister"]) {
         const proof = {
           authorization: `DPoP ${token}`,
@@ -230,8 +466,8 @@ describe("Ultra push", () => {
         if (replay._tag === "EnvironmentAuthInvalidError")
           assert.equal(replay.dpopFailureReason, "replay");
       }
-      assert.equal(writes.length, 4);
-      assert.equal(writes[2], writes[3] + "ios");
+      assert.equal(writes.length, 5);
+      assert.equal(writes[3], writes[4] + "ios");
       assert.isFalse(
         isPaired({
           method: "browser-session-cookie",
@@ -267,10 +503,10 @@ describe("Ultra push", () => {
           { concurrency: 2 },
         );
         const restored = yield* create;
-        yield* restored.deliver({ ...notice, kind: "completed" }, Effect.succeed(true));
-        yield* restored.deliver(notice, Effect.succeed(false));
+        yield* restored.deliver({ ...notice, kind: "completed" }, current, noPreview);
+        yield* restored.deliver(notice, Effect.succeed(null), noPreview);
         assert.equal(sent.length, 0);
-        yield* restored.deliver(notice, Effect.succeed(true));
+        yield* restored.deliver(notice, current, noPreview);
         const a = yield* payload(notice, first);
         const b = yield* payload(notice, second);
         assert.match(a.eventId, /^[a-f0-9]{64}$/);
@@ -285,7 +521,7 @@ describe("Ultra push", () => {
         ]);
         assert.deepEqual(sent.map((item) => item.eventId).sort(), [a.eventId, b.eventId].sort());
         yield* restored.unregister(sessionId);
-        yield* restored.deliver({ ...notice, kind: "failed" }, Effect.succeed(true));
+        yield* restored.deliver({ ...notice, kind: "failed" }, current, noPreview);
         assert.equal(sent.length, 3);
         assert.equal(sent[2]?.token, second.token);
       }).pipe(Effect.provide(NodeCrypto.layer)),
@@ -297,18 +533,18 @@ describe("Ultra push", () => {
       const registry = yield* create;
       yield* registry.register(sessionId, first);
       statuses.push(503, 410);
-      const task = yield* Effect.forkChild(registry.deliver(notice, Effect.succeed(true)));
+      const task = yield* Effect.forkChild(registry.deliver(notice, current, noPreview));
       yield* TestClock.adjust("100 millis");
       assert.equal(sent.length, 1);
       revoked.add(sessionId);
       yield* TestClock.adjust("5 seconds");
       yield* Fiber.join(task);
       revoked.clear();
-      yield* registry.deliver(notice, Effect.succeed(true));
+      yield* registry.deliver(notice, current, noPreview);
       assert.equal(sent.length, 1);
       yield* registry.register(secondId, second);
-      yield* registry.deliver(notice, Effect.succeed(true));
-      yield* registry.deliver(notice, Effect.succeed(true));
+      yield* registry.deliver(notice, current, noPreview);
+      yield* registry.deliver(notice, current, noPreview);
       assert.equal(sent.length, 2);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );

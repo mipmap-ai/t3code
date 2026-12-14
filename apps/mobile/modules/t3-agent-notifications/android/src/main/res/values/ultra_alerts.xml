@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">Agent alerts</string>
+    <string name="ultra_open_thread">Open thread</string>
+    <string name="ultra_reply">Reply</string>
+    <string name="ultra_review">Review</string>
+    <string name="ultra_approval_title">Approval requested</string>
+    <string name="ultra_approval_message">Review the request in Ultra Code.</string>
+    <string name="ultra_question_title">Agent question</string>
+    <string name="ultra_question_message">Your answer is needed.</string>
+    <string name="ultra_progress_title">Task in progress</string>
+    <string name="ultra_progress_message">The agent is working.</string>
+    <string name="ultra_completed_title">Task completed</string>
+    <string name="ultra_completed_message">The result is ready.</string>
+    <string name="ultra_failed_title">Task failed</string>
+    <string name="ultra_failed_message">Open the thread to inspect the error.</string>
+</resources>

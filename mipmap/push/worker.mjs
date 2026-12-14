@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 
 const messages = {
+  progress: "An agent is working.",
   approval: "An agent needs your approval.",
   question: "An agent has a question.",
   completed: "An agent finished a task.",
@@ -31,6 +32,105 @@ function validId(id) {
   );
 }
 
+const richKeys = new Set([
+  "eventId",
+  "environmentId",
+  "threadId",
+  "kind",
+  "platform",
+  "token",
+  "rich",
+  "requestId",
+  "replyable",
+  "groupId",
+  "runId",
+  "project",
+  "detail",
+  "image",
+  "progressCurrent",
+  "progressTotal",
+]);
+
+function validRich(event) {
+  const digest = /^[a-f0-9]{64}$/;
+  if (
+    event.rich !== "1" ||
+    !digest.test(event.groupId) ||
+    Object.keys(event).some((key) => !richKeys.has(key))
+  )
+    return false;
+  const request = event.kind === "approval" || event.kind === "question";
+  if (
+    request
+      ? !validId(event.requestId) || "runId" in event
+      : !digest.test(event.runId) || "requestId" in event
+  )
+    return false;
+  if ("replyable" in event && (event.kind !== "question" || event.replyable !== "1")) return false;
+  if ("progressCurrent" in event || "progressTotal" in event) {
+    if (
+      event.kind !== "progress" ||
+      !/^(0|[1-9]\d{0,6})$/.test(event.progressCurrent) ||
+      !/^[1-9]\d{0,6}$/.test(event.progressTotal) ||
+      Number(event.progressCurrent) > Number(event.progressTotal)
+    )
+      return false;
+  }
+  for (const [key, maximum] of [
+    ["project", 80],
+    ["detail", 180],
+  ]) {
+    if (
+      key in event &&
+      (!event[key] || event[key].length > maximum || /[\p{Cc}\p{Cs}]/u.test(event[key]))
+    )
+      return false;
+  }
+  return (
+    !("image" in event) ||
+    (event.kind === "completed" &&
+      event.image.length <= 1800 &&
+      event.image.length % 4 === 0 &&
+      /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(event.image))
+  );
+}
+
+const titles = {
+  approval: "Approval requested",
+  question: "An agent has a question",
+  progress: "Task in progress",
+  completed: "Task completed",
+  failed: "Task failed",
+};
+
+function applePayload(data) {
+  const { kind, groupId, project, detail, image, replyable, progressCurrent, progressTotal } = data;
+  const category = kind === "question" && !replyable ? "ULTRA_OPEN" : "ULTRA_" + kind.toUpperCase();
+  const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
+  const body = [steps, detail].filter(Boolean).join(" · ") || messages[kind];
+  const { project: _project, detail: _detail, ...routing } = data;
+  return {
+    aps: {
+      alert: { title: titles[kind], ...(project ? { subtitle: project } : {}), body },
+      category,
+      "thread-id": groupId,
+      ...(kind === "progress" ? { "interruption-level": "passive" } : { sound: "default" }),
+      ...(image ? { "mutable-content": 1 } : {}),
+    },
+    body: routing,
+  };
+}
+
+function richPayload(data, apple) {
+  const fields = { ...data };
+  for (const drop of ["image", "detail", "project", null]) {
+    const payload = apple ? applePayload(fields) : fields;
+    if (encoder.encode(JSON.stringify(payload)).length <= (apple ? 4096 : 3900)) return payload;
+    if (drop) delete fields[drop];
+  }
+  return null;
+}
+
 async function parseEvent(request) {
   if (
     request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
@@ -57,7 +157,9 @@ async function parseEvent(request) {
   );
   if (
     !event ||
-    Object.keys(event).length !== 6 ||
+    (event.rich === undefined
+      ? Object.keys(event).length !== 6 || event.kind === "progress"
+      : !validRich(event)) ||
     !Object.values(event).every((value) => typeof value === "string")
   )
     return null;
@@ -236,7 +338,8 @@ export class PushEvents {
     };
   }
 
-  async deliver({ eventId, environmentId, threadId, kind, platform, token }) {
+  async deliver({ platform, token, ...data }) {
+    const { eventId, kind } = data;
     if (
       this.storage.sql
         .exec("SELECT id FROM delivered WHERE id = ? AND expires > ?", eventId, Date.now())
@@ -244,13 +347,15 @@ export class PushEvents {
     )
       return 204;
     const { bearer, project } = await this.credentials(platform);
-    const data = { eventId, environmentId, threadId, kind };
+
     const alert = { title: "Ultra", body: messages[kind] };
     const apple = platform === "ios";
+    const rich = data.rich === "1" ? richPayload(data, apple) : null;
+    if (data.rich && !rich) return 400;
     const response = apple
       ? await post(
           "https://api.push.apple.com/3/device/" + token,
-          JSON.stringify({ aps: { alert, sound: "default" }, body: data }),
+          JSON.stringify(rich ?? { aps: { alert, sound: "default" }, body: data }),
           {
             authorization: "bearer " + bearer,
             "content-type": "application/json",
@@ -258,7 +363,7 @@ export class PushEvents {
             "apns-push-type": "alert",
             "apns-priority": "10",
             "apns-expiration": String(Math.floor(Date.now() / 1000) + 300),
-            "apns-collapse-id": eventId,
+            "apns-collapse-id": data.runId ?? eventId,
           },
         )
       : await post(
@@ -266,12 +371,16 @@ export class PushEvents {
           JSON.stringify({
             message: {
               token,
-              notification: alert,
-              data,
+              ...(rich ? {} : { notification: alert }),
+              data: rich ?? data,
               android: {
                 priority: "high",
                 ttl: "300s",
-                notification: { channel_id: "agent-alerts", sound: "default", tag: eventId },
+                ...(rich
+                  ? {}
+                  : {
+                      notification: { channel_id: "agent-alerts", sound: "default", tag: eventId },
+                    }),
               },
             },
           }),

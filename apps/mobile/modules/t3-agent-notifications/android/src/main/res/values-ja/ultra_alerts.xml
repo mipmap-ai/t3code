@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">エージェントのアラート</string>
+    <string name="ultra_open_thread">スレッドを開く</string>
+    <string name="ultra_reply">返信</string>
+    <string name="ultra_review">確認</string>
+    <string name="ultra_approval_title">承認リクエスト</string>
+    <string name="ultra_approval_message">Ultra Code でリクエストを確認してください。</string>
+    <string name="ultra_question_title">エージェントからの質問</string>
+    <string name="ultra_question_message">回答が必要です。</string>
+    <string name="ultra_progress_title">タスク進行中</string>
+    <string name="ultra_progress_message">エージェントが作業しています。</string>
+    <string name="ultra_completed_title">タスク完了</string>
+    <string name="ultra_completed_message">結果を確認できます。</string>
+    <string name="ultra_failed_title">タスク失敗</string>
+    <string name="ultra_failed_message">スレッドを開いてエラーを確認してください。</string>
+</resources>

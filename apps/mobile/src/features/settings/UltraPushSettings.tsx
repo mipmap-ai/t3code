@@ -57,6 +57,7 @@ export function UltraPushSettings() {
   const rows = [
     ["approval", gt`Approval requests`],
     ["question", gt`Questions`],
+    ["progress", gt`Task progress`],
     ["completion", gt`Completed turns`],
     ["failure", gt`Failed turns`],
   ] as const;
@@ -80,7 +81,7 @@ export function UltraPushSettings() {
       >
         <SettingsSection
           title={gt`Agent activity`}
-          footer={gt`Offline servers receive your changes when you reconnect. Alerts hide message contents.`}
+          footer={gt`Offline servers receive your changes when you reconnect.`}
         >
           <SettingsSwitchRow
             icon="bell.badge"
@@ -99,17 +100,29 @@ export function UltraPushSettings() {
           )}
         </SettingsSection>
         {preferences.enabled && (
-          <SettingsSection title={gt`Notify me about`}>
-            {rows.map(([key, label]) => (
+          <>
+            <SettingsSection title={gt`Notify me about`}>
+              {rows.map(([key, label]) => (
+                <SettingsSwitchRow
+                  key={key}
+                  label={label}
+                  disabled={saving}
+                  value={preferences[key] ?? false}
+                  onValueChange={(value) => void change(key, value)}
+                />
+              ))}
+            </SettingsSection>
+            <SettingsSection
+              footer={gt`Previews send project names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
+            >
               <SettingsSwitchRow
-                key={key}
-                label={label}
+                label={gt`Content previews`}
                 disabled={saving}
-                value={preferences[key]}
-                onValueChange={(value) => void change(key, value)}
+                value={preferences.previews ?? false}
+                onValueChange={(value) => void change("previews", value)}
               />
-            ))}
-          </SettingsSection>
+            </SettingsSection>
+          </>
         )}
       </ScreenScrollView>
     </SettingsScreen>

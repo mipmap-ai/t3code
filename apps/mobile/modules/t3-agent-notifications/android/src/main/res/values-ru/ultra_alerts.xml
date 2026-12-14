@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">Оповещения агентов</string>
+    <string name="ultra_open_thread">Открыть тред</string>
+    <string name="ultra_reply">Ответить</string>
+    <string name="ultra_review">Проверить</string>
+    <string name="ultra_approval_title">Запрос одобрения</string>
+    <string name="ultra_approval_message">Проверьте запрос в Ultra Code.</string>
+    <string name="ultra_question_title">Вопрос агента</string>
+    <string name="ultra_question_message">Требуется ваш ответ.</string>
+    <string name="ultra_progress_title">Задача выполняется</string>
+    <string name="ultra_progress_message">Агент работает.</string>
+    <string name="ultra_completed_title">Задача выполнена</string>
+    <string name="ultra_completed_message">Результат готов.</string>
+    <string name="ultra_failed_title">Сбой задачи</string>
+    <string name="ultra_failed_message">Откройте тред, чтобы посмотреть ошибку.</string>
+</resources>

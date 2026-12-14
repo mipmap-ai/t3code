@@ -1,3 +1,65 @@
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type { ThreadRequestFocus } from "../../state/thread-request-focus";
+
+export interface UltraNotificationAction {
+  readonly target: ThreadRequestFocus;
+  readonly eventId: string;
+  readonly notificationId: string;
+  readonly reply?: string;
+}
+
+function validId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 1024 &&
+    id !== "." &&
+    id !== ".." &&
+    !/[\s\p{Cc}\p{Cs}]/u.test(id)
+  );
+}
+
+function requestAction(
+  response: unknown,
+  data: Record<string, unknown> | null,
+): UltraNotificationAction | null {
+  if (
+    data?.rich !== "1" ||
+    (data.kind !== "question" && data.kind !== "approval") ||
+    typeof response !== "object" ||
+    response === null ||
+    !validId(data.environmentId) ||
+    !validId(data.threadId) ||
+    !validId(data.requestId) ||
+    typeof data.eventId !== "string" ||
+    !/^[a-f0-9]{64}$/.test(data.eventId) ||
+    data.deepLink !== undefined
+  )
+    return null;
+  const notificationId = identifierFromNotificationResponse(response);
+  if (!notificationId) return null;
+  const reply =
+    data.kind === "question" &&
+    data.replyable === "1" &&
+    "actionIdentifier" in response &&
+    response.actionIdentifier === "ultra.reply" &&
+    "userText" in response &&
+    typeof response.userText === "string"
+      ? response.userText.trim()
+      : undefined;
+  return {
+    target: {
+      kind: data.kind,
+      environmentId: EnvironmentId.make(data.environmentId),
+      threadId: ThreadId.make(data.threadId),
+      requestId: RuntimeRequestId.make(data.requestId),
+    },
+    eventId: data.eventId,
+    notificationId,
+    ...(reply ? { reply } : {}),
+  };
+}
+
 function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
   if (typeof response !== "object" || response === null) {
     return null;
@@ -84,7 +146,7 @@ export function threadDeepLinkOnScreen(pathname: string): string | null {
 export function extractAgentNotificationDeepLink(response: unknown): string | null {
   const data = dataFromNotificationResponse(response);
   const deepLink = data?.deepLink;
-  if (typeof deepLink === "string") {
+  if (data?.rich !== "1" && typeof deepLink === "string") {
     const normalizedDeepLink = normalizeThreadDeepLink(deepLink);
     if (normalizedDeepLink) {
       return normalizedDeepLink;
@@ -103,14 +165,14 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
-}): void {
+}): UltraNotificationAction | null {
   const data = dataFromNotificationResponse(input.response);
   const responseId =
     typeof data?.eventId === "string" && data.eventId && typeof data.environmentId === "string"
       ? JSON.stringify([data.environmentId, data.eventId])
       : identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
-    return;
+    return null;
   }
   const deepLink = extractAgentNotificationDeepLink(input.response);
   if (deepLink) {
@@ -119,4 +181,5 @@ export function routeAgentNotificationResponseOnce(input: {
   if (responseId) {
     input.handledResponseIds.add(responseId);
   }
+  return deepLink ? requestAction(input.response, data) : null;
 }
