@@ -1,15 +1,78 @@
+import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authorization";
+import {
+  BearerConnectionTarget,
+  RelayConnectionTarget,
+  type PreparedConnection,
+} from "@t3tools/client-runtime/connection";
+import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import { EnvironmentId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { directPushBase, syncUltraPush } from "./ultraPushHttp";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   initialUltraPushPreferences,
   isUltraPushPreferences,
   serializePushUpdates,
-  syncUltraPush,
   ultraPushBaseUrl,
 } from "./ultraPush";
 import { routeAgentNotificationResponseOnce } from "./notificationPayload";
 
 describe("direct Ultra notifications", () => {
-  const target = { base: "https://mini.test", bearer: "fixture-session" };
+  const environmentId = EnvironmentId.make("mini");
+  const directConnection = { connectionId: "direct-1", httpBaseUrl: "https://mini.test" };
+  const target: PreparedConnection = {
+    environmentId,
+    label: "Mini",
+    httpBaseUrl: directConnection.httpBaseUrl,
+    socketUrl: "wss://mini.test/ws",
+    target: new BearerConnectionTarget({
+      environmentId,
+      label: "Mini",
+      connectionId: directConnection.connectionId,
+    }),
+    httpAuthorization: { _tag: "Bearer", token: "fixture-session" },
+  };
+  const directAuth = {
+    _tag: "Dpop",
+    accessToken: "expired",
+    expiresAtEpochMs: 0,
+    directConnection,
+  } as const;
+  const paired = { ...target, httpAuthorization: directAuth };
+  function harness(send: typeof fetch) {
+    const renew = vi.fn<RemoteEnvironmentAuthorization["Service"]["authorizeDirectDpopHttp"]>(
+      (connection, rejected) =>
+        Effect.succeed({
+          ...directAuth,
+          directConnection: connection,
+          accessToken: rejected ? "renewed" : "current",
+        }),
+    );
+    const proof = vi.fn<ManagedRelay.ManagedRelayDpopSigner["Service"]["createProof"]>((input) =>
+      Effect.succeed("proof-" + input.accessToken),
+    );
+    const run = (...args: Parameters<typeof syncUltraPush>) =>
+      syncUltraPush(...args).pipe(
+        Effect.provide(layerRemoteHttpClient(send)),
+        Effect.provideService(ManagedRelay.ManagedRelayDpopSigner, {
+          thumbprint: Effect.succeed("thumbprint"),
+          createProof: proof,
+        }),
+        Effect.provideService(RemoteEnvironmentAuthorization, {
+          authorizeBearer: () => Effect.die("unexpected"),
+          authorizeDpop: () => Effect.die("unexpected"),
+          authorizeDirectDpop: () => Effect.die("unexpected"),
+          authorizeDpopHttp: () => Effect.die("unexpected relay"),
+          authorizeDirectDpopHttp: renew,
+          rememberCheckedDescriptor: () => Effect.void,
+          renewDpopBeforeExpiry: () => Effect.die("unexpected"),
+        }),
+        Effect.orElseSucceed(() => false),
+        Effect.runPromise,
+      );
+    return { run, renew, proof };
+  }
   const preferences = { ...initialUltraPushPreferences, enabled: true, question: false };
   it("requires explicit consent and valid preferences", () => {
     expect(initialUltraPushPreferences.enabled).toBe(false);
@@ -39,40 +102,101 @@ describe("direct Ultra notifications", () => {
     async (platform) => {
       const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
       const device = { platform, token: "fixture-device" };
-      expect(await syncUltraPush(target, preferences, device, send)).toBe(true);
-      expect(send).toHaveBeenCalledWith("https://mini.test/api/ultra/push/register", {
-        method: "POST",
-        credentials: "omit",
-        redirect: "error",
-        signal: expect.any(AbortSignal),
-        headers: { Authorization: "Bearer fixture-session", "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...device,
-          preferences: { approval: true, question: false, completion: true, failure: true },
-        }),
+      expect(await harness(send).run(target, preferences, device)).toBe(true);
+      const [url, init] = send.mock.calls[0] ?? [];
+      expect(String(url)).toBe("https://mini.test/api/ultra/push/register");
+      expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error" });
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-session");
+      expect(await new Response(init?.body).json()).toEqual({
+        ...device,
+        preferences: { approval: true, question: false, completion: true, failure: true },
       });
     },
   );
   it("removes the registration on permission loss or disable without sending the token", async () => {
     const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
-    await syncUltraPush(target, preferences, null, send);
-    await syncUltraPush(
-      target,
-      initialUltraPushPreferences,
-      { platform: "ios", token: "unused" },
-      send,
-    );
-    expect(send.mock.calls.map(([url, init]) => [url, init?.body])).toEqual(
+    const { run } = harness(send);
+    await run(target, preferences, null);
+    await run(target, initialUltraPushPreferences, { platform: "ios", token: "unused" });
+    expect(
+      await Promise.all(
+        send.mock.calls.map(async ([url, init]) => [
+          String(url),
+          await new Response(init?.body).text(),
+        ]),
+      ),
+    ).toEqual(
       Array.from({ length: 2 }, () => ["https://mini.test/api/ultra/push/unregister", "{}"]),
     );
   });
+  it("rejects relay, cookie, mismatched credential and insecure destinations", async () => {
+    const send = vi.fn<typeof fetch>();
+    const { run, renew, proof } = harness(send);
+    for (const invalid of [
+      { ...paired, target: new RelayConnectionTarget({ environmentId, label: "relay" }) },
+      { ...paired, httpAuthorization: null },
+      {
+        ...paired,
+        httpAuthorization: { _tag: "Dpop" as const, accessToken: "relay", expiresAtEpochMs: 0 },
+      },
+      { ...paired, httpBaseUrl: "https://other.test" },
+      {
+        ...paired,
+        httpAuthorization: {
+          ...directAuth,
+          directConnection: { ...directConnection, connectionId: "other" },
+        },
+      },
+      { ...target, httpBaseUrl: "http://unsafe.test" },
+    ]) {
+      expect(directPushBase(invalid)).toBeNull();
+      expect(await run(invalid, preferences, { platform: "ios", token: "private" })).toBe(false);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(renew).not.toHaveBeenCalled();
+    expect(proof).not.toHaveBeenCalled();
+  });
+  it.each(["register", "unregister"])(
+    "signs direct DPoP %s and renews a rejected credential once",
+    async (action) => {
+      const send = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const { run, renew, proof } = harness(send);
+      const url = "https://mini.test/api/ultra/push/" + action;
+      expect(
+        await run(
+          paired,
+          preferences,
+          action === "register" ? { platform: "android", token: "private" } : null,
+        ),
+      ).toBe(true);
+      expect(renew.mock.calls).toEqual([
+        [directConnection, undefined],
+        [directConnection, "current"],
+      ]);
+      expect(proof.mock.calls).toEqual(
+        ["current", "renewed"].map((accessToken) => [{ url, method: "POST", accessToken }]),
+      );
+      expect(
+        send.mock.calls.map(([address, init]) => {
+          const headers = new Headers(init?.headers);
+          return [String(address), headers.get("authorization"), headers.get("dpop")];
+        }),
+      ).toEqual([
+        [url, "DPoP current", "proof-current"],
+        [url, "DPoP renewed", "proof-renewed"],
+      ]);
+    },
+  );
   it("never reports unsupported or unreachable endpoints as ready", async () => {
     const send = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockRejectedValueOnce(new Error("offline"));
-    expect(await syncUltraPush(target, preferences, null, send)).toBe(false);
-    expect(await syncUltraPush(target, preferences, null, send)).toBe(false);
+    expect(await harness(send).run(target, preferences, null)).toBe(false);
+    expect(await harness(send).run(target, preferences, null)).toBe(false);
   });
   it("serializes token changes and opt-out while a write is in progress", async () => {
     let enabled = true;

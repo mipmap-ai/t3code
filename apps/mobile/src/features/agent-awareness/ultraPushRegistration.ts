@@ -1,3 +1,8 @@
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import { provideAtomRuntime } from "@t3tools/client-runtime/state/runtime";
+import * as Effect from "effect/Effect";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { directPushBase, syncUltraPush } from "./ultraPushHttp";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Notifications from "expo-notifications";
@@ -7,12 +12,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { savedPushPreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { isUltraPushProfile } from "./ultraPushProfile";
-import {
-  type PushDestination,
-  serializePushUpdates,
-  syncUltraPush,
-  ultraPushBaseUrl,
-} from "./ultraPush";
+import { serializePushUpdates } from "./ultraPush";
 
 type PushStatus = "waiting" | "syncing" | "ready" | "blocked" | "failed";
 export const ultraPushStatus = Atom.make<PushStatus>("waiting").pipe(Atom.keepAlive);
@@ -20,19 +20,13 @@ export const ultraPushStatus = Atom.make<PushStatus>("waiting").pipe(Atom.keepAl
 const registration = Atom.make((get) => {
   const preferences = get(savedPushPreferencesAtom);
   if (!preferences) return null;
-  const targets: PushDestination[] = [];
+  const targets: PreparedConnection[] = [];
   for (const [id, entry] of get(environmentCatalog.catalogValueAtom).entries) {
     if (entry.enabled === false) continue;
     const state = get(environmentCatalog.stateAtom(id));
     if (!AsyncResult.isSuccess(state) || state.value.phase !== "connected") continue;
     const connection = Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(id)));
-    if (
-      connection?.target._tag !== "BearerConnectionTarget" ||
-      connection.httpAuthorization?._tag !== "Bearer"
-    )
-      continue;
-    const base = ultraPushBaseUrl(connection.httpBaseUrl);
-    if (base) targets.push({ base, bearer: connection.httpAuthorization.token });
+    if (connection && directPushBase(connection)) targets.push(connection);
   }
   return { preferences, targets };
 });
@@ -84,7 +78,13 @@ export function installUltraPush(): () => void {
     if (disposed || appAtomRegistry.get(registration) !== snapshot) return;
     const device = granted && token ? ({ platform, token } as const) : null;
     const results = await Promise.all(
-      targets.map((target) => syncUltraPush(target, preferences, device, fetch)),
+      targets.map((target) =>
+        syncUltraPush(target, preferences, device).pipe(
+          provideAtomRuntime(appAtomRegistry, connectionAtomRuntime),
+          Effect.orElseSucceed(() => false),
+          Effect.runPromise,
+        ),
+      ),
     );
     status(
       results.includes(false) ? "failed" : preferences.enabled && !granted ? "blocked" : "ready",

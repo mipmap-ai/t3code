@@ -16,6 +16,7 @@ import {
 import { DateTime, Effect, Fiber, FileSystem, Layer, Option, Ref } from "effect";
 import { HttpRouter, HttpServerRequest } from "effect/http";
 import * as TestClock from "effect/testing/TestClock";
+import { makeDpopKey } from "../auth/dpop.testkit.ts";
 import * as Auth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -154,7 +155,13 @@ describe("Ultra push", () => {
       const cloud = yield* auth.issueSession({ subject: "cloud-connect" });
       const route = yield* HttpRouter.toHttpEffect(layerUltraPushRoutes);
       const writes: string[] = [];
-      const post = (action: string, body: string, subject = "one-time-token", configured = true) =>
+      const post = (
+        action: string,
+        body: string,
+        subject = "one-time-token",
+        configured = true,
+        proof?: { authorization: string; dpop: string },
+      ) =>
         route.pipe(
           Effect.provideService(
             HttpServerRequest.HttpServerRequest,
@@ -163,7 +170,9 @@ describe("Ultra push", () => {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
+                  host: "example.test",
                   authorization: "Bearer " + (subject === "one-time-token" ? paired : cloud).token,
+                  ...proof,
                 },
                 body,
               }),
@@ -193,6 +202,36 @@ describe("Ultra push", () => {
       assert.equal(yield* post("unregister", json), 400);
       assert.equal(yield* post("unregister", "{}", "one-time-token", false), 204);
       assert.deepEqual(writes, [paired.sessionId + "ios", paired.sessionId]);
+      const key = makeDpopKey();
+      const pairing = yield* auth.issuePairingCredential({
+        scopes: [AuthOrchestrationOperateScope],
+      });
+      const { access_token: token } = yield* auth.exchangeBootstrapCredentialForAccessToken(
+        pairing.credential,
+        undefined,
+        { deviceType: "mobile", os: "Android", browser: "Ultra", ipAddress: "192.168.1.23" },
+        { proofKeyThumbprint: key.thumbprint },
+      );
+      const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
+      for (const action of ["register", "unregister"]) {
+        const proof = {
+          authorization: `DPoP ${token}`,
+          dpop: key.sign({
+            method: "POST",
+            url: "https://example.test/api/ultra/push/" + action,
+            token,
+            iat,
+          }),
+        };
+        const body = action === "register" ? json : "{}";
+        assert.equal(yield* post(action, body, "one-time-token", true, proof), 204);
+        const replay = yield* Effect.flip(post(action, body, "one-time-token", true, proof));
+        assert.equal(replay._tag, "EnvironmentAuthInvalidError");
+        if (replay._tag === "EnvironmentAuthInvalidError")
+          assert.equal(replay.dpopFailureReason, "replay");
+      }
+      assert.equal(writes.length, 4);
+      assert.equal(writes[2], writes[3] + "ios");
       assert.isFalse(
         isPaired({
           method: "browser-session-cookie",
