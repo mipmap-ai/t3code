@@ -3,7 +3,7 @@ import * as Notifications from "expo-notifications";
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
-import { handleUltraNotificationAction } from "./ultraNotificationAction";
+import { handleUltraNotificationAction, handleOutcomeRecheck } from "./ultraNotificationAction";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
@@ -32,7 +32,13 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
     if (disposed) return;
-    const action = routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
+    const action = routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      response,
+      navigate,
+      recheck: (input) =>
+        whenRootNavigationReady(() => handleOutcomeRecheck(input, lifetime.signal)),
+    });
     if (action) {
       whenRootNavigationReady(() => handleUltraNotificationAction(action, lifetime.signal));
     }

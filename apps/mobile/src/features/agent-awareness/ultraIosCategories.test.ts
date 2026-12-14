@@ -12,6 +12,7 @@ describe("Ultra iOS notification actions", () => {
     ).toEqual([
       ["ULTRA_APPROVAL", ["ultra.review"]],
       ["ULTRA_QUESTION", ["ultra.reply", "ultra.open"]],
+      ["ULTRA_OUTCOME", ["ultra.recheck", "ultra.proof"]],
       ["ULTRA_OPEN", ["ultra.open"]],
       ["ULTRA_PROGRESS", ["ultra.open"]],
       ["ULTRA_COMPLETED", ["ultra.open"]],

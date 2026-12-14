@@ -1,3 +1,4 @@
+import { UltraPush } from "../../relay/UltraPush.ts";
 import * as AssetSigner from "../../assets/AssetSigner.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -292,45 +293,69 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
   ),
 );
 
-it.effect("captures send_to_user results for providers that drop MCP outputs", () =>
-  Effect.gen(function* () {
-    const server = yield* McpServer.McpServer;
-    const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
-    const draft = "### Status\n\nAll checks passed.";
-    const result = yield* server
-      .callTool({ name: "send_to_user", arguments: { message: draft } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
+it.effect(
+  "binds watches to the caller and captures send_to_user results for providers that drop MCP outputs",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      const watch = { check: "Playback", command: "./verify", revision: "a".repeat(40) };
+      const arm = (input: typeof watch | null) =>
+        server
+          .callTool({ name: "watch_outcome", arguments: { watch: input } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      expect((yield* arm(watch)).structuredContent).toMatchObject({ watching: true });
+      expect((yield* arm(null)).structuredContent).toMatchObject({ watching: false });
+      expect(yield* arm({ ...watch, revision: "HEAD" }).pipe(Effect.flip)).toMatchObject({
+        _tag: "InvalidParams",
+      });
+      const draft = "### Status\n\nAll checks passed.";
+      const result = yield* server
+        .callTool({ name: "send_to_user", arguments: { message: draft } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).not.toBe(true);
+      expect(
+        yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: draft }),
+      ).toEqual({ sentMessage: draft });
+      expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: draft })).toBe(
+        undefined,
       );
-    expect(result.isError).not.toBe(true);
-    expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: draft })).toEqual(
-      { sentMessage: draft },
-    );
-    expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: draft })).toBe(
-      undefined,
-    );
 
-    const invalid = yield* server
-      .callTool({ name: "send_to_user", arguments: { message: "" } })
-      .pipe(
-        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
-        Effect.provideService(McpSchema.McpServerClient, client),
-        Effect.flip,
-      );
-    expect(invalid).toMatchObject({ _tag: "InvalidParams" });
-    expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: "" })).toEqual({
-      isError: true,
-    });
-  }).pipe(
-    Effect.provide(
-      McpHttpServer.layerMessageToolkit.pipe(
-        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-        Layer.provideMerge(McpProviderSessions.layer),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+      const invalid = yield* server
+        .callTool({ name: "send_to_user", arguments: { message: "" } })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+          Effect.flip,
+        );
+      expect(invalid).toMatchObject({ _tag: "InvalidParams" });
+      expect(yield* mcpSessions.takeToolResult(threadId, "send_to_user", { message: "" })).toEqual({
+        isError: true,
+      });
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerMessageToolkit.pipe(
+          Layer.provide(
+            Layer.succeed(UltraPush, {
+              configured: true,
+              watch: (id) => Effect.succeed(id === threadId),
+              recheck: () => Effect.succeed(false),
+              register: () => Effect.void,
+              unregister: () => Effect.void,
+            }),
+          ),
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(McpProviderSessions.layer),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        ),
       ),
     ),
-  ),
 );
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {

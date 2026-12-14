@@ -43,6 +43,9 @@ internal object UltraAlerts {
     "eventId",
     "kind",
     "requestId",
+    "runId",
+    "outcome",
+    "proofMessageId",
     "replyable"
   )
 
@@ -133,7 +136,15 @@ internal object UltraAlerts {
       NotificationAction(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, null, true)
     )
     val (titleId, messageId) = labels.getValue(data.getValue("kind"))
-    val message = context.getString(messageId)
+    val verdict = when (data["outcome"]) {
+      "passed" -> R.string.ultra_passed
+      "failed" -> R.string.ultra_failed
+      "blocked" -> R.string.ultra_blocked
+      else -> null
+    }
+    val message = context.getString(if (verdict == null) messageId else R.string.ultra_proof)
+    val title = if (verdict == null) context.getString(titleId) else
+      listOfNotNull(context.getString(verdict), data["check"]?.take(64)).joinToString(" · ")
     val detail = data["detail"]?.take(180)
     val group = notification.notificationRequest.content.group
     val publicVersion = NotificationCompat.Builder(context, CHANNEL)
@@ -143,7 +154,7 @@ internal object UltraAlerts {
       .build()
     val builder = NotificationCompat.Builder(context, CHANNEL)
       .setSmallIcon(icon)
-      .setContentTitle(context.getString(titleId))
+      .setContentTitle(title)
       .setContentText(detail ?: message)
       .setSubText(data["project"]?.take(80))
       .setAutoCancel(true)
@@ -151,7 +162,9 @@ internal object UltraAlerts {
       .setVisibility(visibility(data))
       .setPublicVersion(publicVersion)
       .setStyle(
-        NotificationCompat.BigTextStyle().bigText(listOfNotNull(message, detail).joinToString("\n"))
+        NotificationCompat.BigTextStyle().bigText(
+          if (verdict != null) detail ?: message else listOfNotNull(message, detail).joinToString("\n")
+        )
       )
     if (group != null) {
       builder.setGroup(group)
@@ -170,7 +183,22 @@ internal object UltraAlerts {
     if (kind == "question" && data["replyable"] == "1" && !data["requestId"].isNullOrBlank()) {
       builder.addAction(replyAction(context, notification))
     }
-    val label = if (kind == "approval") R.string.ultra_review else R.string.ultra_open_thread
+    if (verdict != null && digest.matches(data["runId"].orEmpty())) {
+      val retry = NotificationsService.createNotificationResponseIntent(
+        context,
+        notification,
+        NotificationAction("ultra.recheck", context.getString(R.string.ultra_retry), true)
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(0, context.getString(R.string.ultra_retry), retry)
+          .setAuthenticationRequired(true).build()
+      )
+    }
+    val label = when {
+      verdict != null -> R.string.ultra_proof
+      kind == "approval" -> R.string.ultra_review
+      else -> R.string.ultra_open_thread
+    }
     builder.addAction(
       NotificationCompat.Action.Builder(0, context.getString(label), open)
         .setAuthenticationRequired(true).build()
@@ -181,7 +209,7 @@ internal object UltraAlerts {
   // PRIVATE alone can expose content on devices configured to show every lock-screen detail.
   private fun visibility(data: Map<String, String>): Int {
     val hasPreview =
-      data.containsKey("detail") || data.containsKey("project") || data.containsKey("image")
+      data.containsKey("check") || data.containsKey("detail") || data.containsKey("project") || data.containsKey("image")
     val unprotectedReply = Build.VERSION.SDK_INT < 31 && data["replyable"] == "1"
     return if (hasPreview ||
       unprotectedReply

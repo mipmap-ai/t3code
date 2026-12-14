@@ -3,12 +3,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
 import {
+  CommandId,
+  MessageId,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
-  type ThreadId,
+  ThreadId,
   type ProjectId,
   type OrchestrationV2TurnItem,
   RunId,
@@ -26,6 +28,13 @@ import { ServerConfig } from "../config.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { readReleaseBuilds, type ReleaseBuild } from "./UltraReleaseReceipts.ts";
 import { thumbnail } from "./UltraPushThumbnail.ts";
+import {
+  makeWatches,
+  resolveOutcome,
+  verifierCommand,
+  WatchInput,
+  type Outcome,
+} from "./VerifiedOutcome.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const Polls = Schema.Struct({
@@ -141,6 +150,8 @@ interface Notification {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly sourceId: string;
+  readonly outcome?: Outcome;
+  readonly proofMessageId?: MessageId;
   readonly release?: ReleaseBuild;
   readonly stage?: "starting" | "running" | "steps";
   readonly progressCurrent?: string;
@@ -347,7 +358,8 @@ export const payload = Effect.fnUntraced(function* (
   const groupId = yield* hash([environmentId, context.projectId]);
   const project =
     !notice.release && prefs.previews && preview.project && previewText(preview.project, 80);
-  const text = kind === "completed" ? context.title : preview.detail;
+  const text = notice.outcome?.detail ?? (kind === "completed" ? context.title : preview.detail);
+  const check = prefs.previews && notice.outcome && previewText(notice.outcome.check, 64);
   const detail = !notice.release && prefs.previews && text && previewText(text, 180);
   return {
     ...base,
@@ -360,9 +372,16 @@ export const payload = Effect.fnUntraced(function* (
     ...(kind === "progress" && notice.progressCurrent && notice.progressTotal
       ? { progressCurrent: notice.progressCurrent, progressTotal: notice.progressTotal }
       : {}),
+    ...(notice.outcome ? { outcome: notice.outcome.status } : {}),
+    ...(notice.outcome && notice.proofMessageId ? { proofMessageId: notice.proofMessageId } : {}),
+    ...(check ? { check } : {}),
     ...(project ? { project } : {}),
     ...(detail ? { detail } : {}),
-    ...(kind === "completed" && !notice.release && prefs.previews && preview.image
+    ...(kind === "completed" &&
+    !notice.release &&
+    !notice.outcome &&
+    prefs.previews &&
+    preview.image
       ? { image: preview.image }
       : {}),
   };
@@ -416,7 +435,11 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
           (device) =>
             Effect.gen(function* () {
               const key = preferences[notice.kind];
-              if (!device.preferences[key] || (notice.kind === "progress" && !device.rich)) return;
+              if (
+                !device.preferences[key] ||
+                ((notice.kind === "progress" || notice.outcome) && !device.rich)
+              )
+                return;
               for (const delay of [0, 1000, 4000]) {
                 if (delay > 0) yield* Effect.sleep(delay);
                 const context = yield* current;
@@ -424,7 +447,7 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
                 if (!(yield* active(device.sessionId, device.rich === true)))
                   return yield* unregister(device.sessionId, device.token);
                 const preview =
-                  device.rich && !notice.release
+                  device.rich && !notice.release && !notice.outcome
                     ? yield* enrich(context, device.preferences.previews === true)
                     : {};
                 if (device.rich && device.preferences.previews) {
@@ -462,10 +485,16 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
   return { register, unregister, deliver };
 });
 
+export const Recheck = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+});
 export class UltraPush extends Context.Service<
   UltraPush,
   {
     readonly configured: boolean;
+    readonly watch: (id: ThreadId, input: typeof WatchInput.Type | null) => Effect.Effect<boolean>;
+    readonly recheck: (input: typeof Recheck.Type) => Effect.Effect<boolean>;
     readonly register: (
       id: AuthSessionId,
       input: Registration,
@@ -512,8 +541,71 @@ export const layer = Layer.effect(
                 Effect.map((response) => response.status),
               ),
     );
+    const environmentId = yield* environment.getEnvironmentId;
+    const digest = yield* Digest.Digest;
+    const hash = (value: string) =>
+      digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
+    const watches = config && (yield* makeWatches(store).pipe(Effect.orElseSucceed(() => null)));
+    const watch = Effect.fn("UltraPush.watch")(
+      function* (id: ThreadId, input: typeof WatchInput.Type | null) {
+        if (!watches) return false;
+        const thread = yield* threads.getThreadShell(id);
+        if (!thread?.activeRunId || thread.archivedAt !== null || thread.deletedAt !== null)
+          return false;
+        if (!input) yield* watches.change(id);
+        else
+          yield* watches.change(id, {
+            threadId: id,
+            runId: thread.activeRunId,
+            revision: input.revision,
+            check: input.check,
+            commandHash: yield* hash(verifierCommand(input.command)),
+            armedAt: yield* Clock.currentTimeMillis,
+          });
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
+    );
+    const recheck = Effect.fn("UltraPush.recheck")(
+      function* ({ threadId, runId }: typeof Recheck.Type) {
+        const thread = yield* threads.getThreadShell(threadId);
+        if (
+          !watches ||
+          !thread?.latestRunId ||
+          thread.activeRunId ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null ||
+          isSnoozed(thread, yield* Clock.currentTimeMillis)
+        )
+          return false;
+        const previous = watches.find(threadId, thread.latestRunId);
+        if (
+          !previous ||
+          (yield* hash(yield* encodeIdentity([environmentId, threadId, previous.runId]))) !== runId
+        )
+          return false;
+        const id = "ultra-recheck-" + runId;
+        const armedAt = yield* Clock.currentTimeMillis;
+        const result = yield* threads.sendToThread({
+          projectId: thread.projectId,
+          threadId,
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          text:
+            "Run the previous outcome check again on revision " +
+            previous.revision +
+            ". Use the same verifier and report the evidence here. Do not change the project or deploy anything.",
+          mode: "queue",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "mobile",
+        });
+        yield* watches.change(threadId, { ...previous, armedAt, runId: result.run.id });
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
+    );
     if (config !== null) {
-      const environmentId = yield* environment.getEnvironmentId;
       const home = NodeOS.homedir();
       const polls = yield* (yield* FileSystem.FileSystem)
         .readFileString((yield* Path.Path).join(home, ".ultra-push", "automation.json"))
@@ -597,6 +689,38 @@ export const layer = Layer.effect(
                     return;
                   }
                 }
+                const watched = watches?.find(notice.threadId, notice.sourceId);
+                if (watched && (notice.kind === "completed" || notice.kind === "failed")) {
+                  const { turnItems, messages } = yield* threads.getThreadRecords(
+                    notice.threadId,
+                    ["turnItems", "messages"],
+                    {
+                      messageRunIds: [watched.runId],
+                      messageRoles: ["assistant"],
+                      recentMessageLimit: 3,
+                      turnItemRunId: watched.runId,
+                      turnItemTypes: ["command_execution"],
+                    },
+                  );
+                  const outcome = yield* resolveOutcome(
+                    watched,
+                    turnItems.filter((item) => item.type === "command_execution"),
+                    hash,
+                  );
+                  const report = messages.findLast(
+                    (message) =>
+                      message.runId === watched.runId &&
+                      message.role === "assistant" &&
+                      !message.streaming,
+                  );
+                  yield* send({
+                    ...notice,
+                    ...(report ? { proofMessageId: report.id } : {}),
+                    kind: outcome.status === "passed" ? "completed" : "failed",
+                    outcome,
+                  });
+                  return;
+                }
                 yield* send(notice);
               }).pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
@@ -608,6 +732,8 @@ export const layer = Layer.effect(
     }
     return UltraPush.of({
       configured: config !== null,
+      watch,
+      recheck,
       register: registry.register,
       unregister: registry.unregister,
     });

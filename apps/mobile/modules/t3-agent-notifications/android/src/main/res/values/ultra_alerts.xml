@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">The result is ready.</string>
     <string name="ultra_failed_title">Task failed</string>
     <string name="ultra_failed_message">Open the thread to inspect the error.</string>
+    <string name="ultra_retry">Run again</string>
+    <string name="ultra_proof">View proof</string>
+    <string name="ultra_passed">Check passed</string>
+    <string name="ultra_failed">Check failed</string>
+    <string name="ultra_blocked">Verification blocked</string>
 </resources>

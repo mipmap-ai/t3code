@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">结果已就绪。</string>
     <string name="ultra_failed_title">任务失败</string>
     <string name="ultra_failed_message">打开会话查看错误。</string>
+    <string name="ultra_retry">重新运行</string>
+    <string name="ultra_proof">查看证据</string>
+    <string name="ultra_passed">验证通过</string>
+    <string name="ultra_failed">验证失败</string>
+    <string name="ultra_blocked">验证受阻</string>
 </resources>
