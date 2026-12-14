@@ -20,9 +20,6 @@ import {
 const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
 const LOCAL_LABEL = "Journey Desk";
 const PEER_LABEL = "Lab Host";
-const PEER_VERSION = JSON.parse(
-  NodeFS.readFileSync(NodePath.join(repoRoot, "apps/server/package.json"), "utf8"),
-).version;
 const LIVE_HEALTH = /^(Healthy|Under pressure)$/;
 
 const parent = process.env.T3_PATCHER_TMP || process.env.TMPDIR || NodeOS.tmpdir();
@@ -136,6 +133,17 @@ async function peerPairingUrl() {
   return url;
 }
 
+// The bundled peer can be newer than the checkout's package.json, so ask the peer itself.
+async function peerServerVersion(pairingUrl) {
+  const response = await fetch(new URL("/.well-known/t3/environment", pairingUrl));
+  if (!response.ok) throw new Error(`peer descriptor answered ${response.status}`);
+  const version = (await response.json()).serverVersion;
+  if (typeof version !== "string" || version.length === 0) {
+    throw new Error("peer descriptor has no serverVersion");
+  }
+  return version;
+}
+
 async function settled(page) {
   await page.evaluate(() =>
     Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {}))),
@@ -217,7 +225,8 @@ try {
       for (const tile of ["Uptime", "Response", "Last heartbeat", "Version"]) {
         await server.getByText(tile, { exact: true }).first().waitFor();
       }
-      await server.getByText(PEER_VERSION, { exact: true }).first().waitFor();
+      const peerVersion = await peerServerVersion(await pairingUrl);
+      await server.getByText(peerVersion, { exact: true }).first().waitFor();
       await server.getByText("Connected", { exact: true }).first().waitFor();
       const history = page.locator("#machine-history");
       await history.getByText(/^Samples every /).waitFor();
