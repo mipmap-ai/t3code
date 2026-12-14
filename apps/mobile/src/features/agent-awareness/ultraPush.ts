@@ -46,46 +46,6 @@ export function ultraPushBaseUrl(base: string): string | null {
   return url.href.replace(/\/$/, "");
 }
 
-export interface PushDestination {
-  readonly base: string;
-  readonly bearer: string;
-}
-
-export async function syncUltraPush(
-  destination: PushDestination,
-  preferences: UltraPushPreferences,
-  device: { readonly platform: "ios" | "android"; readonly token: string } | null,
-  send: typeof fetch,
-): Promise<boolean> {
-  const { enabled, approval, question, completion, failure } = preferences;
-  const register = enabled && device !== null;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-  try {
-    const response = await send(
-      destination.base + "/api/ultra/push/" + (register ? "register" : "unregister"),
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + destination.bearer,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(
-          register ? { ...device, preferences: { approval, question, completion, failure } } : {},
-        ),
-        credentials: "omit",
-        redirect: "error",
-        signal: controller.signal,
-      },
-    );
-    return response.status === 204;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 // A preference change during registration must finish after the in-flight write.
 export function serializePushUpdates(sync: () => Promise<void>, failed: () => void) {
   let pending = false;
