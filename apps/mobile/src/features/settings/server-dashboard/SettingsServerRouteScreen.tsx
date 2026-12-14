@@ -12,7 +12,10 @@ import {
   ultraFreshness,
   ultraHealthSummary,
 } from "@t3tools/client-runtime/state/ultra-server-dashboard";
-import { createUltraEnrollmentProof } from "@t3tools/client-runtime/ultra-management";
+import {
+  createUltraEnrollmentProof,
+  ultraSupervisorUrl,
+} from "@t3tools/client-runtime/ultra-management";
 import {
   AuthAccessReadScope,
   AuthSettingsWriteScope,
@@ -179,7 +182,8 @@ function ServerPage({ environmentId }: { readonly environmentId: EnvironmentId }
           <RecoveryEnrollmentSection
             environmentId={environmentId}
             snapshot={snapshot}
-            relayOnly={baseUrl === null}
+            stale={stale}
+            baseUrl={baseUrl}
           />
         ) : null}
         <DiagnosticsSection
@@ -866,10 +870,15 @@ function UpdatesSection(props: {
 function RecoveryEnrollmentSection(props: {
   readonly environmentId: EnvironmentId;
   readonly snapshot: UltraDashboardSnapshot;
-  readonly relayOnly: boolean;
+  readonly stale: boolean;
+  readonly baseUrl: string | null;
 }) {
   const gt = useGT();
   const management = props.snapshot.management;
+  const relayOnly = props.baseUrl === null;
+  const direct = props.baseUrl !== null && ultraSupervisorUrl(props.baseUrl, "/status") !== null;
+  // Enrolling only helps when this device can reach a supervisor the host has just vouched for.
+  const ready = direct && management.supervised && !props.stale;
   const enroll = useAtomCommand(ultraDashboard.enroll, {
     label: "recovery enroll",
     reportFailure: true,
@@ -895,7 +904,7 @@ function RecoveryEnrollmentSection(props: {
   };
 
   const turnOn = async () => {
-    if (pending || !canEnroll) return;
+    if (pending || !canEnroll || !ready) return;
     setPending(true);
     setError(null);
     const proof = await Effect.runPromiseExit(
@@ -977,7 +986,7 @@ function RecoveryEnrollmentSection(props: {
     <SettingsSection
       title={gt`Remote recovery`}
       footer={
-        props.relayOnly
+        relayOnly
           ? gt`This device reaches the host only through T3 Connect, which stops when the server hangs. Add a direct or Tailscale route to recover it from here.`
           : management.supervised
             ? undefined
@@ -986,9 +995,15 @@ function RecoveryEnrollmentSection(props: {
     >
       <View className="gap-1 bg-grouped-card p-4">
         <Text className="text-base text-foreground">
-          {management.callerEnrolled
-            ? gt`This device can restart the server even when it stops responding.`
-            : gt`Let this device restart the server when it stops responding.`}
+          {!ready
+            ? props.stale
+              ? gt`Checking the host's recovery service…`
+              : direct
+                ? gt`Recovery isn't set up on this host.`
+                : gt`Recovery needs a direct or Tailscale connection to this host.`
+            : management.callerEnrolled
+              ? gt`This device can restart the server even when it stops responding.`
+              : gt`Let this device restart the server when it stops responding.`}
         </Text>
         <Text className="text-sm text-foreground-muted">
           {gt`${plural(
@@ -1021,7 +1036,7 @@ function RecoveryEnrollmentSection(props: {
             onPress={turnOff}
           />
         ) : null
-      ) : canEnroll ? (
+      ) : canEnroll && ready ? (
         <ListActionRow
           icon="exclamationmark.shield"
           label={gt`Turn on remote recovery`}

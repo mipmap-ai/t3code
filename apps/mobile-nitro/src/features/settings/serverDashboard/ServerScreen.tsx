@@ -7,7 +7,10 @@ import {
   ultraFreshness,
   ultraHealthSummary,
 } from "@t3tools/client-runtime/state/ultra-server-dashboard";
-import { createUltraEnrollmentProof } from "@t3tools/client-runtime/ultra-management";
+import {
+  createUltraEnrollmentProof,
+  ultraSupervisorUrl,
+} from "@t3tools/client-runtime/ultra-management";
 import {
   AuthAccessReadScope,
   AuthSettingsWriteScope,
@@ -173,7 +176,8 @@ function ServerPage({ environmentId }: { readonly environmentId: EnvironmentId }
         <RecoveryEnrollmentSection
           environmentId={environmentId}
           snapshot={snapshot}
-          relayOnly={baseUrl === null}
+          stale={stale}
+          baseUrl={baseUrl}
         />
       ) : null}
       <DiagnosticsSection
@@ -894,10 +898,15 @@ function UpdatesSection(props: {
 function RecoveryEnrollmentSection(props: {
   readonly environmentId: EnvironmentId;
   readonly snapshot: UltraDashboardSnapshot;
-  readonly relayOnly: boolean;
+  readonly stale: boolean;
+  readonly baseUrl: string | null;
 }) {
   const m = useMessages();
   const management = props.snapshot.management;
+  const relayOnly = props.baseUrl === null;
+  const direct = props.baseUrl !== null && ultraSupervisorUrl(props.baseUrl, "/status") !== null;
+  // Enrolling only helps when this device can reach a supervisor the host has just vouched for.
+  const ready = direct && management.supervised && !props.stale;
   const canEnroll = useAtomValue(ultraDashboard.enroll.permissionAtom(props.environmentId));
   const canRevoke = useAtomValue(
     ultraDashboard.revokeEnrollment.permissionAtom(props.environmentId),
@@ -918,7 +927,7 @@ function RecoveryEnrollmentSection(props: {
   };
 
   const turnOn = async () => {
-    if (pending || !canEnroll) return;
+    if (pending || !canEnroll || !ready) return;
     setPending(true);
     setError(null);
     const proof = await Effect.runPromiseExit(
@@ -989,7 +998,7 @@ function RecoveryEnrollmentSection(props: {
     refreshManagement();
     setPending(false);
   };
-  const footer = props.relayOnly
+  const footer = relayOnly
     ? m(
         msg(
           "This device reaches the host only through T3 Connect, which stops when the server hangs. Add a direct or Tailscale route to recover it from here.",
@@ -1006,9 +1015,15 @@ function RecoveryEnrollmentSection(props: {
     <GroupedSection title={m(msg("Remote recovery"))} {...(footer === undefined ? {} : { footer })}>
       <TextBlock
         title={
-          management.callerEnrolled
-            ? m(msg("This device can restart the server even when it stops responding."))
-            : m(msg("Let this device restart the server when it stops responding."))
+          !ready
+            ? props.stale
+              ? m(msg("Checking the host's recovery service…"))
+              : direct
+                ? m(msg("Recovery isn't set up on this host."))
+                : m(msg("Recovery needs a direct or Tailscale connection to this host."))
+            : management.callerEnrolled
+              ? m(msg("This device can restart the server even when it stops responding."))
+              : m(msg("Let this device restart the server when it stops responding."))
         }
         lines={[
           m(
@@ -1044,7 +1059,7 @@ function RecoveryEnrollmentSection(props: {
             onPress={() => void turnOff()}
           />
         ) : null
-      ) : canEnroll ? (
+      ) : canEnroll && ready ? (
         <ActionRow
           icon="exclamationmark.shield"
           title={m(msg("Turn on remote recovery"))}
