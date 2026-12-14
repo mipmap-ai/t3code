@@ -269,15 +269,11 @@ export function useTagWatch(key: string | null) {
   const toggle = async () => {
     if (pending) return;
     setPending(true);
-    try {
-      await Promise.all(
-        Array.from(targets.keys(), (environmentId) =>
-          update({ environmentId, input: { patch: { watchedThreadTags: { [key]: !watching } } } }),
-        ),
-      );
-    } finally {
-      setPending(false);
-    }
+    await Promise.all(
+      Array.from(targets.keys(), (environmentId) =>
+        update({ environmentId, input: { patch: { watchedThreadTags: { [key]: !watching } } } }),
+      ),
+    ).finally(() => setPending(false));
   };
   return { watching, toggle, pending };
 }
