@@ -1,4 +1,10 @@
+import { ULTRA_HEADER_NAME } from "@t3tools/shared/appBranding";
+
 export const ULTRA_APPLICATION_ID = "ai.mipmap.ultra";
+
+export function resolveMobileHeaderName(applicationId: string | undefined) {
+  return applicationId === ULTRA_APPLICATION_ID ? ULTRA_HEADER_NAME : "T3 Code";
+}
 
 export type MobileStageLabel = "Dev" | "Nightly";
 

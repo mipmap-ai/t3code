@@ -1,16 +1,20 @@
+import { MOBILE_HEADER_NAME } from "../lib/mobileHeader";
 import { NATIVE_WORKSPACE_COLUMNS_SUPPORTED } from "../native/NativeWorkspaceColumns";
 import Constants from "expo-constants";
+import { Image } from "expo-image";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, View } from "react-native";
 
 import { AppText as Text } from "./ui/AppText";
+import { T3_CODE_BRAND_MARK_SOURCE } from "./brandAssets";
 import { T3Wordmark } from "./T3Wordmark";
 import { IPAD_HOME_TITLE_OFFSET } from "../lib/layoutMetrics";
 import { resolveMobileStageLabel } from "../lib/mobileBranding";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
 
 const BRAND_MAX_FONT_SCALE = 1.4;
+const SHOW_T3_WORDMARK = MOBILE_HEADER_NAME === "T3 Code";
 const WORDMARK_SUFFIX = "Code";
 
 export function brandTitleOffset(): number {
@@ -43,25 +47,44 @@ export function CompactBrandTitle(
         props.fit && showStage ? (event) => setFullWidth(event.nativeEvent.layout.width) : undefined
       }
       aria-level={1}
-      accessibilityLabel={props.accessibilityLabel ?? gt`T3 Code, Threads`}
+      accessibilityLabel={
+        props.accessibilityLabel ??
+        (SHOW_T3_WORDMARK ? gt`T3 Code, Threads` : gt`${{ appName: MOBILE_HEADER_NAME }}, Threads`)
+      }
       accessible
       role="heading"
       className="flex-row items-center gap-1.5"
       style={[
         { marginLeft: titleOffset },
         Platform.OS === "android" && { gap: 5.25 * scale },
-        props.fit && { flexShrink: 0 },
+        props.fit && { flexShrink: SHOW_T3_WORDMARK ? 0 : 1 },
       ]}
     >
-      <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
+      {SHOW_T3_WORDMARK ? (
+        <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
+      ) : (
+        <Image
+          source={T3_CODE_BRAND_MARK_SOURCE}
+          accessible={false}
+          accessibilityIgnoresInvertColors
+          style={{ width: 24 * scale, height: 24 * scale, borderRadius: 5.5 * scale }}
+        />
+      )}
       {/* A logo beside a fixed-size wordmark: it may grow with Dynamic Type, not crowd the bar. */}
       <Text
         allowFontScaling={props.allowFontScaling}
         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
-        className="font-t3-medium text-foreground-muted"
-        style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale }}
+        {...(!SHOW_T3_WORDMARK ? { numberOfLines: 1, adjustsFontSizeToFit: true } : {})}
+        className={
+          SHOW_T3_WORDMARK ? "font-t3-medium text-foreground-muted" : "font-t3-bold text-foreground"
+        }
+        style={{
+          fontSize: 21 * scale,
+          letterSpacing: -0.5 * scale,
+          flexShrink: SHOW_T3_WORDMARK ? 0 : 1,
+        }}
       >
-        {WORDMARK_SUFFIX}
+        {SHOW_T3_WORDMARK ? WORDMARK_SUFFIX : MOBILE_HEADER_NAME}
       </Text>
       {showStage ? (
         <View

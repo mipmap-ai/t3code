@@ -171,7 +171,7 @@ const inMemoryBackendInstance: DesktopBackendPool.DesktopBackendInstance = {
 
 describe("ShadowIdentity and ShadowServices", () => {
   it("uses Ultra identity, bundle id, scheme, and home directory", () => {
-    assert.equal(SHADOW_APP_DISPLAY_NAME, "Ultra");
+    assert.equal(SHADOW_APP_DISPLAY_NAME, "Ultra Code");
     assert.equal(SHADOW_APP_BUNDLE_ID, "ai.mipmap.desktop");
     assert.equal(SHADOW_PROTOCOL_SCHEME, "mipmap-desktop");
     assert.equal(SHADOW_PROTOCOL_SCHEME_DEV, "mipmap-desktop-dev");
@@ -245,7 +245,7 @@ describe("ShadowIdentity and ShadowServices", () => {
       const env = yield* DesktopEnvironment.DesktopEnvironment;
       assert.equal(env.baseDir, "/Users/alice/.mipmap-desktop");
       assert.equal(env.stateDir, "/Users/alice/.mipmap-desktop/userdata");
-      assert.equal(env.displayName, "Ultra");
+      assert.equal(env.displayName, "Ultra Code");
       assert.equal(env.branding.baseName, "Ultra");
       assert.equal(env.appUserModelId, "ai.mipmap.desktop");
       assert.equal(env.linuxDesktopEntryName, "ai.mipmap.desktop.desktop");
@@ -379,7 +379,7 @@ describe("ShadowIdentity and ShadowServices", () => {
       assert.equal(yield* identity.resolveUserDataPath, userData);
       yield* identity.configure;
       assert.deepEqual(setNameCalls, ["Ultra"]);
-      assert.equal(aboutCalls[0]?.applicationName, "Ultra");
+      assert.equal(aboutCalls[0]?.applicationName, "Ultra Code");
       assert.equal(aboutCalls[0]?.copyright, SHADOW_APP_COPYRIGHT);
     }).pipe(
       Effect.ensuring(Effect.sync(() => DesktopUserData.configureUserDataPathResolver(undefined))),

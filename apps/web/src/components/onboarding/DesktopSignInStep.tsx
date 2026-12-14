@@ -7,6 +7,7 @@ import { T, useGT } from "gt-react";
 import { FingerprintPatternIcon, MailIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
+import { APP_HEADER_NAME } from "../../branding";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -269,7 +270,11 @@ function SignInPage({
         <div className="flex min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both px-5 pt-3 pb-10 [@media(max-height:30rem)]:pt-1 [@media(max-height:30rem)]:pb-3">
           <div className="m-auto w-full max-w-98">
             <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-              <T>Welcome to T3 Code</T>
+              {APP_HEADER_NAME === "T3 Code" ? (
+                <T>Welcome to T3 Code</T>
+              ) : (
+                gt`Welcome to ${{ product: APP_HEADER_NAME }}`
+              )}
             </h1>
             <p className="mt-2.5 text-sm text-muted-foreground [@media(max-height:30rem)]:mt-1.5">
               <T>Sign in below for the best experience</T>

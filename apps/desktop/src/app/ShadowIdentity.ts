@@ -1,3 +1,4 @@
+import { ULTRA_HEADER_NAME } from "@t3tools/shared/appBranding";
 import type { DesktopAppBranding } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
@@ -12,8 +13,8 @@ import {
 export { isLiveT3HomePath, sanitizeAmbientT3HomeEnv };
 
 const SHADOW_APP_BASE_NAME = "Ultra";
-export const SHADOW_APP_DISPLAY_NAME = SHADOW_APP_BASE_NAME;
-const SHADOW_APP_DEV_DISPLAY_NAME = `${SHADOW_APP_BASE_NAME} (Dev)`;
+export const SHADOW_APP_DISPLAY_NAME = ULTRA_HEADER_NAME;
+const SHADOW_APP_DEV_DISPLAY_NAME = `${SHADOW_APP_DISPLAY_NAME} (Dev)`;
 // Electron strips spaces but keeps parentheses in its User-Agent token, breaking Turnstile in preview sessions.
 const SHADOW_APP_PROCESS_NAME = SHADOW_APP_BASE_NAME;
 const SHADOW_APP_DEV_PROCESS_NAME = `${SHADOW_APP_BASE_NAME} Dev`;

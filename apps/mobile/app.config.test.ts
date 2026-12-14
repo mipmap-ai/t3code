@@ -235,9 +235,25 @@ it("builds Ultra Play with direct pairing, independent branding and Play-only up
   expect(config.android?.package).toBe("ai.mipmap.ultra");
   expect(config.android?.versionCode).toBe(1);
   expect(config.android?.intentFilters).toEqual([]);
-  expect(config.android?.adaptiveIcon?.foregroundImage).toBe(
-    "../../assets/mipmap/mipmap-universal-1024.png",
-  );
+  const shortcutIcon = {
+    foregroundImage: "../../assets/mipmap/command-android-foreground.png",
+    backgroundImage: "../../assets/mipmap/command-android-background.png",
+    backgroundColor: "#0C1223",
+    monochromeImage: "../../assets/mipmap/command-android-monochrome.png",
+  };
+  expect(config.android?.adaptiveIcon).toEqual(shortcutIcon);
+  expect(config.plugins).toContainEqual([
+    "expo-quick-actions",
+    { androidIcons: { shortcut_icon: shortcutIcon } },
+  ]);
+  expect(config.plugins).toContainEqual([
+    "expo-notifications",
+    {
+      icon: "../../assets/mipmap/command-android-notification.png",
+      color: "#FFFFFF",
+      mode: "production",
+    },
+  ]);
   expect(config.android?.googleServicesFile).toBeUndefined();
   expect(config.android?.blockedPermissions).toContain(
     "android.permission.REQUEST_INSTALL_PACKAGES",
@@ -260,6 +276,21 @@ it("builds Ultra Play with direct pairing, independent branding and Play-only up
   });
   expect(config.extra?.eas).toEqual({ observe: { endpointUrl: "https://observe.invalid" } });
 });
+
+it.each(["development", "preview", "production"])(
+  "keeps the existing Android artwork for %s outside Ultra Play",
+  async (variant) => {
+    const config = await loadConfig(variant);
+    expect(config.android?.adaptiveIcon?.foregroundImage).toBe(
+      "./assets/android-icon-foreground.png",
+    );
+    expect(config.android?.adaptiveIcon?.monochromeImage).toBe("./assets/android-icon-mark.png");
+    expect(config.plugins).toContainEqual([
+      "expo-notifications",
+      expect.objectContaining({ icon: "./assets/android-notification-icon.png" }),
+    ]);
+  },
+);
 
 it("isolates Ultra push configuration from stock Android builds", async () => {
   vi.stubEnv("ULTRA_ANDROID_GOOGLE_SERVICES_FILE", "ultra-services.json");

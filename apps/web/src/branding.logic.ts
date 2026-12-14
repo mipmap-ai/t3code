@@ -1,14 +1,20 @@
+import { ULTRA_HEADER_NAME } from "@t3tools/shared/appBranding";
+
 const NIGHTLY_SERVER_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;
+
+export function appHeaderName(baseName: string) {
+  return baseName === "Ultra" ? ULTRA_HEADER_NAME : baseName;
+}
 
 export function formatAppDisplayName(input: {
   readonly baseName: string;
   readonly stageLabel: string;
 }): string {
   if (input.stageLabel.trim().toLowerCase() === "latest") {
-    return input.baseName;
+    return appHeaderName(input.baseName);
   }
 
-  return `${input.baseName} (${input.stageLabel})`;
+  return `${appHeaderName(input.baseName)} (${input.stageLabel})`;
 }
 
 export function resolveHostedAppChannelLabel(channel: string | null | undefined): string | null {
