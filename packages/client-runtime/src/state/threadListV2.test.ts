@@ -68,6 +68,68 @@ describe("buildThreadListV2Items", () => {
       type: "v2-active-header",
       key: "v2-active-header",
       count: 2,
+      expanded: true,
+      disabled: false,
     });
+  });
+
+  it("collapses the active section while preserving its count and open route thread", () => {
+    const threads = [{ ...pinned!, pinnedAt: "2026-06-01T00:00:00.000Z" }, active!, working!];
+    const collapsed = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      activeShelfExpanded: false,
+      workingShelfEnabled: true,
+      isWorking: (thread) => thread.id === working!.id,
+      workingShelfExpanded: false,
+      selectedThreadKey: null,
+    });
+
+    expect(collapsed.items).toEqual([]);
+    expect(collapsed).toMatchObject({
+      activeCount: 2,
+      workingCount: 1,
+      workingShelfHeaderIndex: 0,
+    });
+
+    const collapsedRows = buildThreadListV2ListItems({
+      ...collapsed,
+      pendingTasks: [],
+      showActiveHeader: true,
+      activeShelfExpanded: false,
+      workingShelfExpanded: false,
+    });
+    expect(collapsedRows).toEqual([
+      {
+        type: "v2-active-header",
+        key: "v2-active-header",
+        count: 2,
+        expanded: false,
+        disabled: false,
+      },
+      {
+        type: "v2-working-shelf",
+        key: "v2-working-shelf",
+        count: 1,
+        expanded: false,
+        disabled: false,
+      },
+    ]);
+
+    const collapsedWithSelected = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      activeShelfExpanded: false,
+      workingShelfEnabled: true,
+      isWorking: (thread) => thread.id === working!.id,
+      workingShelfExpanded: false,
+      selectedThreadKey: `${active!.environmentId}:${active!.id}`,
+    });
+    expect(collapsedWithSelected.items.map((item) => item.thread.id)).toEqual([active!.id]);
+    expect(collapsedWithSelected.activeCount).toBe(2);
   });
 });

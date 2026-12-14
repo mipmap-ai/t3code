@@ -480,12 +480,14 @@ export function HomeScreen(props: HomeScreenProps) {
     setSettledVisibleCount((count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT);
   const {
     loaded: shelfPreferencesLoaded,
+    activeShelfExpanded,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
+    toggleActiveShelf,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
@@ -560,6 +562,7 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
+    activeShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
     projectFolders,
@@ -735,7 +738,13 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     if (item.type === "v2-active-header") {
       return (
-        <ThreadListV2ActiveHeader count={item.count} pane={sidebarSurface ? "sidebar" : "screen"} />
+        <ThreadListV2ActiveHeader
+          count={item.count}
+          disabled={item.disabled}
+          expanded={item.expanded}
+          onToggle={toggleActiveShelf}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+        />
       );
     }
     if (item.type === "v2-working-shelf") {
