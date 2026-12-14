@@ -145,6 +145,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
     },
   },
   {
+    feature: "ultra-server-dashboard",
+    load: {
+      de: () => require("./features/ultra-server-dashboard/de.json"),
+      es: () => require("./features/ultra-server-dashboard/es.json"),
+      fr: () => require("./features/ultra-server-dashboard/fr.json"),
+      ja: () => require("./features/ultra-server-dashboard/ja.json"),
+      ko: () => require("./features/ultra-server-dashboard/ko.json"),
+      pl: () => require("./features/ultra-server-dashboard/pl.json"),
+      "pt-BR": () => require("./features/ultra-server-dashboard/pt-BR.json"),
+      ru: () => require("./features/ultra-server-dashboard/ru.json"),
+      sv: () => require("./features/ultra-server-dashboard/sv.json"),
+      zh: () => require("./features/ultra-server-dashboard/zh.json"),
+    },
+  },
+  {
     feature: "autopilot",
     load: {
       de: () => require("./features/autopilot/de.json"),

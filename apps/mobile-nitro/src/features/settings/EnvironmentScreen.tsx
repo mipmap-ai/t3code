@@ -12,7 +12,7 @@ import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { environmentSession } from "../../state/server.ts";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import { ProvidersSection, RoutesSection, ServerUpdateSection } from "./EnvironmentSections.tsx";
@@ -78,6 +78,15 @@ export function EnvironmentScreen() {
           description={m(msg("Pinned environments come first in environment pickers."))}
           value={entry.pinned === true}
           onChange={(pinned) => setEnvironmentPinned(environmentId, pinned)}
+        />
+      </GroupedSection>
+      <GroupedSection>
+        <GroupedRow
+          icon="server.rack"
+          title={m(msg({ context: "settings page of one environment's server" })`Server`)}
+          subtitle={m(msg("Health, machine history, restarts and updates."))}
+          chevron
+          onPress={() => navigation.push("Server", { environmentId })}
         />
       </GroupedSection>
       <RoutesSection environmentId={environmentId} />

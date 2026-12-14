@@ -302,6 +302,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as UltraDashboard from "./ultraDashboard/UltraDashboard.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
@@ -2199,6 +2200,7 @@ export const layerWsRpc = (
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const triage = yield* TriageService.TriageService;
       const hostResources = yield* HostResources.HostResources;
+      const ultraDashboard = yield* UltraDashboard.UltraDashboard;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const relayClient = yield* RelayClient.RelayClient;
@@ -3795,6 +3797,19 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
+        [WS_METHODS.ultraDashboardGetSnapshot]: (_input) =>
+          ultraDashboard.snapshot(currentSessionId),
+        [WS_METHODS.ultraDashboardGetResourceHistory]: (input) => ultraDashboard.history(input),
+        [WS_METHODS.ultraDashboardExportDiagnostics]: (_input) => ultraDashboard.exportDiagnostics,
+        [WS_METHODS.ultraDashboardScheduleRestart]: (input) =>
+          ultraDashboard.scheduleRestart(input),
+        [WS_METHODS.ultraDashboardCancelRestart]: (_input) => ultraDashboard.cancelRestart,
+        [WS_METHODS.ultraManagementEnroll]: (input) =>
+          ultraDashboard.enroll(input, currentSessionId),
+        [WS_METHODS.ultraManagementListEnrollments]: (_input) =>
+          ultraDashboard.listEnrollments(currentSessionId),
+        [WS_METHODS.ultraManagementRevokeEnrollment]: (input) =>
+          ultraDashboard.revokeEnrollment(input.enrollmentId),
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),

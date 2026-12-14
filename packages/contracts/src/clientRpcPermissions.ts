@@ -32,6 +32,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.ultraDashboardScheduleRestart]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.ultraDashboardCancelRestart]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.ultraManagementRevokeEnrollment]: AuthAccessWriteScope,
+  [WS_METHODS.ultraManagementEnroll]: AuthAccessWriteScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // Listing models spends the stored API key, so only those who can choose a model may.
@@ -151,6 +155,10 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
+  }
+  // An enrolled key can restart the host without the server, so enrolling hands out that power.
+  if (method === WS_METHODS.ultraManagementEnroll) {
+    return [AuthAccessWriteScope, AuthEnvironmentMaintainScope];
   }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {

@@ -450,6 +450,20 @@ import {
   ResourceTelemetrySnapshot,
 } from "./resourceTelemetry.ts";
 import {
+  UltraDashboardSnapshot,
+  UltraDiagnosticsExport,
+  UltraHostResourceHistory,
+  UltraHostResourceHistoryInput,
+  UltraManagementEnrollInput,
+  UltraManagementEnrollment,
+  UltraManagementEnrollmentList,
+  UltraManagementError,
+  UltraManagementRevokeInput,
+  UltraManagementRevokeResult,
+  UltraRestartRequest,
+  UltraRestartState,
+} from "./ultraServerDashboard.ts";
+import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
@@ -695,6 +709,14 @@ export const WS_METHODS = {
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
+  ultraDashboardGetSnapshot: "ultra.dashboard.getSnapshot",
+  ultraDashboardGetResourceHistory: "ultra.dashboard.getResourceHistory",
+  ultraDashboardExportDiagnostics: "ultra.dashboard.exportDiagnostics",
+  ultraDashboardScheduleRestart: "ultra.dashboard.scheduleRestart",
+  ultraDashboardCancelRestart: "ultra.dashboard.cancelRestart",
+  ultraManagementEnroll: "ultra.management.enroll",
+  ultraManagementListEnrollments: "ultra.management.listEnrollments",
+  ultraManagementRevokeEnrollment: "ultra.management.revokeEnrollment",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
@@ -1350,6 +1372,57 @@ const WsServerRetryResourceTelemetryRpc = Rpc.make(WS_METHODS.serverRetryResourc
   payload: Schema.Struct({}),
   success: ResourceTelemetryRetryResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsUltraDashboardGetSnapshotRpc = Rpc.make(WS_METHODS.ultraDashboardGetSnapshot, {
+  payload: Schema.Struct({}),
+  success: UltraDashboardSnapshot,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUltraDashboardGetResourceHistoryRpc = Rpc.make(
+  WS_METHODS.ultraDashboardGetResourceHistory,
+  {
+    payload: UltraHostResourceHistoryInput,
+    success: UltraHostResourceHistory,
+    error: EnvironmentAuthorizationError,
+  },
+);
+
+const WsUltraDashboardExportDiagnosticsRpc = Rpc.make(WS_METHODS.ultraDashboardExportDiagnostics, {
+  payload: Schema.Struct({}),
+  success: UltraDiagnosticsExport,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUltraDashboardScheduleRestartRpc = Rpc.make(WS_METHODS.ultraDashboardScheduleRestart, {
+  payload: UltraRestartRequest,
+  success: UltraRestartState,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUltraDashboardCancelRestartRpc = Rpc.make(WS_METHODS.ultraDashboardCancelRestart, {
+  payload: Schema.Struct({}),
+  success: UltraRestartState,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUltraManagementEnrollRpc = Rpc.make(WS_METHODS.ultraManagementEnroll, {
+  payload: UltraManagementEnrollInput,
+  success: UltraManagementEnrollment,
+  error: Schema.Union([UltraManagementError, EnvironmentAuthorizationError]),
+});
+
+const WsUltraManagementListEnrollmentsRpc = Rpc.make(WS_METHODS.ultraManagementListEnrollments, {
+  payload: Schema.Struct({}),
+  success: UltraManagementEnrollmentList,
+  error: Schema.Union([UltraManagementError, EnvironmentAuthorizationError]),
+});
+
+const WsUltraManagementRevokeEnrollmentRpc = Rpc.make(WS_METHODS.ultraManagementRevokeEnrollment, {
+  payload: UltraManagementRevokeInput,
+  success: UltraManagementRevokeResult,
+  error: Schema.Union([UltraManagementError, EnvironmentAuthorizationError]),
 });
 
 const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint, {
@@ -2868,6 +2941,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetProcessResourceHistoryRpc,
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
+  WsUltraDashboardGetSnapshotRpc,
+  WsUltraDashboardGetResourceHistoryRpc,
+  WsUltraDashboardExportDiagnosticsRpc,
+  WsUltraDashboardScheduleRestartRpc,
+  WsUltraDashboardCancelRestartRpc,
+  WsUltraManagementEnrollRpc,
+  WsUltraManagementListEnrollmentsRpc,
+  WsUltraManagementRevokeEnrollmentRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,

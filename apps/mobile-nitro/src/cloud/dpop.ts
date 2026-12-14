@@ -74,9 +74,10 @@ function publicJwkFromPoint(point: Uint8Array): DpopPublicJwk {
 
 const loadOrCreatePrivateJwk = Effect.fn("dpop.loadOrCreatePrivateJwk")(function* (
   native: DpopNative,
+  storageKey: string,
 ) {
   const stored = yield* Effect.try({
-    try: () => native.getSecureItem(DPOP_PROOF_KEY_STORAGE_KEY),
+    try: () => native.getSecureItem(storageKey),
     catch: cloudDpopError("Could not read the DPoP proof key."),
   });
   if (stored !== undefined && stored !== "") {
@@ -106,7 +107,7 @@ const loadOrCreatePrivateJwk = Effect.fn("dpop.loadOrCreatePrivateJwk")(function
     Effect.mapError(cloudDpopError("Could not encode the DPoP proof key.")),
   );
   yield* Effect.try({
-    try: () => native.setSecureItem(DPOP_PROOF_KEY_STORAGE_KEY, encoded),
+    try: () => native.setSecureItem(storageKey, encoded),
     catch: cloudDpopError("Could not store the DPoP proof key."),
   });
   return jwk;
@@ -114,8 +115,9 @@ const loadOrCreatePrivateJwk = Effect.fn("dpop.loadOrCreatePrivateJwk")(function
 
 export const makeLoadOrCreateProofKey = Effect.fn("dpop.loadOrCreateProofKey")(function* (
   native: DpopNative,
+  storageKey: string = DPOP_PROOF_KEY_STORAGE_KEY,
 ) {
-  const { d, ...publicJwk } = yield* loadOrCreatePrivateJwk(native);
+  const { d, ...publicJwk } = yield* loadOrCreatePrivateJwk(native, storageKey);
   const privateKey = yield* Effect.try({
     try: () => toArrayBuffer(Result.getOrThrow(Base64Url.decode(d))),
     catch: cloudDpopError("Could not import the DPoP private key."),
