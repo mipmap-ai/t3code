@@ -121,6 +121,22 @@ describe("direct Ultra notifications", () => {
       });
     },
   );
+  it("keeps rich delivery when a paired host predates tag watches", async () => {
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const device = { platform: "ios", token: "fixture-device" } as const;
+    expect(
+      await harness(send).run(target, preferences, device, { startToken: "fixture-start" }),
+    ).toBe(true);
+    const bodies = await Promise.all(
+      send.mock.calls.map(([, init]) => new Response(init?.body).json()),
+    );
+    expect(bodies[0]).toMatchObject({ tagWatch: true, startToken: "fixture-start", rich: true });
+    expect(bodies[1]).toMatchObject({ rich: true });
+    expect(bodies[1]).not.toHaveProperty("startToken");
+  });
   it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
     const send = vi
       .fn<typeof fetch>()

@@ -246,3 +246,38 @@ export function useMobileThreadTagCommands() {
     },
   };
 }
+
+const watchTargetsAtom = Atom.make((get) => {
+  const targets = new Map<EnvironmentId, Readonly<Record<string, boolean>>>();
+  for (const [id, config] of get(environmentServerConfigsAtom)) {
+    if (
+      config.environment.capabilities.tagWatch &&
+      get(serverEnvironment.updateSettings.permissionAtom(id))
+    ) {
+      targets.set(id, config.settings.watchedThreadTags);
+    }
+  }
+  return targets;
+}).pipe(Atom.withEquality(Equal.equals));
+
+export function useTagWatch(key: string | null) {
+  const targets = useAtomValue(watchTargetsAtom);
+  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  const [pending, setPending] = useState(false);
+  if (!key || !targets.size) return null;
+  const watching = Array.from(targets.values()).some((tags) => tags[key] === true);
+  const toggle = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await Promise.all(
+        Array.from(targets.keys(), (environmentId) =>
+          update({ environmentId, input: { patch: { watchedThreadTags: { [key]: !watching } } } }),
+        ),
+      );
+    } finally {
+      setPending(false);
+    }
+  };
+  return { watching, toggle, pending };
+}

@@ -1,3 +1,4 @@
+import { validWatch, watchMessage, watchState } from "./tag-watch.mjs";
 import * as NodeCrypto from "node:crypto";
 
 const messages = {
@@ -166,6 +167,7 @@ async function parseEvent(request) {
     !Object.values(event).every((value) => typeof value === "string")
   )
     return null;
+  if (event.kind === "tagWatch") return validWatch(event, validId) ? event : null;
   const { releasePlatform, releaseBuild, ...fields } = event;
   if (releasePlatform !== undefined || releaseBuild !== undefined) {
     if (
@@ -271,6 +273,7 @@ export class PushEvents {
   constructor(ctx, env) {
     this.env = env;
     this.storage = ctx.storage;
+    this.watches = new Map();
     this.inflight = new Map();
     this.auth = new Map();
     this.storage.sql.exec(
@@ -367,6 +370,38 @@ export class PushEvents {
       return 204;
     const { bearer, project } = await this.credentials(platform);
 
+    const watch = kind === "tagWatch";
+    let message;
+    if (watch) {
+      const now = Date.now();
+      for (const [id, hosts] of this.watches) {
+        if (Array.from(hosts.values()).every((entry) => entry.time + 300000 <= now))
+          this.watches.delete(id);
+      }
+      const hosts = this.watches.get(data.deviceId) ?? new Map();
+      if (hosts.get(data.environmentId)?.time > Number(data.time)) return 204;
+      hosts.set(data.environmentId, { time: Number(data.time), state: JSON.parse(data.body) });
+      this.watches.set(data.deviceId, hosts);
+      const state = watchState(hosts, now);
+      if (
+        data.mode === "start" &&
+        (!state.activeCount ||
+          this.storage.sql
+            .exec(
+              "SELECT id FROM delivered WHERE id = ? AND expires > ?",
+              "start:" + data.deviceId,
+              now,
+            )
+            .toArray().length)
+      )
+        return 204;
+      do {
+        message = watchMessage(state, platform, data.mode, now);
+        if (encoder.encode(JSON.stringify(message)).length < 3800) break;
+        state.activities.pop();
+      } while (state.activities.length);
+      if (encoder.encode(JSON.stringify(message)).length >= 3800) return 400;
+    }
     const releaseAlert = releasePlatform
       ? {
           title: "Ultra Code update",
@@ -385,15 +420,15 @@ export class PushEvents {
     const response = apple
       ? await post(
           "https://api.push.apple.com/3/device/" + token,
-          JSON.stringify(rich ?? { aps: { alert, sound: "default" }, body: data }),
+          JSON.stringify(message ?? rich ?? { aps: { alert, sound: "default" }, body: data }),
           {
             authorization: "bearer " + bearer,
             "content-type": "application/json",
-            "apns-topic": "ai.mipmap.ultra",
-            "apns-push-type": "alert",
-            "apns-priority": "10",
+            "apns-topic": watch ? "ai.mipmap.ultra.push-type.liveactivity" : "ai.mipmap.ultra",
+            "apns-push-type": watch ? "liveactivity" : "alert",
+            "apns-priority": watch && data.mode === "update" ? "5" : "10",
             "apns-expiration": String(Math.floor(Date.now() / 1000) + 300),
-            "apns-collapse-id": data.runId ?? eventId,
+            "apns-collapse-id": watch ? "ultra-tag-watch" : (data.runId ?? eventId),
           },
         )
       : await post(
@@ -401,12 +436,13 @@ export class PushEvents {
           JSON.stringify({
             message: {
               token,
-              ...(rich ? {} : { notification: alert }),
-              data: rich ?? data,
+              ...(rich || watch ? {} : { notification: alert }),
+              data: message ?? rich ?? data,
               android: {
-                priority: "high",
+                priority: watch ? "normal" : "high",
+                ...(watch ? { collapse_key: "ultra-tag-watch" } : {}),
                 ttl: "300s",
-                ...(rich
+                ...(rich || watch
                   ? {}
                   : {
                       notification: { channel_id: "agent-alerts", sound: "default", tag: eventId },
@@ -449,6 +485,14 @@ export class PushEvents {
         this.auth.delete(platform);
       return 503;
     }
+    if (watch && data.mode === "start")
+      this.storage.sql.exec(
+        "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",
+        "start:" + data.deviceId,
+        Date.now() + 300000,
+      );
+    if (watch && message.aps?.event === "end")
+      this.storage.sql.exec("DELETE FROM delivered WHERE id = ?", "start:" + data.deviceId);
     const expires = Date.now() + retention;
     this.storage.sql.exec(
       "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",

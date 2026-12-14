@@ -468,3 +468,94 @@ NodeTest.test("ordinary completed turns keep generic copy without previews", asy
     NodeAssert.equal(JSON.parse(calls.at(-1).body).aps.alert.body, "An agent finished a turn.");
   }
 });
+
+function watchFixture(t, platform) {
+  const time = 1800000000000;
+  t.mock.method(Date, "now", () => time);
+  return {
+    eventId: "b".repeat(64),
+    deviceId: "d".repeat(64),
+    kind: "tagWatch",
+    environmentId: "mini",
+    time: String(time),
+    mode: "update",
+    platform,
+    token: platform === "ios" ? ios.token : android.token,
+    body: JSON.stringify({
+      active: 1,
+      attention: 1,
+      done: 0,
+      rows: [{ threadId: "t1", phase: "waiting_for_input" }],
+    }),
+  };
+}
+NodeTest.test(
+  "tag watch combines hosts, drops ended work and never creates an Android question alert",
+  async (t) => {
+    const { send, calls } = fixture(t, google, (url) =>
+      url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
+    );
+    const event = watchFixture(t, "android");
+    NodeAssert.equal((await send({ ...event, body: "{}" })).status, 400);
+    NodeAssert.equal((await send(event)).status, 204);
+    const next = {
+      ...event,
+      environmentId: "other",
+      eventId: "c".repeat(64),
+      body: JSON.stringify({
+        active: 1,
+        attention: 0,
+        done: 0,
+        rows: [{ threadId: "t2", phase: "running", tag: "release", title: "Build" }],
+      }),
+    };
+    NodeAssert.equal((await send(next)).status, 204);
+    const { message } = JSON.parse(calls.at(-1).body);
+    NodeAssert.equal(message.notification, undefined);
+    NodeAssert.equal(message.android.notification, undefined);
+    NodeAssert.equal(message.data.activity_active_count, "2");
+    NodeAssert.equal(message.data.activity_attention_count, "1");
+    NodeAssert.equal(message.data.activity_path, "/threads/mini/t1");
+    NodeAssert.equal(message.data.activity_line_1, "Working\tBuild\t#release");
+    NodeAssert.equal(
+      (
+        await send({
+          ...event,
+          eventId: "a".repeat(64),
+          body: JSON.stringify({ active: 0, attention: 0, done: 0, rows: [] }),
+        })
+      ).status,
+      204,
+    );
+    NodeAssert.equal(JSON.parse(calls.at(-1).body).message.data.activity_active_count, "1");
+  },
+);
+NodeTest.test("ActivityKit starts once, updates silently and ends without an alert", async (t) => {
+  const { send, calls } = fixture(t, apple, () => new Response());
+  const event = watchFixture(t, "ios");
+  for (const [i, mode] of ["start", "start", "update", "end"].entries()) {
+    const end = mode === "end";
+    NodeAssert.equal(
+      (
+        await send({
+          ...event,
+          eventId: String(i).repeat(64),
+          mode: end ? "update" : mode,
+          body: end ? JSON.stringify({ active: 0, attention: 0, done: 1, rows: [] }) : event.body,
+        })
+      ).status,
+      204,
+    );
+  }
+  NodeAssert.deepEqual(
+    calls.map((c) => JSON.parse(c.body).aps.event),
+    ["start", "update", "end"],
+  );
+  for (const call of calls) {
+    NodeAssert.equal(call.headers["apns-push-type"], "liveactivity");
+    const { aps } = JSON.parse(call.body);
+    NodeAssert.equal(aps.alert, undefined);
+    NodeAssert.equal(aps.sound, undefined);
+    NodeAssert.equal(aps["content-state"].name, "AgentActivity");
+  }
+});
