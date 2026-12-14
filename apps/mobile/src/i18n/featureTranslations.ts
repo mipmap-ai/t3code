@@ -129,6 +129,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
       zh: () => require("./features/sticky-section-headers/zh.json"),
     },
   },
+  {
+    feature: "connection-recovery",
+    load: {
+      de: () => require("./features/connection-recovery/de.json"),
+      es: () => require("./features/connection-recovery/es.json"),
+      fr: () => require("./features/connection-recovery/fr.json"),
+      ja: () => require("./features/connection-recovery/ja.json"),
+      ko: () => require("./features/connection-recovery/ko.json"),
+      pl: () => require("./features/connection-recovery/pl.json"),
+      "pt-BR": () => require("./features/connection-recovery/pt-BR.json"),
+      ru: () => require("./features/connection-recovery/ru.json"),
+      sv: () => require("./features/connection-recovery/sv.json"),
+      zh: () => require("./features/connection-recovery/zh.json"),
+    },
+  },
 ];
 
 function compareStrings(left: string, right: string): number {

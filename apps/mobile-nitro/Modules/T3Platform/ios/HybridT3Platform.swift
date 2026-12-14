@@ -227,6 +227,14 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     }
   }
 
+  func openVpnSettings() throws -> any Promise<Bool> {
+    return .async { false }
+  }
+
+  func openAppByPackage(packageName: String) throws -> any Promise<Bool> {
+    return .async { false }
+  }
+
   func pastedText() throws -> any Promise<String?> {
     return .async { @MainActor in UIPasteboard.general.string }
   }
@@ -486,7 +494,7 @@ private final class DeviceSignals: @unchecked Sendable {
   private var state = "active"
   private var backgroundedAtMs: Double?
   private var completedBackgroundDurationMs: Double?
-  private var path = NetworkPath(status: "unknown", kind: "none")
+  private var path = NetworkPath(status: "unknown", kind: "none", vpn: "unknown")
   private var onAppState: (any Callback<(String), Void>)?
   private var onNetworkPath: (any Callback<(NetworkPath), Void>)?
   private let monitor = NWPathMonitor()
@@ -578,13 +586,13 @@ private final class DeviceSignals: @unchecked Sendable {
   }
 
   private static func describe(_ path: NWPath) -> NetworkPath {
-    guard path.status == .satisfied else { return NetworkPath(status: "offline", kind: "none") }
+    guard path.status == .satisfied else { return NetworkPath(status: "offline", kind: "none", vpn: "unknown") }
     let kind =
       path.usesInterfaceType(.wifi)
       ? "wifi"
       : path.usesInterfaceType(.cellular)
         ? "cellular" : path.usesInterfaceType(.wiredEthernet) ? "wired" : "other"
-    return NetworkPath(status: "online", kind: kind)
+    return NetworkPath(status: "online", kind: kind, vpn: "unknown")
   }
 }
 

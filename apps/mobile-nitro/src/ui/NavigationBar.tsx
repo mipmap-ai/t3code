@@ -152,6 +152,8 @@ export function NavigationBar(props: {
       readonly label: string;
       readonly progress: boolean;
       readonly syncing: boolean;
+      readonly tone?: "warning" | "danger" | "syncing" | "neutral";
+      readonly symbol?: string;
       readonly onPress: () => void;
     };
   };
@@ -287,9 +289,27 @@ export function NavigationBar(props: {
         title?.status === undefined || title.status.label === "" ? undefined : title.status.label
       }
       statusProgress={title?.status?.progress ?? false}
-      statusSymbol={title?.status?.syncing ? "arrow.triangle.2.circlepath" : ""}
-      statusColor={title?.status?.syncing ? theme.primaryText : theme.muted}
-      statusIconColor={title?.status?.syncing ? theme.primaryText : theme.iconMuted}
+      statusSymbol={
+        title?.status?.symbol ?? (title?.status?.syncing ? "arrow.triangle.2.circlepath" : "")
+      }
+      statusColor={
+        title?.status?.tone === "warning"
+          ? theme.warning
+          : title?.status?.tone === "danger"
+            ? theme.danger
+            : title?.status?.syncing
+              ? theme.primaryText
+              : theme.muted
+      }
+      statusIconColor={
+        title?.status?.tone === "warning"
+          ? theme.warning
+          : title?.status?.tone === "danger"
+            ? theme.danger
+            : title?.status?.syncing
+              ? theme.primaryText
+              : theme.iconMuted
+      }
       ref={(view) => {
         if (view === null) return;
         view.setOnSearchTextChanged(onSearch);
