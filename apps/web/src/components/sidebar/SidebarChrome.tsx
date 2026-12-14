@@ -296,9 +296,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             closeMobileSidebar();
             void navigate({ to: "/settings/appearance", hash: "sidebar-shortcuts" });
           }}
+          trailing={<SidebarTstackLoopsPill />}
         />
       )}
-      <SidebarTstackLoopsPill />
+      {isOnUtilityPage ? <SidebarTstackLoopsPill /> : null}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
       {modelEvalsSidebarPillEnabled ? <SidebarModelEvalsPill /> : null}

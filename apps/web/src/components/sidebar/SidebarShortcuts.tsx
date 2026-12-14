@@ -222,11 +222,13 @@ export function SidebarShortcuts({
   actions,
   openPicks,
   customize,
+  trailing,
 }: {
   mobile: boolean;
   actions: Record<Shortcut, (() => void) | undefined>;
   openPicks: number;
   customize: () => void;
+  trailing?: ReactNode;
 }) {
   const gt = useGT();
   const labels = useLabels(openPicks);
@@ -234,17 +236,27 @@ export function SidebarShortcuts({
   const [sheet, setSheet] = useState(false);
 
   const [width, setWidth] = useState(0);
-  function ref(list: HTMLUListElement | null) {
-    if (!list) return;
-    setWidth(list.clientWidth);
-    return observeResize(list, ([entry]) => {
+  const [trailingWidth, setTrailingWidth] = useState(0);
+  function containerRef(container: HTMLDivElement | null) {
+    if (!container) return;
+    setWidth(container.clientWidth);
+    return observeResize(container, ([entry]) => {
       if (entry) setWidth(entry.contentRect.width);
     });
   }
+  function trailingRef(list: HTMLUListElement | null) {
+    if (!list) return;
+    setTrailingWidth(list.offsetWidth);
+    return observeResize(list, ([entry]) => {
+      if (entry) setTrailingWidth(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
+    });
+  }
+  const reservedTrailingWidth = trailing && trailingWidth > 0 ? trailingWidth + 4 : 0;
+  const availableWidth = Math.max(0, width - reservedTrailingWidth);
   const { visible, overflow } = layoutShortcuts(
     order.filter((id) => actions[id]),
     disabled,
-    Math.floor((width + 4) / (mobile ? 48 : 40)),
+    Math.floor((availableWidth + 4) / (mobile ? 48 : 40)),
   );
   const items = overflow.map((id) => ({
     id,
@@ -261,76 +273,85 @@ export function SidebarShortcuts({
   const more = gt`More`;
   return (
     <SidebarMenuItem className="min-w-0 flex-1">
-      <SortableShortcuts ids={visible} order={order} setOrder={setOrder}>
-        <ul className="flex items-center gap-1" ref={ref}>
-          {visible.map((id) => (
-            <ShortcutButton
-              key={id}
-              id={id}
-              mobile={mobile}
-              label={labels[id]}
-              count={id === "picks" ? openPicks : 0}
-              activate={() => actions[id]?.()}
-            />
-          ))}
-          {overflow.length > 0 ? (
-            <SidebarMenuItem className="ml-auto shrink-0">
-              {mobile ? (
-                <Sheet open={sheet} onOpenChange={setSheet}>
-                  <SidebarMenuButton
-                    size="icon"
-                    className="size-11"
-                    aria-label={more}
-                    onClick={() => setSheet(true)}
-                  >
-                    <EllipsisIcon />
-                  </SidebarMenuButton>
-                  <SheetPopup side="bottom">
-                    <div className="flex flex-col gap-1 overflow-y-auto p-4">
-                      <SheetTitle>{more}</SheetTitle>
-                      {[...items, edit].map(({ id, Icon, label, run }) => (
-                        <button
-                          type="button"
-                          key={id}
-                          className="flex min-h-12 items-center gap-3 rounded-md px-3 text-sm hover:bg-accent last:border-t"
-                          onClick={() => {
-                            setSheet(false);
-                            run?.();
-                          }}
-                        >
-                          <Icon className="size-5" />
+      <div className="flex min-w-0 items-center gap-1" ref={containerRef}>
+        <SortableShortcuts ids={visible} order={order} setOrder={setOrder}>
+          <ul className="flex min-w-0 items-center gap-1">
+            {visible.map((id) => (
+              <ShortcutButton
+                key={id}
+                id={id}
+                mobile={mobile}
+                label={labels[id]}
+                count={id === "picks" ? openPicks : 0}
+                activate={() => actions[id]?.()}
+              />
+            ))}
+            {overflow.length > 0 ? (
+              <SidebarMenuItem className="shrink-0">
+                {mobile ? (
+                  <Sheet open={sheet} onOpenChange={setSheet}>
+                    <SidebarMenuButton
+                      size="icon"
+                      className="size-11"
+                      aria-label={more}
+                      onClick={() => setSheet(true)}
+                    >
+                      <EllipsisIcon />
+                    </SidebarMenuButton>
+                    <SheetPopup side="bottom">
+                      <div className="flex flex-col gap-1 overflow-y-auto p-4">
+                        <SheetTitle>{more}</SheetTitle>
+                        {[...items, edit].map(({ id, Icon, label, run }) => (
+                          <button
+                            type="button"
+                            key={id}
+                            className="flex min-h-12 items-center gap-3 rounded-md px-3 text-sm hover:bg-accent last:border-t"
+                            onClick={() => {
+                              setSheet(false);
+                              run?.();
+                            }}
+                          >
+                            <Icon className="size-5" />
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </SheetPopup>
+                  </Sheet>
+                ) : (
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <SidebarMenuButton size="icon" className="size-9" aria-label={more} />
+                      }
+                    >
+                      <EllipsisIcon />
+                    </MenuTrigger>
+                    <MenuPopup side="top" align="end">
+                      {items.map(({ id, Icon, label, run }) => (
+                        <MenuItem key={id} onClick={run}>
+                          <Icon />
                           {label}
-                        </button>
+                        </MenuItem>
                       ))}
-                    </div>
-                  </SheetPopup>
-                </Sheet>
-              ) : (
-                <Menu>
-                  <MenuTrigger
-                    render={<SidebarMenuButton size="icon" className="size-9" aria-label={more} />}
-                  >
-                    <EllipsisIcon />
-                  </MenuTrigger>
-                  <MenuPopup side="top" align="end">
-                    {items.map(({ id, Icon, label, run }) => (
-                      <MenuItem key={id} onClick={run}>
-                        <Icon />
-                        {label}
+                      <MenuSeparator />
+                      <MenuItem onClick={edit.run}>
+                        <SlidersHorizontalIcon />
+                        {edit.label}
                       </MenuItem>
-                    ))}
-                    <MenuSeparator />
-                    <MenuItem onClick={edit.run}>
-                      <SlidersHorizontalIcon />
-                      {edit.label}
-                    </MenuItem>
-                  </MenuPopup>
-                </Menu>
-              )}
-            </SidebarMenuItem>
-          ) : null}
-        </ul>
-      </SortableShortcuts>
+                    </MenuPopup>
+                  </Menu>
+                )}
+              </SidebarMenuItem>
+            ) : null}
+          </ul>
+        </SortableShortcuts>
+        {trailing ? (
+          <ul className="flex shrink-0 items-center gap-1 empty:hidden" ref={trailingRef}>
+            {trailing}
+          </ul>
+        ) : null}
+      </div>
     </SidebarMenuItem>
   );
 }
