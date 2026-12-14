@@ -235,6 +235,58 @@ describe("resolveNewTaskScratchOption", () => {
         ]),
         selectedEnvironmentId: environmentId,
       }),
-    ).toEqual({ environmentId, ready: true });
+    ).toEqual({ environmentId, ready: true, existingProject: null });
+  });
+
+  it("reuses a cached scratch project immediately even while the environment is offline", () => {
+    const scratchProject = {
+      ...makeProject("scratch", environmentId),
+      title: "No project",
+      workspaceRoot: "/scratch",
+      isScratch: true as const,
+    };
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [{ environmentId, connectionState: "offline" }],
+        serverConfigs: new Map([[environmentId, { scratchWorkspaceRoot: "/scratch" }]]),
+        selectedEnvironmentId: environmentId,
+        projects: [scratchProject],
+      }),
+    ).toEqual({ environmentId, ready: true, existingProject: scratchProject });
+  });
+
+  it("ignores archived scratch projects when checking cached availability", () => {
+    const archivedScratch = {
+      ...makeProject("scratch", environmentId),
+      title: "No project",
+      workspaceRoot: "/scratch",
+      isScratch: true as const,
+      archivedAt: "2026-01-01T00:00:00.000Z",
+    };
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [{ environmentId, connectionState: "offline" }],
+        serverConfigs: new Map([[environmentId, { scratchWorkspaceRoot: "/scratch" }]]),
+        selectedEnvironmentId: environmentId,
+        projects: [archivedScratch],
+      }),
+    ).toEqual({ environmentId, ready: false, existingProject: null });
+  });
+
+  it("prefers a connected offering environment when the selected offline environment has no cached scratch project", () => {
+    expect(
+      resolveNewTaskScratchOption({
+        environments: [
+          { environmentId, connectionState: "offline" },
+          { environmentId: otherId, connectionState: "connected" },
+        ],
+        serverConfigs: new Map([
+          [environmentId, { scratchWorkspaceRoot: "/scratch" }],
+          [otherId, { scratchWorkspaceRoot: "/other-scratch" }],
+        ]),
+        selectedEnvironmentId: environmentId,
+        projects: [],
+      }),
+    ).toEqual({ environmentId: otherId, ready: true, existingProject: null });
   });
 });
