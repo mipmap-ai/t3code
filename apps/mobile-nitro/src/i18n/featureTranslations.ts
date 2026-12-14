@@ -348,6 +348,51 @@ const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntr
         }),
     },
   },
+  {
+    feature: "connection-recovery",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/connection-recovery/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
 ];
 
 function compareStrings(left: string, right: string): number {

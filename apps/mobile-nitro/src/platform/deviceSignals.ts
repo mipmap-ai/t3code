@@ -1,4 +1,5 @@
 import type { NetworkPath } from "app-t3platform";
+import { useSyncExternalStore } from "react";
 
 import { t3Platform } from "./native.ts";
 import { markPerf } from "./startupTrace.ts";
@@ -50,4 +51,25 @@ export function onNetworkPathChange(listener: Listener<NetworkPath>): () => void
     networkPathListeners.delete(listener);
     if (networkPathListeners.size === 0) t3Platform().setNetworkPathListener(undefined);
   };
+}
+
+let cachedNetworkPath: NetworkPath | null = null;
+
+function networkPathSnapshot(): NetworkPath {
+  const next = currentNetworkPath();
+  if (
+    cachedNetworkPath !== null &&
+    cachedNetworkPath.status === next.status &&
+    cachedNetworkPath.kind === next.kind &&
+    cachedNetworkPath.vpn === next.vpn
+  ) {
+    return cachedNetworkPath;
+  }
+  cachedNetworkPath = next;
+  return next;
+}
+
+/** Reactive subscription to the device's current network path, including VPN state on Android. */
+export function useNetworkPath(): NetworkPath {
+  return useSyncExternalStore(onNetworkPathChange, networkPathSnapshot, networkPathSnapshot);
 }

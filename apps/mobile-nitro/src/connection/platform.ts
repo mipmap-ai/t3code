@@ -61,7 +61,7 @@ const layerConnectivity = Connectivity.layer({
   ),
 });
 
-/** Wake on interface moves too; online/offline alone misses Wi-Fi to cellular. */
+/** Wake on interface or VPN moves too; online/offline alone misses Wi-Fi/cellular switches and Tailscale VPN toggling. */
 const networkPathChanges = Stream.callback<"network-changed">((queue) =>
   Effect.acquireRelease(
     Effect.sync(() => {
@@ -70,7 +70,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         if (
           path.status === "online" &&
           previous.status === "online" &&
-          path.kind !== previous.kind
+          (path.kind !== previous.kind || path.vpn !== previous.vpn)
         ) {
           Queue.offerUnsafe(queue, "network-changed");
         }

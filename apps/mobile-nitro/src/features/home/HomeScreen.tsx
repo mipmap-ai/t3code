@@ -135,6 +135,10 @@ import {
 } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { impactHaptic, isListScrolling, waitForScrollIdle } from "../../ui/uikit.ts";
+import {
+  openConnectionRecoverySheet,
+  useWorkspaceConnectionRecovery,
+} from "../connection/ConnectionRecoverySheet.tsx";
 import { HostPressurePill } from "./HostPressurePill.tsx";
 import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
@@ -507,6 +511,7 @@ function useConnectionStatus() {
     m,
     syncingRows,
   );
+  const recovery = useWorkspaceConnectionRecovery();
   const hasStatus = presentation !== null;
   const [since, setSince] = useState(() => (hasStatus ? Date.now() : null));
   // oxlint-disable-next-line react/purity -- reads the clock only in the render-phase adjustment that runs when the status appears
@@ -515,7 +520,25 @@ function useConnectionStatus() {
   const shown = useDeadlinePassed(
     effectiveSince === null ? null : effectiveSince + STATUS_SHOW_DELAY_MS,
   );
-  return shown || presentation?.syncing === true ? presentation : null;
+  if (!(shown || presentation?.syncing === true) || presentation === null) return null;
+  if (presentation.syncing || recovery === null) {
+    return {
+      label: presentation.label,
+      showsProgress: presentation.showsProgress,
+      syncing: presentation.syncing,
+      tone: presentation.syncing ? ("syncing" as const) : ("neutral" as const),
+      symbol: undefined as string | undefined,
+      hasRecovery: false,
+    };
+  }
+  return {
+    label: recovery.headerLabel,
+    showsProgress: recovery.showsProgress,
+    syncing: false,
+    tone: recovery.headerTone,
+    symbol: recovery.headerSymbol,
+    hasRecovery: true,
+  };
 }
 
 export function HomeScreen() {
@@ -1660,7 +1683,13 @@ function ChatsContent() {
                   label: connectionStatus.label,
                   progress: connectionStatus.showsProgress,
                   syncing: connectionStatus.syncing,
-                  onPress: openEnvironments,
+                  tone: connectionStatus.tone,
+                  ...(connectionStatus.symbol === undefined
+                    ? {}
+                    : { symbol: connectionStatus.symbol }),
+                  onPress: connectionStatus.hasRecovery
+                    ? () => openConnectionRecoverySheet({ onOpenEnvironments: openEnvironments })
+                    : openEnvironments,
                 },
               }),
         }}

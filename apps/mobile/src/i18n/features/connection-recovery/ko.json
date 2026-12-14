@@ -1,0 +1,91 @@
+{
+  "0eaf8142f6b5e343": "Checking saved routes...",
+  "11c07428fce9ccfb": "Only routes previously verified for this host are tried automatically.",
+  "22cf8cbd6bb1b792": "Session expired · Tap to fix",
+  "28342b6cdf51f0c3": "Checking saved routes",
+  "2edfaaa19dc39d75": "Route error · Tap to fix",
+  "2f3b308fc94e4ec2": [
+    "Make sure ",
+    ["host"],
+    " is awake and Ultra Code is running on it. Ultra Code will keep retrying automatically."
+  ],
+  "314e9d11d9a4a727": [
+    "Your phone is online, but no VPN is active for ",
+    ["host"],
+    ". Turn Tailscale on and Ultra Code will reconnect automatically."
+  ],
+  "35f0d032479a569c": "Tailscale VPN is off",
+  "37594e7aadec2c39": "Phone",
+  "3b920b9d4a91546f": "Expired",
+  "3d3faf0e644410ff": [
+    "Testing your saved routes to ",
+    ["host"],
+    " and switching automatically if one answers."
+  ],
+  "4b815e247e2246c3": ["Waiting for ", ["host"], " to respond."],
+  "4ceabe2e9e9ed90b": "Check VPN",
+  "55250512f6deb3b0": "Untested",
+  "5b432cd949eef913": "VPN settings",
+  "5caf7828fca2db34": "A local Wi-Fi route can still connect even without public internet.",
+  "60778c6f2479496e": "Session expired",
+  "63f84909fe8667d7": "Your host is reachable again and threads are syncing.",
+  "68478e8ca07e90fa": "VPN on",
+  "6c38bea686f10a45": "Your saved host stays in place. Pair again or re-sign in from Environments.",
+  "75471d6ff6fe053b": [
+    "Approve this device in Settings > Sharing & access on ",
+    ["host"],
+    " to continue."
+  ],
+  "7beec51459c78948": [["host"], " didn't answer"],
+  "82303fb134f3bf84": "Tip: Enable Always-on VPN for Tailscale in Android VPN settings so app updates and reboots reconnect it automatically.",
+  "877c043f9a6d3fe8": [
+    "The server at ",
+    ["host"],
+    "'s address returned an unexpected response or TLS error. Check Tailscale Serve or your route settings."
+  ],
+  "8d70ceebf4477833": "Version mismatch",
+  "915c92ecde05b381": "Pending",
+  "923433741e1c10a2": "Connected",
+  "925715e0e2c2c1fb": "Connection check",
+  "93f570853919aa5f": "Proxy error",
+  "964c63c572a451ba": "Reached",
+  "981d80ad555f0493": "Tailscale may be off",
+  "a400c4040bb2a105": "Approval",
+  "b0e34b46ef09230b": "Open Tailscale",
+  "b34ca0e22f8c11c0": [["host"], " unreachable · Tap"],
+  "b48c006a00e89e11": "Approval needed · Tap",
+  "b4a893cd111c7f8a": [
+    "Tailscale VPN is connected, but ",
+    ["host"],
+    " did not respond. Check that it is awake and Ultra Code is running."
+  ],
+  "b65d1b1394a67069": ["Waiting for ", ["host"], " to approve this device"],
+  "b700919b0b439148": "Online",
+  "b76e3b261cd748ed": [
+    "Your phone is online, but ",
+    ["host"],
+    " needs Tailscale. Turn Tailscale on, then return to Ultra Code."
+  ],
+  "b82ec43baf55cf6d": "Network",
+  "bc72d3583380fb0d": [["host"], " answered, but this device needs to sign in or pair again."],
+  "c28f916be05e3897": ["Could not verify ", ["host"]],
+  "cdc79f89cc7f2c36": "Technical details",
+  "d59c0068386f91b1": "Tailscale off · Tap to fix",
+  "dce8960485cdbe3d": [
+    "Update Ultra Code on ",
+    ["host"],
+    " or this device so both versions match."
+  ],
+  "ddcda44b696a184a": "Open Tailscale to confirm it is connected, then return here. Ultra Code retries automatically.",
+  "e067049b9838db68": "Tailscale may be off · Tap to fix",
+  "e116f6cd59862d0c": "No response",
+  "e55b6868eba798d4": "Session",
+  "f15a8eefd48aeedf": ["Connecting to ", ["host"]],
+  "f20cea5a60c0c980": "Ultra Code keeps checking in the background and reconnects once the host answers.",
+  "f454bd1b98b565c0": ["Check that ", ["host"], " is awake, online, and running Ultra Code."],
+  "f4c2a7656652ad63": "VPN off",
+  "f6456ea1c5cf268f": "Connect to Wi-Fi or turn on mobile data. Ultra Code will reconnect automatically when your network returns.",
+  "f6f5677f11aeed8a": "Hide technical details",
+  "f72cec1f7e18e8f7": "Route",
+  "fa0363be7abfb4ce": [["host"], " tunnel offline · Tap"]
+}

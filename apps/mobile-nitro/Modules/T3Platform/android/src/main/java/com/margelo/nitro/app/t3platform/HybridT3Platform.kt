@@ -15,6 +15,7 @@ import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -291,6 +292,32 @@ class HybridT3Platform : HybridT3PlatformSpec() {
       } catch (_: Throwable) {}
     }
   }
+
+  override fun openVpnSettings(): Promise<Boolean> =
+    Promise.async {
+      try {
+        val intent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        AndroidHost.context.startActivity(intent)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+  override fun openAppByPackage(packageName: String): Promise<Boolean> =
+    Promise.async {
+      try {
+        val context = AndroidHost.context
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return@async false
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
 
   override fun copyText(text: String) {
     mainHandler.post {
@@ -925,7 +952,7 @@ private object AndroidDeviceSignals {
   private var state = "active"
   private var backgroundedAtMs: Long? = null
   private var completedBackgroundDurationMs: Double? = null
-  private var path = NetworkPath("unknown", "none")
+  private var path = NetworkPath("unknown", "none", "unknown")
   private var onAppState: Callback<(state: String) -> Unit>? = null
   private var onNetworkPath: Callback<(path: NetworkPath) -> Unit>? = null
 
@@ -981,17 +1008,32 @@ private object AndroidDeviceSignals {
 
     try {
       val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-      updatePath(describeCapabilities(cm.getNetworkCapabilities(cm.activeNetwork)))
+      updatePath(describePath(cm, cm.getNetworkCapabilities(cm.activeNetwork)))
       cm.registerDefaultNetworkCallback(
         object : ConnectivityManager.NetworkCallback() {
           override fun onAvailable(network: Network) {
-            updatePath(describeCapabilities(cm.getNetworkCapabilities(network)))
+            updatePath(describePath(cm, cm.getNetworkCapabilities(network)))
           }
           override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-            updatePath(describeCapabilities(capabilities))
+            updatePath(describePath(cm, capabilities))
           }
           override fun onLost(network: Network) {
-            updatePath(describeCapabilities(cm.getNetworkCapabilities(cm.activeNetwork)))
+            updatePath(describePath(cm, cm.getNetworkCapabilities(cm.activeNetwork)))
+          }
+        },
+      )
+      val vpnRequest = NetworkRequest.Builder()
+        .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        .build()
+      cm.registerNetworkCallback(
+        vpnRequest,
+        object : ConnectivityManager.NetworkCallback() {
+          override fun onAvailable(network: Network) {
+            updatePath(describePath(cm, cm.getNetworkCapabilities(cm.activeNetwork), vpnOverride = true))
+          }
+          override fun onLost(network: Network) {
+            updatePath(describePath(cm, cm.getNetworkCapabilities(cm.activeNetwork)))
           }
         },
       )
@@ -1018,16 +1060,33 @@ private object AndroidDeviceSignals {
 
   private fun updatePath(next: NetworkPath) {
     val listener = synchronized(lock) {
-      if (path.status == next.status && path.kind == next.kind) return
+      if (path.status == next.status && path.kind == next.kind && path.vpn == next.vpn) return
       path = next
       onNetworkPath
     }
     listener?.callAndForget(next)
   }
 
-  private fun describeCapabilities(capabilities: NetworkCapabilities?): NetworkPath {
+  private fun hasActiveVpn(cm: ConnectivityManager, capabilities: NetworkCapabilities?): Boolean {
+    if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return true
+    return try {
+      @Suppress("DEPRECATION")
+      cm.allNetworks.any { network ->
+        cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+      }
+    } catch (_: Throwable) {
+      false
+    }
+  }
+
+  private fun describePath(
+    cm: ConnectivityManager,
+    capabilities: NetworkCapabilities?,
+    vpnOverride: Boolean? = null,
+  ): NetworkPath {
+    val vpn = if (vpnOverride ?: hasActiveVpn(cm, capabilities)) "active" else "inactive"
     if (capabilities == null || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-      return NetworkPath("offline", "none")
+      return NetworkPath("offline", "none", vpn)
     }
     val kind = when {
       capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
@@ -1035,7 +1094,7 @@ private object AndroidDeviceSignals {
       capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "wired"
       else -> "other"
     }
-    return NetworkPath("online", kind)
+    return NetworkPath("online", kind, vpn)
   }
 }
 

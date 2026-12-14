@@ -2,10 +2,11 @@ import { Android, iOS, type HybridObject } from "nitro-core";
 
 export * from "#nitro/T3Platform";
 
-/** The device's network path: `status` is online, offline or unknown; `kind` the interface in use. */
+/** The device's network path: `status` is online, offline or unknown; `kind` the interface in use; `vpn` is active, inactive or unknown. */
 export interface NetworkPath {
   readonly status: string;
   readonly kind: string;
+  readonly vpn: string;
 }
 
 /** What the relay needs to know about this build to reach it with pushes. */
@@ -153,6 +154,12 @@ export declare class T3Platform extends HybridObject {
 
   /** Opens this app's page in the Settings app, e.g. after a permission was denied. */
   openAppSettings(): void;
+
+  /** Opens the system VPN settings screen when supported (Android); resolves whether it opened. */
+  openVpnSettings(): Promise<boolean>;
+
+  /** Launches an installed app by Android package name (e.g. `com.tailscale.ipn`); resolves whether it opened. */
+  openAppByPackage(packageName: string): Promise<boolean>;
 
   /** Puts `text` on the clipboard, with a success haptic like apps/mobile's copyTextWithHaptic. */
   copyText(text: string): void;
