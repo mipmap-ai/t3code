@@ -201,7 +201,27 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
     navigation.goBack();
   };
   const startScratch = async () => {
-    if (environmentId === null || !context.scratchReady || openingScratch.current) return;
+    if (openingScratch.current) return;
+    if (context.existingScratchProject !== null) {
+      scratchRequest.current += 1;
+      dismissKeyboard();
+      updateNewChat({
+        environmentId: context.existingScratchProject.environmentId,
+        projectId: context.existingScratchProject.id,
+        workspaceMode: "local",
+        baseBranch: null,
+        repositories: null,
+      });
+      navigation.goBack();
+      return;
+    }
+    if (environmentId === null || !context.scratchReady) {
+      alert(
+        mNow(msg("Could not start without a project")),
+        mNow(msg("The folder for threads without a project could not be created.")),
+      );
+      return;
+    }
     openingScratch.current = true;
     const request = (scratchRequest.current += 1);
     const result = await runAtomCommand(
@@ -213,13 +233,12 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
     openingScratch.current = false;
     if (scratchRequest.current !== request) return;
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        alert(
-          mNow(msg("Could not start without a project")),
-          errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
-            mNow(msg("The folder for threads without a project could not be created.")),
-        );
-      }
+      const error = isAtomCommandInterrupted(result) ? null : squashAtomCommandFailure(result);
+      alert(
+        mNow(msg("Could not start without a project")),
+        errorDisplayMessage(error, mNow) ??
+          mNow(msg("The folder for threads without a project could not be created.")),
+      );
       return;
     }
     updateNewChat({
@@ -253,7 +272,6 @@ function ProjectPicker(props: { readonly draft: NewChatDraft }) {
               leading={<Icon name="text.bubble" size={18} color={theme.iconMuted} />}
               title={m(msg("No project"))}
               subtitle={m(msg("Start a task without a project"))}
-              disabled={!context.scratchReady}
               onPress={() => void startScratch()}
             />
           </GroupedSection>
