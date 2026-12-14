@@ -215,9 +215,20 @@ const iosAssociatedDomains = isUltraIosTestFlightBuild
       `applinks:${HOSTED_APP_HOST}`,
     ];
 const iosIconAsset = isUltraIosTestFlightBuild ? RELEASE_ASSETS.appIcon : variant.assets.iosIcon;
-const androidIcon = isUltraAndroidPlayBuild
-  ? fromRepoRoot(BRAND_ASSET_PATHS.productionLinuxIconPng)
-  : variant.assets.androidAdaptiveForeground;
+const androidShortcutIcon = isUltraAndroidPlayBuild
+  ? {
+      foregroundImage: fromRepoRoot("assets/mipmap/command-android-foreground.png"),
+      backgroundImage: fromRepoRoot("assets/mipmap/command-android-background.png"),
+      backgroundColor: "#0C1223",
+      monochromeImage: fromRepoRoot("assets/mipmap/command-android-monochrome.png"),
+    }
+  : {
+      foregroundImage: variant.assets.androidAdaptiveForeground,
+      backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
+      ...(variant.assets.androidAdaptiveBackgroundImage
+        ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
+        : {}),
+    };
 const appVersion = isUltraAndroidPlayBuild
   ? "1.0.0"
   : isUltraIosTestFlightBuild
@@ -419,12 +430,8 @@ const config: ExpoConfig = {
         : {}),
     ...(androidGoogleServicesFile ? { googleServicesFile: androidGoogleServicesFile } : {}),
     adaptiveIcon: {
-      backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
-      ...(variant.assets.androidAdaptiveBackgroundImage
-        ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
-        : {}),
-      foregroundImage: androidIcon,
-      ...(isUltraAndroidPlayBuild ? {} : { monochromeImage: variant.assets.androidMonochromeIcon }),
+      monochromeImage: variant.assets.androidMonochromeIcon,
+      ...androidShortcutIcon,
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
     predictiveBackGestureEnabled: true,
@@ -502,7 +509,9 @@ const config: ExpoConfig = {
     [
       "expo-notifications",
       {
-        ...(isUltraAndroidPlayBuild ? {} : { icon: variant.assets.androidNotificationIcon }),
+        icon: isUltraAndroidPlayBuild
+          ? fromRepoRoot("assets/mipmap/command-android-notification.png")
+          : variant.assets.androidNotificationIcon,
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
       },
@@ -520,13 +529,7 @@ const config: ExpoConfig = {
       "expo-quick-actions",
       {
         androidIcons: {
-          shortcut_icon: {
-            foregroundImage: androidIcon,
-            backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
-            ...(variant.assets.androidAdaptiveBackgroundImage
-              ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
-              : {}),
-          },
+          shortcut_icon: androidShortcutIcon,
         },
       },
     ],

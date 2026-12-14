@@ -1,3 +1,4 @@
+import { MOBILE_HEADER_NAME } from "../../../lib/mobileHeader";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useEffect } from "react";
@@ -61,7 +62,7 @@ export function ListSearchToolbar(props: {
   }, [searching, closeSearch, navigation, isTabActive, section]);
   return (
     <AppBar
-      title="T3 Code"
+      title={MOBILE_HEADER_NAME}
       titleContent={
         <WorkspaceConnectionTitle
           grow

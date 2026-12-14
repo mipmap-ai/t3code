@@ -1178,7 +1178,7 @@ def _stage_isolated_app(
                 {"from": "apps/desktop/prod-resources/cursor-sdk", "to": "node_modules/@cursor"}
             )
 
-    icon_png = config.repo_root / "assets" / "prod" / "black-macos-1024.png"
+    icon_png = config.repo_root / "assets" / "mipmap" / "mipmap-macos-1024.png"
     _generate_icns_from_png(icon_png, resources_dir / "icon.icns")
 
     if config.include_native_helpers:
