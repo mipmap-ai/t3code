@@ -297,6 +297,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   openSystemSettings: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
+  probeConnectionHealth: () =>
+    ipcRenderer.invoke(IpcChannels.PROBE_CONNECTION_HEALTH_CHANNEL, undefined),
+  openTailscaleApp: () => ipcRenderer.invoke(IpcChannels.OPEN_TAILSCALE_APP_CHANNEL, undefined),
+  openNetworkSettings: () =>
+    ipcRenderer.invoke(IpcChannels.OPEN_NETWORK_SETTINGS_CHANNEL, undefined),
   probeRemoteEditors: () => ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),
   pasteAsText: (threadPopoutName) =>
     ipcRenderer.invoke(IpcChannels.PASTE_AS_TEXT_CHANNEL, threadPopoutName),

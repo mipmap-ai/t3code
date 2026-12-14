@@ -4,9 +4,13 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
-import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import {
+  AVAILABLE_CONNECTION_STATE,
+  type EnvironmentConnectionPresentation,
+} from "@t3tools/client-runtime/connection";
+import { AsyncResult } from "effect/reactivity";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -15,6 +19,16 @@ import {
 import { WifiOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { environmentCatalog } from "../../connection/catalog";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import {
+  activeComposerRecoveryEnvironmentIdAtom,
+  deriveDesktopConnectionRecovery,
+} from "../connection/desktopConnectionRecovery.logic";
+import {
+  openConnectionRecoveryDialog,
+  runDesktopRecoveryAction,
+} from "../connection/ConnectionRecoveryDialog";
+import { useDesktopConnectionProbe } from "../connection/useDesktopConnectionProbe";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
@@ -169,10 +183,63 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const serverUpdateFailureDismissed =
     serverUpdateState === dismissedServerUpdateState ||
     isServerUpdateFailureDismissed(serverUpdateState);
+
+  const unavailableConnection = activeEnvironmentUnavailableState?.connection ?? null;
+  const environmentReconnecting =
+    unavailableConnection !== null &&
+    (unavailableConnection.phase === "connecting" ||
+      unavailableConnection.phase === "reconnecting");
+  const awaitingApproval = unavailableConnection?.awaitingApproval === true;
+  const updateRunning = serverUpdateState.status === "running";
+  const suppressUnavailableBanner =
+    environmentReconnecting &&
+    !awaitingApproval &&
+    (updateRunning || !reconnectWarningGraceElapsed);
+  const showUnavailableBanner =
+    activeEnvironmentUnavailableState !== null &&
+    unavailableConnection !== null &&
+    !suppressUnavailableBanner;
+
+  const activeUnavailableEnvId =
+    showUnavailableBanner && activeEnvironmentUnavailableState !== null
+      ? activeEnvironmentUnavailableState.environmentId
+      : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs active banner environment id into shared atom registry so the sidebar pill hides duplicates
+  useEffect(() => {
+    if (activeUnavailableEnvId === null) return;
+    appAtomRegistry.set(activeComposerRecoveryEnvironmentIdAtom, activeUnavailableEnvId);
+    return () => {
+      if (appAtomRegistry.get(activeComposerRecoveryEnvironmentIdAtom) === activeUnavailableEnvId) {
+        appAtomRegistry.set(activeComposerRecoveryEnvironmentIdAtom, null);
+      }
+    };
+  }, [activeUnavailableEnvId]);
+
+  const activeEnvironmentSupervisorState = AsyncResult.getOrElse(
+    useAtomValue(
+      environmentCatalog.stateAtom(
+        activeEnvironment?.environmentId ??
+          activeEnvironmentUnavailableState?.environmentId ??
+          ("" as EnvironmentId),
+      ),
+    ),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+  const connectionProbe = useDesktopConnectionProbe(showUnavailableBanner);
+  const recovery =
+    showUnavailableBanner && activeEnvironment !== null
+      ? deriveDesktopConnectionRecovery({
+          environment: activeEnvironment,
+          state: activeEnvironmentSupervisorState,
+          diagnosis: null,
+          probe: connectionProbe,
+          resolve: messages,
+        })
+      : null;
+
   return (() => {
     const items: ComposerBannerStackItem[] = [];
-    const updateRunning = serverUpdateState.status === "running";
-    const unavailableConnection = activeEnvironmentUnavailableState?.connection ?? null;
     const disconnectAction =
       canDisconnectActiveEnvironment && activeEnvironmentUnavailableState ? (
         <Button
@@ -189,40 +256,72 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
           <T>Disconnect server</T>
         </Button>
       ) : undefined;
-    const environmentReconnecting =
-      unavailableConnection !== null &&
-      (unavailableConnection.phase === "connecting" ||
-        unavailableConnection.phase === "reconnecting");
-    const awaitingApproval = unavailableConnection?.awaitingApproval === true;
-    const suppressUnavailableBanner =
-      environmentReconnecting &&
-      !awaitingApproval &&
-      (updateRunning || !reconnectWarningGraceElapsed);
-    const showUnavailableBanner =
-      activeEnvironmentUnavailableState !== null &&
-      unavailableConnection !== null &&
-      !suppressUnavailableBanner;
     if (showUnavailableBanner) {
+      const recoveryPrimaryAction =
+        recovery !== null && recovery.primaryAction.kind !== "retry" ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              void runDesktopRecoveryAction({
+                kind: recovery.primaryAction.kind,
+                environmentId: activeEnvironmentUnavailableState.environmentId,
+                onRetry: () =>
+                  handleReconnectActiveEnvironmentStable(
+                    activeEnvironmentUnavailableState.environmentId,
+                  ),
+                onOpenEnvironments: () => {
+                  void navigate({ to: "/settings/connections" });
+                },
+              })
+            }
+          >
+            {recovery.primaryAction.label}
+          </Button>
+        ) : null;
       items.push({
         id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
-        variant: unavailableConnection.phase === "error" ? "error" : "warning",
+        variant:
+          recovery !== null && recovery.variant !== "default"
+            ? recovery.variant
+            : unavailableConnection.phase === "error"
+              ? "error"
+              : "warning",
         group: "environment",
         icon: <WifiOffIcon />,
-        title: awaitingApproval
-          ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is waiting to approve this device`
-          : environmentReconnecting
-            ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
-            : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
-        description: awaitingApproval ? (
-          (unavailableConnection.error ?? undefined)
-        ) : activeEnvironment ? (
-          <ConnectionDiagnosisHeadline environment={activeEnvironment} />
-        ) : undefined,
+        title:
+          recovery !== null
+            ? recovery.title
+            : awaitingApproval
+              ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is waiting to approve this device`
+              : environmentReconnecting
+                ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
+                : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
+        description:
+          recovery !== null ? (
+            recovery.description
+          ) : awaitingApproval ? (
+            (unavailableConnection.error ?? undefined)
+          ) : activeEnvironment ? (
+            <ConnectionDiagnosisHeadline environment={activeEnvironment} />
+          ) : undefined,
         // Actions are right-aligned, so the retry button stays last and stays mounted: Disconnect
         // appearing later or an attempt starting must never slide Disconnect under the cursor.
         actions: (
           <>
             {disconnectAction}
+            {activeEnvironment !== null ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  openConnectionRecoveryDialog(activeEnvironmentUnavailableState.environmentId)
+                }
+              >
+                <T>Details</T>
+              </Button>
+            ) : null}
+            {recoveryPrimaryAction}
             <Button
               size="xs"
               variant="ghost"
