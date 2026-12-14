@@ -1,10 +1,12 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { AsyncResult } from "effect/reactivity";
 import { act, createElement, useContext, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { AndroidHomeFabLayout } from "../../home/AndroidHomeFab.android";
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
+import { ShortcutSheet } from "./SidebarShortcuts";
 import { WorkspaceTabsContext } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
@@ -139,6 +141,7 @@ vi.mock("../../../state/workspace", () => ({
   useWorkspaceState: () => ({ state: { hasConnections: true } }),
 }));
 vi.mock("react-native", () => ({
+  ScrollView: ({ children }: { children: ReactNode }) => children,
   BackHandler: {
     addEventListener: (_event: string, listener: () => boolean) => {
       mocks.backListeners.add(listener);
@@ -186,11 +189,33 @@ vi.mock("../AdaptiveWorkspaceLayout", () => ({
     startNewTask: () => undefined,
   }),
 }));
-vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("@react-navigation/native", () => ({
+  useIsFocused: () => true,
+  useNavigation: () => ({}),
+  useRoute: () => {
+    throw new Error("The workspace layout has no screen route");
+  },
+}));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => AsyncResult.success({}) }));
+vi.mock("../../../state/preferences", () => ({ mobilePreferencesAtom: {} }));
+vi.mock("../../../components/ui/Sheet", () => ({
+  Sheet: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../../../components/ui/ListRowLayout", () => ({ ListRowLayout: () => null }));
+vi.mock("../../../components/ui/RowPressable", () => ({ RowPressable: () => null }));
+vi.mock("../../settings/components/SettingsSection", async () => ({
+  SettingsSidebarContext: (await import("react")).createContext(null),
+}));
+vi.mock("../../../components/ui/ListRow", () => ({
+  ListRow: ({ label, onPress }: { label: string; onPress: () => void }) =>
+    createElement("button", { onClick: onPress }, label),
+}));
 vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
+  NAVIGATION_TAB_ICONS: {},
+  WORKSPACE_TAB_LABELS: {},
   useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
 }));
 vi.mock("./WorkspaceTabsContext", async () => {
@@ -277,6 +302,31 @@ function selected(tab: WorkspaceTab) {
 function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
+
+it("opens Settings from More outside a screen route", async () => {
+  using _actEnvironment = setup(false, false);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  function Workspace() {
+    const [open, setOpen] = useState(true);
+    const [tab, setTab] = useState("threads");
+    return open
+      ? createElement(ShortcutSheet, {
+          items: ["settings"],
+          close: () => setOpen(false),
+          select: setTab,
+        })
+      : tab;
+  }
+  await act(async () => root.render(createElement(Workspace)));
+  const settings = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Settings",
+  );
+  if (!settings) throw new Error("Settings missing from More");
+  await act(async () => settings.click());
+  expect(container.textContent).toBe("settings");
+});
 
 it("Back from the Pulls tab returns to Threads instead of leaving the app", async () => {
   using _actEnvironment = setup(false, false, selected("pullRequests"));
