@@ -6,9 +6,9 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView } from "react-native";
+import { ListRow } from "../../../components/ui/ListRow";
 import { Sheet } from "../../../components/ui/Sheet";
 import { mobilePreferencesAtom } from "../../../state/preferences";
-import { SettingsRow } from "../../settings/components/SettingsRow";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { NAVIGATION_TAB_ICONS, WORKSPACE_TAB_LABELS } from "./navigation-tabs";
 
@@ -62,7 +62,7 @@ export function ShortcutSheet({
     <Sheet title={gt`More`} onClose={close}>
       <ScrollView contentInsetAdjustmentBehavior="automatic">
         {items.map((id) => (
-          <SettingsRow
+          <ListRow
             key={id}
             icon={shortcutIcons[id]}
             label={label(id)}
@@ -72,7 +72,7 @@ export function ShortcutSheet({
             }}
           />
         ))}
-        <SettingsRow
+        <ListRow
           icon="slider.horizontal.3"
           label={gt`Customize sidebar`}
           onPress={() => {
