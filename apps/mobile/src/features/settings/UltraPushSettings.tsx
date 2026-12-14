@@ -30,7 +30,7 @@ export function UltraPushSettings() {
   const change = async (key: keyof UltraPushPreferences, value: boolean) => {
     if (!ready || saving) return;
     setSaving(true);
-    try {
+    const save = async () => {
       if (key === "enabled" && value) {
         const result = await runtime.runPromiseExit(requestAgentNotificationPermission);
         if (Exit.isFailure(result) || result.value.type !== "granted") {
@@ -42,7 +42,6 @@ export function UltraPushSettings() {
               { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
             ],
           );
-          setSaving(false);
           return;
         }
       }
@@ -50,10 +49,10 @@ export function UltraPushSettings() {
         saveMobilePreferences.run(appAtomRegistry, { ultraPush: { ...preferences, [key]: value } }),
       );
       if (Exit.isFailure(result)) Dialog.alert(gt`Could not save notification settings.`);
-    } catch {
-      Dialog.alert(gt`Could not save notification settings.`);
-    }
-    setSaving(false);
+    };
+    await save()
+      .catch(() => Dialog.alert(gt`Could not save notification settings.`))
+      .finally(() => setSaving(false));
   };
   const rows = [
     ["approval", gt`Approval requests`],
