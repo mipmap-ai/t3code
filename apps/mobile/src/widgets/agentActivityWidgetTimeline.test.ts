@@ -37,6 +37,19 @@ function aggregate(activities: ReadonlyArray<Row>): RelayAgentActivityAggregateS
 }
 
 describe("agentActivityWidgetTimeline", () => {
+  it("keeps Ultra links and branding when a widget goes stale", () => {
+    const timeline = agentActivityWidgetTimeline(
+      { kind: "snapshot", aggregate: aggregate([row("running", "Working")]) },
+      now,
+      undefined,
+      "ultra",
+    );
+    expect(timeline.map(({ props }) => [props.title, props.urlScheme])).toEqual([
+      ["Ultra", "ultra"],
+      ["Ultra", "ultra"],
+    ]);
+  });
+
   it("marks unfinished rows out of date once the widget can no longer vouch for them", () => {
     const timeline = agentActivityWidgetTimeline(
       {

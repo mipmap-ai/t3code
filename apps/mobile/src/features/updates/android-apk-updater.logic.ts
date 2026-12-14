@@ -1,6 +1,11 @@
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
+import { ULTRA_APPLICATION_ID } from "../../lib/mobileBranding";
+
+export function allowsAndroidApkUpdater(platform: string, applicationId: string | null): boolean {
+  return platform === "android" && applicationId !== ULTRA_APPLICATION_ID;
+}
 
 export const DEFAULT_ANDROID_UPDATE_MANIFEST_URL =
   "https://github.com/BrettHamlin/t3-patcher/releases/download/android-latest/android-release.json";

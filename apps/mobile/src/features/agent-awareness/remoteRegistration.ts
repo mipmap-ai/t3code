@@ -529,10 +529,15 @@ function armAgentAwarenessLiveActivityForLocalWorkNow(input: {
       return;
     }
     const nowIso = new Date(Date.now()).toISOString();
+    const configuredScheme = Constants.expoConfig?.scheme;
+    const primaryScheme = Array.isArray(configuredScheme) ? configuredScheme[0] : configuredScheme;
     const activity = startAgentLiveActivity(
       {
         text: agentActivityText(1, m),
-        title: "T3 Code",
+        ...(typeof primaryScheme === "string" && primaryScheme.length > 0
+          ? { urlScheme: primaryScheme }
+          : {}),
+        title: Constants.expoConfig?.name ?? "T3 Code",
         subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
         updatedAt: nowIso,

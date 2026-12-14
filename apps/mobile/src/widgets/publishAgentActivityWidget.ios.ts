@@ -1,10 +1,17 @@
 import { requireOptionalNativeModule } from "expo";
+import Constants from "expo-constants";
 
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   agentActivityWidgetTimeline,
   type AgentActivityWidgetSource,
 } from "./agentActivityWidgetTimeline";
+
+function configuredUrlScheme(): string | undefined {
+  const scheme = Constants.expoConfig?.scheme;
+  const primary = Array.isArray(scheme) ? scheme[0] : scheme;
+  return typeof primary === "string" && primary.length > 0 ? primary : undefined;
+}
 
 let last: { readonly source: AgentActivityWidgetSource; readonly publishedAt: number } | null =
   null;
@@ -30,5 +37,7 @@ async function updateTimeline(
 ) {
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
   const { default: widget } = await import("./AgentActivityWidget");
-  widget.updateTimeline(agentActivityWidgetTimeline(source, publishedAt, resolve));
+  widget.updateTimeline(
+    agentActivityWidgetTimeline(source, publishedAt, resolve, configuredUrlScheme()),
+  );
 }
