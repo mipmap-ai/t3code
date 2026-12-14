@@ -42,6 +42,7 @@ export function UltraPushSettings() {
               { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
             ],
           );
+          setSaving(false);
           return;
         }
       }
@@ -51,9 +52,8 @@ export function UltraPushSettings() {
       if (Exit.isFailure(result)) Dialog.alert(gt`Could not save notification settings.`);
     } catch {
       Dialog.alert(gt`Could not save notification settings.`);
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
   const rows = [
     ["approval", gt`Approval requests`],
