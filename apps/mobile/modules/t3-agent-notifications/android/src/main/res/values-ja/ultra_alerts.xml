@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">結果を確認できます。</string>
     <string name="ultra_failed_title">タスク失敗</string>
     <string name="ultra_failed_message">スレッドを開いてエラーを確認してください。</string>
+    <string name="ultra_retry">再実行</string>
+    <string name="ultra_proof">証拠を表示</string>
+    <string name="ultra_passed">検証成功</string>
+    <string name="ultra_failed">検証失敗</string>
+    <string name="ultra_blocked">検証を続行できません</string>
 </resources>

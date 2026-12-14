@@ -64,6 +64,8 @@ export interface AgentActivityText {
 }
 
 export interface AgentActivityProps {
+  readonly watchAttention?: number;
+  readonly watchSummary?: string;
   readonly text?: AgentActivityText;
   readonly urlScheme?: string;
   readonly title: string;
@@ -173,7 +175,7 @@ function AgentActivity(
       ? (text?.outOfDate ?? "Out of date")
       : (text?.active[String(props.activeCount)] ?? `${props.activeCount} active`);
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
-  const summary = attentionSuffix || activeLabel;
+  const summary = (!environment.isStale && props.watchSummary) || attentionSuffix || activeLabel;
 
   // Widget taps target the containing app; fall back to the production scheme when absent (e.g. push payloads).
   const urlScheme =
@@ -329,7 +331,7 @@ function AgentActivity(
               lineLimit(1),
             ]}
           >
-            {attentionRows.length > 0 ? summary : activeLabel}
+            {summary}
           </Text>
           <Spacer minLength={6} />
         </HStack>
@@ -376,16 +378,18 @@ function AgentActivity(
           ...linkModifiers,
         ]}
       >
-        {attentionRow
-          ? attentionRow.phase === "waiting_for_approval"
-            ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
-              (text?.approval ?? "Approval")
-            : // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
-              (text?.input ?? "Input")
-          : failedRow
-            ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
-              (text?.failed ?? "Failed")
-            : activeLabel}
+        {props.watchAttention && !environment.isStale
+          ? `${props.watchAttention} ?`
+          : attentionRow
+            ? attentionRow.phase === "waiting_for_approval"
+              ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
+                (text?.approval ?? "Approval")
+              : // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
+                (text?.input ?? "Input")
+            : failedRow
+              ? // oxlint-disable-next-line t3code/no-untranslated-copy -- fallback for a Live Activity without translated text
+                (text?.failed ?? "Failed")
+              : activeLabel}
       </Text>
     ),
     minimal: heroRow
@@ -395,7 +399,11 @@ function AgentActivity(
       <HStack spacing={5} alignment="center" modifiers={[padding({ leading: 4, vertical: 4 })]}>
         {renderLogo(15, tint)}
         <Text modifiers={[font({ weight: "bold", size: 13 }), foregroundStyle(tint)]}>
-          {allDone || environment.isStale ? activeLabel : `${props.activeCount}`}
+          {allDone || environment.isStale
+            ? activeLabel
+            : props.watchAttention
+              ? `${props.watchAttention} ?`
+              : `${props.activeCount}`}
         </Text>
       </HStack>
     ),

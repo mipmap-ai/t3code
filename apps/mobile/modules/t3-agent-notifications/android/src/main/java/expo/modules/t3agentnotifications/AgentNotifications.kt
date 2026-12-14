@@ -21,7 +21,9 @@ import java.security.MessageDigest
 
 class AgentMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
-    if (packageName == "ai.mipmap.ultra" && remoteMessage.data["rich"] == "1") {
+    if (packageName == "ai.mipmap.ultra" && remoteMessage.data["t3_kind"] == "ultra_tag_watch") {
+      AgentNotifications.receiveTagWatch(this, remoteMessage.data)
+    } else if (packageName == "ai.mipmap.ultra" && remoteMessage.data["rich"] == "1") {
       UltraAlerts.receive(this, remoteMessage.data)
     } else if (remoteMessage.data["t3_kind"] == "agent_activity") {
       AgentNotifications.receive(this, remoteMessage.data)
@@ -105,6 +107,23 @@ object AgentNotifications {
   fun isThreadVisible(path: String): Boolean =
     threadOnScreen == path &&
       ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+  @Synchronized
+  fun receiveTagWatch(context: Context, data: Map<String, String>) {
+    val time = data["time"]?.toLongOrNull() ?: return
+    val age = System.currentTimeMillis() - time
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    if (age !in -60000L..299999L || time <= prefs.getLong("watchTime", 0L)) return
+    prefs.edit().putLong("watchTime", time).apply()
+    if (data["activity_active_count"] == "0") {
+      prefs.edit().putBoolean("dismissed", false).apply()
+      cancelActivity(context)
+      return
+    }
+    if (prefs.getBoolean("dismissed", false)) return
+    channels(context)
+    showActivity(context, "ultra", data, true, 300000L - age)
+  }
 
   @Synchronized
   fun dismiss(context: Context) {

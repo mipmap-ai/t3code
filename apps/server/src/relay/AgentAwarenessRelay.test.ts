@@ -38,6 +38,7 @@ import {
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { watchedActivity, watchPreview } from "./UltraTagWatch.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -119,6 +120,43 @@ const PublishPayload = Schema.Struct({ state: Schema.NullOr(RelayAgentActivitySt
 const decodePublishPayload = Schema.decodeUnknownSync(Schema.fromJsonString(PublishPayload));
 const unused = () => Effect.die("Unexpected test dependency call");
 
+describe("Ultra tag watch", () => {
+  it("counts a matching thread once, puts questions first and strips previews", () => {
+    const env = EnvironmentId.make("relay-env");
+    const rows = [
+      shell({ tags: ["Release", "mobile"] }),
+      shell({
+        id: SECOND_THREAD_ID,
+        tags: ["release"],
+        title: "Private title",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("question"),
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(NOW),
+        },
+      }),
+      shell({ tags: ["other"] }),
+      shell({ tags: ["release"], archivedAt: DateTime.makeUnsafe(NOW) }),
+    ];
+    const state = watchedActivity(
+      env,
+      rows,
+      { release: true, mobile: true },
+      DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)),
+    );
+    assert.deepStrictEqual(watchPreview(state, false), {
+      active: 2,
+      attention: 1,
+      done: 0,
+      rows: [
+        { threadId: SECOND_THREAD_ID, phase: "waiting_for_input" },
+        { threadId: THREAD_ID, phase: "running" },
+      ],
+    });
+    assert.equal(watchPreview(state, true).rows[0]?.title, "Private title");
+    assert.equal(watchedActivity(env, rows, { release: false }, 0).active, 0);
+  });
+});
 describe("startup agent activity", () => {
   it("publishes active work and only terminal runs completed after startup", () => {
     const startedAt = DateTime.toEpochMillis(DateTime.makeUnsafe(NOW));

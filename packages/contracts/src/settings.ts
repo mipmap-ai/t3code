@@ -1460,7 +1460,11 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+const AutopilotMode = Schema.Literals(["balanced", "performance", "conservative", "off"]);
 export const ServerSettings = Schema.Struct({
+  autopilotMode: AutopilotMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1585,6 +1589,9 @@ export const ServerSettings = Schema.Struct({
   ),
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Tag colors by lowercased tag name, shared by every client of this environment. */
+  watchedThreadTags: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   threadTagColors: ThreadTagColors.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2305,11 +2312,15 @@ export const ServerSettingsPatch = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
+  autopilotMode: Schema.optionalKey(AutopilotMode),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   /** Merged per tag key. */
+  watchedThreadTags: Schema.optionalKey(
+    Schema.Record(Schema.String.check(Schema.isMaxLength(64)), Schema.Boolean),
+  ),
   threadTagColors: Schema.optionalKey(Schema.Record(Schema.String, ThreadTagColor)),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),

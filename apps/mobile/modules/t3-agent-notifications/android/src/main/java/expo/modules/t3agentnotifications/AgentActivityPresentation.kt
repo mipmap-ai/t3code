@@ -102,7 +102,9 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     .takeIf { it.isNotEmpty() }?.joinToString("\n")
     ?: data["activity_body"].orEmpty().take(240)
 
+  private val watch = data["t3_kind"] == "ultra_tag_watch"
   val summary = when {
+    watch -> data["activity_title"].orEmpty().take(120)
     hero == null -> data["activity_title"]?.takeIf { it.isNotBlank() }?.take(120)
       ?: "Agent activity"
     rows.size == 1 -> hero.title
@@ -122,7 +124,7 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     else -> phase.chip
   }
 
-  val action = if (active) phase?.action ?: "Open" else null
+  val action = if (watch) "Open thread" else if (active) phase?.action ?: "Open" else null
 
   fun applyTo(builder: NotificationCompat.Builder, context: Context) {
     val tint = phase?.let { ContextCompat.getColor(context, it.color) }
@@ -151,11 +153,11 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
 
   private fun body(context: Context): CharSequence = when {
     hero == null -> legacyBody
-    rows.size == 1 -> statusLine(context, hero.copy(title = hero.project), "")
+    rows.size == 1 && !watch -> statusLine(context, hero.copy(title = hero.project), "")
     else -> SpannableStringBuilder().apply {
       rows.forEachIndexed { index, row ->
         if (index > 0) append("\n")
-        append(statusLine(context, row, row.project.takeUnless { singleProject }.orEmpty()))
+        append(statusLine(context, row, row.project.takeUnless { singleProject && (!watch || rows.size > 1) }.orEmpty()))
       }
     }
   }

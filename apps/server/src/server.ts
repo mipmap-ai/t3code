@@ -369,8 +369,12 @@ const layerUsage = UsageService.layer.pipe(
   Layer.provide(layerServerSettings),
 );
 
+const layerHostResources = HostResources.layer.pipe(
+  Layer.provide(layerNativeTelemetry),
+  Layer.provide(layerServerSettings),
+);
 const layerResourceDiagnostics = Layer.mergeAll(
-  HostResources.layer.pipe(Layer.provide(layerNativeTelemetry)),
+  layerHostResources,
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -691,6 +695,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(layerHostResources),
   Layer.provide(
     WorkflowForge.layer.pipe(
       Layer.provide(layerIssueService),

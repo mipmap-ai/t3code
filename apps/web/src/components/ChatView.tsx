@@ -392,6 +392,7 @@ import {
   offersWorkspaceModes,
   resolveEffectiveEnvMode,
   resolveLocalCheckoutBranchMismatch,
+  shouldBalanceDraft,
   shouldShowComposerContextStrip,
   shouldShowEnvironmentIndicator,
 } from "./BranchToolbar.logic";
@@ -1624,10 +1625,12 @@ export default function ChatView(props: ChatViewProps) {
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
-    loadBalancingSettings.loadBalancingEnabled &&
-    draftThread?.environmentSelection !== "manual" &&
+    shouldBalanceDraft(
+      loadBalancingSettings.loadBalancingEnabled,
+      draftThread?.environmentSelection,
+      draftThread?.branch,
+    ) &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
-    (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
     !draftThread?.worktreePath,
   );
   const autoUpdateEnvironments = automaticEnvironment
@@ -4613,10 +4616,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : {})}
                                   autoEnvironmentLabel={autoEnvironmentLabel}
                                   onAutoEnvironment={
-                                    draftId &&
-                                    !envLocked &&
-                                    canAutoBalanceEnvironments &&
-                                    loadBalancingSettings.loadBalancingEnabled
+                                    draftId && !envLocked && canAutoBalanceEnvironments
                                       ? onAutoEnvironmentStable
                                       : undefined
                                   }
@@ -4719,10 +4719,7 @@ export default function ChatView(props: ChatViewProps) {
                   availableEnvironments={logicalProjectEnvironments}
                   autoEnvironmentLabel={autoEnvironmentLabel}
                   onAutoEnvironment={
-                    draftId &&
-                    !envLocked &&
-                    canAutoBalanceEnvironments &&
-                    loadBalancingSettings.loadBalancingEnabled
+                    draftId && !envLocked && canAutoBalanceEnvironments
                       ? onAutoEnvironmentStable
                       : undefined
                   }

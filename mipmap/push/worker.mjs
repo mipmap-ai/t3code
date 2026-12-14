@@ -1,3 +1,4 @@
+import { validWatch, watchMessage, watchState } from "./tag-watch.mjs";
 import * as NodeCrypto from "node:crypto";
 
 const messages = {
@@ -46,6 +47,9 @@ const richKeys = new Set([
   "runId",
   "project",
   "detail",
+  "outcome",
+  "proofMessageId",
+  "check",
   "image",
   "progressCurrent",
   "progressTotal",
@@ -59,6 +63,15 @@ function validRich(event) {
     Object.keys(event).some((key) => !richKeys.has(key))
   )
     return false;
+  if ("outcome" in event || "check" in event || "proofMessageId" in event) {
+    if ("proofMessageId" in event && !validId(event.proofMessageId)) return false;
+    if (
+      !["passed", "failed", "blocked"].includes(event.outcome) ||
+      event.kind !== (event.outcome === "passed" ? "completed" : "failed") ||
+      "image" in event
+    )
+      return false;
+  }
   const request = event.kind === "approval" || event.kind === "question";
   if (
     request
@@ -79,6 +92,7 @@ function validRich(event) {
   for (const [key, maximum] of [
     ["project", 80],
     ["detail", 180],
+    ["check", 64],
   ]) {
     if (
       key in event &&
@@ -105,16 +119,25 @@ const titles = {
 
 function applePayload(data, releaseAlert) {
   const { kind, groupId, project, detail, image, replyable, progressCurrent, progressTotal } = data;
-  const category = kind === "question" && !replyable ? "ULTRA_OPEN" : "ULTRA_" + kind.toUpperCase();
+  const verdict = {
+    passed: "Check passed",
+    failed: "Check failed",
+    blocked: "Verification blocked",
+  }[data.outcome];
+  const category = verdict
+    ? "ULTRA_OUTCOME"
+    : kind === "question" && !replyable
+      ? "ULTRA_OPEN"
+      : "ULTRA_" + kind.toUpperCase();
   const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
   const body = [steps, detail].filter(Boolean).join(" · ") || messages[kind];
-  const { project: _project, detail: _detail, ...routing } = data;
+  const { project: _project, detail: _detail, check: _check, ...routing } = data;
   return {
     aps: {
       alert: releaseAlert ?? {
-        title: titles[kind],
+        title: verdict ? [verdict, data.check].filter(Boolean).join(" · ") : titles[kind],
         ...(project ? { subtitle: project } : {}),
-        body,
+        body: verdict && !detail ? "Open Ultra to review the check." : body,
       },
       category,
       "thread-id": groupId,
@@ -127,7 +150,7 @@ function applePayload(data, releaseAlert) {
 
 function richPayload(data, apple, releaseAlert) {
   const fields = !apple && releaseAlert ? { ...data, detail: releaseAlert.body } : { ...data };
-  for (const drop of ["image", "detail", "project", null]) {
+  for (const drop of ["image", "detail", "project", "check", "proofMessageId", null]) {
     const payload = apple ? applePayload(fields, releaseAlert) : fields;
     if (encoder.encode(JSON.stringify(payload)).length <= (apple ? 4096 : 3900)) return payload;
     if (releaseAlert) return null;
@@ -166,6 +189,7 @@ async function parseEvent(request) {
     !Object.values(event).every((value) => typeof value === "string")
   )
     return null;
+  if (event.kind === "tagWatch") return validWatch(event, validId) ? event : null;
   const { releasePlatform, releaseBuild, ...fields } = event;
   if (releasePlatform !== undefined || releaseBuild !== undefined) {
     if (
@@ -271,6 +295,8 @@ export class PushEvents {
   constructor(ctx, env) {
     this.env = env;
     this.storage = ctx.storage;
+    this.watches = new Map();
+    this.watchQueues = new Map();
     this.inflight = new Map();
     this.auth = new Map();
     this.storage.sql.exec(
@@ -285,7 +311,15 @@ export class PushEvents {
       const key = event.eventId;
       let pending = this.inflight.get(key);
       if (!pending) {
-        pending = this.deliver(event).finally(() => this.inflight.delete(key));
+        // Two paired hosts may start the same phone's activity before APNs acknowledges either.
+        const device = event.kind === "tagWatch" ? event.deviceId : null;
+        const previous = device && this.watchQueues.get(device);
+        const send = () => this.deliver(event);
+        pending = (previous ? previous.then(send, send) : send()).finally(() => {
+          this.inflight.delete(key);
+          if (device && this.watchQueues.get(device) === pending) this.watchQueues.delete(device);
+        });
+        if (device) this.watchQueues.set(device, pending);
         this.inflight.set(key, pending);
       }
       return result(await pending);
@@ -367,6 +401,38 @@ export class PushEvents {
       return 204;
     const { bearer, project } = await this.credentials(platform);
 
+    const watch = kind === "tagWatch";
+    let message;
+    if (watch) {
+      const now = Date.now();
+      for (const [id, hosts] of this.watches) {
+        if (Array.from(hosts.values()).every((entry) => entry.time + 300000 <= now))
+          this.watches.delete(id);
+      }
+      const hosts = this.watches.get(data.deviceId) ?? new Map();
+      if (hosts.get(data.environmentId)?.time > Number(data.time)) return 204;
+      hosts.set(data.environmentId, { time: Number(data.time), state: JSON.parse(data.body) });
+      this.watches.set(data.deviceId, hosts);
+      const state = watchState(hosts, now);
+      if (
+        data.mode === "start" &&
+        (!state.activeCount ||
+          this.storage.sql
+            .exec(
+              "SELECT id FROM delivered WHERE id = ? AND expires > ?",
+              "start:" + data.deviceId,
+              now,
+            )
+            .toArray().length)
+      )
+        return 204;
+      do {
+        message = watchMessage(state, platform, data.mode, now);
+        if (encoder.encode(JSON.stringify(message)).length < 3800) break;
+        state.activities.pop();
+      } while (state.activities.length);
+      if (encoder.encode(JSON.stringify(message)).length >= 3800) return 400;
+    }
     const releaseAlert = releasePlatform
       ? {
           title: "Ultra Code update",
@@ -385,15 +451,15 @@ export class PushEvents {
     const response = apple
       ? await post(
           "https://api.push.apple.com/3/device/" + token,
-          JSON.stringify(rich ?? { aps: { alert, sound: "default" }, body: data }),
+          JSON.stringify(message ?? rich ?? { aps: { alert, sound: "default" }, body: data }),
           {
             authorization: "bearer " + bearer,
             "content-type": "application/json",
-            "apns-topic": "ai.mipmap.ultra",
-            "apns-push-type": "alert",
-            "apns-priority": "10",
+            "apns-topic": watch ? "ai.mipmap.ultra.push-type.liveactivity" : "ai.mipmap.ultra",
+            "apns-push-type": watch ? "liveactivity" : "alert",
+            "apns-priority": watch && data.mode === "update" ? "5" : "10",
             "apns-expiration": String(Math.floor(Date.now() / 1000) + 300),
-            "apns-collapse-id": data.runId ?? eventId,
+            "apns-collapse-id": watch ? "ultra-tag-watch" : (data.runId ?? eventId),
           },
         )
       : await post(
@@ -401,12 +467,13 @@ export class PushEvents {
           JSON.stringify({
             message: {
               token,
-              ...(rich ? {} : { notification: alert }),
-              data: rich ?? data,
+              ...(rich || watch ? {} : { notification: alert }),
+              data: message ?? rich ?? data,
               android: {
-                priority: "high",
+                priority: watch ? "normal" : "high",
+                ...(watch ? { collapse_key: "ultra-tag-watch" } : {}),
                 ttl: "300s",
-                ...(rich
+                ...(rich || watch
                   ? {}
                   : {
                       notification: { channel_id: "agent-alerts", sound: "default", tag: eventId },
@@ -449,6 +516,14 @@ export class PushEvents {
         this.auth.delete(platform);
       return 503;
     }
+    if (watch && data.mode === "start")
+      this.storage.sql.exec(
+        "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",
+        "start:" + data.deviceId,
+        Date.now() + 300000,
+      );
+    if (watch && message.aps?.event === "end")
+      this.storage.sql.exec("DELETE FROM delivered WHERE id = ?", "start:" + data.deviceId);
     const expires = Date.now() + retention;
     this.storage.sql.exec(
       "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",

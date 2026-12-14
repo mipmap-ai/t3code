@@ -8,6 +8,17 @@ const encodeSettings = Schema.encodeSync(ServerSettings);
 const decodeSettings = Schema.decodeUnknownSync(ServerSettings);
 
 describe("thread tag colors in server settings", () => {
+  it("synchronizes per-tag watches without clearing another client’s selection", () => {
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      watchedThreadTags: { release: true },
+    });
+    const second = applyServerSettingsPatch(first, { watchedThreadTags: { mobile: true } });
+    const final = applyServerSettingsPatch(second, { watchedThreadTags: { release: false } });
+    expect(decodeSettings(encodeSettings(final)).watchedThreadTags).toEqual({
+      release: false,
+      mobile: true,
+    });
+  });
   it("merges each client's colors by tag, so two clients of one server read the same registry", () => {
     const afterFirstClient = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       threadTagColors: { release: "pink", ui: "blue" },

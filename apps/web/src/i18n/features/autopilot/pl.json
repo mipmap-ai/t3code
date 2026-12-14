@@ -1,0 +1,7 @@
+{
+  "337b3276e58b1090": "Oczekiwanie na wolne zasoby",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Gdy komputer jest obciążony, nowe tury czekają na zwolnienie zasobów. Uruchomione polecenia kończą się normalnie.",
+  "b5a6922fe2de17dc": ["Autopilot · ", ["running"], " w toku · ", ["parked"], " czeka na zasoby"],
+  "c0630015241b6b83": "Oszczędny"
+}

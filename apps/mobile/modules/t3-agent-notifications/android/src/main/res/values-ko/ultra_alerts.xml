@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">결과가 준비되었습니다.</string>
     <string name="ultra_failed_title">작업 실패</string>
     <string name="ultra_failed_message">스레드를 열어 오류를 확인하세요.</string>
+    <string name="ultra_retry">다시 실행</string>
+    <string name="ultra_proof">근거 보기</string>
+    <string name="ultra_passed">검증 통과</string>
+    <string name="ultra_failed">검증 실패</string>
+    <string name="ultra_blocked">검증 차단됨</string>
 </resources>

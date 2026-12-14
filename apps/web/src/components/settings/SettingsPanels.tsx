@@ -626,6 +626,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.autoResumeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads
       ? [gt`Resume after usage limits`]
       : []),
+    ...(settings.autopilotMode !== DEFAULT_UNIFIED_SETTINGS.autopilotMode ? [gt`Autopilot`] : []),
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
@@ -816,6 +817,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
+      autopilotMode: DEFAULT_UNIFIED_SETTINGS.autopilotMode,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
@@ -2117,6 +2119,13 @@ export function ThreadsSettingsPanel() {
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
+  const mixedAutopilot = useScopedSettingsMixed(["autopilotMode"]);
+  const modes = [
+    { value: "balanced", label: gt`Balanced` },
+    { value: "performance", label: gt`Performance` },
+    { value: "conservative", label: gt`Conservative` },
+    { value: "off", label: gt`Off` },
+  ] as const;
   const mixedResponseStreamingMode = useScopedSettingsMixed(["responseStreamingMode"]);
   const providersByEnvironment = useEnvironmentProviders();
   const serverProviders =
@@ -2238,6 +2247,38 @@ export function ThreadsSettingsPanel() {
         </SettingsSection>
       ) : null}
 
+      {!isProjectScope && hasServerTargets ? (
+        <SettingsSection id="machine-load" title={gt`Machine load`}>
+          <SettingsRow
+            serverScoped
+            {...setting("autopilot")}
+            settingKeys={["autopilotMode"]}
+            mixed={mixedAutopilot}
+            description={gt`Delay new turns when this machine is busy and resume them as capacity returns. Running commands finish normally.`}
+            control={
+              <Select
+                items={modes}
+                value={mixedAutopilot ? null : settings.autopilotMode}
+                onValueChange={(value) => {
+                  const mode = modes.find((item) => item.value === value);
+                  if (mode) updateSettings({ autopilotMode: mode.value });
+                }}
+              >
+                <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Autopilot`}>
+                  <SelectValue placeholder={gt`Mixed`} />
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {modes.map((mode) => (
+                    <SelectItem key={mode.value} value={mode.value}>
+                      {mode.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </SettingsSection>
+      ) : null}
       <SettingsSection id="usage-limits" title={gt`Usage limits`}>
         <SettingsRow
           serverScoped

@@ -3,6 +3,8 @@ import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import { UltraPush } from "../../../relay/UltraPush.ts";
+import { WatchInput } from "../../../relay/VerifiedOutcome.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -37,4 +39,24 @@ const SendToUserTool = Tool.make(SEND_TO_USER_TOOL_NAME, {
   // Claude Code defers MCP tools behind ToolSearch; Anthropic says to declare this from the first request.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
-export const MessageToolkit = Toolkit.make(SendToUserTool);
+const WatchOutcomeTool = Tool.make("watch_outcome", {
+  description:
+    "Arm a user-requested phone alert for this turn before running a verifier. Give its exact command, check name and full lowercase commit SHA. The verifier must print ULTRA_OUTCOME <tested SHA> passed|failed <observation> last and exit 0|1 respectively. Never invent evidence or substitute HEAD for a device build. Missing or stale proof reports blocked at turn end. Include proof in the reply. Null cancels.",
+  parameters: Schema.Struct({ watch: Schema.NullOr(WatchInput) }),
+  success: Schema.Struct({ watching: Schema.Boolean }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    UltraPush,
+  ],
+})
+  .annotate(Tool.Title, "Watch a verified outcome")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const MessageToolkit = Toolkit.make(SendToUserTool, WatchOutcomeTool);

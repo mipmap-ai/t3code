@@ -1,0 +1,13 @@
+{
+  "337b3276e58b1090": "Esperando recursos disponibles",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Si el equipo está ocupado, los nuevos turnos esperan hasta que haya capacidad. Los comandos en curso terminan normalmente.",
+  "b5a6922fe2de17dc": [
+    "Autopilot · ",
+    ["running"],
+    " en ejecución · ",
+    ["parked"],
+    " en espera de recursos"
+  ],
+  "c0630015241b6b83": "Conservador"
+}

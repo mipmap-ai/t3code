@@ -300,7 +300,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       flushSync(() =>
         setDraftThreadContext(draftId, {
           projectRef,
-          environmentSelection: "auto",
+          environmentSelection: originalDraft.environmentSelection ?? "auto",
           loadBalancedEnvironmentId: target.environmentId,
           ...workspace,
           branch,
@@ -339,7 +339,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     carryFanoutSelections(draft, target.environmentId);
     setDraftThreadContext(draftId, {
       projectRef,
-      environmentSelection: "auto",
+      environmentSelection: draft.environmentSelection ?? "auto",
       loadBalancedEnvironmentId: target.environmentId,
       ...(base === null ? {} : { branch: base }),
     });
@@ -360,7 +360,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             if (
               latest?.environmentId !== projectRef.environmentId ||
               latest.projectId !== projectRef.projectId ||
-              latest.environmentSelection !== "auto" ||
+              latest.environmentSelection !== (draft.environmentSelection ?? "auto") ||
               latest.worktreePath !== null ||
               latest.branch !== base
             )
@@ -370,7 +370,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
                 ? null
                 : (resolvedBase ?? base);
             if (branch !== base)
-              setDraftThreadContext(draftId, { environmentSelection: "auto", branch });
+              setDraftThreadContext(draftId, {
+                environmentSelection: latest.environmentSelection,
+                branch,
+              });
           },
         );
       }
@@ -436,7 +439,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     );
     const draft = getDraftSession(draftId);
     setDraftThreadContext(draftId, {
-      environmentSelection: "auto",
+      environmentSelection: "explicit-auto",
       loadBalancedEnvironmentId: null,
       branch: draft ? worktreeBase(draft) : null,
       worktreePath: null,

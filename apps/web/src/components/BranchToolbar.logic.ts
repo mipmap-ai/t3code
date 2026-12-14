@@ -1,3 +1,4 @@
+import type { DraftEnvironmentSelection } from "../composerDraftStore";
 import {
   GitCommandError,
   type EnvironmentId,
@@ -229,13 +230,23 @@ export function resolveDraftEnvModeAfterBranchChange(input: {
   return "local";
 }
 
+// Branch discovery marks portable branches as "auto" even when the user never opened the picker.
+export function shouldBalanceDraft(
+  enabled: boolean,
+  selection: DraftEnvironmentSelection | undefined,
+  branch: string | null | undefined,
+) {
+  if (selection === "explicit-auto") return true;
+  return enabled && selection !== "manual" && (!branch || selection === "auto");
+}
+
 /** A remote base, or the default base each machine fills in for itself, resolves on any machine,
  * so it keeps Auto balance. Any other branch exists only on this machine and pins it. */
 export function resolveEnvironmentSelectionAfterBranchChange(input: {
   automatic: boolean;
   remoteBase: boolean;
-  current: "auto" | "manual" | undefined;
-}): "auto" | "manual" {
+  current: DraftEnvironmentSelection | undefined;
+}): DraftEnvironmentSelection {
   const { automatic, remoteBase, current } = input;
   return automatic || remoteBase ? (current ?? "auto") : "manual";
 }

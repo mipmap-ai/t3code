@@ -229,6 +229,8 @@ function summarizeThreadRun(
     (candidate) => candidate.providerInstanceId === run.providerInstanceId,
   );
   const phase = startupPhaseFor(projection, session);
+  const capacityLabel =
+    run.status === "starting" && run.waitingForCapacity ? msg("Waiting for capacity") : null;
   return {
     runId: run.id,
     status: run.status,
@@ -242,16 +244,21 @@ function summarizeThreadRun(
     // A run counts as running before its provider opens, which can take minutes. A live
     // session reaches its turn at once unless it reports a slow step, and some providers
     // keep reporting that step after their turn opens, until the first output.
-    ...(turnStatus === undefined
-      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
-        (phase !== undefined || sessionNeedsLaunch(session))
-        ? providerStarting(run, session, phase, providers)
-        : {}
-      : turnStatus === "pending" || turnStatus === "running"
-        ? phase === undefined || runHasProviderOutput(projection, run.id)
-          ? {}
-          : providerStarting(run, session, phase, providers)
-        : { turnEnded: true }),
+    ...(capacityLabel
+      ? {
+          providerStartingLabel: markedTextEnglish([capacityLabel]),
+          providerStartingLabelMsg: capacityLabel,
+        }
+      : turnStatus === undefined
+        ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
+          (phase !== undefined || sessionNeedsLaunch(session))
+          ? providerStarting(run, session, phase, providers)
+          : {}
+        : turnStatus === "pending" || turnStatus === "running"
+          ? phase === undefined || runHasProviderOutput(projection, run.id)
+            ? {}
+            : providerStarting(run, session, phase, providers)
+          : { turnEnded: true }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
   };
 }

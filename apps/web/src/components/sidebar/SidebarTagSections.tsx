@@ -1,5 +1,9 @@
 import type { ThreadTagColor } from "@t3tools/contracts";
-import { ChevronDownIcon, TagIcon } from "lucide-react";
+import { useGT } from "gt-react";
+import { useTagWatch } from "../../state/threadTags";
+import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ChevronDownIcon, EyeIcon, TagIcon } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -14,6 +18,9 @@ function SidebarTagSectionHeader(props: {
   readonly expanded: boolean;
   readonly onToggle: (sectionKey: string) => void;
 }) {
+  const gt = useGT();
+  const watch = useTagWatch(props.sectionKey);
+  const label = (watch?.watching ? gt`Stop watching` : gt`Watch for changes`) + " #" + props.label;
   return (
     <li
       data-testid="sidebar-tag-header"
@@ -21,7 +28,7 @@ function SidebarTagSectionHeader(props: {
       data-tag-section={props.sectionKey}
       data-tag-color={props.color}
       data-tag-count={props.count}
-      className="relative mx-0.5 h-8 list-none"
+      className="relative mx-0.5 flex h-8 list-none items-center"
       style={{ "--sidebar-tag-color": THREAD_TAG_COLOR_VALUES[props.color] } as CSSProperties}
     >
       <button
@@ -30,7 +37,7 @@ function SidebarTagSectionHeader(props: {
         data-testid="sidebar-tag-section-toggle"
         aria-expanded={props.expanded}
         onClick={() => props.onToggle(props.sectionKey)}
-        className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs font-medium text-sidebar-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <span className="flex min-w-0 items-center gap-1.5 uppercase tracking-wider">
           <TagIcon
@@ -50,6 +57,29 @@ function SidebarTagSectionHeader(props: {
           className={cn("size-3 shrink-0 transition-transform", !props.expanded && "-rotate-90")}
         />
       </button>
+      {watch && (
+        <SharedTooltipTrigger
+          label={label}
+          render={
+            <Button
+              data-sidebar-action-for={`tag:${props.sectionKey}`}
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={label}
+              aria-pressed={watch.watching}
+              disabled={watch.pending}
+              onClick={() => void watch.toggle()}
+            />
+          }
+        >
+          <EyeIcon
+            aria-hidden
+            className={watch.watching ? "text-primary" : undefined}
+            fill={watch.watching ? "currentColor" : "none"}
+            fillOpacity={0.25}
+          />
+        </SharedTooltipTrigger>
+      )}
     </li>
   );
 }

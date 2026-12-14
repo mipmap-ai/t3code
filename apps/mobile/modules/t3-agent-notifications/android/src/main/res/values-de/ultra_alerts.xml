@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">Das Ergebnis ist fertig.</string>
     <string name="ultra_failed_title">Aufgabe fehlgeschlagen</string>
     <string name="ultra_failed_message">Öffne den Thread, um den Fehler zu prüfen.</string>
+    <string name="ultra_retry">Erneut ausführen</string>
+    <string name="ultra_proof">Nachweis anzeigen</string>
+    <string name="ultra_passed">Prüfung bestanden</string>
+    <string name="ultra_failed">Prüfung fehlgeschlagen</string>
+    <string name="ultra_blocked">Prüfung blockiert</string>
 </resources>

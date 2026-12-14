@@ -1,0 +1,13 @@
+{
+  "337b3276e58b1090": "Aguardando recursos disponíveis",
+  "490cb86f422df68e": "Autopilot",
+  "6edc4577cfd40336": "Quando a máquina estiver ocupada, os novos turnos aguardarão até que haja recursos disponíveis. Os comandos em execução terminarão normalmente.",
+  "b5a6922fe2de17dc": [
+    "Autopilot · ",
+    ["running"],
+    " em execução · ",
+    ["parked"],
+    " aguardando recursos"
+  ],
+  "c0630015241b6b83": "Econômico"
+}

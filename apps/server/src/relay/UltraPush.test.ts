@@ -1,5 +1,6 @@
 import * as SqlClient from "effect/sql/SqlClient";
 import { readQuestionContext } from "./UltraQuestions.ts";
+import { makeWatches, resolveOutcome } from "./VerifiedOutcome.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -341,6 +342,81 @@ describe("Ultra push", () => {
       assert.equal(previewText("Status\nready", 180), "Status ready");
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
+  it.effect("uses only the watched run, verifier, build and consistent exit status", () =>
+    Effect.gen(function* () {
+      const revision = "a".repeat(40);
+      const watch = {
+        runId: RunId.make("run"),
+        threadId: notice.threadId,
+        revision,
+        commandHash: "verify",
+        armedAt: 10,
+        check: "Restore audio",
+      };
+      const hash = (input: string) => Effect.succeed(input);
+      const proof = {
+        threadId: watch.threadId,
+        runId: watch.runId,
+        input: "/bin/zsh -lc 'verify'",
+        startedAt: DateTime.makeUnsafe(11),
+        status: "completed" as const,
+        exitCode: 0,
+        output: "ULTRA_OUTCOME " + revision + " passed Playback resumed",
+      };
+      const success = yield* resolveOutcome(watch, [proof], hash);
+      assert.equal(success.status, "passed");
+      const failure = yield* resolveOutcome(
+        watch,
+        [
+          proof,
+          { ...proof, exitCode: 1, output: "ULTRA_OUTCOME " + revision + " failed Room silent" },
+        ],
+        hash,
+      );
+      assert.equal(failure.status, "failed");
+      for (const invalid of [
+        { startedAt: DateTime.makeUnsafe(9) },
+        { status: "interrupted" as const },
+        { status: "failed" as const },
+        { input: "/bin/zsh -lc 'verify' && echo other" },
+        { exitCode: 1 },
+        { exitCode: undefined },
+        { input: "another" },
+        { runId: RunId.make("old") },
+        { output: "Tests passed" },
+        { outputIndicatesFailure: true },
+        { output: proof.output.replace(revision, "b".repeat(40)) },
+      ]) {
+        assert.equal(
+          (yield* resolveOutcome(watch, [{ ...proof, ...invalid }], hash)).status,
+          "blocked",
+        );
+      }
+      const data = yield* Ref.make(Option.none<Uint8Array>());
+      const store = {
+        get: () => Ref.get(data),
+        set: (_: string, bytes: Uint8Array) => Ref.set(data, Option.some(bytes)),
+      };
+      const registry = yield* makeWatches(store);
+      yield* registry.change(watch.threadId, watch);
+      const restored = yield* makeWatches(store);
+      assert.deepEqual(restored.find(watch.threadId, watch.runId), watch);
+      yield* restored.change(watch.threadId);
+      assert.isUndefined((yield* makeWatches(store)).find(watch.threadId, watch.runId));
+      const failed = { ...notice, kind: "failed" as const, outcome: failure };
+      const phone = { ...first, rich: true as const };
+      const hidden = yield* payload(failed, phone, context);
+      assert.deepInclude(hidden, { outcome: "failed" });
+      assert.notProperty(hidden, "check");
+      assert.notProperty(hidden, "detail");
+      const visible = yield* payload(
+        failed,
+        { ...phone, preferences: { ...phone.preferences, previews: true } },
+        context,
+      );
+      assert.deepInclude(visible, { check: "Restore audio", detail: "aaaaaaaa · Room silent" });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
   it.effect("isolates progress by run and group and keeps legacy registrations generic", () =>
     Effect.gen(function* () {
       const { create, sent } = yield* fixture;
@@ -478,6 +554,8 @@ describe("Ultra push", () => {
             Layer.succeed(UltraPush, {
               configured,
               questionContext: () => Effect.succeed(null),
+              watch: () => Effect.succeed(false),
+              recheck: () => Effect.succeed(false),
               register: (id, registration) =>
                 Effect.sync(() => {
                   writes.push(id + registration.platform);
@@ -500,6 +578,10 @@ describe("Ultra push", () => {
         ),
         400,
       );
+      const retry = JSON.stringify({ threadId: notice.threadId, runId: "a".repeat(64) });
+      assert.equal(yield* post("recheck", retry, "cloud-connect"), 403);
+      assert.equal(yield* post("recheck", "{}"), 400);
+      assert.equal(yield* post("recheck", retry), 409);
       const json = JSON.stringify(first);
       assert.equal(yield* post("register", json, "cloud-connect"), 403);
       assert.equal(yield* post("register", json, "one-time-token", false), 503);

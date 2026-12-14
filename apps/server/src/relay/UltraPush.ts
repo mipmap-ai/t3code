@@ -1,10 +1,14 @@
 import { readQuestionContext } from "./UltraQuestions.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { watchedActivity, watchPreview } from "./UltraTagWatch.ts";
 import * as NodeOS from "node:os";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
 import {
+  CommandId,
+  MessageId,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
@@ -12,14 +16,14 @@ import {
   type UltraQuestionLookup,
   type UltraQuestionContext,
   type OrchestrationV2DomainEvent,
-  type ThreadId,
+  ThreadId,
   type ProjectId,
   type OrchestrationV2TurnItem,
   RunId,
   RuntimeRequestId,
 } from "@t3tools/contracts";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
-import { Clock, Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect";
+import { Clock, DateTime, Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { EnvironmentAuth, type AuthenticatedSession } from "../auth/EnvironmentAuth.ts";
 import { ServerSecretStore, type SecretStoreError } from "../auth/ServerSecretStore.ts";
@@ -30,6 +34,13 @@ import { ServerConfig } from "../config.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { readReleaseBuilds, type ReleaseBuild } from "./UltraReleaseReceipts.ts";
 import { thumbnail } from "./UltraPushThumbnail.ts";
+import {
+  makeWatches,
+  resolveOutcome,
+  verifierCommand,
+  WatchInput,
+  type Outcome,
+} from "./VerifiedOutcome.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const Polls = Schema.Struct({
@@ -99,7 +110,11 @@ export const loadConfig = (path: string) =>
     }),
   ).pipe(Effect.orElseSucceed(() => null));
 
+const activityToken = Schema.String.check(Schema.isPattern(/^[a-fA-F0-9]{64,512}$/));
 export const Registration = Schema.Struct({
+  tagWatch: Schema.optionalKey(Schema.Literal(true)),
+  activityToken: Schema.optionalKey(activityToken),
+  startToken: Schema.optionalKey(activityToken),
   rich: Schema.optionalKey(Schema.Literal(true)),
   platform: Schema.Literals(["ios", "android"]),
   token: Schema.String.check(Schema.isPattern(/^[!-~]{16,4096}$/)),
@@ -120,6 +135,7 @@ type Registration = typeof Registration.Type;
 const Devices = Schema.Array(Schema.Struct({ sessionId: AuthSessionId, ...Registration.fields }));
 type Device = (typeof Devices.Type)[number];
 const encodeDevices = Schema.encodeEffect(Schema.fromJsonString(Devices));
+const encodeWatch = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeIdentity = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeDevices = Schema.decodeEffect(Schema.fromJsonString(Devices));
 const storageKey = "ultra-push-devices";
@@ -145,6 +161,8 @@ interface Notification {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly sourceId: string;
+  readonly outcome?: Outcome;
+  readonly proofMessageId?: MessageId;
   readonly release?: ReleaseBuild;
   readonly stage?: "starting" | "running" | "steps";
   readonly progressCurrent?: string;
@@ -373,7 +391,8 @@ export const payload = Effect.fnUntraced(function* (
   const groupId = yield* hash([environmentId, context.projectId]);
   const project =
     !notice.release && prefs.previews && preview.project && previewText(preview.project, 80);
-  const text = kind === "completed" ? context.title : preview.detail;
+  const text = notice.outcome?.detail ?? (kind === "completed" ? context.title : preview.detail);
+  const check = prefs.previews && notice.outcome && previewText(notice.outcome.check, 64);
   const detail = !notice.release && prefs.previews && text && previewText(text, 180);
   return {
     ...base,
@@ -386,9 +405,16 @@ export const payload = Effect.fnUntraced(function* (
     ...(kind === "progress" && notice.progressCurrent && notice.progressTotal
       ? { progressCurrent: notice.progressCurrent, progressTotal: notice.progressTotal }
       : {}),
+    ...(notice.outcome ? { outcome: notice.outcome.status } : {}),
+    ...(notice.outcome && notice.proofMessageId ? { proofMessageId: notice.proofMessageId } : {}),
+    ...(check ? { check } : {}),
     ...(project ? { project } : {}),
     ...(detail ? { detail } : {}),
-    ...(kind === "completed" && !notice.release && prefs.previews && preview.image
+    ...(kind === "completed" &&
+    !notice.release &&
+    !notice.outcome &&
+    prefs.previews &&
+    preview.image
       ? { image: preview.image }
       : {}),
   };
@@ -442,7 +468,11 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
           (device) =>
             Effect.gen(function* () {
               const key = preferences[notice.kind];
-              if (!device.preferences[key] || (notice.kind === "progress" && !device.rich)) return;
+              if (
+                !device.preferences[key] ||
+                ((notice.kind === "progress" || notice.outcome) && !device.rich)
+              )
+                return;
               for (const delay of [0, 1000, 4000]) {
                 if (delay > 0) yield* Effect.sleep(delay);
                 const context = yield* current;
@@ -450,7 +480,7 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
                 if (!(yield* active(device.sessionId, device.rich === true)))
                   return yield* unregister(device.sessionId, device.token);
                 const preview =
-                  device.rich && !notice.release
+                  device.rich && !notice.release && !notice.outcome
                     ? yield* enrich(context, device.preferences.previews === true)
                     : {};
                 if (device.rich && device.preferences.previews) {
@@ -485,9 +515,13 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
       ),
       Effect.map((results) => !results.includes(false)),
     );
-  return { register, unregister, deliver };
+  return { register, unregister, deliver, read, active };
 });
 
+export const Recheck = Schema.Struct({
+  threadId: ThreadId,
+  runId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+});
 export class UltraPush extends Context.Service<
   UltraPush,
   {
@@ -495,6 +529,8 @@ export class UltraPush extends Context.Service<
     readonly questionContext: (
       input: UltraQuestionLookup,
     ) => Effect.Effect<UltraQuestionContext | null>;
+    readonly watch: (id: ThreadId, input: typeof WatchInput.Type | null) => Effect.Effect<boolean>;
+    readonly recheck: (input: typeof Recheck.Type) => Effect.Effect<boolean>;
     readonly register: (
       id: AuthSessionId,
       input: Registration,
@@ -517,6 +553,20 @@ export const layer = Layer.effect(
     const config = yield* loadConfig(
       (yield* Path.Path).join(NodeOS.homedir(), ".ultra-push", "server.json"),
     );
+    const post = (body: object) =>
+      config === null
+        ? Effect.succeed(503)
+        : client
+            .execute(
+              HttpClientRequest.post(config.endpoint).pipe(
+                HttpClientRequest.setHeader("authorization", "Bearer " + config.secret),
+                HttpClientRequest.bodyJsonUnsafe(body),
+              ),
+            )
+            .pipe(
+              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+              Effect.map((response) => response.status),
+            );
     const registry = yield* makeRegistry(
       store,
       (id, rich) =>
@@ -527,23 +577,152 @@ export const layer = Layer.effect(
               sessions.some((session) => session.sessionId === id && isPaired(session, rich)),
             ),
           ),
-      (body) =>
-        config === null
-          ? Effect.succeed(503)
-          : client
-              .execute(
-                HttpClientRequest.post(config.endpoint).pipe(
-                  HttpClientRequest.setHeader("authorization", "Bearer " + config.secret),
-                  HttpClientRequest.bodyJsonUnsafe(body),
-                ),
-              )
-              .pipe(
-                Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-                Effect.map((response) => response.status),
-              ),
+      post,
+    );
+    const settings = yield* ServerSettingsService;
+    const environmentId = yield* environment.getEnvironmentId;
+    const digest = yield* Digest.Digest;
+    const hash = (value: string) =>
+      digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
+    const watches = config && (yield* makeWatches(store).pipe(Effect.orElseSucceed(() => null)));
+    const watch = Effect.fn("UltraPush.watch")(
+      function* (id: ThreadId, input: typeof WatchInput.Type | null) {
+        if (!watches) return false;
+        const thread = yield* threads.getThreadShell(id);
+        if (!thread?.activeRunId || thread.archivedAt !== null || thread.deletedAt !== null)
+          return false;
+        if (!input) yield* watches.change(id);
+        else
+          yield* watches.change(id, {
+            threadId: id,
+            runId: thread.activeRunId,
+            revision: input.revision,
+            check: input.check,
+            commandHash: yield* hash(verifierCommand(input.command)),
+            armedAt: yield* Clock.currentTimeMillis,
+          });
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
+    );
+    const recheck = Effect.fn("UltraPush.recheck")(
+      function* ({ threadId, runId }: typeof Recheck.Type) {
+        const thread = yield* threads.getThreadShell(threadId);
+        if (
+          !watches ||
+          !thread?.latestRunId ||
+          thread.activeRunId ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null ||
+          isSnoozed(thread, yield* Clock.currentTimeMillis)
+        )
+          return false;
+        const previous = watches.find(threadId, thread.latestRunId);
+        if (
+          !previous ||
+          (yield* hash(yield* encodeIdentity([environmentId, threadId, previous.runId]))) !== runId
+        )
+          return false;
+        const id = "ultra-recheck-" + runId;
+        const armedAt = yield* Clock.currentTimeMillis;
+        const result = yield* threads.sendToThread({
+          projectId: thread.projectId,
+          threadId,
+          commandId: CommandId.make(id),
+          messageId: MessageId.make(id),
+          text:
+            "Run the previous outcome check again on revision " +
+            previous.revision +
+            ". Use the same verifier and report the evidence here. Do not change the project or deploy anything.",
+          mode: "queue",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "mobile",
+        });
+        yield* watches.change(threadId, { ...previous, armedAt, runId: result.run.id });
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
     );
     if (config !== null) {
-      const environmentId = yield* environment.getEnvironmentId;
+      const delivered = new Map<AuthSessionId, { signature: string; time: number }>();
+      const refresh = Effect.gen(function* () {
+        const tags = (yield* settings.getSettings).watchedThreadTags;
+        const enabled = Object.values(tags).some(Boolean);
+        if (!enabled && !delivered.size) return;
+        const devices = (yield* registry.read).filter((device) => device.tagWatch && device.rich);
+        for (const id of delivered.keys())
+          if (!devices.some((d) => d.sessionId === id)) delivered.delete(id);
+        if (!devices.length) return;
+        const now = yield* Clock.currentTimeMillis;
+        const snapshot = enabled
+          ? yield* threads.getAgentAwarenessSnapshot(undefined, {
+              completedAfter: DateTime.formatIso(DateTime.makeUnsafe(now - 15 * 60_000)),
+            })
+          : { threads: [] };
+        const state = watchedActivity(environmentId, snapshot.threads, tags, now);
+        for (const device of devices) {
+          const last = delivered.get(device.sessionId);
+          const token =
+            device.platform === "android"
+              ? device.token
+              : (device.activityToken ?? device.startToken);
+          const start = device.platform === "ios" && !device.activityToken;
+          if (!token || (!state.active && (!last || start))) continue;
+          const body = yield* encodeWatch(
+            watchPreview(state, device.preferences.previews === true),
+          );
+          const signature = yield* hash(yield* encodeIdentity([token, environmentId, body]));
+          if (last?.signature === signature && (start || now - last.time < 120_000)) continue;
+          if (!(yield* registry.active(device.sessionId, true))) continue;
+          const latest = (yield* registry.read).find((d) => d.sessionId === device.sessionId);
+          if (
+            !latest ||
+            latest.token !== device.token ||
+            latest.preferences.previews !== device.preferences.previews ||
+            latest.activityToken !== device.activityToken ||
+            latest.startToken !== device.startToken ||
+            !latest.tagWatch ||
+            !latest.rich
+          )
+            continue;
+          const eventId = yield* hash(signature + ":" + String(now));
+          const status = yield* post({
+            kind: "tagWatch",
+            environmentId,
+            token,
+            platform: device.platform,
+            deviceId: yield* hash(device.token),
+            eventId,
+            body,
+            time: String(now),
+            mode: start ? "start" : "update",
+          }).pipe(
+            Effect.timeout("12 seconds"),
+            Effect.orElseSucceed(() => 503),
+          );
+          if (status === 204) {
+            if (state.active) delivered.set(device.sessionId, { signature, time: now });
+            else delivered.delete(device.sessionId);
+          }
+        }
+      }).pipe(Effect.catch(() => Effect.logWarning("Ultra tag watch refresh failed")));
+      const changes = threads.streamDomainEvents.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "run.updated" ||
+            event.type === "runtime-request.updated" ||
+            event.type.startsWith("thread."),
+        ),
+        Stream.merge(settings.streamChanges),
+        Stream.debounce("1 second"),
+      );
+      yield* forkParked(
+        changes.pipe(
+          Stream.merge(Stream.tick("1 minute")),
+          Stream.runForEach(() => refresh),
+        ),
+      );
       const home = NodeOS.homedir();
       const polls = yield* (yield* FileSystem.FileSystem)
         .readFileString((yield* Path.Path).join(home, ".ultra-push", "automation.json"))
@@ -627,6 +806,38 @@ export const layer = Layer.effect(
                     return;
                   }
                 }
+                const watched = watches?.find(notice.threadId, notice.sourceId);
+                if (watched && (notice.kind === "completed" || notice.kind === "failed")) {
+                  const { turnItems, messages } = yield* threads.getThreadRecords(
+                    notice.threadId,
+                    ["turnItems", "messages"],
+                    {
+                      messageRunIds: [watched.runId],
+                      messageRoles: ["assistant"],
+                      recentMessageLimit: 3,
+                      turnItemRunId: watched.runId,
+                      turnItemTypes: ["command_execution"],
+                    },
+                  );
+                  const outcome = yield* resolveOutcome(
+                    watched,
+                    turnItems.filter((item) => item.type === "command_execution"),
+                    hash,
+                  );
+                  const report = messages.findLast(
+                    (message) =>
+                      message.runId === watched.runId &&
+                      message.role === "assistant" &&
+                      !message.streaming,
+                  );
+                  yield* send({
+                    ...notice,
+                    ...(report ? { proofMessageId: report.id } : {}),
+                    kind: outcome.status === "passed" ? "completed" : "failed",
+                    outcome,
+                  });
+                  return;
+                }
                 yield* send(notice);
               }).pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
@@ -644,6 +855,8 @@ export const layer = Layer.effect(
           Effect.orElseSucceed(() => null),
         ),
       ),
+      watch,
+      recheck,
       register: registry.register,
       unregister: registry.unregister,
     });
