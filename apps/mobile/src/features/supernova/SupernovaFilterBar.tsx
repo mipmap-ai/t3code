@@ -69,7 +69,7 @@ export function SupernovaFilterBar(props: {
   const tagControls = (
     <>
       {props.tags.length > 0 ? (
-        <View className="flex-row items-center pb-1.5">
+        <View className="flex-row items-center gap-1.5 pb-1.5">
           <ListFilterMenu
             label={selectedTag ? `#${selectedTag.label}` : gt`All tags`}
             accessibilityLabel={gt`Filter threads by tag`}
@@ -98,7 +98,7 @@ export function SupernovaFilterBar(props: {
                 " #" +
                 selectedTag.label
               }
-              variant={watch.watching ? "tonal" : "standard"}
+              variant={watch.watching ? "primary" : "standard"}
               selected={watch.watching}
               disabled={watch.pending}
               onPress={() => void watch.toggle()}
