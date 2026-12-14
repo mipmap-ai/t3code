@@ -4,6 +4,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  UltraQuestionLookup,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -616,6 +617,24 @@ const ultraPushRoute = (action: "register" | "unregister") =>
   );
 
 export const layerUltraPushRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "POST",
+    "/api/ultra/push/question-context",
+    Effect.gen(function* () {
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
+      if (!isPaired(session, true)) return HttpServerResponse.empty({ status: 403 });
+      const body = yield* HttpServerRequest.schemaBodyJson(UltraQuestionLookup, {
+        onExcessProperty: "error",
+      }).pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(4096)),
+        Effect.option,
+      );
+      if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
+      const push = yield* UltraPush;
+      const result = yield* push.questionContext(body.value);
+      return HttpServerResponse.jsonUnsafe(result, { headers: { "cache-control": "no-store" } });
+    }),
+  ),
   HttpRouter.add(
     "POST",
     "/api/ultra/push/recheck",

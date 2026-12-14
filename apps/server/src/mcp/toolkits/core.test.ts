@@ -343,6 +343,7 @@ it.effect(
         McpHttpServer.layerMessageToolkit.pipe(
           Layer.provide(
             Layer.succeed(UltraPush, {
+              questionContext: () => Effect.succeed(null),
               configured: true,
               watch: (id) => Effect.succeed(id === threadId),
               recheck: () => Effect.succeed(false),

@@ -6,9 +6,9 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, RuntimeRequestId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { directPushBase, syncUltraPush } from "./ultraPushHttp";
+import { directPushBase, syncUltraPush, fetchQuestionContext } from "./ultraPushHttp";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   initialUltraPushPreferences,
@@ -52,8 +52,10 @@ describe("direct Ultra notifications", () => {
     const proof = vi.fn<ManagedRelay.ManagedRelayDpopSigner["Service"]["createProof"]>((input) =>
       Effect.succeed("proof-" + input.accessToken),
     );
-    const run = (...args: Parameters<typeof syncUltraPush>) =>
-      syncUltraPush(...args).pipe(
+    const execute = <A, E>(
+      operation: Effect.Effect<A, E, Effect.Services<ReturnType<typeof syncUltraPush>>>,
+    ) =>
+      operation.pipe(
         Effect.provide(layerRemoteHttpClient(send)),
         Effect.provideService(ManagedRelay.ManagedRelayDpopSigner, {
           thumbprint: Effect.succeed("thumbprint"),
@@ -71,9 +73,40 @@ describe("direct Ultra notifications", () => {
         Effect.orElseSucceed(() => false),
         Effect.runPromise,
       );
-    return { run, renew, proof };
+    const run = (...args: Parameters<typeof syncUltraPush>) => execute(syncUltraPush(...args));
+    return { run, renew, proof, execute };
   }
   const preferences = { ...initialUltraPushPreferences, enabled: true, question: false };
+  it("only sends request identity to the paired host and tolerates older hosts", async () => {
+    const lookup = {
+      threadId: ThreadId.make("thread"),
+      requestId: RuntimeRequestId.make("request"),
+    };
+    const context = {
+      pending: [],
+      waiting: [],
+      decisions: [
+        {
+          threadId: "prior",
+          requestId: "earlier",
+          title: "Rules",
+          question: "Which?",
+          answer: "Short",
+          exact: true,
+        },
+      ],
+    };
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(context))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const { execute } = harness(send);
+    expect(await execute(fetchQuestionContext(paired, lookup))).toEqual(context);
+    const [url, init] = send.mock.calls[0] ?? [];
+    expect(String(url)).toBe("https://mini.test/api/ultra/push/question-context");
+    expect(await new Response(init?.body).json()).toEqual(lookup);
+    expect(await execute(fetchQuestionContext(paired, lookup))).toBeNull();
+  });
   it("requires explicit consent and valid preferences", () => {
     expect(initialUltraPushPreferences.enabled).toBe(false);
     expect(isUltraPushPreferences(preferences)).toBe(true);
