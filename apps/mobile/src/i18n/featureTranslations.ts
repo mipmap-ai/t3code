@@ -10,6 +10,21 @@ interface MobileFeatureCatalogEntry {
 // loaders here so upstream translations/*.json stay unmodified.
 const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
   {
+    feature: "mipmap-branding",
+    load: {
+      de: () => require("./features/mipmap-branding/de.json"),
+      es: () => require("./features/mipmap-branding/es.json"),
+      fr: () => require("./features/mipmap-branding/fr.json"),
+      ja: () => require("./features/mipmap-branding/ja.json"),
+      ko: () => require("./features/mipmap-branding/ko.json"),
+      pl: () => require("./features/mipmap-branding/pl.json"),
+      "pt-BR": () => require("./features/mipmap-branding/pt-BR.json"),
+      ru: () => require("./features/mipmap-branding/ru.json"),
+      sv: () => require("./features/mipmap-branding/sv.json"),
+      zh: () => require("./features/mipmap-branding/zh.json"),
+    },
+  },
+  {
     feature: "ultra-push",
     load: {
       de: () => require("./features/ultra-push/de.json"),

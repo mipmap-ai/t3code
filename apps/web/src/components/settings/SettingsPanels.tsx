@@ -2696,10 +2696,12 @@ export function AboutSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="about" title={gt`App`}>
-        <SettingsRow
-          title={gt`Unofficial build`}
-          description={gt`Ultra is an unofficial, independent build based on the MIT-licensed T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
-        />
+        {isUltraDesktopBranding(APP_BASE_NAME) ? (
+          <SettingsRow
+            title={gt`Unofficial build`}
+            description={gt`Ultra Code is an unofficial fork of T3 Code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.`}
+          />
+        ) : null}
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}
