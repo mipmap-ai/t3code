@@ -150,8 +150,15 @@ export function useNewChatContext(draft: NewChatDraft) {
             (ref) => ref.environmentId === project.environmentId && ref.projectId === project.id,
           ),
         )?.title ?? project.title);
-  const scratchOffered = (config?.scratchWorkspaceRoot ?? null) !== null;
-  const scratchReady = scratchOffered && target?.connected === true;
+  const existingScratchProject =
+    environmentAllProjects.find(
+      (project) =>
+        project.archivedAt == null && isScratchProject(project, config?.scratchWorkspaceRoot),
+    ) ?? null;
+  const scratchOffered =
+    (config?.scratchWorkspaceRoot ?? null) !== null || existingScratchProject !== null;
+  const scratchReady =
+    (scratchOffered && target?.connected === true) || existingScratchProject !== null;
 
   const branchesResult = useAtomValue(
     environmentId !== null && project !== null && !isScratchDraft && project.workspaceRoot !== ""
@@ -192,6 +199,7 @@ export function useNewChatContext(draft: NewChatDraft) {
     projects,
     scratchOffered,
     scratchReady,
+    existingScratchProject,
     isScratchDraft,
     fallbackProject,
     project,
