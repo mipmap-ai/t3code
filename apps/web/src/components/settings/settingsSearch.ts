@@ -1751,6 +1751,17 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "fleet-overview",
+    title: msg("Fleet"),
+    to: "/settings/connections",
+    targetId: "fleet-overview",
+    searchTerms: [
+      msg(
+        "server dashboard health uptime heartbeat restart updates rollback diagnostics export cpu memory swap disk pressure",
+      ),
+    ],
+  },
+  {
     id: "pull-request-routing",
     title: msg("Pull request sharing"),
     to: "/settings/connections",

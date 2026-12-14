@@ -113,6 +113,8 @@ import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsD
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
 import { SettingsAuthRouteScreen } from "./features/settings/SettingsAuthRouteScreen";
 import { SettingsEnvironmentDetailRouteScreen } from "./features/settings/SettingsEnvironmentDetailRouteScreen";
+import { SettingsFleetRouteScreen } from "./features/settings/server-dashboard/SettingsFleetRouteScreen";
+import { SettingsServerRouteScreen } from "./features/settings/server-dashboard/SettingsServerRouteScreen";
 import {
   SettingsIssueTrackerRouteScreen,
   SettingsSourceControlProviderRouteScreen,
@@ -181,6 +183,8 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   Settings: msg("Settings"),
   SettingsEnvironments: msg("Environments"),
   SettingsEnvironmentDetail: msg("Environment"),
+  SettingsEnvironmentServer: msg({ context: "settings page of one environment's server" })`Server`,
+  SettingsFleet: msg("Fleet overview"),
   SettingsEnvironmentNewThreads: msg("Threads"),
   SettingsEnvironmentSourceControl: msg("Source control & issues"),
   SettingsSourceControlProvider: msg({
@@ -260,9 +264,19 @@ const SETTINGS_SCREENS = {
     linking: "settings/environments",
     options: settingsPage(),
   }),
+  SettingsFleet: createNativeStackScreen({
+    screen: SettingsFleetRouteScreen,
+    linking: "settings/environments/fleet",
+    options: settingsPage(),
+  }),
   SettingsEnvironmentDetail: createNativeStackScreen({
     screen: SettingsEnvironmentDetailRouteScreen,
     linking: "settings/environments/:environmentId",
+    options: settingsPage(),
+  }),
+  SettingsEnvironmentServer: createNativeStackScreen({
+    screen: SettingsServerRouteScreen,
+    linking: "settings/environments/:environmentId/server",
     options: settingsPage(),
   }),
   // Old links to New threads and Agent behavior open Threads, which absorbed them.

@@ -144,31 +144,31 @@ export const generateDpopProofKeyPair = Effect.fn("dpop.generateDpopProofKeyPair
   },
 );
 
-const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(
-  function* (): Effect.fn.Return<DpopProofKeyPair | null, CloudDpopError> {
-    const stored = yield* Effect.tryPromise({
-      try: () => SecureStore.getItemAsync(DPOP_PROOF_KEY_STORAGE_KEY),
-      catch: cloudDpopError(m(msg("Could not read the DPoP proof key."))),
-    });
-    if (!stored) return null;
-    const storedPrivateJwk = yield* decodeDpopPrivateJwkJson(stored).pipe(
-      Effect.mapError(cloudDpopError(m(msg("Stored DPoP proof key is invalid.")))),
-    );
-    const { d, ...publicJwk } = storedPrivateJwk;
-    const matches = yield* Effect.tryPromise({
-      try: async () =>
-        (await nativeDpopKeys()).dpopKeyMatches(
-          base64UrlToBytes(d),
-          uncompressedPublicKeyFromJwk(publicJwk),
-        ),
-      catch: cloudDpopError(m(msg("Stored DPoP proof key is invalid."))),
-    });
-    if (!matches) {
-      return yield* new CloudDpopError({ message: m(msg("Stored DPoP proof key is invalid.")) });
-    }
-    return { privateJwk: storedPrivateJwk, publicJwk };
-  },
-);
+const loadStoredDpopProofKeyPair = Effect.fn("dpop.loadStoredDpopProofKeyPair")(function* (
+  storageKey: string = DPOP_PROOF_KEY_STORAGE_KEY,
+): Effect.fn.Return<DpopProofKeyPair | null, CloudDpopError> {
+  const stored = yield* Effect.tryPromise({
+    try: () => SecureStore.getItemAsync(storageKey),
+    catch: cloudDpopError(m(msg("Could not read the DPoP proof key."))),
+  });
+  if (!stored) return null;
+  const storedPrivateJwk = yield* decodeDpopPrivateJwkJson(stored).pipe(
+    Effect.mapError(cloudDpopError(m(msg("Stored DPoP proof key is invalid.")))),
+  );
+  const { d, ...publicJwk } = storedPrivateJwk;
+  const matches = yield* Effect.tryPromise({
+    try: async () =>
+      (await nativeDpopKeys()).dpopKeyMatches(
+        base64UrlToBytes(d),
+        uncompressedPublicKeyFromJwk(publicJwk),
+      ),
+    catch: cloudDpopError(m(msg("Stored DPoP proof key is invalid."))),
+  });
+  if (!matches) {
+    return yield* new CloudDpopError({ message: m(msg("Stored DPoP proof key is invalid.")) });
+  }
+  return { privateJwk: storedPrivateJwk, publicJwk };
+});
 
 // Every connection signs with this key, but the connect path first asks for it after its route
 // checks, and the read and check then queue behind the launch render (~2 s on a mid-range phone).
@@ -191,21 +191,38 @@ export const loadOrCreateDpopProofKeyPair = Effect.fn("dpop.loadOrCreateDpopProo
         ? launchRead.value
         : yield* loadStoredDpopProofKeyPair();
     if (stored !== null) return stored;
-    const generated = yield* generateDpopProofKeyPair();
-    const encodedPrivateJwk = yield* encodeDpopPrivateJwkJson(generated.privateJwk).pipe(
-      Effect.mapError(cloudDpopError(m(msg("Could not encode the DPoP proof key.")))),
-    );
-    yield* Effect.tryPromise({
-      try: () => SecureStore.setItemAsync(DPOP_PROOF_KEY_STORAGE_KEY, encodedPrivateJwk),
-      catch: cloudDpopError(m(msg("Could not store the DPoP proof key."))),
-    });
-    return generated;
+    return yield* createStoredDpopProofKeyPair(DPOP_PROOF_KEY_STORAGE_KEY);
   },
 );
 
+const createStoredDpopProofKeyPair = Effect.fn("dpop.createStoredDpopProofKeyPair")(function* (
+  storageKey: string,
+) {
+  const generated = yield* generateDpopProofKeyPair();
+  const encodedPrivateJwk = yield* encodeDpopPrivateJwkJson(generated.privateJwk).pipe(
+    Effect.mapError(cloudDpopError(m(msg("Could not encode the DPoP proof key.")))),
+  );
+  yield* Effect.tryPromise({
+    try: () => SecureStore.setItemAsync(storageKey, encodedPrivateJwk),
+    catch: cloudDpopError(m(msg("Could not store the DPoP proof key."))),
+  });
+  return generated;
+});
+
 /** The installation's DPoP key, signing with the platform's P-256. */
 export const loadOrCreateProofKey = Effect.fn("dpop.loadOrCreateProofKey")(function* () {
-  const keyPair = yield* loadOrCreateDpopProofKeyPair();
+  return yield* proofKeyFromPair(yield* loadOrCreateDpopProofKeyPair());
+});
+
+/** A separate key kept in its own secure-storage slot, such as a host's recovery key. */
+export const loadOrCreateNamedProofKey = Effect.fn("dpop.loadOrCreateNamedProofKey")(function* (
+  storageKey: string,
+) {
+  const stored = yield* loadStoredDpopProofKeyPair(storageKey);
+  return yield* proofKeyFromPair(stored ?? (yield* createStoredDpopProofKeyPair(storageKey)));
+});
+
+const proofKeyFromPair = Effect.fn("dpop.proofKeyFromPair")(function* (keyPair: DpopProofKeyPair) {
   const privateKey = yield* Effect.try({
     try: () => base64UrlToBytes(keyPair.privateJwk.d),
     catch: cloudDpopError(m(msg("Could not import DPoP private key."))),

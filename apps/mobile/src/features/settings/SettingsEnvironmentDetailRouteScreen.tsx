@@ -242,6 +242,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 }
               />
             </SettingsSection>
+            <SettingsSection>
+              <SettingsActionRow
+                icon="server.rack"
+                label={gt({ context: "settings page of one environment's server" })`Server`}
+                description={gt`Health, machine history, restarts and updates.`}
+                onPress={() => navigation.navigate("SettingsEnvironmentServer", { environmentId })}
+              />
+            </SettingsSection>
             <EnvironmentRoutesSection
               environmentId={environmentId}
               connected={connected}

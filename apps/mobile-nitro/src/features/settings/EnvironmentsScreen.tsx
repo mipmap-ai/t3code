@@ -13,6 +13,7 @@ import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, relayEnvironmentDiscovery } from "../../state/cloud.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -96,6 +97,19 @@ export function EnvironmentsScreen() {
         background={theme.screen}
         {...(signedIn ? { refreshControl: { refreshing, onRefresh: refresh } } : {})}
       >
+        {presentations.length > 1 ? (
+          <View key="fleet" layout={{ paddingBottom: 20 }}>
+            <GroupedSection>
+              <GroupedRow
+                icon="square.grid.2x2"
+                title={m(msg("Fleet overview"))}
+                subtitle={m(msg("Health, load and routing across your hosts."))}
+                chevron
+                onPress={() => navigation.push("Fleet", undefined)}
+              />
+            </GroupedSection>
+          </View>
+        ) : null}
         {pinned.length > 0 ? (
           <View key="pinned" layout={{ gap: 12, paddingBottom: local.length > 0 ? 20 : 0 }}>
             <Text

@@ -311,6 +311,10 @@ export type SettingsRoutes = {
   Settings: undefined;
   Environments: undefined;
   Environment: { readonly environmentId: EnvironmentId };
+  /** apps/mobile's SettingsEnvironmentServer: one host's health, history and recovery. */
+  Server: { readonly environmentId: EnvironmentId };
+  /** apps/mobile's SettingsFleet: every saved host's health and routing at a glance. */
+  Fleet: undefined;
   /** `pairingUrl` (from a pairing link) fills in the address and code. */
   AddEnvironment: { readonly pairingUrl?: string; readonly mode?: "direct" } | undefined;
   Notifications: undefined;

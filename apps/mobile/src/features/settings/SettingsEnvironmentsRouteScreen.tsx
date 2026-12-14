@@ -12,6 +12,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { SettingsSection } from "./components/SettingsSection";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
@@ -144,6 +146,18 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
+        {localEnvironments.length + connectedCloudEnvironments.length > 1 ? (
+          <View collapsable={false} className="mb-5">
+            <SettingsSection>
+              <ListActionRow
+                icon="square.grid.2x2"
+                label={gt`Fleet overview`}
+                description={gt`Health, load and routing across your hosts.`}
+                onPress={() => navigation.navigate("SettingsFleet")}
+              />
+            </SettingsSection>
+          </View>
+        ) : null}
         {pinnedEnvironments.length > 0 ? (
           <View collapsable={false} className="mb-5 gap-3">
             <View className="px-1">

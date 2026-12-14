@@ -55,7 +55,9 @@ function openDpopDatabase(): Effect.Effect<IDBDatabase, BrowserDpopError> {
   });
 }
 
-function readStoredBrowserDpopKey(): Effect.Effect<BrowserDpopKey | null, BrowserDpopError> {
+function readStoredBrowserDpopKey(
+  keyId: string,
+): Effect.Effect<BrowserDpopKey | null, BrowserDpopError> {
   if (typeof indexedDB === "undefined") {
     return Effect.succeed(null);
   }
@@ -66,7 +68,7 @@ function readStoredBrowserDpopKey(): Effect.Effect<BrowserDpopKey | null, Browse
         const request = database
           .transaction(DPOP_KEY_STORE_NAME, "readonly")
           .objectStore(DPOP_KEY_STORE_NAME)
-          .get(DPOP_KEY_ID);
+          .get(keyId);
         request.addEventListener("error", () =>
           resume(
             Effect.fail(dpopError(m(msg("Could not read DPoP key.")), request.error ?? undefined)),
@@ -80,7 +82,10 @@ function readStoredBrowserDpopKey(): Effect.Effect<BrowserDpopKey | null, Browse
   );
 }
 
-function writeStoredBrowserDpopKey(key: BrowserDpopKey): Effect.Effect<void, BrowserDpopError> {
+function writeStoredBrowserDpopKey(
+  keyId: string,
+  key: BrowserDpopKey,
+): Effect.Effect<void, BrowserDpopError> {
   if (typeof indexedDB === "undefined") {
     return Effect.void;
   }
@@ -97,7 +102,7 @@ function writeStoredBrowserDpopKey(key: BrowserDpopKey): Effect.Effect<void, Bro
           ),
         );
         transaction.addEventListener("complete", () => resume(Effect.void));
-        transaction.objectStore(DPOP_KEY_STORE_NAME).put(key, DPOP_KEY_ID);
+        transaction.objectStore(DPOP_KEY_STORE_NAME).put(key, keyId);
       }),
     (database) => Effect.sync(() => database.close()),
   );
@@ -143,10 +148,17 @@ const generateBrowserDpopKey = Effect.gen(function* () {
 
 /** The stored key, or a new one persisted on first use, as a DPoP proof key. */
 export const loadOrCreateProofKey = Effect.fn("dpop.loadOrCreateProofKey")(function* () {
+  return yield* loadOrCreateNamedProofKey(DPOP_KEY_ID);
+});
+
+/** A separate key in its own slot of the same store, such as a host's recovery key. */
+export const loadOrCreateNamedProofKey = Effect.fn("dpop.loadOrCreateNamedProofKey")(function* (
+  keyId: string,
+) {
   const signature = yield* Signature.Signature;
-  const stored = yield* readStoredBrowserDpopKey();
+  const stored = yield* readStoredBrowserDpopKey(keyId);
   const browserKey = stored ?? (yield* generateBrowserDpopKey);
-  if (stored === null) yield* writeStoredBrowserDpopKey(browserKey);
+  if (stored === null) yield* writeStoredBrowserDpopKey(keyId, browserKey);
   const privateKey = yield* Signature.privateKeyFromCryptoKey(
     Signature.ecdsaP256,
     browserKey.privateKey,

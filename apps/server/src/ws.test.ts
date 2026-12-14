@@ -8,6 +8,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthDiagnosticsReadScope,
+  AuthEnvironmentMaintainScope,
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -139,6 +141,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
+import * as UltraDashboard from "./ultraDashboard/UltraDashboard.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -1637,6 +1640,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(HostResources.HostResources)({}),
+  Layer.mock(UltraDashboard.UltraDashboard)({}),
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(AgentMcpServers.AgentMcpServers)({}),
@@ -5038,6 +5042,134 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const ultraDashboardTags = [
+  WS_METHODS.ultraDashboardGetResourceHistory,
+  WS_METHODS.ultraDashboardScheduleRestart,
+  WS_METHODS.ultraDashboardCancelRestart,
+  WS_METHODS.ultraManagementListEnrollments,
+  WS_METHODS.ultraManagementRevokeEnrollment,
+] as const;
+const ultraDashboardRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof ultraDashboardTags)[number]
+    > => !(ultraDashboardTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
+const ultraRestartState = {
+  status: "waiting-for-idle",
+  mode: "when-idle",
+  requestedAt: 1,
+  activeRuns: 0,
+  reason: null,
+} as const;
+
+/** A dashboard client whose session holds `scopes`; `calls` records what reached the service. */
+const makeUltraDashboardClient = Effect.fn("test.makeUltraDashboardClient")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  calls: Array<unknown>,
+) {
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(UltraDashboard.UltraDashboard)({
+      history: (input) =>
+        Effect.sync(() => calls.push({ history: input })).pipe(
+          Effect.as({
+            readAt: 2,
+            sampleIntervalMs: 1_000,
+            retentionMs: 60_000,
+            samples: [],
+            incremental: false,
+          }),
+        ),
+      scheduleRestart: (request) =>
+        Effect.sync(() => calls.push({ scheduleRestart: request })).pipe(
+          Effect.as(ultraRestartState),
+        ),
+      cancelRestart: Effect.sync(() => calls.push("cancelRestart")).pipe(
+        Effect.as({ ...ultraRestartState, status: "none", mode: null, requestedAt: null } as const),
+      ),
+      listEnrollments: (sessionId) =>
+        Effect.sync(() => calls.push({ listEnrollments: sessionId })).pipe(
+          Effect.as({ enrollments: [] }),
+        ),
+      revokeEnrollment: (enrollmentId) =>
+        Effect.sync(() => calls.push({ revoke: enrollmentId })).pipe(Effect.as({ revoked: true })),
+    }),
+  );
+  return yield* RpcTest.makeClient(ultraDashboardRpcs).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("ultra-dashboard-test"),
+          subject: "ultra-dashboard-test",
+          method: "browser-session-cookie",
+          scopes: [...scopes],
+        },
+        {},
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+it.effect(
+  "a diagnostics reader sees the server dashboard but cannot restart or manage access",
+  () =>
+    Effect.gen(function* () {
+      const calls: Array<unknown> = [];
+      const reader = yield* makeUltraDashboardClient([AuthDiagnosticsReadScope], calls);
+
+      const history = yield* reader[WS_METHODS.ultraDashboardGetResourceHistory]({
+        windowMs: 60_000,
+      });
+      assert.equal(history.sampleIntervalMs, 1_000);
+      const refused = yield* Effect.all([
+        reader[WS_METHODS.ultraDashboardScheduleRestart]({ mode: "when-idle" }).pipe(Effect.flip),
+        reader[WS_METHODS.ultraDashboardCancelRestart]({}).pipe(Effect.flip),
+        reader[WS_METHODS.ultraManagementListEnrollments]({}).pipe(Effect.flip),
+        reader[WS_METHODS.ultraManagementRevokeEnrollment]({ enrollmentId: "enrollment-1" }).pipe(
+          Effect.flip,
+        ),
+      ]);
+      assert.deepEqual(
+        refused.map((error) => error._tag),
+        Array.from({ length: 4 }, () => "EnvironmentAuthorizationError"),
+      );
+      assert.deepEqual(calls, [{ history: { windowMs: 60_000 } }]);
+
+      const maintainer = yield* makeUltraDashboardClient(
+        [AuthEnvironmentMaintainScope, AuthAccessReadScope],
+        calls,
+      );
+      assert.equal(
+        (yield* maintainer[WS_METHODS.ultraDashboardScheduleRestart]({ mode: "when-idle" })).status,
+        "waiting-for-idle",
+      );
+      assert.equal((yield* maintainer[WS_METHODS.ultraDashboardCancelRestart]({})).status, "none");
+      yield* maintainer[WS_METHODS.ultraManagementListEnrollments]({});
+      assert.deepEqual(calls.slice(1), [
+        { scheduleRestart: { mode: "when-idle" } },
+        "cancelRestart",
+        { listEnrollments: "ultra-dashboard-test" },
+      ]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
 
 const omittableShellTags = [

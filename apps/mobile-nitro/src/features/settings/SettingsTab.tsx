@@ -29,6 +29,8 @@ import { ArchiveScreen } from "./ArchiveScreen.tsx";
 import { ConnectOnboardingScreen } from "./ConnectOnboardingScreen.tsx";
 import { EnvironmentScreen } from "./EnvironmentScreen.tsx";
 import { EnvironmentsScreen } from "./EnvironmentsScreen.tsx";
+import { FleetScreen } from "./serverDashboard/FleetScreen.tsx";
+import { ServerScreen } from "./serverDashboard/ServerScreen.tsx";
 import { LabsScreen } from "./LabsScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
@@ -65,6 +67,8 @@ function standardSettings<P extends object>(Component: ComponentType<P>): Compon
 }
 
 const StandardEnvironmentScreen = standardSettings(EnvironmentScreen);
+const StandardServerScreen = standardSettings(ServerScreen);
+const StandardFleetScreen = standardSettings(FleetScreen);
 const StandardNotificationsScreen = standardSettings(NotificationsScreen);
 const StandardGeneralScreen = standardSettings(GeneralScreen);
 const StandardLanguageScreen = standardSettings(LanguageScreen);
@@ -115,6 +119,19 @@ export function SettingsTab() {
         name="Environment"
         component={StandardEnvironmentScreen}
         options={{ title: m(msg("Environment")) }}
+      />
+      <SettingsStack.Screen
+        name="Server"
+        component={StandardServerScreen}
+        options={{
+          title: m(msg({ context: "settings page of one environment's server" })`Server`),
+        }}
+      />
+      <SettingsStack.Screen
+        name="Fleet"
+        component={StandardFleetScreen}
+        getId={() => "Fleet"}
+        options={{ title: m(msg("Fleet overview")) }}
       />
       <SettingsStack.Screen
         name="AddEnvironment"

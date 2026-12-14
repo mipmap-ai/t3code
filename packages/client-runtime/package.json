@@ -225,6 +225,14 @@
       "types": "./src/rpc/index.ts",
       "default": "./src/rpc/index.ts"
     },
+    "./state/ultra-server-dashboard": {
+      "types": "./src/state/ultraServerDashboard.ts",
+      "default": "./src/state/ultraServerDashboard.ts"
+    },
+    "./ultra-management": {
+      "types": "./src/ultraManagement/supervisorClient.ts",
+      "default": "./src/ultraManagement/supervisorClient.ts"
+    },
     "./state/resume-thread": {
       "types": "./src/state/resumeThread.ts",
       "default": "./src/state/resumeThread.ts"
