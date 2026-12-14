@@ -123,7 +123,8 @@ export const readQuestionContext = Effect.fn("UltraQuestions.read")(function* (
   if (!target) return null;
   const current = Option.getOrNull(decodeQuestion(target.question));
   if (!current || current.multiSelect) return null;
-  // Match explicit answer records only. Never mine prose, approvals, custom replies or attachments.
+  // Message-mode dispatch marks even an agent response as a user message.
+  // Only live responses preserve the responder stamped by the host.
   const rows = yield* sql<Row>`
     WITH recent AS MATERIALIZED (
       SELECT thread_id,title FROM orchestration_v2_projection_threads
@@ -133,7 +134,8 @@ export const readQuestionContext = Effect.fn("UltraQuestions.read")(function* (
       SELECT t.title,r.thread_id,r.runtime_request_id,r.node_id,r.status,r.payload_json
       FROM recent t CROSS JOIN orchestration_v2_projection_runtime_requests r ON r.thread_id=t.thread_id
       WHERE r.kind='user_input' AND r.status IN ('resolved','pending')
-      AND json_extract(r.payload_json,'$.responseCapability.type')!='not_resumable'
+      AND (json_extract(r.payload_json,'$.responseCapability.type')='live'
+        OR (r.status='pending' AND json_extract(r.payload_json,'$.responseCapability.type')='message'))
       ORDER BY r.status ASC,r.created_at DESC LIMIT 128
     )
     SELECT r.title,r.thread_id,r.runtime_request_id,r.status,

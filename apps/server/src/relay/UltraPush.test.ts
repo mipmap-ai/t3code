@@ -101,6 +101,7 @@ describe("Ultra push", () => {
           "prior",
           "other",
           "agent",
+          "message",
           "foreign",
           "archived",
           "custom",
@@ -111,7 +112,7 @@ describe("Ultra push", () => {
       VALUES(${id},${id === "foreign" ? "another" : "project"},${id},'codex','full-access','default','2026','2026',${id === "archived" ? "2026" : null},'{}')`;
           if (id === "waiter") continue;
           yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json)
-      VALUES(${id},${id},${id},'user_input',${status},'2026',${JSON.stringify({ responseCapability: { type: "live" }, answers: { q: id === "custom" ? "freeform" : "short" } })})`;
+      VALUES(${id},${id},${id},'user_input',${status},'2026',${JSON.stringify({ responseCapability: { type: id === "message" ? "message" : "live" }, answers: { q: id === "custom" ? "freeform" : "short" } })})`;
           yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,node_id,ordinal,type,status,updated_at,payload_json)
       VALUES(${id},${id},${id},1,'user_input_request','completed','2026',${JSON.stringify({ requestId: id, questions: [question] })})`;
           if (status === "resolved")
