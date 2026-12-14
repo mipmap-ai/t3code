@@ -49,6 +49,8 @@ export function UltraPushSettings() {
         saveMobilePreferences.run(appAtomRegistry, { ultraPush: { ...preferences, [key]: value } }),
       );
       if (Exit.isFailure(result)) Dialog.alert(gt`Could not save notification settings.`);
+    } catch {
+      Dialog.alert(gt`Could not save notification settings.`);
     } finally {
       setSaving(false);
     }

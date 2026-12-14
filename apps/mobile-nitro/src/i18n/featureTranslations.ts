@@ -9,6 +9,51 @@ interface MobileNitroFeatureCatalogEntry {
 
 const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntry> = [
   {
+    feature: "ultra-push",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/ultra-push/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/ultra-push/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
     feature: "notification-center",
     load: {
       de: () =>
