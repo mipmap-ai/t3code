@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">Le résultat est prêt.</string>
     <string name="ultra_failed_title">Échec de la tâche</string>
     <string name="ultra_failed_message">Ouvrez le fil pour examiner l’erreur.</string>
+    <string name="ultra_retry">Relancer</string>
+    <string name="ultra_proof">Voir la preuve</string>
+    <string name="ultra_passed">Vérification réussie</string>
+    <string name="ultra_failed">Échec de la vérification</string>
+    <string name="ultra_blocked">Vérification bloquée</string>
 </resources>

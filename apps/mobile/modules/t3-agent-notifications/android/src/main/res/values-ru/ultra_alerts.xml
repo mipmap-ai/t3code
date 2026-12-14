@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">Результат готов.</string>
     <string name="ultra_failed_title">Сбой задачи</string>
     <string name="ultra_failed_message">Откройте тред, чтобы посмотреть ошибку.</string>
+    <string name="ultra_retry">Повторить</string>
+    <string name="ultra_proof">Показать доказательства</string>
+    <string name="ultra_passed">Проверка пройдена</string>
+    <string name="ultra_failed">Проверка не пройдена</string>
+    <string name="ultra_blocked">Проверка заблокирована</string>
 </resources>

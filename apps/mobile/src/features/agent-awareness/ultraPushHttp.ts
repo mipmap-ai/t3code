@@ -49,6 +49,21 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
         },
       }
     : {};
+  const post = yield* makePost(prepared, url);
+  if (register && watch) {
+    const status = yield* post({ ...payload, tagWatch: true, ...watch });
+    if (status !== 400) return status === 204;
+  }
+  const status = yield* post(payload);
+  // Older paired hosts reject unknown registration fields before saving anything.
+  if (register && status === 400) {
+    const fallback = yield* post({ ...device, preferences: basic });
+    return fallback === 204 && !preferences.progress && !preferences.previews;
+  }
+  return status === 204;
+});
+
+const makePost = Effect.fnUntraced(function* (prepared: PreparedConnection, url: string) {
   const http = yield* HttpClient.HttpClient;
   const signer = Option.some(yield* ManagedRelay.ManagedRelayDpopSigner);
   const remoteAuthorization = Option.some(yield* RemoteEnvironmentAuthorization);
@@ -73,15 +88,16 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
           .pipe(Effect.map((response) => response.status)),
       isUnauthorizedResponse: (status) => status === 401,
     });
-  if (register && watch) {
-    const status = yield* post({ ...payload, tagWatch: true, ...watch });
-    if (status !== 400) return status === 204;
-  }
-  const status = yield* post(payload);
-  // Older paired hosts reject unknown registration fields before saving anything.
-  if (register && status === 400) {
-    const fallback = yield* post({ ...device, preferences: basic });
-    return fallback === 204 && !preferences.progress && !preferences.previews;
-  }
-  return status === 204;
+  return post;
+});
+
+export const requestRecheck = Effect.fn("ultra.recheck")(function* (
+  prepared: PreparedConnection,
+  threadId: string,
+  runId: string,
+) {
+  const base = directPushBase(prepared);
+  if (!base) return false;
+  const post = yield* makePost(prepared, base + "/api/ultra/push/recheck");
+  return (yield* post({ threadId, runId })) === 204;
 });

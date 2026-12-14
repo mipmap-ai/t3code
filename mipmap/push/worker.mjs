@@ -47,6 +47,9 @@ const richKeys = new Set([
   "runId",
   "project",
   "detail",
+  "outcome",
+  "proofMessageId",
+  "check",
   "image",
   "progressCurrent",
   "progressTotal",
@@ -60,6 +63,15 @@ function validRich(event) {
     Object.keys(event).some((key) => !richKeys.has(key))
   )
     return false;
+  if ("outcome" in event || "check" in event || "proofMessageId" in event) {
+    if ("proofMessageId" in event && !validId(event.proofMessageId)) return false;
+    if (
+      !["passed", "failed", "blocked"].includes(event.outcome) ||
+      event.kind !== (event.outcome === "passed" ? "completed" : "failed") ||
+      "image" in event
+    )
+      return false;
+  }
   const request = event.kind === "approval" || event.kind === "question";
   if (
     request
@@ -80,6 +92,7 @@ function validRich(event) {
   for (const [key, maximum] of [
     ["project", 80],
     ["detail", 180],
+    ["check", 64],
   ]) {
     if (
       key in event &&
@@ -106,16 +119,25 @@ const titles = {
 
 function applePayload(data, releaseAlert) {
   const { kind, groupId, project, detail, image, replyable, progressCurrent, progressTotal } = data;
-  const category = kind === "question" && !replyable ? "ULTRA_OPEN" : "ULTRA_" + kind.toUpperCase();
+  const verdict = {
+    passed: "Check passed",
+    failed: "Check failed",
+    blocked: "Verification blocked",
+  }[data.outcome];
+  const category = verdict
+    ? "ULTRA_OUTCOME"
+    : kind === "question" && !replyable
+      ? "ULTRA_OPEN"
+      : "ULTRA_" + kind.toUpperCase();
   const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
   const body = [steps, detail].filter(Boolean).join(" · ") || messages[kind];
-  const { project: _project, detail: _detail, ...routing } = data;
+  const { project: _project, detail: _detail, check: _check, ...routing } = data;
   return {
     aps: {
       alert: releaseAlert ?? {
-        title: titles[kind],
+        title: verdict ? [verdict, data.check].filter(Boolean).join(" · ") : titles[kind],
         ...(project ? { subtitle: project } : {}),
-        body,
+        body: verdict && !detail ? "Open Ultra to review the check." : body,
       },
       category,
       "thread-id": groupId,
@@ -128,7 +150,7 @@ function applePayload(data, releaseAlert) {
 
 function richPayload(data, apple, releaseAlert) {
   const fields = !apple && releaseAlert ? { ...data, detail: releaseAlert.body } : { ...data };
-  for (const drop of ["image", "detail", "project", null]) {
+  for (const drop of ["image", "detail", "project", "check", "proofMessageId", null]) {
     const payload = apple ? applePayload(fields, releaseAlert) : fields;
     if (encoder.encode(JSON.stringify(payload)).length <= (apple ? 4096 : 3900)) return payload;
     if (releaseAlert) return null;

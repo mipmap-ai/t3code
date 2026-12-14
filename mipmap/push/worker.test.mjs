@@ -338,6 +338,24 @@ NodeTest.test(
     NodeAssert.equal(large.aps["mutable-content"], undefined);
     const fail = await sendRich({ kind: "failed", runId, detail: "Test failed" });
     NodeAssert.equal(fail.aps.alert.body, "Test failed");
+    const result = await sendRich({
+      kind: "failed",
+      runId,
+      outcome: "failed",
+      check: "Restore audio",
+      proofMessageId: "report-1",
+      detail: "Room stayed silent",
+    });
+    NodeAssert.equal(result.aps.category, "ULTRA_OUTCOME");
+    NodeAssert.equal(result.aps.alert.title, "Check failed · Restore audio");
+    NodeAssert.equal(result.aps.alert.body, "Room stayed silent");
+    NodeAssert.equal(result.body.check, undefined);
+    NodeAssert.equal(result.body.runId, runId);
+    NodeAssert.equal(result.body.proofMessageId, "report-1");
+    NodeAssert.equal(
+      (await send({ ...ios, ...rich, kind: "completed", runId, outcome: "failed" })).status,
+      400,
+    );
   },
 );
 NodeTest.test(

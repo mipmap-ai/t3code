@@ -90,6 +90,30 @@ class UltraAlertsTest : AgentNotificationsFixture() {
   }
 
   @Test
+  fun outcomeActionsRetainTheRunWithoutForwardingEvidence() {
+    val run = "b".repeat(64)
+    val data = payload("failed", "e") + mapOf(
+      "runId" to run, "outcome" to "failed", "check" to "Restore audio", "proofMessageId" to "report-1"
+    )
+    val alert = render(data)
+    assertEquals(2, alert.actions.size)
+    assertTrue(alert.actions.all { it.isAuthenticationRequired })
+    assertEquals("Private detail", alert.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    val retry = NotificationsService.getNotificationResponseFromBroadcastIntent(
+      shadowOf(alert.actions.first().actionIntent).savedIntent
+    )
+    assertEquals("ultra.recheck", retry.actionIdentifier)
+    val body = requireNotNull(retry.notification.notificationRequest.content.body)
+    assertEquals(run, body.getString("runId"))
+    assertEquals("failed", body.getString("outcome"))
+    assertEquals("report-1", body.getString("proofMessageId"))
+    assertFalse(body.has("detail"))
+    assertFalse(body.has("check"))
+    assertFalse(alert.actions.first().actionIntent == alert.actions.last().actionIntent)
+    assertNull(UltraAlerts.prepare(context, data))
+  }
+
+  @Test
   fun progressSharesTheTerminalTagAndCannotReplaceALaterFailure() {
     val run = "runId" to "f".repeat(64)
     val data = payload("progress", "1") + run +

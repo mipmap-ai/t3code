@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">Resultatet är klart.</string>
     <string name="ultra_failed_title">Uppgiften misslyckades</string>
     <string name="ultra_failed_message">Öppna tråden för att granska felet.</string>
+    <string name="ultra_retry">Kör igen</string>
+    <string name="ultra_proof">Visa bevis</string>
+    <string name="ultra_passed">Kontrollen godkändes</string>
+    <string name="ultra_failed">Kontrollen misslyckades</string>
+    <string name="ultra_blocked">Verifieringen blockerades</string>
 </resources>

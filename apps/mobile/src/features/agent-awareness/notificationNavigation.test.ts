@@ -1,3 +1,6 @@
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { pendingThreadMessageJump, finishThreadMessageJump } from "../threads/threadMessageJump";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { NotificationResponse } from "expo-notifications";
 import * as Notifications from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -297,4 +300,38 @@ describe("installAgentNotificationNavigation", () => {
     flushReady();
     expect(consumeLaunchIntent).not.toHaveBeenCalled();
   });
+});
+
+it("only sends a recheck for the authenticated action and consumes a cold-start duplicate once", () => {
+  const handledResponseIds = new Set<string>();
+  const navigate = vi.fn();
+  const recheck = vi.fn();
+  const data = {
+    rich: "1",
+    environmentId: "host",
+    threadId: "thread",
+    kind: "failed",
+    outcome: "failed",
+    eventId: "a".repeat(64),
+    runId: "b".repeat(64),
+  };
+  const route = (actionIdentifier: string, fields: Record<string, unknown>) =>
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      navigate,
+      recheck,
+      response: { ...responseWithData(fields), actionIdentifier },
+    });
+  route("ultra.recheck", data);
+  route("ultra.recheck", data);
+  expect(recheck).toHaveBeenCalledTimes(1);
+  expect(navigate).not.toHaveBeenCalled();
+  route("ultra.proof", { ...data, proofMessageId: "report-1", eventId: "f".repeat(64) });
+  const key = scopedThreadKey(EnvironmentId.make("host"), ThreadId.make("thread"));
+  expect(pendingThreadMessageJump(key)).toBe("report-1");
+  finishThreadMessageJump(key);
+  expect(navigate).toHaveBeenCalledWith("/threads/host/thread");
+  route("ultra.recheck", { ...data, eventId: "c".repeat(64), runId: "bad" });
+  route("ultra.recheck", { ...data, eventId: "d".repeat(64), kind: "question" });
+  expect(recheck).toHaveBeenCalledTimes(1);
 });

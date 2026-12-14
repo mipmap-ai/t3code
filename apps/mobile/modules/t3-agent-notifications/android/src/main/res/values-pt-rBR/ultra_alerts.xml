@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">O resultado está pronto.</string>
     <string name="ultra_failed_title">Falha na tarefa</string>
     <string name="ultra_failed_message">Abra a conversa para verificar o erro.</string>
+    <string name="ultra_retry">Executar novamente</string>
+    <string name="ultra_proof">Ver evidência</string>
+    <string name="ultra_passed">Verificação aprovada</string>
+    <string name="ultra_failed">Falha na verificação</string>
+    <string name="ultra_blocked">Verificação bloqueada</string>
 </resources>

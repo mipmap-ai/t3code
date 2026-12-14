@@ -1,5 +1,14 @@
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { EnvironmentId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import type { ThreadRequestFocus } from "../../state/thread-request-focus";
+
+export interface OutcomeRecheck {
+  readonly threadId: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly runId: string;
+  readonly kind: "completed" | "failed";
+}
 
 export interface UltraNotificationAction {
   readonly target: ThreadRequestFocus;
@@ -165,6 +174,7 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
+  readonly recheck?: (input: OutcomeRecheck) => void;
 }): UltraNotificationAction | null {
   const data = dataFromNotificationResponse(input.response);
   const responseId =
@@ -173,6 +183,39 @@ export function routeAgentNotificationResponseOnce(input: {
       : identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
     return null;
+  }
+  if (
+    data?.rich === "1" &&
+    data.deepLink === undefined &&
+    ((data.kind === "completed" && data.outcome === "passed") ||
+      (data.kind === "failed" && (data.outcome === "failed" || data.outcome === "blocked"))) &&
+    validId(data.environmentId) &&
+    validId(data.threadId) &&
+    typeof data.runId === "string" &&
+    /^[a-f0-9]{64}$/.test(data.runId) &&
+    typeof data.eventId === "string" &&
+    /^[a-f0-9]{64}$/.test(data.eventId) &&
+    responseId
+  ) {
+    const environmentId = EnvironmentId.make(data.environmentId);
+    const threadId = ThreadId.make(data.threadId);
+    if (
+      typeof input.response === "object" &&
+      input.response !== null &&
+      "actionIdentifier" in input.response &&
+      input.response.actionIdentifier === "ultra.recheck" &&
+      input.recheck
+    ) {
+      input.handledResponseIds.add(responseId);
+      input.recheck({ environmentId, threadId, runId: data.runId, kind: data.kind });
+      return null;
+    }
+    if (validId(data.proofMessageId)) {
+      requestThreadMessageJump(
+        scopedThreadKey(environmentId, threadId),
+        MessageId.make(data.proofMessageId),
+      );
+    }
   }
   const deepLink = extractAgentNotificationDeepLink(input.response);
   if (deepLink) {
