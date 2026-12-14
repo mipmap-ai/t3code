@@ -23,6 +23,7 @@ export function IconButton(props: IconButtonProps) {
       accessibilityState={{ disabled: Boolean(props.disabled), selected: props.selected }}
       className={cn(
         "size-12 items-center justify-center",
+        props.selected !== undefined && "min-h-[44px] min-w-[44px]",
         props.disabled && variant !== "standard"
           ? "rounded-full bg-subtle-strong"
           : containerClassName,

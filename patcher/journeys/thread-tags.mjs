@@ -282,6 +282,32 @@ try {
       );
       await screenshot("01-tag-sections");
 
+      step("watching and unwatching Release leaves its section open");
+      const releaseHeader = page.locator(
+        '[data-testid="sidebar-tag-header"][data-tag-section="release"]',
+      );
+      const releaseToggle = releaseHeader.getByTestId("sidebar-tag-section-toggle");
+      const eye = releaseHeader.getByRole("button", { name: "Watch for changes #Release" });
+      await eye.click();
+      const stop = releaseHeader.getByRole("button", {
+        name: "Stop watching #Release",
+        pressed: true,
+      });
+      await stop.waitFor({ timeout: STEP_TIMEOUT_MS });
+      expectEqual(
+        await releaseToggle.getAttribute("aria-expanded"),
+        "true",
+        "watch preserves expansion",
+      );
+      await screenshot("01a-watching-release");
+      await stop.click();
+      await eye.waitFor({ timeout: STEP_TIMEOUT_MS });
+      expectEqual(
+        await releaseToggle.getAttribute("aria-expanded"),
+        "true",
+        "unwatch preserves expansion",
+      );
+
       step(
         "verifying tag sections sit right under the status sections, Settled collapsed and expanded",
       );
@@ -480,9 +506,6 @@ try {
       );
 
       step("collapsing and reopening the Release section keeps the expansion");
-      const releaseToggle = page.locator(
-        '[data-testid="sidebar-tag-header"][data-tag-section="release"] button',
-      );
       await releaseToggle.click();
       await until("the collapsed Release section", async () => ({
         ok: (await page.locator('li[data-thread-item][data-tag-section="release"]').count()) === 0,

@@ -1,3 +1,4 @@
+import { observeTagWatchTokens } from "./tagWatchTokens";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { provideAtomRuntime } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,7 @@ async function readNativeToken() {
 export function installUltraPush(): () => void {
   const platform = Platform.OS;
   if (!isUltraPushProfile() || (platform !== "ios" && platform !== "android")) return () => {};
+  let watchTokens: { startToken?: string; activityToken?: string } = {};
   let disposed = false;
   let token: string | null = null;
   let registeredCategories: string | undefined;
@@ -96,7 +98,7 @@ export function installUltraPush(): () => void {
     const device = granted && token ? ({ platform, token } as const) : null;
     const results = await Promise.all(
       targets.map((target) =>
-        syncUltraPush(target, preferences, device).pipe(
+        syncUltraPush(target, preferences, device, watchTokens).pipe(
           provideAtomRuntime(appAtomRegistry, connectionAtomRuntime),
           Effect.orElseSucceed(() => false),
           Effect.runPromise,
@@ -109,6 +111,10 @@ export function installUltraPush(): () => void {
   };
   const updates = serializePushUpdates(sync, () => status("failed"));
   const refresh = () => void updates.refresh();
+  const stopTokens = observeTagWatchTokens((tokens) => {
+    watchTokens = tokens;
+    refresh();
+  });
   const unsubscribe = appAtomRegistry.subscribe(registration, refresh, { immediate: true });
   const rotation = Notifications.addPushTokenListener((next) => {
     if (
@@ -127,6 +133,7 @@ export function installUltraPush(): () => void {
   return () => {
     disposed = true;
     updates.dispose();
+    stopTokens();
     unsubscribe();
     rotation.remove();
     active.remove();

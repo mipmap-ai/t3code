@@ -968,9 +968,23 @@ export function HomeScreen(props: HomeScreenProps) {
 
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
+  const supernovaFilterBar =
+    props.threads.length > 0 || supernovaFilter !== "all" || selectedTagKey !== null ? (
+      <SupernovaFilterBar
+        filter={supernovaFilter}
+        counts={supernovaFilterCounts}
+        onFilterChange={setSupernovaFilter}
+        tags={mobileThreadTags}
+        selectedTagKey={selectedTagKey}
+        onTagChange={setSelectedTagKey}
+        sidebarSurface={sidebarSurface}
+      />
+    ) : null;
+
   const v2ListHeader = (
     <>
       {listHeader}
+      {Platform.OS === "ios" ? supernovaFilterBar : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -1000,19 +1014,6 @@ export function HomeScreen(props: HomeScreenProps) {
       ) : null}
     </>
   );
-
-  const supernovaFilterBar =
-    props.threads.length > 0 || supernovaFilter !== "all" || selectedTagKey !== null ? (
-      <SupernovaFilterBar
-        filter={supernovaFilter}
-        counts={supernovaFilterCounts}
-        onFilterChange={setSupernovaFilter}
-        tags={mobileThreadTags}
-        selectedTagKey={selectedTagKey}
-        onTagChange={setSelectedTagKey}
-        sidebarSurface={sidebarSurface}
-      />
-    ) : null;
 
   const v2ListEmpty =
     hasSearchQuery && threadSearch.isPending ? (
@@ -1074,7 +1075,7 @@ export function HomeScreen(props: HomeScreenProps) {
     <View className={containerClassName}>
       <ScreenContent surface="screen">
         <SupernovaPrismBackdrop />
-        {supernovaFilterBar}
+        {Platform.OS === "android" ? supernovaFilterBar : null}
         <View
           ref={bindContainer}
           className={cn("flex-1", Platform.OS !== "android" && contentBackground)}

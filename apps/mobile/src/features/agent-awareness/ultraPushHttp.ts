@@ -30,6 +30,7 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
   prepared: PreparedConnection,
   preferences: UltraPushPreferences,
   device: { readonly platform: "ios" | "android"; readonly token: string } | null,
+  watch?: { readonly startToken?: string; readonly activityToken?: string },
 ) {
   const base = directPushBase(prepared);
   if (!base) return false;
@@ -49,6 +50,10 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
       }
     : {};
   const post = yield* makePost(prepared, url);
+  if (register && watch) {
+    const status = yield* post({ ...payload, tagWatch: true, ...watch });
+    if (status !== 400) return status === 204;
+  }
   const status = yield* post(payload);
   // Older paired hosts reject unknown registration fields before saving anything.
   if (register && status === 400) {

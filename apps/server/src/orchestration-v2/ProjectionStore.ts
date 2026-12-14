@@ -1460,7 +1460,8 @@ type ShellPendingTurnItem = OrchestrationV2TurnItem & {
   readonly owedDelivery?: boolean;
 };
 
-export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
+export type AgentAwarenessThread = Pick<OrchestrationV2ThreadShell, "tags"> &
+  ProjectThreadAwarenessV2Input["thread"] &
   Pick<
     OrchestrationV2ThreadShell,
     | "projectId"
@@ -11961,6 +11962,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             pendingTurnItemsByThreadId,
           }).pipe(
             Effect.map((state): AgentAwarenessThread => ({
+              ...(state.thread.tags?.length ? { tags: state.thread.tags } : {}),
               id: state.thread.id,
               projectId: state.thread.projectId,
               creationSource: state.thread.creationSource,

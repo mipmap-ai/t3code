@@ -1,6 +1,8 @@
 import { useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { IconButton } from "../../components/ui/IconButton";
+import { useTagWatch } from "../../state/thread-tags";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
@@ -18,6 +20,7 @@ export function SupernovaFilterBar(props: {
   readonly sidebarSurface?: boolean;
 }) {
   const gt = useGT();
+  const watch = useTagWatch(props.selectedTagKey);
   const { themeId, themeAppearance } = useAppearancePreferences();
   const isDark = themeAppearance === "dark";
   const isSupernova = themeId === "supernova";
@@ -63,6 +66,61 @@ export function SupernovaFilterBar(props: {
     },
   ];
 
+  const tagControls = (
+    <>
+      {props.tags.length > 0 ? (
+        <View className="flex-row items-center gap-1.5 pb-1.5">
+          <ListFilterMenu
+            label={selectedTag ? `#${selectedTag.label}` : gt`All tags`}
+            accessibilityLabel={gt`Filter threads by tag`}
+            active={selectedTag !== null}
+            actions={[
+              {
+                id: "__supernova_all_tags__",
+                title: gt`All tags`,
+                state: selectedTag === null ? "on" : "off",
+              },
+              ...props.tags.map((tag) => ({
+                id: tag.key,
+                title: `${tag.label} (${tag.count})`,
+                state: tag.key === props.selectedTagKey ? ("on" as const) : ("off" as const),
+              })),
+            ]}
+            onSelect={(id) => {
+              props.onTagChange(id === "__supernova_all_tags__" ? null : id);
+            }}
+          />
+          {selectedTag && watch ? (
+            <IconButton
+              icon="eye"
+              accessibilityLabel={
+                (watch.watching ? gt`Stop watching` : gt`Watch for changes`) +
+                " #" +
+                selectedTag.label
+              }
+              variant={watch.watching ? "primary" : "standard"}
+              selected={watch.watching}
+              disabled={watch.pending}
+              onPress={() => void watch.toggle()}
+            />
+          ) : null}
+        </View>
+      ) : null}
+      {props.filter !== "all" || props.selectedTagKey !== null ? (
+        <Pressable
+          accessibilityLabel={gt`Reset workspace filters`}
+          accessibilityRole="button"
+          className="mb-1.5 h-6 w-6 items-center justify-center rounded-full bg-subtle"
+          onPress={() => {
+            props.onFilterChange("all");
+            props.onTagChange(null);
+          }}
+        >
+          <SymbolView name="xmark" size={11} tintColorClassName="accent-foreground-secondary" />
+        </Pressable>
+      ) : null}
+    </>
+  );
   return (
     <View
       className="shrink-0"
@@ -116,44 +174,11 @@ export function SupernovaFilterBar(props: {
             </Pressable>
           );
         })}
-        {props.tags.length > 0 ? (
-          <View className="pb-1.5">
-            <ListFilterMenu
-              label={selectedTag ? `#${selectedTag.label}` : gt`All tags`}
-              accessibilityLabel={gt`Filter threads by tag`}
-              active={selectedTag !== null}
-              actions={[
-                {
-                  id: "__supernova_all_tags__",
-                  title: gt`All tags`,
-                  state: selectedTag === null ? "on" : "off",
-                },
-                ...props.tags.map((tag) => ({
-                  id: tag.key,
-                  title: `${tag.label} (${tag.count})`,
-                  state: tag.key === props.selectedTagKey ? ("on" as const) : ("off" as const),
-                })),
-              ]}
-              onSelect={(id) => {
-                props.onTagChange(id === "__supernova_all_tags__" ? null : id);
-              }}
-            />
-          </View>
-        ) : null}
-        {props.filter !== "all" || props.selectedTagKey !== null ? (
-          <Pressable
-            accessibilityLabel={gt`Reset workspace filters`}
-            accessibilityRole="button"
-            className="mb-1.5 h-6 w-6 items-center justify-center rounded-full bg-subtle"
-            onPress={() => {
-              props.onFilterChange("all");
-              props.onTagChange(null);
-            }}
-          >
-            <SymbolView name="xmark" size={11} tintColorClassName="accent-foreground-secondary" />
-          </Pressable>
-        ) : null}
+        {!selectedTag ? tagControls : null}
       </ScrollView>
+      {selectedTag ? (
+        <View className="flex-row items-center justify-between px-3">{tagControls}</View>
+      ) : null}
     </View>
   );
 }
