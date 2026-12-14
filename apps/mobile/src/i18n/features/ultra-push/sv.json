@@ -1,0 +1,15 @@
+{
+  "21684bb9088132de": "Begäran om godkännande",
+  "5066d11ccd6049d1": "Aviseringar är aktiverade för anslutna servrar.",
+  "60349195ed338906": "Det gick inte att spara aviseringsinställningarna.",
+  "76f8ed0f90a3dc40": "Vissa servrar kunde inte uppdatera aviseringar. Kontrollera deras pushinställningar och anslut igen.",
+  "804dcaccfc609b12": "Frånkopplade servrar får ändringarna när du ansluter igen. Meddelandenas innehåll döljs i aviseringar.",
+  "86278338501a7970": "Meddela mig om",
+  "ca226a928b691f82": "Väntar på en parkopplad server via Tailscale eller HTTPS.",
+  "cf89c8609f7d9be1": "Frågor",
+  "d69705d97dbc1075": "Uppdaterar aviseringar…",
+  "dd2388800809f0b1": "Ta emot aviseringar från servrar som parkopplats direkt via Tailscale eller HTTPS.",
+  "e828fb873e478382": "Slutförda turer",
+  "f385abbe0838de5b": "Misslyckade turer",
+  "ff674551cb3f96d7": "Tillåt aviseringar i systeminställningarna."
+}

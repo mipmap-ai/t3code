@@ -45,6 +45,15 @@ export function createMobilePreferencesState(
   );
   let nextPatchVersion = 0;
 
+  // Register devices only after the opt-in has been saved successfully.
+  const savedPushPreferencesAtom = Atom.make((get) => {
+    const stored = get(storedPreferencesAtom);
+    const confirmed = get(confirmedPreferencesAtom);
+    return (
+      confirmed.ultraPush ?? (AsyncResult.isSuccess(stored) ? stored.value.ultraPush : undefined)
+    );
+  }).pipe(Atom.withLabel("mobile:preferences:saved-push"));
+
   const preferencesAtom = Atom.make((get) => {
     const stored = get(storedPreferencesAtom);
     const confirmed = get(confirmedPreferencesAtom);
@@ -115,12 +124,13 @@ export function createMobilePreferencesState(
     execute: save,
   });
 
-  return { preferencesAtom, save, savePreferences } as const;
+  return { preferencesAtom, savedPushPreferencesAtom, save, savePreferences } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(Runtime.layer);
 const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
 
+export const savedPushPreferencesAtom = mobilePreferencesState.savedPushPreferencesAtom;
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;
 export const usageLimitsShowUsedAtom = Atom.make((get): boolean | null => {

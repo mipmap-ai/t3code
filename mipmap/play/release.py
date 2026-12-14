@@ -241,6 +241,28 @@ def temporary_edit():
                     edit.request("DELETE", edit.url)
 
 
+def android_push_config():
+    path = private_file("google-services.json")
+    config = json.loads(path.read_text())
+    clients = config.get("client", [])
+    if (
+        len(clients) != 1
+        or clients[0]
+        .get("client_info", {})
+        .get("android_client_info", {})
+        .get("package_name")
+        != PACKAGE
+        or not config.get("project_info", {}).get("project_number")
+        or not clients[0].get("client_info", {}).get("mobilesdk_app_id")
+        or not any(key.get("current_key") for key in clients[0].get("api_key", []))
+        or "private_key" in json.dumps(config)
+    ):
+        raise ReleaseError(
+            "Expected Firebase client configuration for Ultra Android only"
+        )
+    return path
+
+
 def build(code):
     mobile = ROOT / "apps/mobile"
     android = mobile / "android"
@@ -281,6 +303,7 @@ def build(code):
     run("mobile tests", ["pnpm", "exec", "vp", "test", "run", *TESTS], mobile)
     env.update(
         ULTRA_ANDROID_PLAY="1",
+        ULTRA_ANDROID_GOOGLE_SERVICES_FILE=str(android_push_config()),
         APP_VARIANT="production",
         NODE_ENV="production",
         ULTRA_ANDROID_VERSION_CODE=str(code),

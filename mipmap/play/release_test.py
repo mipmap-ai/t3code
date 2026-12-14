@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -286,6 +287,30 @@ class SourceAndBuildTests(unittest.TestCase):
             self.assertEqual(runner.verify_source(SHA), SHA)
             tree.assert_called_with(runner.ROOT, expected_head_commit=SHA)
 
+    def test_push_config_only_accepts_the_ultra_android_client(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(runner, "HOME", Path(directory)),
+        ):
+            path = Path(directory) / "google-services.json"
+            client = {
+                "client_info": {
+                    "mobilesdk_app_id": "1:123:android:abc",
+                    "android_client_info": {"package_name": runner.PACKAGE},
+                },
+                "api_key": [{"current_key": "test"}],
+            }
+            config = {"project_info": {"project_number": "123"}, "client": [client]}
+            path.write_text(json.dumps(config))
+            path.chmod(0o600)
+            self.assertEqual(runner.android_push_config(), path)
+            client["client_info"]["android_client_info"]["package_name"] = (
+                "com.t3tools.t3code"
+            )
+            path.write_text(json.dumps(config))
+            with self.assertRaises(runner.ReleaseError):
+                runner.android_push_config()
+
     def test_android_commands_use_only_release_environment_and_test_before_build(self):
         calls = []
 
@@ -303,6 +328,11 @@ class SourceAndBuildTests(unittest.TestCase):
                 os.environ, {"JAVA_HOME": directory, "EXPO_PUBLIC_TOKEN": "private"}
             ),
             patch.object(runner, "verify_bundle"),
+            patch.object(
+                runner,
+                "android_push_config",
+                return_value=Path(directory) / "google-services.json",
+            ),
             patch("subprocess.run", side_effect=run),
         ):
             runner.build(44)
@@ -317,6 +347,10 @@ class SourceAndBuildTests(unittest.TestCase):
         for _, env in calls[1:]:
             self.assertEqual(env["ULTRA_ANDROID_VERSION_CODE"], "44")
             self.assertEqual(env["ULTRA_ANDROID_PLAY"], "1")
+            self.assertEqual(
+                env["ULTRA_ANDROID_GOOGLE_SERVICES_FILE"],
+                str(Path(directory) / "google-services.json"),
+            )
 
 
 if __name__ == "__main__":

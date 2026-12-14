@@ -1,3 +1,4 @@
+import { isUltraPushProfile } from "../agent-awareness/ultraPushProfile";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
@@ -148,11 +149,15 @@ function ConfiguredSettingsRouteScreen() {
 function LocalSettingsRouteScreen() {
   const gt = useGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
-  return (
-    <SettingsList
-      connections={[environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length)]}
-    />
-  );
+  const connections = [environmentsRow(gt`Environments`, Object.keys(savedConnectionsById).length)];
+  if (isUltraPushProfile())
+    connections.push({
+      id: "SettingsNotifications",
+      icon: "bell.badge",
+      label: gt`Notifications`,
+      target: "SettingsNotifications",
+    });
+  return <SettingsList connections={connections} />;
 }
 
 function environmentsRow(label: string, count: number): SettingsListRow {

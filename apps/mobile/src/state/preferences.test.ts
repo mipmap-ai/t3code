@@ -25,6 +25,7 @@ vi.mock("../lib/runtime", async () => {
   };
 });
 
+import { initialUltraPushPreferences } from "../features/agent-awareness/ultraPush";
 import { createMobilePreferencesState } from "./preferences";
 import { useAtomCommand } from "./use-atom-command";
 import * as MobilePreferences from "../persistence/mobile-preferences";
@@ -53,6 +54,31 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
+  it.effect("publishes push consent only after its persistence succeeds", () =>
+    Effect.gen(function* () {
+      const registry = AtomRegistry.make();
+      const consent = { ...initialUltraPushPreferences, enabled: true };
+      let fail = true;
+      const state = makePreferencesState({
+        load: Effect.succeed({}),
+        savePatch: (patch) =>
+          fail
+            ? Effect.fail(new MobilePreferences.MobilePreferencesSaveError({ cause: "offline" }))
+            : Effect.succeed(patch),
+      });
+      const changes: unknown[] = [];
+      const unsubscribe = registry.subscribe(state.savedPushPreferencesAtom, (value) =>
+        changes.push(value),
+      );
+      yield* state.savePreferences.run(registry, { ultraPush: consent }).pipe(Effect.exit);
+      expect(changes).toEqual([]);
+      fail = false;
+      yield* state.savePreferences.run(registry, { ultraPush: consent });
+      expect(changes).toEqual([consent]);
+      unsubscribe();
+      registry.dispose();
+    }),
+  );
   it.effect("keeps both favorites when the React command sends updates before a render", () =>
     Effect.gen(function* () {
       let persisted: MobilePreferences.Preferences = { modelFavorites: [] };

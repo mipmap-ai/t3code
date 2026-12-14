@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "ultra-push",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "PUSH_EVENTS", "class_name": "PushEvents" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PushEvents"] }],
+}

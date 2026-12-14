@@ -17,6 +17,7 @@ vi.mock("../../scripts/lib/public-config.ts", () => ({
         ["T3CODE_IOS_PERSONAL_TEAM", process.env.T3CODE_IOS_PERSONAL_TEAM],
         ["T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", process.env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID],
         ["ULTRA_ANDROID_PLAY", process.env.ULTRA_ANDROID_PLAY],
+        ["ULTRA_ANDROID_GOOGLE_SERVICES_FILE", process.env.ULTRA_ANDROID_GOOGLE_SERVICES_FILE],
         ["ULTRA_ANDROID_VERSION_CODE", process.env.ULTRA_ANDROID_VERSION_CODE],
         ["T3CODE_ANDROID_GOOGLE_SERVICES_FILE", process.env.T3CODE_ANDROID_GOOGLE_SERVICES_FILE],
         [
@@ -258,6 +259,15 @@ it("builds Ultra Play with direct pairing, independent branding and Play-only up
     tracesToken: null,
   });
   expect(config.extra?.eas).toEqual({ observe: { endpointUrl: "https://observe.invalid" } });
+});
+
+it("isolates Ultra push configuration from stock Android builds", async () => {
+  vi.stubEnv("ULTRA_ANDROID_GOOGLE_SERVICES_FILE", "ultra-services.json");
+  vi.stubEnv("T3CODE_ANDROID_GOOGLE_SERVICES_FILE", "stock-services.json");
+  vi.stubEnv("ULTRA_ANDROID_PLAY", "1");
+  expect((await loadConfig("production")).android?.googleServicesFile).toBe("ultra-services.json");
+  vi.stubEnv("ULTRA_ANDROID_PLAY", undefined);
+  expect((await loadConfig("production")).android?.googleServicesFile).toBe("stock-services.json");
 });
 
 it("accepts a Play version code without requiring a configured cloud account", async () => {
