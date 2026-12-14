@@ -242,13 +242,16 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
           environments: connectedEnvironments,
           serverConfigs,
           selectedEnvironmentId,
+          projects,
         })
       : null;
   const canStartScratch = scratchOption?.ready === true;
+  const [openingScratch, setOpeningScratch] = useState(false);
   const pendingScratchRef = useRef<AbortController | null>(null);
   const cancelPendingScratch = useCallback(() => {
     pendingScratchRef.current?.abort();
     pendingScratchRef.current = null;
+    setOpeningScratch(false);
   }, []);
   useFocusEffect(useCallback(() => cancelPendingScratch, [cancelPendingScratch]));
 
@@ -313,26 +316,40 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   }
 
   async function startScratch(): Promise<void> {
-    if (!canStartScratch || !scratchOption || pendingScratchRef.current) return;
+    if (!scratchOption || pendingScratchRef.current) return;
+    if (scratchOption.existingProject !== null) {
+      chooseProject(scratchOption.existingProject);
+      return;
+    }
+    if (!canStartScratch) {
+      Dialog.alert(
+        gt`Could not start without a project`,
+        gt`The folder for threads without a project could not be created.`,
+      );
+      return;
+    }
     const environmentId = scratchOption.environmentId;
     const request = new AbortController();
     pendingScratchRef.current = request;
+    setOpeningScratch(true);
     const result = await openScratch({ environmentId, input: {} });
     if (request.signal.aborted) return;
     if (result._tag === "Failure") {
       pendingScratchRef.current = null;
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        Dialog.alert(
-          gt`Could not start without a project`,
-          errorDisplayMessage(error, m) ??
-            gt`The folder for threads without a project could not be created.`,
-        );
-      }
+      setOpeningScratch(false);
+      const error = isAtomCommandInterrupted(result) ? null : squashAtomCommandFailure(result);
+      Dialog.alert(
+        gt`Could not start without a project`,
+        errorDisplayMessage(error, m) ??
+          gt`The folder for threads without a project could not be created.`,
+      );
       return;
     }
     await selectProject(result.value, request.signal);
-    if (pendingScratchRef.current === request) pendingScratchRef.current = null;
+    if (pendingScratchRef.current === request) {
+      pendingScratchRef.current = null;
+      setOpeningScratch(false);
+    }
   }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- navigates to the incoming share's reserved destination draft once its project loads and the screen is focused
@@ -399,11 +416,16 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             Platform.OS === "android" ? (
               <View collapsable={false} className="overflow-hidden rounded-[28px] bg-grouped-card">
                 <NavigationRow
-                  className="bg-grouped-card"
+                  className={cn("bg-grouped-card", !canStartScratch && "opacity-45")}
                   title={gt`No project`}
                   subtitle={gt`Start a task without a project`}
-                  disabled={!canStartScratch}
+                  disabled={openingScratch}
                   onPress={() => void startScratch()}
+                  trailing={
+                    openingScratch ? (
+                      <AppActivityIndicator colorClassName="accent-icon-muted" />
+                    ) : canStartScratch ? undefined : null
+                  }
                   leading={
                     <SymbolView
                       name="text.bubble"
@@ -419,7 +441,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt`No project`}
-                  disabled={!canStartScratch}
+                  disabled={openingScratch}
                   onPress={() => void startScratch()}
                   className={cn(
                     "flex-row items-center gap-3 bg-grouped-card px-4 py-3.5",
@@ -442,12 +464,16 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       <T>Start a task without a project</T>
                     </Text>
                   </View>
-                  <SymbolView
-                    name="chevron.right"
-                    size={14}
-                    tintColorClassName="accent-chevron"
-                    type="monochrome"
-                  />
+                  {openingScratch ? (
+                    <AppActivityIndicator colorClassName="accent-icon-muted" />
+                  ) : canStartScratch ? (
+                    <SymbolView
+                      name="chevron.right"
+                      size={14}
+                      tintColorClassName="accent-chevron"
+                      type="monochrome"
+                    />
+                  ) : null}
                 </Pressable>
               </View>
             )
