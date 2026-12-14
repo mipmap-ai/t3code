@@ -4,7 +4,7 @@ const messages = {
   progress: "An agent is working.",
   approval: "An agent needs your approval.",
   question: "An agent has a question.",
-  completed: "An agent finished a task.",
+  completed: "An agent finished a turn.",
   failed: "An agent encountered an error.",
 };
 const encoder = new TextEncoder();
@@ -103,7 +103,7 @@ const titles = {
   failed: "Task failed",
 };
 
-function applePayload(data) {
+function applePayload(data, releaseAlert) {
   const { kind, groupId, project, detail, image, replyable, progressCurrent, progressTotal } = data;
   const category = kind === "question" && !replyable ? "ULTRA_OPEN" : "ULTRA_" + kind.toUpperCase();
   const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
@@ -111,7 +111,11 @@ function applePayload(data) {
   const { project: _project, detail: _detail, ...routing } = data;
   return {
     aps: {
-      alert: { title: titles[kind], ...(project ? { subtitle: project } : {}), body },
+      alert: releaseAlert ?? {
+        title: titles[kind],
+        ...(project ? { subtitle: project } : {}),
+        body,
+      },
       category,
       "thread-id": groupId,
       ...(kind === "progress" ? { "interruption-level": "passive" } : { sound: "default" }),
@@ -121,11 +125,12 @@ function applePayload(data) {
   };
 }
 
-function richPayload(data, apple) {
-  const fields = { ...data };
+function richPayload(data, apple, releaseAlert) {
+  const fields = !apple && releaseAlert ? { ...data, detail: releaseAlert.body } : { ...data };
   for (const drop of ["image", "detail", "project", null]) {
-    const payload = apple ? applePayload(fields) : fields;
+    const payload = apple ? applePayload(fields, releaseAlert) : fields;
     if (encoder.encode(JSON.stringify(payload)).length <= (apple ? 4096 : 3900)) return payload;
+    if (releaseAlert) return null;
     if (drop) delete fields[drop];
   }
   return null;
@@ -157,10 +162,24 @@ async function parseEvent(request) {
   );
   if (
     !event ||
-    (event.rich === undefined
-      ? Object.keys(event).length !== 6 || event.kind === "progress"
-      : !validRich(event)) ||
+    typeof event !== "object" ||
     !Object.values(event).every((value) => typeof value === "string")
+  )
+    return null;
+  const { releasePlatform, releaseBuild, ...fields } = event;
+  if (releasePlatform !== undefined || releaseBuild !== undefined) {
+    if (
+      fields.kind !== "completed" ||
+      !["Android", "macOS", "iOS"].includes(releasePlatform) ||
+      !/^[1-9]\d{0,9}$/.test(releaseBuild) ||
+      Object.keys(fields).length !== (fields.rich === undefined ? 6 : 9)
+    )
+      return null;
+  }
+  if (
+    fields.rich === undefined
+      ? Object.keys(fields).length !== 6 || fields.kind === "progress"
+      : !validRich(fields)
   )
     return null;
   const { eventId, environmentId, threadId, kind, platform, token } = event;
@@ -338,7 +357,7 @@ export class PushEvents {
     };
   }
 
-  async deliver({ platform, token, ...data }) {
+  async deliver({ platform, token, releasePlatform, releaseBuild, ...data }) {
     const { eventId, kind } = data;
     if (
       this.storage.sql
@@ -348,9 +367,20 @@ export class PushEvents {
       return 204;
     const { bearer, project } = await this.credentials(platform);
 
-    const alert = { title: "Ultra", body: messages[kind] };
+    const releaseAlert = releasePlatform
+      ? {
+          title: "Ultra Code update",
+          body:
+            releasePlatform +
+            " build " +
+            releaseBuild +
+            " is available " +
+            (releasePlatform === "Android" ? "in Google Play internal testing." : "on TestFlight."),
+        }
+      : null;
+    const alert = releaseAlert ?? { title: "Ultra", body: messages[kind] };
     const apple = platform === "ios";
-    const rich = data.rich === "1" ? richPayload(data, apple) : null;
+    const rich = data.rich === "1" ? richPayload(data, apple, releaseAlert) : null;
     if (data.rich && !rich) return 400;
     const response = apple
       ? await post(

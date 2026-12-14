@@ -375,3 +375,96 @@ NodeTest.test(
     NodeAssert.equal(message.android.notification, undefined);
   },
 );
+
+NodeTest.test(
+  "release notices use fixed store copy and preserve legacy and rich routing",
+  async (t) => {
+    const { send, calls } = fixture(t, { ...apple, ...google }, (url) =>
+      url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
+    );
+    let index = 0;
+    for (const [releasePlatform, store] of [
+      ["Android", "in Google Play internal testing"],
+      ["macOS", "on TestFlight"],
+      ["iOS", "on TestFlight"],
+    ]) {
+      for (const target of [ios, android]) {
+        for (const format of [{}, { ...rich, runId }]) {
+          const routing = {
+            ...data,
+            ...format,
+            eventId: (++index).toString(16).repeat(64),
+            kind: "completed",
+          };
+          const event = { ...target, ...routing, releasePlatform, releaseBuild: "1234567890" };
+          NodeAssert.equal((await send(event)).status, 204);
+          const payload = JSON.parse(calls.at(-1).body);
+          const alert = {
+            title: "Ultra Code update",
+            body: releasePlatform + " build 1234567890 is available " + store + ".",
+          };
+          if (target === ios) {
+            NodeAssert.deepEqual(payload.aps.alert, alert);
+            NodeAssert.deepEqual(payload.body, routing);
+            if (format.rich) {
+              NodeAssert.equal(payload.aps.category, "ULTRA_COMPLETED");
+              NodeAssert.equal(payload.aps["thread-id"], rich.groupId);
+            }
+          } else if (format.rich) {
+            NodeAssert.equal(payload.message.notification, undefined);
+            NodeAssert.deepEqual(payload.message.data, { ...routing, detail: alert.body });
+          } else {
+            NodeAssert.deepEqual(payload.message.notification, alert);
+            NodeAssert.deepEqual(payload.message.data, routing);
+          }
+        }
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "release events reject partial or untrusted content before provider calls",
+  async (t) => {
+    const { send, calls } = fixture(t, apple, () => new Response());
+    for (const format of [{}, { ...rich, runId }]) {
+      const event = {
+        ...ios,
+        ...format,
+        kind: "completed",
+        releasePlatform: "iOS",
+        releaseBuild: "1",
+      };
+      for (const patch of [
+        { releaseBuild: undefined },
+        { releasePlatform: undefined },
+        { releasePlatform: "ios" },
+        { releaseBuild: 1 },
+        { releaseBuild: "0" },
+        { releaseBuild: "01" },
+        { releaseBuild: "12345678901" },
+        { releaseBuild: "1.2" },
+        { releaseBuild: "1\n" },
+        { kind: "failed" },
+        { kind: "question", requestId: "q", runId: undefined },
+        { kind: "progress", progressTotal: "2", progressCurrent: "1" },
+        { detail: "private" },
+        { project: "private" },
+        { image: "/9j/AAAA" },
+        { debug: "extra" },
+        { requestId: "q" },
+      ]) {
+        NodeAssert.equal((await send({ ...event, ...patch })).status, 400);
+      }
+    }
+    NodeAssert.deepEqual(calls, []);
+  },
+);
+
+NodeTest.test("ordinary completed turns keep generic copy without previews", async (t) => {
+  const { send, calls } = fixture(t, apple, () => new Response());
+  for (const format of [{}, { ...rich, runId, eventId: "1".repeat(64) }]) {
+    NodeAssert.equal((await send({ ...ios, ...format, kind: "completed" })).status, 204);
+    NodeAssert.equal(JSON.parse(calls.at(-1).body).aps.alert.body, "An agent finished a turn.");
+  }
+});

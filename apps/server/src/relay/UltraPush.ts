@@ -24,8 +24,46 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { isSnoozed } from "../orchestration-v2/ProjectionStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ProjectService } from "../project/ProjectService.ts";
+import { readReleaseBuilds, type ReleaseBuild } from "./UltraReleaseReceipts.ts";
 import { thumbnail } from "./UltraPushThumbnail.ts";
 import { forkParked } from "../serverActivation.ts";
+
+const Polls = Schema.Struct({
+  play: Schema.String,
+  testflight: Schema.String,
+  upstream: Schema.String,
+  baseline: Schema.Struct({ Android: Schema.Number, macOS: Schema.Number, iOS: Schema.Number }),
+});
+const decodePolls = Schema.decodeEffect(Schema.fromJsonString(Polls));
+type Polls = typeof Polls.Type;
+
+export function pollChannel(
+  kind: Notification["kind"],
+  taskId: string | undefined,
+  polls: Polls | null,
+) {
+  if (!polls || !taskId || (kind !== "completed" && kind !== "progress")) return null;
+  if (taskId === polls.play) return "play";
+  if (taskId === polls.testflight) return "testflight";
+  if (taskId === polls.upstream) return "upstream";
+  return null;
+}
+
+export const makeReleaseNotifier = Effect.fnUntraced(function* (
+  store: Pick<ServerSecretStore["Service"], "get" | "set">,
+) {
+  const lock = yield* Semaphore.make(1);
+  return <E, R>(build: ReleaseBuild, baseline: number, publish: Effect.Effect<boolean, E, R>) =>
+    lock.withPermits(1)(
+      Effect.gen(function* () {
+        const key = "ultra-announced-" + build.platform;
+        const prior = yield* store.get(key);
+        const previous = Option.isSome(prior) ? Number(new TextDecoder().decode(prior.value)) : 0;
+        if (Number(build.build) <= Math.max(baseline, previous)) return;
+        if (yield* publish) yield* store.set(key, new TextEncoder().encode(build.build));
+      }),
+    );
+});
 
 const Config = Schema.Struct({
   endpoint: Schema.String.check(Schema.isPattern(/^https:\/\/[A-Za-z0-9.-]+\/v1\/push$/)),
@@ -103,6 +141,7 @@ interface Notification {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly sourceId: string;
+  readonly release?: ReleaseBuild;
   readonly stage?: "starting" | "running" | "steps";
   readonly progressCurrent?: string;
   readonly progressTotal?: string;
@@ -248,7 +287,7 @@ const describe = Effect.fnUntraced(function* (
     const results = messages.filter(
       (m) => m.role === "assistant" && !m.streaming && m.runId === sourceId,
     );
-    detail = results.at(-1)?.text.trim() || context.title;
+    detail = context.title;
     const attachment = results
       .toReversed()
       .flatMap((m) => m.attachments)
@@ -285,32 +324,47 @@ export const payload = Effect.fnUntraced(function* (
     environmentId,
     threadId,
     kind,
-    sourceId,
+    ...(notice.release ? ["release", notice.release.platform, notice.release.build] : [sourceId]),
     platform,
     token,
     ...(kind === "progress"
       ? [notice.stage ?? "", notice.progressCurrent ?? "", notice.progressTotal ?? ""]
       : []),
   ]);
-  const base = { eventId, environmentId, threadId, kind, platform, token };
+  const base = {
+    eventId,
+    environmentId,
+    threadId,
+    kind,
+    platform,
+    token,
+    ...(notice.release
+      ? { releasePlatform: notice.release.platform, releaseBuild: notice.release.build }
+      : {}),
+  };
+
   if (!rich || !context) return base;
   const groupId = yield* hash([environmentId, context.projectId]);
-  const project = prefs.previews && preview.project && previewText(preview.project, 80);
-  const detail = prefs.previews && preview.detail && previewText(preview.detail, 180);
+  const project =
+    !notice.release && prefs.previews && preview.project && previewText(preview.project, 80);
+  const text = kind === "completed" ? context.title : preview.detail;
+  const detail = !notice.release && prefs.previews && text && previewText(text, 180);
   return {
     ...base,
     rich: "1",
     groupId,
     ...(kind === "approval" || kind === "question"
       ? { requestId: sourceId }
-      : { runId: yield* hash([environmentId, threadId, sourceId]) }),
+      : { runId: notice.release ? eventId : yield* hash([environmentId, threadId, sourceId]) }),
     ...(kind === "question" && notice.resumable && preview.replyable ? { replyable: "1" } : {}),
     ...(kind === "progress" && notice.progressCurrent && notice.progressTotal
       ? { progressCurrent: notice.progressCurrent, progressTotal: notice.progressTotal }
       : {}),
     ...(project ? { project } : {}),
     ...(detail ? { detail } : {}),
-    ...(kind === "completed" && prefs.previews && preview.image ? { image: preview.image } : {}),
+    ...(kind === "completed" && !notice.release && prefs.previews && preview.image
+      ? { image: preview.image }
+      : {}),
   };
 });
 
@@ -366,14 +420,15 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
               for (const delay of [0, 1000, 4000]) {
                 if (delay > 0) yield* Effect.sleep(delay);
                 const context = yield* current;
-                if (!context) return;
+                if (!context) return false;
                 if (!(yield* active(device.sessionId, device.rich === true)))
                   return yield* unregister(device.sessionId, device.token);
-                const preview = device.rich
-                  ? yield* enrich(context, device.preferences.previews === true)
-                  : {};
+                const preview =
+                  device.rich && !notice.release
+                    ? yield* enrich(context, device.preferences.previews === true)
+                    : {};
                 if (device.rich && device.preferences.previews) {
-                  if ((yield* current)?.projectId !== context.projectId) return;
+                  if ((yield* current)?.projectId !== context.projectId) return false;
                   if (!(yield* active(device.sessionId, device.rich === true))) {
                     return yield* unregister(device.sessionId, device.token);
                   }
@@ -390,13 +445,19 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
                   Effect.orElseSucceed(() => 503),
                 );
                 if (status === 410) return yield* unregister(device.sessionId, device.token);
-                if (status !== 429 && status < 500) return;
+                if (status !== 429 && status < 500) return status === 204;
               }
               yield* Effect.logWarning("Ultra push retries exhausted");
-            }).pipe(Effect.catch(() => Effect.logWarning("Ultra push device check failed"))),
-          { concurrency: 4, discard: true },
+              return false;
+            }).pipe(
+              Effect.catch(() =>
+                Effect.as(Effect.logWarning("Ultra push device check failed"), false),
+              ),
+            ),
+          { concurrency: 4 },
         ),
       ),
+      Effect.map((results) => !results.includes(false)),
     );
   return { register, unregister, deliver };
 });
@@ -453,6 +514,14 @@ export const layer = Layer.effect(
     );
     if (config !== null) {
       const environmentId = yield* environment.getEnvironmentId;
+      const home = NodeOS.homedir();
+      const polls = yield* (yield* FileSystem.FileSystem)
+        .readFileString((yield* Path.Path).join(home, ".ultra-push", "automation.json"))
+        .pipe(
+          Effect.flatMap(decodePolls),
+          Effect.orElseSucceed(() => null),
+        );
+      const announce = yield* makeReleaseNotifier(store);
       yield* forkParked(
         threads.streamDomainEvents.pipe(
           Stream.map((event) => candidate(event, environmentId)),
@@ -490,11 +559,46 @@ export const layer = Layer.effect(
                   ? thread
                   : null;
               });
-              return registry
-                .deliver(notice, current, (context, previews) =>
-                  describe(notice, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
-                )
-                .pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
+              const send = (item: Notification) =>
+                registry.deliver(item, current, (context, previews) =>
+                  describe(item, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
+                );
+              return Effect.gen(function* () {
+                if (polls && (notice.kind === "completed" || notice.kind === "progress")) {
+                  const { turnItems } = yield* threads.getThreadRecords(
+                    notice.threadId,
+                    ["turnItems"],
+                    {
+                      turnItemRunId: RunId.make(notice.sourceId),
+                      turnItemTypes: ["user_message"],
+                    },
+                  );
+                  const prompt = turnItems.find(
+                    (item) =>
+                      item.type === "user_message" &&
+                      item.runId === notice.sourceId &&
+                      item.scheduledTaskId,
+                  );
+                  const channel = pollChannel(
+                    notice.kind,
+                    prompt?.type === "user_message" ? prompt.scheduledTaskId : undefined,
+                    polls,
+                  );
+                  if (channel) {
+                    if (channel === "upstream" || notice.kind === "progress") return;
+                    const builds = yield* readReleaseBuilds(home, channel);
+                    for (const release of builds) {
+                      yield* announce(
+                        release,
+                        polls.baseline[release.platform],
+                        send({ ...notice, release }),
+                      );
+                    }
+                    return;
+                  }
+                }
+                yield* send(notice);
+              }).pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
             { concurrency: 4 },
           ),

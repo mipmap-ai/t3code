@@ -38,6 +38,8 @@ import {
   isPaired,
   loadConfig,
   makeRegistry,
+  makeReleaseNotifier,
+  pollChannel,
   payload,
   UltraPush,
 } from "./UltraPush.ts";
@@ -547,5 +549,104 @@ describe("Ultra push", () => {
       yield* registry.deliver(notice, current, noPreview);
       assert.equal(sent.length, 2);
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+});
+
+describe("Ultra scheduled releases", () => {
+  it("only filters routine updates from the configured automation", () => {
+    const polls = {
+      play: "p",
+      testflight: "t",
+      upstream: "u",
+      baseline: { Android: 10, iOS: 13, macOS: 12 },
+    };
+    for (const kind of ["completed", "progress"] as const) {
+      assert.equal(pollChannel(kind, "p", polls), "play");
+      assert.equal(pollChannel(kind, "t", polls), "testflight");
+      assert.equal(pollChannel(kind, "u", polls), "upstream");
+      assert.isNull(pollChannel(kind, undefined, polls));
+      assert.isNull(pollChannel(kind, "other", polls));
+      assert.isNull(pollChannel(kind, "p", null));
+    }
+    for (const kind of ["failed", "approval", "question"] as const)
+      assert.isNull(pollChannel(kind, "p", polls));
+  });
+  it.effect(
+    "skips historical and concurrent duplicates, retries failures and remembers each platform after restart",
+    () =>
+      Effect.gen(function* () {
+        const data = new Map<string, Uint8Array>();
+        const store = {
+          get: (key: string) => Effect.sync(() => Option.fromNullishOr(data.get(key))),
+          set: (key: string, value: Uint8Array) =>
+            Effect.sync(() => {
+              data.set(key, value);
+            }),
+        };
+        const notify = yield* makeReleaseNotifier(store);
+        const release = { platform: "iOS", build: "14" } as const;
+        let calls = 0;
+        const send = Effect.sync(() => ++calls > 1);
+        yield* notify({ ...release, build: "13" }, 13, send);
+        assert.equal(calls, 0);
+        yield* notify(release, 13, send);
+        yield* Effect.all([notify(release, 13, send), notify(release, 13, send)], {
+          concurrency: "unbounded",
+        });
+        const restart = yield* makeReleaseNotifier(store);
+        yield* restart(release, 13, send);
+        assert.equal(calls, 2);
+        yield* restart({ ...release, platform: "macOS" }, 12, send);
+        yield* restart({ ...release, build: "15" }, 13, send);
+        assert.equal(calls, 4);
+      }),
+  );
+  it.effect(
+    "identifies releases independently of the poll and respects ordinary preview choices",
+    () =>
+      Effect.gen(function* () {
+        const done = { ...notice, kind: "completed" } as const;
+        const release = { platform: "iOS", build: "14" } as const;
+        const rich = {
+          ...second,
+          rich: true,
+          preferences: { ...second.preferences, previews: true },
+        } as const;
+        const preview = {
+          project: "My project",
+          detail: "private assistant output",
+          image: "private image",
+        };
+        for (const device of [first, rich]) {
+          const a = yield* payload({ ...done, release }, device, context, preview);
+          const b = yield* payload(
+            { ...done, release, sourceId: "later" },
+            device,
+            context,
+            preview,
+          );
+          assert.deepEqual(a, b);
+          assert.deepInclude(a, { releasePlatform: "iOS", releaseBuild: "14" });
+          for (const field of ["project", "detail", "image"]) assert.notProperty(a, field);
+          const mac = yield* payload(
+            { ...done, release: { ...release, platform: "macOS" } },
+            device,
+            context,
+            preview,
+          );
+          assert.notEqual(a.eventId, mac.eventId);
+        }
+        assert.deepInclude(yield* payload(done, rich, context, preview), {
+          project: preview.project,
+          detail: context.title,
+        });
+        const hidden = yield* payload(
+          done,
+          { ...rich, preferences: { ...rich.preferences, previews: false } },
+          context,
+          preview,
+        );
+        for (const field of ["project", "detail", "image"]) assert.notProperty(hidden, field);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });
