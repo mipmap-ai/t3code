@@ -13,4 +13,9 @@
     <string name="ultra_completed_message">Wynik jest gotowy.</string>
     <string name="ultra_failed_title">Zadanie nie powiodło się</string>
     <string name="ultra_failed_message">Otwórz wątek, aby sprawdzić błąd.</string>
+    <string name="ultra_retry">Uruchom ponownie</string>
+    <string name="ultra_proof">Pokaż dowód</string>
+    <string name="ultra_passed">Kontrola zakończona pomyślnie</string>
+    <string name="ultra_failed">Kontrola nie powiodła się</string>
+    <string name="ultra_blocked">Weryfikacja zablokowana</string>
 </resources>

@@ -1,4 +1,4 @@
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { provideAtomRuntime, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import { resolveUltraNotificationReply } from "./ultraNotificationReply";
 import {
@@ -6,6 +6,8 @@ import {
   AuthOrchestrationReadScope,
   sessionGrantsScope,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Notifications from "expo-notifications";
@@ -34,13 +36,14 @@ import {
   composerDraftsLoadedAtom,
   ensureComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
-import type { UltraNotificationAction } from "./notificationPayload";
-import { directPushBase } from "./ultraPushHttp";
+import type { UltraNotificationAction, OutcomeRecheck } from "./notificationPayload";
+import { directPushBase, requestRecheck } from "./ultraPushHttp";
 import { isUltraPushProfile } from "./ultraPushProfile";
 
-function readinessAtom(action: UltraNotificationAction) {
-  const { target } = action;
-  const { environmentId, threadId, requestId } = target;
+function connectionReadiness({
+  environmentId,
+  threadId,
+}: UltraNotificationAction["target"] | OutcomeRecheck) {
   return Atom.make((get) => {
     const catalog = get(environmentCatalog.catalogValueAtom);
     if (!catalog.isReady) return "waiting";
@@ -75,6 +78,17 @@ function readinessAtom(action: UltraNotificationAction) {
     const projection = Option.getOrNull(stateResult.value.data);
     if (!projection || projection.thread.id !== threadId || projection.thread.archivedAt !== null)
       return "stale";
+    return prepared;
+  });
+}
+
+function readinessAtom(action: UltraNotificationAction) {
+  const { target } = action;
+  const { environmentId, threadId, requestId } = target;
+  const ready = connectionReadiness(target);
+  return Atom.make((get) => {
+    const connection = get(ready);
+    if (typeof connection === "string") return connection;
     const pending = get(environmentThreadDetails.pendingRequestsAtom(target));
     if (!pending) return "waiting";
     const result = resolveUltraNotificationReply(action, pending);
@@ -147,6 +161,50 @@ export function handleUltraNotificationAction(
         if (!signal.aborted) replyWarning();
       },
     );
+  };
+  const unsubscribe = appAtomRegistry.subscribe(readiness, check);
+  signal.addEventListener("abort", stop, { once: true });
+  check();
+}
+
+export function handleOutcomeRecheck(input: OutcomeRecheck, signal: AbortSignal) {
+  if (signal.aborted || !isUltraPushProfile()) return;
+  const connection = connectionReadiness(input);
+  const readiness = Atom.make((get) => {
+    const prefs = get(savedPushPreferencesAtom);
+    if (!prefs) return "waiting";
+    if (!prefs.enabled || !(input.kind === "completed" ? prefs.completion : prefs.failure))
+      return "blocked";
+    return get(connection);
+  });
+  const warn = () => {
+    if (!signal.aborted)
+      Dialog.alert(m(msg("Could not start the check. Open the thread to review it.")));
+  };
+  let finished = false;
+  const stop = () => {
+    finished = true;
+    unsubscribe();
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  };
+  const timer = setTimeout(() => {
+    stop();
+    warn();
+  }, 20000);
+  const check = () => {
+    if (finished) return;
+    const prepared = appAtomRegistry.get(readiness);
+    if (prepared === "waiting") return;
+    stop();
+    if (typeof prepared === "string") return warn();
+    void requestRecheck(prepared, input.threadId, input.runId)
+      .pipe(provideAtomRuntime(appAtomRegistry, connectionAtomRuntime), (effect) =>
+        Effect.runPromise(effect, { signal }),
+      )
+      .then((ok) => {
+        if (!ok) warn();
+      }, warn);
   };
   const unsubscribe = appAtomRegistry.subscribe(readiness, check);
   signal.addEventListener("abort", stop, { once: true });

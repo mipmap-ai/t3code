@@ -26,6 +26,13 @@ export function ultraIosCategories(): NotificationCategory[] {
         open,
       ],
     },
+    {
+      identifier: "ULTRA_OUTCOME",
+      actions: [
+        { identifier: "ultra.recheck", buttonTitle: m(msg("Run again")), options },
+        { identifier: "ultra.proof", buttonTitle: m(msg("View proof")), options },
+      ],
+    },
     { identifier: "ULTRA_OPEN", actions: [open] },
     { identifier: "ULTRA_PROGRESS", actions: [open] },
     { identifier: "ULTRA_COMPLETED", actions: [open] },
