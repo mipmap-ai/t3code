@@ -1,3 +1,5 @@
+import { readQuestionContext } from "./UltraQuestions.ts";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -7,6 +9,8 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
+  type UltraQuestionLookup,
+  type UltraQuestionContext,
   type OrchestrationV2DomainEvent,
   type ThreadId,
   type ProjectId,
@@ -243,6 +247,21 @@ export function requestPreview(item: OrchestrationV2TurnItem | undefined): Previ
   };
 }
 
+export function contextualQuestion(text: string, context: UltraQuestionContext) {
+  const parts = [text];
+  if (context.waiting.length) parts.push("Waiting: " + context.waiting.length);
+  if (context.pending.length) parts.push("Review related questions: " + context.pending.length);
+  const exact = context.decisions.filter((d) => d.exact);
+  const first = exact[0];
+  if (first && exact.every((d) => d.answer === first.answer)) {
+    const label = previewText(first.answer, 48);
+    if (label && label === first.answer) parts.push("Previously chose: " + label);
+  } else if (context.decisions.length) parts.push("See past answers");
+  return parts.reduce((line, part) =>
+    line.length + part.length + 3 <= 180 ? line + " · " + part : line,
+  );
+}
+
 const describe = Effect.fnUntraced(function* (
   notice: Notification,
   context: ContextInfo,
@@ -270,6 +289,13 @@ const describe = Effect.fnUntraced(function* (
     replyable = kind === "question" && request.replyable === true;
   }
   if (!previews) return { replyable };
+  if (kind === "question" && detail) {
+    const related = yield* readQuestionContext({
+      threadId,
+      requestId: RuntimeRequestId.make(sourceId),
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (related) detail = contextualQuestion(detail, related);
+  }
   if (kind === "failed") {
     const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
       turnItemRunId: RunId.make(sourceId),
@@ -466,6 +492,9 @@ export class UltraPush extends Context.Service<
   UltraPush,
   {
     readonly configured: boolean;
+    readonly questionContext: (
+      input: UltraQuestionLookup,
+    ) => Effect.Effect<UltraQuestionContext | null>;
     readonly register: (
       id: AuthSessionId,
       input: Registration,
@@ -479,6 +508,7 @@ export class UltraPush extends Context.Service<
 export const layer = Layer.effect(
   UltraPush,
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const store = yield* ServerSecretStore;
     const auth = yield* EnvironmentAuth;
     const threads = yield* ThreadManagementService;
@@ -608,6 +638,12 @@ export const layer = Layer.effect(
     }
     return UltraPush.of({
       configured: config !== null,
+      questionContext: Effect.fn("UltraPush.questionContext")((input) =>
+        readQuestionContext(input).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orElseSucceed(() => null),
+        ),
+      ),
       register: registry.register,
       unregister: registry.unregister,
     });

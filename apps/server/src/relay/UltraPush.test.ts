@@ -1,3 +1,5 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { readQuestionContext } from "./UltraQuestions.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -32,6 +34,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import { layerUltraPushRoutes } from "../http.ts";
 import {
+  contextualQuestion,
   previewText,
   requestPreview,
   candidate,
@@ -79,6 +82,87 @@ const fixture = Effect.gen(function* () {
 });
 
 describe("Ultra push", () => {
+  it.effect(
+    "looks up human choices, open questions and actual waits across active project threads",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const question = {
+          id: "q",
+          header: "Rain alerts",
+          question: "When should the storm alert reset?",
+          options: [
+            { label: "30 minutes", description: "Short", value: "short" },
+            { label: "60 minutes", description: "Long", value: "long" },
+          ],
+        };
+        for (const id of [
+          "here",
+          "prior",
+          "other",
+          "agent",
+          "foreign",
+          "archived",
+          "custom",
+          "waiter",
+        ]) {
+          const status = id === "here" || id === "other" ? "pending" : "resolved";
+          yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,archived_at,payload_json)
+      VALUES(${id},${id === "foreign" ? "another" : "project"},${id},'codex','full-access','default','2026','2026',${id === "archived" ? "2026" : null},'{}')`;
+          if (id === "waiter") continue;
+          yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id,thread_id,node_id,kind,status,created_at,payload_json)
+      VALUES(${id},${id},${id},'user_input',${status},'2026',${JSON.stringify({ responseCapability: { type: "live" }, answers: { q: id === "custom" ? "freeform" : "short" } })})`;
+          yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,node_id,ordinal,type,status,updated_at,payload_json)
+      VALUES(${id},${id},${id},1,'user_input_request','completed','2026',${JSON.stringify({ requestId: id, questions: [question] })})`;
+          if (status === "resolved")
+            yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,role,streaming,created_at,updated_at,payload_json)
+      VALUES(${"async-answer:" + id},${id},'user',0,'2026','2026',${JSON.stringify({ createdBy: id === "agent" ? "agent" : "user", attachments: [] })})`;
+        }
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json) VALUES('run','waiter',1,'codex','running','2026','{}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,ordinal,type,status,updated_at,payload_json)
+      VALUES('wait','waiter','run',1,'dynamic_tool','running','2026','{"toolName":"t3_thread_wait","input":{"threadId":"here"}}')`;
+        const lookup = {
+          threadId: ThreadId.make("here"),
+          requestId: RuntimeRequestId.make("here"),
+        };
+        const context = yield* readQuestionContext(lookup);
+        assert.isNotNull(context);
+        if (!context) return;
+        assert.deepEqual(
+          context.decisions.map((item) => [item.title, item.answer, item.exact]),
+          [["prior", "30 minutes", true]],
+        );
+        assert.deepEqual(
+          context.pending.map((item) => item.title),
+          ["other"],
+        );
+        assert.deepEqual(
+          context.waiting.map((item) => item.title),
+          ["waiter"],
+        );
+        assert.include(
+          contextualQuestion(question.question, context),
+          "Previously chose: 30 minutes",
+        );
+        const prior = context.decisions[0]!;
+        for (const decisions of [
+          [{ ...prior, exact: false }],
+          [prior, { ...prior, answer: "60 minutes" }],
+          [{ ...prior, answer: "secret" }],
+        ]) {
+          assert.notInclude(
+            contextualQuestion(question.question, { ...context, decisions }),
+            "Previously chose:",
+          );
+        }
+        yield* sql`UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE runtime_request_id='here'`;
+        assert.isNull(yield* readQuestionContext(lookup));
+      }).pipe(
+        Effect.provide(SqlitePersistence.layerMemory),
+        Effect.provide([NodeServices.layer, NodeCrypto.layer]),
+      ),
+  );
+
   it("derives prompts, progress and terminal states from active domain events", () => {
     const { threadId, environmentId } = notice;
     const now = DateTime.makeUnsafe(0);
@@ -392,6 +476,7 @@ describe("Ultra push", () => {
           Effect.provide([
             Layer.succeed(UltraPush, {
               configured,
+              questionContext: () => Effect.succeed(null),
               register: (id, registration) =>
                 Effect.sync(() => {
                   writes.push(id + registration.platform);
@@ -404,6 +489,16 @@ describe("Ultra push", () => {
           ]),
           Effect.map((response) => response.status),
         );
+      const lookup = JSON.stringify({ threadId: "here", requestId: "question" });
+      assert.equal(yield* post("question-context", lookup, "cloud-connect"), 403);
+      assert.equal(yield* post("question-context", lookup), 200);
+      assert.equal(
+        yield* post(
+          "question-context",
+          JSON.stringify({ threadId: "here", requestId: "question", projectId: "foreign" }),
+        ),
+        400,
+      );
       const json = JSON.stringify(first);
       assert.equal(yield* post("register", json, "cloud-connect"), 403);
       assert.equal(yield* post("register", json, "one-time-token", false), 503);

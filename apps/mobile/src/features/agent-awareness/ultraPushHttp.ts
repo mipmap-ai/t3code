@@ -1,3 +1,5 @@
+import { UltraQuestionContext, type UltraQuestionLookup } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { RemoteEnvironmentAuthorization } from "@t3tools/client-runtime/authorization";
 import {
   credentialConnectionId,
@@ -79,4 +81,44 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
     return fallback === 204 && !preferences.progress && !preferences.previews;
   }
   return status === 204;
+});
+
+const decodeContext = Schema.decodeUnknownEffect(Schema.NullOr(UltraQuestionContext));
+export const fetchQuestionContext = Effect.fn("ultra.questionContext")(function* (
+  prepared: PreparedConnection,
+  lookup: UltraQuestionLookup,
+) {
+  const base = directPushBase(prepared);
+  if (!base) return null;
+  const url = base + "/api/ultra/push/question-context";
+  const http = yield* HttpClient.HttpClient;
+  const signer = Option.some(yield* ManagedRelay.ManagedRelayDpopSigner);
+  const remoteAuthorization = Option.some(yield* RemoteEnvironmentAuthorization);
+  const result = yield* executeAuthenticatedEnvironmentHttpRequest({
+    prepared,
+    signer,
+    remoteAuthorization,
+    group: "auth",
+    method: "POST",
+    url: () => url,
+    timeoutMs: 5000,
+    requestInit: { credentials: "omit", redirect: "error" },
+    request: ({ headers }) =>
+      http
+        .execute(
+          HttpClientRequest.post(url).pipe(
+            HttpClientRequest.setHeaders({ ...headers }),
+            HttpClientRequest.bodyJsonUnsafe(lookup),
+          ),
+        )
+        .pipe(
+          Effect.flatMap((response) =>
+            response.status === 200
+              ? response.json.pipe(Effect.map((body) => ({ status: response.status, body })))
+              : Effect.succeed({ status: response.status, body: null }),
+          ),
+        ),
+    isUnauthorizedResponse: (response) => response.status === 401,
+  });
+  return yield* decodeContext(result.body);
 });

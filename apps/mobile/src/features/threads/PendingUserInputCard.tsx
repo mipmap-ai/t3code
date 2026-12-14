@@ -1,3 +1,4 @@
+import { UltraQuestionReview } from "../agent-awareness/UltraQuestionReview";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
@@ -271,6 +272,16 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                 setDirection={setDirection}
                 preserveSoftBreaks
               />
+              {questionCount === 1 &&
+              !question.multiSelect &&
+              canRespond &&
+              props.canOperateThread ? (
+                <UltraQuestionReview
+                  environmentId={props.environmentId}
+                  threadId={props.threadId}
+                  requestId={props.pendingUserInput.requestId}
+                />
+              ) : null}
               {question.header.trim() && question.header.trim() !== question.question.trim() ? (
                 <Text
                   textRole="footnote"
