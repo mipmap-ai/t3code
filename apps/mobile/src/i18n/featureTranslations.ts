@@ -10,6 +10,21 @@ interface MobileFeatureCatalogEntry {
 // loaders here so upstream translations/*.json stay unmodified.
 const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
   {
+    feature: "ultra-push",
+    load: {
+      de: () => require("./features/ultra-push/de.json"),
+      es: () => require("./features/ultra-push/es.json"),
+      fr: () => require("./features/ultra-push/fr.json"),
+      ja: () => require("./features/ultra-push/ja.json"),
+      ko: () => require("./features/ultra-push/ko.json"),
+      pl: () => require("./features/ultra-push/pl.json"),
+      "pt-BR": () => require("./features/ultra-push/pt-BR.json"),
+      ru: () => require("./features/ultra-push/ru.json"),
+      sv: () => require("./features/ultra-push/sv.json"),
+      zh: () => require("./features/ultra-push/zh.json"),
+    },
+  },
+  {
     feature: "notification-center",
     load: {
       de: () => require("./features/notification-center/de.json"),

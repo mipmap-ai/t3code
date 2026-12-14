@@ -1,0 +1,282 @@
+import * as NodeAssert from "node:assert/strict";
+import * as NodeBuffer from "node:buffer";
+import * as NodeCrypto from "node:crypto";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeTest from "node:test";
+import worker, { PushEvents } from "./worker.mjs";
+
+const data = {
+  eventId: "0".repeat(64),
+  environmentId: "env:1%2F",
+  threadId: "thread-1",
+  kind: "approval",
+};
+const ios = { ...data, platform: "ios", token: "a".repeat(64) };
+const android = { ...data, platform: "android", token: "token:".repeat(20) };
+const secret = "a".repeat(32);
+const ec = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+const rsa = NodeCrypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+const pem = (pair) => pair.privateKey.export({ format: "pem", type: "pkcs8" });
+const apple = { APNS_KEY_ID: "key", APNS_TEAM_ID: "team", APNS_PRIVATE_KEY: pem(ec) };
+const google = {
+  FCM_SERVICE_ACCOUNT: JSON.stringify({
+    project_id: "test-project",
+    client_email: "test@example.org",
+    private_key: pem(rsa),
+    token_uri: "https://invalid.example.org/",
+  }),
+};
+const oauth = "https://oauth2.googleapis.com/token";
+
+function fixture(t, config, responder) {
+  const db = new NodeSqlite.DatabaseSync(":memory:");
+  t.after(() => db.close());
+  let alarmAt = null;
+  const storage = {
+    sql: {
+      exec(query, ...args) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+      },
+    },
+    getAlarm: async () => alarmAt,
+    setAlarm: async (deadline) => {
+      alarmAt = deadline;
+    },
+  };
+  const receiver = new PushEvents({ storage }, config);
+  const env = {
+    ULTRA_PUSH_SECRET: secret,
+    PUSH_EVENTS: {
+      idFromName: (id) => id,
+      get: () => ({ fetch: (url, init) => receiver.fetch(new Request(url, init)) }),
+    },
+  };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, ...init });
+    return responder(url, init);
+  });
+  function send(body, auth = secret, type = "application/json") {
+    return worker.fetch(
+      new Request("https://worker.example/v1/push", {
+        method: "POST",
+        headers: { "content-type": type, authorization: "Bearer " + auth },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      }),
+      env,
+    );
+  }
+  return { send, calls, receiver, storage, db, env };
+}
+
+function verify(token, key) {
+  const [header, claims, signature] = token.split(".");
+  const decode = (value) => NodeBuffer.Buffer.from(value, "base64url");
+  NodeAssert.ok(
+    NodeCrypto.verify(
+      "sha256",
+      NodeBuffer.Buffer.from(header + "." + claims),
+      { key: key.publicKey, dsaEncoding: "ieee-p1363" },
+      decode(signature),
+    ),
+  );
+  return [JSON.parse(decode(header)), JSON.parse(decode(claims))];
+}
+
+NodeTest.test(
+  "only health is public, and unauthenticated or malformed pushes never reach a provider",
+  async (t) => {
+    const { send, calls, env } = fixture(t, apple, () => new Response());
+    NodeAssert.deepEqual(
+      await (await worker.fetch(new Request("https://worker.example/healthz"), {})).json(),
+      { ok: true },
+    );
+    NodeAssert.equal(
+      (await worker.fetch(new Request("https://worker.example/send"), env)).status,
+      404,
+    );
+    NodeAssert.equal((await send(ios, "b".repeat(32))).status, 401);
+    NodeAssert.equal((await send(ios, secret, "text/plain")).status, 400);
+    for (const event of [
+      "{",
+      " ".repeat(16385),
+      null,
+      { ...ios, title: "private" },
+      { ...ios, kind: "__proto__" },
+      { ...ios, kind: "unknown" },
+      { ...ios, eventId: "x".repeat(64) },
+      { ...ios, token: "bad" },
+      { ...android, token: "a".repeat(4097) },
+      { ...android, platform: "web" },
+      { ...ios, threadId: "\n" },
+      { ...ios, environmentId: "é".repeat(513) },
+    ]) {
+      NodeAssert.equal((await send(event)).status, 400);
+    }
+    env.ULTRA_PUSH_SECRET = "weak";
+    NodeAssert.equal((await send(ios, "weak")).status, 401);
+    NodeAssert.deepEqual(calls, []);
+  },
+);
+
+NodeTest.test(
+  "production APNs signs ES256 and delivers only generic Expo data, coalescing duplicate sends",
+  async (t) => {
+    const { send, calls, db, storage, receiver } = fixture(t, apple, () => new Response());
+    const responses = await Promise.all([send(ios), send(ios)]);
+    NodeAssert.deepEqual(
+      responses.map((response) => response.status),
+      [204, 204],
+    );
+    NodeAssert.equal((await send(ios)).status, 204);
+    NodeAssert.equal(calls.length, 1);
+    const [req] = calls;
+    NodeAssert.equal(req.url, "https://api.push.apple.com/3/device/" + ios.token);
+    NodeAssert.equal(req.redirect, "manual");
+    NodeAssert.equal(req.headers["apns-topic"], "ai.mipmap.ultra");
+    NodeAssert.equal(req.headers["apns-collapse-id"], data.eventId);
+    NodeAssert.equal(req.headers["apns-push-type"], "alert");
+    NodeAssert.equal(req.headers["apns-priority"], "10");
+    const [header, claims] = verify(req.headers.authorization.slice(7), ec);
+    NodeAssert.deepEqual(header, { alg: "ES256", kid: "key" });
+    NodeAssert.deepEqual(claims, { iat: claims.iat, iss: "team" });
+    NodeAssert.ok(Math.abs(Number(req.headers["apns-expiration"]) - claims.iat - 300) < 5);
+    NodeAssert.deepEqual(JSON.parse(req.body), {
+      aps: { alert: { title: "Ultra", body: "An agent needs your approval." }, sound: "default" },
+      body: data,
+    });
+    NodeAssert.deepEqual(
+      { ...db.prepare("SELECT * FROM delivered").get() },
+      { id: data.eventId, expires: await storage.getAlarm() },
+    );
+    db.exec("UPDATE delivered SET expires = 0");
+    await receiver.alarm();
+    NodeAssert.equal(db.prepare("SELECT count(*) AS total FROM delivered").get().total, 0);
+    NodeAssert.equal((await send(ios)).status, 204);
+    NodeAssert.equal(calls.length, 2);
+    NodeAssert.equal(calls[1].headers.authorization, req.headers.authorization);
+    NodeAssert.equal((await send({ ...android, eventId: "1".repeat(64) })).status, 503);
+  },
+);
+
+NodeTest.test(
+  "FCM uses scoped signed OAuth, fixed hosts, Android channel, data map and cached access token",
+  async (t) => {
+    const { send, calls } = fixture(t, google, (url) =>
+      url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
+    );
+    NodeAssert.equal((await send(android)).status, 204);
+    NodeAssert.equal(
+      (await send({ ...android, eventId: "1".repeat(64), kind: "question" })).status,
+      204,
+    );
+    NodeAssert.equal(calls.length, 3);
+    const [auth, push] = calls;
+    NodeAssert.equal(auth.url, oauth);
+    NodeAssert.equal(auth.body.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+    const [header, claims] = verify(auth.body.get("assertion"), rsa);
+    NodeAssert.deepEqual(header, { alg: "RS256", typ: "JWT" });
+    NodeAssert.deepEqual(claims, {
+      iss: "test@example.org",
+      iat: claims.iat,
+      exp: claims.iat + 3600,
+      scope: "https://www.googleapis.com/auth/firebase.messaging",
+      aud: oauth,
+    });
+    NodeAssert.equal(push.url, "https://fcm.googleapis.com/v1/projects/test-project/messages:send");
+    NodeAssert.equal(push.headers.authorization, "Bearer test");
+    NodeAssert.deepEqual(JSON.parse(push.body), {
+      message: {
+        token: android.token,
+        data,
+        notification: { title: "Ultra", body: "An agent needs your approval." },
+        android: {
+          priority: "high",
+          ttl: "300s",
+          notification: { channel_id: "agent-alerts", sound: "default", tag: data.eventId },
+        },
+      },
+    });
+  },
+);
+
+NodeTest.test(
+  "provider failures never leak or persist and only definitive device failures cause removal",
+  async (t) => {
+    const pending = [
+      Response.json({ reason: "BadDeviceToken" }, { status: 400 }),
+      Response.json({ reason: "DeviceTokenNotForTopic" }, { status: 400 }),
+      new Response(null, { status: 410 }),
+      new Response("private", { status: 429 }),
+      new Response("private", { status: 500 }),
+      Response.json(
+        {
+          error: {
+            details: [
+              {
+                "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError",
+                errorCode: "UNREGISTERED",
+              },
+            ],
+          },
+        },
+        { status: 404 },
+      ),
+      ...["message.token", "message.data"].map((field) =>
+        Response.json(
+          {
+            error: {
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.BadRequest",
+                  fieldViolations: [{ field }],
+                },
+              ],
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+      new Response("private", { status: 404 }),
+      new Response("private", { status: 401 }),
+      new Response(),
+    ];
+    const { send, calls } = fixture(t, { ...apple, ...google }, (url) =>
+      url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : pending.shift(),
+    );
+    for (const [event, status] of [
+      [ios, 410],
+      [ios, 503],
+      [ios, 410],
+      [ios, 429],
+      [ios, 503],
+      [android, 410],
+      [android, 410],
+      [android, 503],
+      [android, 503],
+      [android, 503],
+      [android, 204],
+    ]) {
+      const response = await send(event);
+      NodeAssert.equal(response.status, status);
+      NodeAssert.equal(await response.text(), "");
+    }
+    NodeAssert.equal(calls.filter((c) => c.url === oauth).length, 2);
+  },
+);
+
+NodeTest.test(
+  "connection failure is retryable and credential configuration errors are opaque",
+  async (t) => {
+    const { send, calls } = fixture(t, apple, () => {
+      throw new Error("sensitive provider details");
+    });
+    for (const event of [ios, ios, android]) {
+      const response = await send(event);
+      NodeAssert.equal(response.status, 503);
+      NodeAssert.equal(await response.text(), "");
+    }
+    NodeAssert.equal(calls.length, 2);
+  },
+);

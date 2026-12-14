@@ -1,3 +1,4 @@
+import { installUltraPush } from "./features/agent-awareness/ultraPushRegistration";
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
@@ -250,6 +251,7 @@ const appServiceDisposers = [
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
+  installUltraPush(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installAndroidApkUpdateChecks(),

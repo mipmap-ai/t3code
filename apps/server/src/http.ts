@@ -54,6 +54,7 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
+import { isPaired, Registration, UltraPush } from "./relay/UltraPush.ts";
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
@@ -570,7 +571,45 @@ const authenticateRawRouteWithScope =
     if (!session.scopes.includes(scope)) {
       return yield* failEnvironmentScopeRequired(scope);
     }
+    return session;
   });
+
+const EmptyPushBody = Schema.Record(Schema.String, Schema.Never);
+const ultraPushRoute = (action: "register" | "unregister") =>
+  HttpRouter.add(
+    "POST",
+    `/api/ultra/push/${action}`,
+    Effect.gen(function* () {
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      if (!isPaired(session)) return HttpServerResponse.empty({ status: 403 });
+      const push = yield* UltraPush;
+      if (action === "register" && !push.configured)
+        return HttpServerResponse.empty({ status: 503 });
+      const decode =
+        action === "register"
+          ? HttpServerRequest.schemaBodyJson(Registration, { onExcessProperty: "error" }).pipe(
+              Effect.map((input) => push.register(session.sessionId, input)),
+            )
+          : HttpServerRequest.schemaBodyJson(EmptyPushBody).pipe(
+              Effect.map(() => push.unregister(session.sessionId)),
+            );
+      const body = yield* decode.pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(8192)),
+        Effect.option,
+      );
+      if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
+      const save = body.value;
+      return yield* save.pipe(
+        Effect.as(HttpServerResponse.empty({ status: 204 })),
+        Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 503 })),
+      );
+    }),
+  );
+
+export const layerUltraPushRoutes = Layer.merge(
+  ultraPushRoute("register"),
+  ultraPushRoute("unregister"),
+);
 
 export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   EnvironmentHttpApi,

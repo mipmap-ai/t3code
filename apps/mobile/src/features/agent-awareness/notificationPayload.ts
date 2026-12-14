@@ -104,7 +104,11 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
 }): void {
-  const responseId = identifierFromNotificationResponse(input.response);
+  const data = dataFromNotificationResponse(input.response);
+  const responseId =
+    typeof data?.eventId === "string" && data.eventId && typeof data.environmentId === "string"
+      ? JSON.stringify([data.environmentId, data.eventId])
+      : identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
     return;
   }

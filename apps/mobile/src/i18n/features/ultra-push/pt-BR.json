@@ -1,0 +1,15 @@
+{
+  "21684bb9088132de": "Pedidos de aprovação",
+  "5066d11ccd6049d1": "Os alertas estão ativos para os servidores conectados.",
+  "60349195ed338906": "Não foi possível salvar as configurações de notificação.",
+  "76f8ed0f90a3dc40": "Alguns servidores não atualizaram os alertas. Verifique as configurações de push e reconecte-se.",
+  "804dcaccfc609b12": "Servidores offline receberão as alterações quando você se reconectar. Os alertas ocultam o conteúdo das mensagens.",
+  "86278338501a7970": "Notifique-me sobre",
+  "ca226a928b691f82": "Aguardando um servidor pareado via Tailscale ou HTTPS.",
+  "cf89c8609f7d9be1": "Perguntas",
+  "d69705d97dbc1075": "Atualizando alertas…",
+  "dd2388800809f0b1": "Receba alertas dos servidores pareados diretamente via Tailscale ou HTTPS.",
+  "e828fb873e478382": "Turnos concluídos",
+  "f385abbe0838de5b": "Turnos com falha",
+  "ff674551cb3f96d7": "Permita notificações nas configurações do sistema."
+}

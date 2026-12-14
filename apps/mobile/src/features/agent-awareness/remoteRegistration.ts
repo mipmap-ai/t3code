@@ -1,3 +1,4 @@
+import { isUltraPushProfile } from "./ultraPushProfile";
 import { type LiveActivity } from "expo-widgets";
 import {
   configureAndroidAgentNotifications,
@@ -186,7 +187,7 @@ function canRegisterRemoteLiveActivities(): boolean {
 }
 
 function canRegisterPushNotifications(): boolean {
-  return Platform.OS === "ios" || Platform.OS === "android";
+  return !isUltraPushProfile() && (Platform.OS === "ios" || Platform.OS === "android");
 }
 
 function shouldRegisterAgentAwarenessDeviceForProvider(

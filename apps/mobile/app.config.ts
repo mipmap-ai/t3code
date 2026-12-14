@@ -14,6 +14,9 @@ const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isUltraAndroidPlayBuild = repoEnv.ULTRA_ANDROID_PLAY === "1";
 const isUltraIosTestFlightBuild = repoEnv.ULTRA_IOS_TESTFLIGHT === "1";
 const isUltraBuild = isUltraAndroidPlayBuild || isUltraIosTestFlightBuild;
+const androidGoogleServicesFile = isUltraAndroidPlayBuild
+  ? repoEnv.ULTRA_ANDROID_GOOGLE_SERVICES_FILE
+  : repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE;
 const ultraAndroidVersionCode = parsePositiveInteger(repoEnv.ULTRA_ANDROID_VERSION_CODE ?? "1");
 if (isUltraAndroidPlayBuild) {
   if (
@@ -414,9 +417,7 @@ const config: ExpoConfig = {
       : parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) !== undefined
         ? { versionCode: parsePositiveInteger(process.env.T3CODE_ANDROID_VERSION_CODE) }
         : {}),
-    ...(!isUltraAndroidPlayBuild && repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
-      ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
-      : {}),
+    ...(androidGoogleServicesFile ? { googleServicesFile: androidGoogleServicesFile } : {}),
     adaptiveIcon: {
       backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
       ...(variant.assets.androidAdaptiveBackgroundImage

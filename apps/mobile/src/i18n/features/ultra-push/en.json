@@ -1,0 +1,15 @@
+{
+  "21684bb9088132de": "Approval requests",
+  "5066d11ccd6049d1": "Alerts are enabled for connected servers.",
+  "60349195ed338906": "Could not save notification settings.",
+  "76f8ed0f90a3dc40": "Some servers could not update alerts. Check their push configuration and reconnect.",
+  "804dcaccfc609b12": "Offline servers receive your changes when you reconnect. Alerts hide message contents.",
+  "86278338501a7970": "Notify me about",
+  "ca226a928b691f82": "Waiting for a paired server over Tailscale or HTTPS.",
+  "cf89c8609f7d9be1": "Questions",
+  "d69705d97dbc1075": "Updating alerts…",
+  "dd2388800809f0b1": "Send alerts from directly paired servers over Tailscale or HTTPS.",
+  "e828fb873e478382": "Completed turns",
+  "f385abbe0838de5b": "Failed turns",
+  "ff674551cb3f96d7": "Enable notification access in system settings."
+}
