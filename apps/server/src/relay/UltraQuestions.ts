@@ -73,7 +73,7 @@ interface Row {
   readonly answers: string | null;
   readonly status: string;
 }
-export function questionMatches(current: OrchestrationV2UserInputQuestion, rows: readonly Row[]) {
+function questionMatches(current: OrchestrationV2UserInputQuestion, rows: readonly Row[]) {
   const pending: Array<UltraQuestionContext["pending"][number]> = [];
   const decisions: Array<UltraQuestionContext["decisions"][number]> = [];
   for (const row of rows) {
