@@ -488,6 +488,7 @@ export interface ThreadListV2Layout {
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly activeCount: number;
   readonly workingCount: number;
   readonly workingShelfHeaderIndex: number | null;
   readonly snoozedCount: number;
@@ -528,6 +529,8 @@ export interface ThreadListV2ActiveHeaderListItem {
   readonly type: "v2-active-header";
   readonly key: "v2-active-header";
   readonly count: number;
+  readonly expanded: boolean;
+  readonly disabled: boolean;
 }
 
 export interface ThreadListV2WorkingShelfListItem {
@@ -673,7 +676,12 @@ export function threadListV2ListItemsAreEqual<P extends ThreadListPendingTask>(
     case "v2-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
     case "v2-active-header":
-      return previous.type === "v2-active-header" && previous.count === item.count;
+      return (
+        previous.type === "v2-active-header" &&
+        previous.count === item.count &&
+        previous.expanded === item.expanded &&
+        previous.disabled === item.disabled
+      );
     case "v2-working-shelf":
       return (
         previous.type === "v2-working-shelf" &&
@@ -725,6 +733,8 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<P>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
+  readonly activeCount?: number;
+  readonly activeShelfExpanded?: boolean;
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
@@ -791,6 +801,8 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
+  const activeCount = input.activeCount ?? activeEnd;
+  const activeShelfExpanded = input.activeShelfExpanded !== false;
   const shelfDisabled = input.shelfPreferencesLoading === true;
   const activeItems =
     input.projectFolders != null
@@ -798,12 +810,14 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
       : threadItems.slice(0, activeEnd);
   const result: ThreadListV2ListItem<P>[] = [
     ...pendingItems,
-    ...(input.showActiveHeader === true && input.projectFolders == null && activeEnd > 0
+    ...(input.showActiveHeader === true && input.projectFolders == null && activeCount > 0
       ? [
           {
             type: "v2-active-header" as const,
             key: "v2-active-header" as const,
-            count: activeEnd,
+            count: activeCount,
+            expanded: activeShelfExpanded,
+            disabled: shelfDisabled,
           },
         ]
       : []),
@@ -876,6 +890,7 @@ export function buildThreadListV2Items(input: {
   readonly snoozeEnvironmentIds?: ReadonlySet<EnvironmentId>;
   readonly settledLimit?: number;
   readonly now: string;
+  readonly activeShelfExpanded?: boolean;
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
@@ -969,6 +984,7 @@ export function buildThreadListV2Items(input: {
       })),
       hiddenSettledCount: 0,
       listedSettledThreads: [],
+      activeCount: 0,
       workingCount: 0,
       workingShelfHeaderIndex: null,
       snoozedCount: 0,
@@ -992,6 +1008,20 @@ export function buildThreadListV2Items(input: {
           true,
         );
   const selectedThreadKey = input.selectedThreadKey ?? null;
+  const activeShelfExpanded = input.activeShelfExpanded !== false;
+  const activeCount = orderedPinned.length + orderedActive.length;
+  const keepSelectedOnly = (threads: ReadonlyArray<EnvironmentThreadShell>) =>
+    selectedThreadKey === null
+      ? []
+      : threads.filter((thread) => `${thread.environmentId}:${thread.id}` === selectedThreadKey);
+  const visiblePinned =
+    projectFolders === null && !activeShelfExpanded
+      ? keepSelectedOnly(orderedPinned)
+      : orderedPinned;
+  const visibleActive =
+    projectFolders === null && !activeShelfExpanded
+      ? keepSelectedOnly(orderedActive)
+      : orderedActive;
   const shelves = deriveThreadListShelves({
     workingThreads: partition.workingThreads,
     snoozedThreads: partition.snoozedThreads,
@@ -1025,7 +1055,7 @@ export function buildThreadListV2Items(input: {
       });
     }
   };
-  push(orderedPinned, { variant: "card", snoozed: false, pinned: true });
+  push(visiblePinned, { variant: "card", snoozed: false, pinned: true });
   let folders: ThreadListV2ProjectFolder[] | null = null;
   if (projectFolders !== null) {
     const built = buildProjectFolderSections({
@@ -1037,7 +1067,7 @@ export function buildThreadListV2Items(input: {
     folders = built.folders;
     push(built.visibleThreads, { variant: "folder", snoozed: false, pinned: false });
   } else {
-    push(orderedActive, { variant: "card", snoozed: false, pinned: false });
+    push(visibleActive, { variant: "card", snoozed: false, pinned: false });
   }
   const workingShelfHeaderIndex = shelves.workingCount > 0 ? items.length : null;
   push(shelves.visibleWorkingThreads, { variant: "card", snoozed: false, pinned: false });
@@ -1058,6 +1088,7 @@ export function buildThreadListV2Items(input: {
     projectFolders: folders,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
+    activeCount,
     workingCount: shelves.workingCount,
     workingShelfHeaderIndex,
     snoozedCount: shelves.snoozedCount,

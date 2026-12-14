@@ -183,6 +183,7 @@ export function useThreadListV2(input: {
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
+  readonly activeShelfExpanded?: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
@@ -319,6 +320,7 @@ export function useThreadListV2(input: {
         queuedThreadKeys: input.queuedThreadKeys,
         settledLimit: input.settledLimit,
         now: layoutTime,
+        activeShelfExpanded: input.activeShelfExpanded,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
@@ -354,6 +356,7 @@ export function useThreadListV2(input: {
       input.queuedThreadKeys,
       input.settledLimit,
       layoutTime,
+      input.activeShelfExpanded,
       workingShelfEnabled,
       input.workingShelfExpanded,
       projectFolders,
@@ -402,6 +405,8 @@ export function useThreadListV2(input: {
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
+      activeCount: layout.activeCount,
+      activeShelfExpanded: input.activeShelfExpanded,
       workingCount: layout.workingCount,
       workingShelfExpanded: input.workingShelfExpanded,
       workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -425,6 +430,7 @@ export function useThreadListV2(input: {
   }, [
     layout,
     pendingTasks,
+    input.activeShelfExpanded,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
     input.settledShelfExpanded,

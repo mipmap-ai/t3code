@@ -218,6 +218,8 @@ type Rows = {
   };
   activeHeader: {
     readonly count: number;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
     readonly sidebarPane: boolean;
   };
   shelf: {
@@ -263,7 +265,12 @@ const chatRenderers: ListRenderers<Rows> = {
   },
   projectFolderMore: ({ item }) => <ProjectFolderMoreRow {...item.data} />,
   activeHeader: ({ item }) => (
-    <ActiveSectionHeader count={item.data.count} sidebarPane={item.data.sidebarPane} />
+    <ActiveSectionHeader
+      count={item.data.count}
+      expanded={item.data.expanded}
+      onToggle={item.data.onToggle}
+      sidebarPane={item.data.sidebarPane}
+    />
   ),
   shelf: ({ item }) => (
     <ShelfHeader
@@ -336,6 +343,7 @@ function measureChatRows(
     pending: measured("pending"),
     projectFolder: measured("projectFolder"),
     projectFolderMore: measured("projectFolderMore"),
+    activeHeader: measured("activeHeader"),
     shelf: measured("shelf"),
     showMore: measured("showMore"),
   };
@@ -381,7 +389,9 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.hiddenCount === right.data.hiddenCount &&
     left.data.sidebarPane === right.data.sidebarPane,
   activeHeader: (left, right) =>
-    left.data.count === right.data.count && left.data.sidebarPane === right.data.sidebarPane,
+    left.data.count === right.data.count &&
+    left.data.expanded === right.data.expanded &&
+    left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
     left.data.count === right.data.count &&
     left.data.expanded === right.data.expanded &&
@@ -855,6 +865,7 @@ function ChatsContent() {
     snoozeEnvironmentIds,
   ]);
   const {
+    threadListActiveShelfExpanded: activeShelfExpanded,
     threadListWorkingShelfExpanded: workingShelfExpanded,
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
     threadListSettledShelfExpanded: settledShelfExpanded,
@@ -876,6 +887,7 @@ function ChatsContent() {
         snoozeEnvironmentIds,
         settledLimit: settledVisibleCount,
         now: layoutTime,
+        activeShelfExpanded,
         workingShelfEnabled,
         workingShelfExpanded,
         projectFolders,
@@ -899,6 +911,7 @@ function ChatsContent() {
       snoozeEnvironmentIds,
       settledVisibleCount,
       layoutTime,
+      activeShelfExpanded,
       workingShelfEnabled,
       workingShelfExpanded,
       projectFolders,
@@ -928,6 +941,8 @@ function ChatsContent() {
         items: layout.items,
         pendingTasks,
         projectFolders: layout.projectFolders,
+        activeCount: layout.activeCount,
+        activeShelfExpanded,
         workingCount: layout.workingCount,
         workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -946,6 +961,7 @@ function ChatsContent() {
     [
       layout,
       pendingTasks,
+      activeShelfExpanded,
       workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
@@ -1174,6 +1190,11 @@ function ChatsContent() {
       syncingEnvironmentIds,
     ],
   );
+  const toggleActiveShelf = useCallback(() => {
+    void savePreferences({
+      threadListActiveShelfExpanded: !readPreferences().threadListActiveShelfExpanded,
+    });
+  }, []);
   const toggleShelf = useCallback((kind: ShelfKind) => {
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
@@ -1389,6 +1410,8 @@ function ChatsContent() {
           key: entry.key,
           data: {
             count: entry.count,
+            expanded: entry.expanded,
+            onToggle: toggleActiveShelf,
             sidebarPane: inSidebar,
           },
         });
@@ -1472,6 +1495,7 @@ function ChatsContent() {
     toggleProjectFolder,
     toggleProjectFolderShowAll,
     startNewThreadInProject,
+    toggleActiveShelf,
     toggleShelf,
     emptyTitle,
     emptyDetail,

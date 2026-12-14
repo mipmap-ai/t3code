@@ -730,4 +730,23 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     isSimpleActiveInsertion(base, list([pinned, row("p2", "card", true), a1, a2, settled])),
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
+
+  const collapsedActive = buildThreadListV2ListItems({
+    items: [settled],
+    pendingTasks: [],
+    showActiveHeader: true,
+    activeCount: 3,
+    activeShelfExpanded: false,
+    settledCount: 1,
+    settledShelfExpanded: true,
+    settledShelfHeaderIndex: 0,
+  });
+  expect(collapsedActive[0]).toEqual({
+    type: "v2-active-header",
+    key: "v2-active-header",
+    count: 3,
+    expanded: false,
+    disabled: false,
+  });
+  expect(isSimpleActiveInsertion(collapsedActive, base)).toBe(false);
 });

@@ -426,10 +426,15 @@ const ACTIVE_HEADER_COPY = {
         other: part`${{ count }} active threads`,
       },
     )}`,
+  collapse: msg("Collapses the active threads."),
+  expand: msg("Expands the active threads."),
 } as const;
 
 export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(props: {
   readonly count: number;
+  readonly disabled?: boolean;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
   readonly pane?: "screen" | "sidebar";
 }) {
   const m = useMessages();
@@ -442,15 +447,25 @@ export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(p
       className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
       style={supernovaBand ? { paddingHorizontal: sidebarPane ? 6 : 12, paddingTop: 8 } : undefined}
     >
-      <View
+      <Pressable
+        accessibilityHint={m(
+          props.expanded ? ACTIVE_HEADER_COPY.collapse : ACTIVE_HEADER_COPY.expand,
+        )}
         accessibilityLabel={m(ACTIVE_HEADER_COPY.count({ count: props.count }))}
-        accessibilityRole="header"
+        accessibilityRole="button"
+        accessibilityState={{
+          disabled: props.disabled,
+          expanded: props.expanded,
+        }}
         className={cn(
-          "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3",
+          "min-h-12 flex-row items-center gap-2.5 pb-2 pt-3.5",
           sidebarPane ? "bg-drawer px-3" : "bg-screen px-5",
         )}
-        style={
-          supernovaBand
+        disabled={props.disabled}
+        onPress={props.onToggle}
+        style={({ pressed }) => ({
+          opacity: pressed ? (supernovaBand ? 0.85 : 0.6) : 1,
+          ...(supernovaBand
             ? {
                 backgroundColor: supernovaBand.wash,
                 borderTopWidth: 1,
@@ -462,8 +477,8 @@ export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(p
                 borderRadius: 12,
                 paddingHorizontal: 12,
               }
-            : undefined
-        }
+            : {}),
+        })}
       >
         <View className="h-4 w-4 shrink-0 items-center justify-center">
           <View
@@ -492,7 +507,18 @@ export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(p
           </Text>
         </View>
         <View className={cn("h-px flex-1", sidebarPane ? "bg-drawer-border" : "bg-border")} />
-      </View>
+        <View className="h-7 w-7 shrink-0 items-center justify-center rounded-full bg-subtle">
+          <SymbolView
+            name="chevron.down"
+            size={13}
+            tintColorClassName={
+              sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-secondary"
+            }
+            type="monochrome"
+            style={{ transform: [{ rotate: props.expanded ? "0deg" : "-90deg" }] }}
+          />
+        </View>
+      </Pressable>
     </View>
   );
 });

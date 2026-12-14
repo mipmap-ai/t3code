@@ -30,6 +30,8 @@ export const SHELF_MIN_HEIGHT = 32;
 
 export function ActiveSectionHeader(props: {
   readonly count: number;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
   readonly sidebarPane?: boolean;
 }) {
   const theme = useTheme();
@@ -38,9 +40,11 @@ export function ActiveSectionHeader(props: {
   const edge = sidebarPane ? SIDEBAR_EDGE_INSET : 20;
   const labelColor = sidebarPane ? theme.drawerForeground : theme.foreground;
   const ruleColor = sidebarPane ? theme.drawerBorder : theme.border;
+  const chevronColor = sidebarPane ? theme.drawerForegroundMuted : theme.secondary;
   const activePillBg = themeColorWithAlpha(theme.online, theme.appearance === "dark" ? 0.16 : 0.12);
   return (
-    <View
+    <Pressable
+      onPress={props.onToggle}
       style={{ background: sidebarPane ? theme.drawer : theme.screen }}
       layout={{
         flexDirection: "row",
@@ -98,7 +102,22 @@ export function ActiveSectionHeader(props: {
         </Text>
       </View>
       <View style={{ background: ruleColor }} layout={{ flex: 1, height: 1 }} />
-    </View>
+      <View
+        style={{ background: theme.subtle, cornerRadius: 14 }}
+        layout={{
+          width: 28,
+          height: 28,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Icon
+          name={props.expanded ? "chevron.down" : "chevron.right"}
+          size={13}
+          color={chevronColor}
+        />
+      </View>
+    </Pressable>
   );
 }
 
