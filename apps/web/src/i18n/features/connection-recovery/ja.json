@@ -1,0 +1,97 @@
+{
+  "0cdf36f4cca49a56": ["Session expired · ", ["host"]],
+  "0eaf8142f6b5e343": "Checking saved routes...",
+  "1698328a4078c396": ["SSH dropped · ", ["host"]],
+  "21f800af4b2be95a": "Tailscale needs sign-in",
+  "2604d93c3e431313": [
+    ["host"],
+    " uses a Tailscale address that did not respond. Check that Tailscale is connected."
+  ],
+  "3081d8c41cc79c77": [["host"], " is waiting to approve this device"],
+  "37fc03ed35535f62": ["SSH tunnel to ", ["host"], " disconnected"],
+  "48c2afb89dab4444": [
+    "Your Tailscale session needs to sign in again before ",
+    ["host"],
+    " can reconnect."
+  ],
+  "4b815e247e2246c3": ["Waiting for ", ["host"], " to respond."],
+  "4ceabe2e9e9ed90b": "Check VPN",
+  "55250512f6deb3b0": "Untested",
+  "5b7851c25acdca4e": "This Mac",
+  "5fcbb4f909dde8eb": ["Approve device · ", ["host"]],
+  "61088ca0241b4304": ["Check Tailscale · ", ["host"]],
+  "63fb9adb201ba1d5": [
+    "Could not reach the local server for ",
+    ["host"],
+    ". Start Ultra on this machine or retry."
+  ],
+  "6f955b7cae731e8a": "Localhost",
+  "740ad15a04f64829": "Tailscale is off",
+  "75471d6ff6fe053b": [
+    "Approve this device in Settings > Sharing & access on ",
+    ["host"],
+    " to continue."
+  ],
+  "7beec51459c78948": [["host"], " didn't answer"],
+  "847610776cad0dce": ["Checking saved routes to ", ["host"]],
+  "851798a4c85015c2": "Checking",
+  "87660a27bc93db87": ["Reconnecting to ", ["host"]],
+  "877c043f9a6d3fe8": [
+    "The server at ",
+    ["host"],
+    "'s address returned an unexpected response or TLS error. Check Tailscale Serve or your route settings."
+  ],
+  "8dcfe5fee599db21": ["Tunnel offline · ", ["host"]],
+  "93f570853919aa5f": "Proxy error",
+  "964c63c572a451ba": "Reached",
+  "981d80ad555f0493": "Tailscale may be off",
+  "9be1544fe1024b6a": ["Session expired on ", ["host"]],
+  "9f515bee52db4e78": ["Route error · ", ["host"]],
+  "a37b73fb33c7e3c8": [
+    "Trying saved routes for ",
+    ["host"],
+    " and switching automatically if one answers."
+  ],
+  "a400c4040bb2a105": "Approval",
+  "a5585638e3ed79e1": "This computer is offline",
+  "a8eca761c327c117": ["Local host ", ["host"], " is not running"],
+  "a906259d59e14a1e": "Tailscale is off on this Mac",
+  "afb3a43fa730bcd6": [
+    ["host"],
+    " uses a Tailscale address. Turn Tailscale on and Ultra Code will reconnect automatically."
+  ],
+  "b0e34b46ef09230b": "Open Tailscale",
+  "b33170f529f000d0": "This computer",
+  "b604a16ccd63d95f": [
+    "Tailscale is connected, but ",
+    ["host"],
+    " did not respond. Check that it is awake and Ultra Code is running."
+  ],
+  "b700919b0b439148": "Online",
+  "b714682386b5f595": [
+    "Make sure ",
+    ["host"],
+    " is awake and Ultra Code is running on it. Ultra Code retries automatically."
+  ],
+  "bc72d3583380fb0d": [["host"], " answered, but this device needs to sign in or pair again."],
+  "bd1451296f32c977": "Connect to Wi-Fi or Ethernet. Ultra Code will reconnect automatically when your network returns.",
+  "c4955b010c0c6a0a": "Disconnected",
+  "ce0cb9bc33f28ed6": ["Tailscale sign-in · ", ["host"]],
+  "d29f297dfa726eb2": [["host"], " is reachable again and threads are syncing."],
+  "d2bfa5ef7d0ac7d4": [
+    "The SSH connection to ",
+    ["host"],
+    " dropped. Retry to re-establish the tunnel."
+  ],
+  "dbb5d6e890179afa": "Refused",
+  "dd6053e984321dd7": "Network settings",
+  "e116f6cd59862d0c": "No response",
+  "e65bbe9fcd576a10": "OK",
+  "ed712079cf368628": ["Route error for ", ["host"]],
+  "ef00b1f2c4d60ffe": [["host"], " unreachable"],
+  "ef92a41d1fabde1f": "Local host stopped",
+  "f177ab07a84a4d4f": ["Reconnecting · ", ["host"]],
+  "f454bd1b98b565c0": ["Check that ", ["host"], " is awake, online, and running Ultra Code."],
+  "f72cec1f7e18e8f7": "Route",
+  "fafab595a68f0e75": ["Tailscale off · ", ["host"]]
+}

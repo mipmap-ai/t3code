@@ -1192,6 +1192,18 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
   pcm: Schema.Uint8Array,
 });
 
+export const DesktopConnectionProbeSchema = Schema.Struct({
+  /** `running`, `stopped`, `needs-login`, or `unknown` when CLI status is unavailable or sandboxed. */
+  tailscaleState: Schema.Literals(["running", "stopped", "needs-login", "unknown"]),
+  /** Whether a Tailscale network interface is currently active on this machine. */
+  hasTailscaleInterface: Schema.Boolean,
+  /** Desktop host platform for platform-appropriate recovery actions. */
+  platform: Schema.Literals(["darwin", "win32", "linux"]),
+  canOpenTailscale: Schema.Boolean,
+  canOpenNetworkSettings: Schema.Boolean,
+});
+export type DesktopConnectionProbe = typeof DesktopConnectionProbeSchema.Type;
+
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
@@ -1314,6 +1326,9 @@ export interface DesktopBridge {
   /** Writes a PNG from the main process; the renderer's clipboard rejects writes while the window is unfocused. */
   writeClipboardPng: (png: Uint8Array) => Promise<void>;
   openSystemSettings: (pane: SystemSettingsPane) => Promise<boolean>;
+  probeConnectionHealth?: () => Promise<DesktopConnectionProbe>;
+  openTailscaleApp?: () => Promise<boolean>;
+  openNetworkSettings?: () => Promise<boolean>;
   checkSystemPermission: (pane: SystemSettingsPane) => Promise<boolean>;
   probeRemoteEditors: () => Promise<readonly EditorId[]>;
   /**
