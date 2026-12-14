@@ -115,7 +115,14 @@ export function watchMessage(state, platform, mode, now) {
     event: end ? "end" : start ? "start" : "update",
     ...(end ? { "dismissal-date": timestamp } : { "stale-date": timestamp + 300 }),
     ...(start
-      ? { "attributes-type": "LiveActivityAttributes", attributes: {}, "input-push-token": 1 }
+      ? {
+          // ActivityKit requires an alert for remote starts. Never repeat a thread question.
+          alert: { title: "Ultra", body: "Watching tagged threads" },
+          "interruption-level": "passive",
+          "attributes-type": "LiveActivityAttributes",
+          attributes: {},
+          "input-push-token": 1,
+        }
       : {}),
     "content-state": { name: "AgentActivity", props: JSON.stringify(state) },
   };

@@ -274,6 +274,7 @@ export class PushEvents {
     this.env = env;
     this.storage = ctx.storage;
     this.watches = new Map();
+    this.watchQueues = new Map();
     this.inflight = new Map();
     this.auth = new Map();
     this.storage.sql.exec(
@@ -288,7 +289,15 @@ export class PushEvents {
       const key = event.eventId;
       let pending = this.inflight.get(key);
       if (!pending) {
-        pending = this.deliver(event).finally(() => this.inflight.delete(key));
+        // Two paired hosts may start the same phone's activity before APNs acknowledges either.
+        const device = event.kind === "tagWatch" ? event.deviceId : null;
+        const previous = device && this.watchQueues.get(device);
+        const send = () => this.deliver(event);
+        pending = (previous ? previous.then(send, send) : send()).finally(() => {
+          this.inflight.delete(key);
+          if (device && this.watchQueues.get(device) === pending) this.watchQueues.delete(device);
+        });
+        if (device) this.watchQueues.set(device, pending);
         this.inflight.set(key, pending);
       }
       return result(await pending);

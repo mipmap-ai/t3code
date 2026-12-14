@@ -554,8 +554,25 @@ NodeTest.test("ActivityKit starts once, updates silently and ends without an ale
   for (const call of calls) {
     NodeAssert.equal(call.headers["apns-push-type"], "liveactivity");
     const { aps } = JSON.parse(call.body);
-    NodeAssert.equal(aps.alert, undefined);
+    if (aps.event === "start") {
+      NodeAssert.deepEqual(aps.alert, { title: "Ultra", body: "Watching tagged threads" });
+      NodeAssert.equal(aps["interruption-level"], "passive");
+    } else NodeAssert.equal(aps.alert, undefined);
     NodeAssert.equal(aps.sound, undefined);
     NodeAssert.equal(aps["content-state"].name, "AgentActivity");
   }
+});
+
+NodeTest.test("concurrent hosts start only one Live Activity per phone", async (t) => {
+  const { send, calls } = fixture(t, apple, () => new Response());
+  const event = { ...watchFixture(t, "ios"), mode: "start" };
+  const responses = await Promise.all([
+    send(event),
+    send({ ...event, environmentId: "other", eventId: "f".repeat(64) }),
+  ]);
+  NodeAssert.deepEqual(
+    responses.map((response) => response.status),
+    [204, 204],
+  );
+  NodeAssert.equal(calls.length, 1);
 });
