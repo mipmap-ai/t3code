@@ -26,6 +26,7 @@ ULTRA_IOS_DEPLOYMENT_TARGET = "18.0"
 ULTRA_IOS_DEFAULT_MAIN_PROFILE = "Ultra iOS"
 ULTRA_IOS_DEFAULT_WIDGET_PROFILE = "Ultra Widgets"
 ULTRA_IOS_DEFAULT_SHARING_PROFILE = "Ultra Share"
+NOTIFICATION_TARGET = "UltraNotifications"
 ARCHIVE_XCCONFIG_NAME = "ArchiveSigning.xcconfig"
 
 UPSTREAM_FORBIDDEN_TEAM_IDS: frozenset[str] = frozenset({"ARK85ZXQ4Z"})
@@ -61,8 +62,8 @@ class TargetRequirement:
     target_name: str
     bundle_id: str
     role: str
-    app_group_id: str
-    entitlements_path: str
+    app_group_id: str | None
+    entitlements_path: str | None
     capabilities: tuple[str, ...]
     profile_key: str
 
@@ -96,6 +97,11 @@ class UltraIosTestFlightConfig:
     main_profile: str | None = None
     widget_profile: str | None = None
     sharing_profile: str | None = None
+    notification_profile: str | None = None
+
+    @property
+    def notification_bundle_id(self) -> str:
+        return f"{self.bundle_id}.notifications"
 
     @property
     def widget_bundle_id(self) -> str:
@@ -144,6 +150,10 @@ class UltraIosTestFlightConfig:
             raise IosTestFlightError(
                 f"signing_style must be 'automatic' or 'manual': {self.signing_style!r}"
             )
+        if self.notification_profile is not None and not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}", self.notification_profile
+        ):
+            raise IosTestFlightError("Invalid notification service provisioning profile name.")
         if self.signing_style == "manual":
             profiles = (
                 ("main_profile", self.main_profile),
@@ -153,7 +163,7 @@ class UltraIosTestFlightConfig:
             missing = [name for name, value in profiles if not value or not value.strip()]
             if missing:
                 raise IosTestFlightError(
-                    f"Manual signing requires provisioning profiles for all 3 targets: {', '.join(missing)}"
+                    f"Manual signing requires provisioning profiles for these targets: {', '.join(missing)}"
                 )
             for name, value in profiles:
                 if value is not None and ("\n" in value or "\r" in value):
@@ -178,6 +188,7 @@ class UltraIosTestFlightConfig:
             ULTRA_IOS_SCHEME_NAME: self.main_profile.strip(),
             "ExpoWidgetsTarget": self.widget_profile.strip(),
             "expo-sharing-extension": self.sharing_profile.strip(),
+            **({NOTIFICATION_TARGET: self.notification_profile} if self.notification_profile else {}),
         }
 
     def target_requirements(self) -> tuple[TargetRequirement, ...]:
@@ -192,7 +203,7 @@ class UltraIosTestFlightConfig:
             main_caps.append(
                 "Associated Domains (" + ", ".join(self.associated_domains) + ")"
             )
-        return (
+        targets = (
             TargetRequirement(
                 target_name=ULTRA_IOS_SCHEME_NAME,
                 bundle_id=self.bundle_id,
@@ -222,12 +233,27 @@ class UltraIosTestFlightConfig:
             ),
         )
 
+        if self.notification_profile:
+            targets += (
+                TargetRequirement(
+                    target_name=NOTIFICATION_TARGET,
+                    bundle_id=self.notification_bundle_id,
+                    role="notification-service-extension",
+                    app_group_id=None,
+                    entitlements_path=None,
+                    capabilities=(),
+                    profile_key=self.notification_bundle_id,
+                ),
+            )
+        return targets
+
     def opt_in_env_overrides(self) -> dict[str, str]:
         self.validate()
         overrides: dict[str, str] = {
             "APP_VARIANT": "production",
             "ULTRA_IOS_TESTFLIGHT": "1",
             "EXPO_PUBLIC_ULTRA_IOS": "1",
+            "ULTRA_IOS_NOTIFICATION_EXTENSION": "1" if self.notification_profile else "0",
             "ULTRA_IOS_BUNDLE_ID": self.bundle_id,
             "EXPO_NO_GIT_STATUS": "1",
             "ULTRA_IOS_APPLE_SIGN_IN": "1" if self.apple_sign_in else "0",
@@ -288,6 +314,10 @@ class UltraIosTestFlightConfig:
                 self.bundle_id: self.main_profile,
                 self.widget_bundle_id: self.widget_profile,
                 self.sharing_bundle_id: self.sharing_profile,
+                **(
+                    {self.notification_bundle_id: self.notification_profile}
+                    if self.notification_profile else {}
+                ),
             }
         return options
 
@@ -473,21 +503,16 @@ def _is_xcode_build_var(value: Any) -> bool:
     return isinstance(value, str) and "$(" in value
 
 
-def _target_info_plist_paths(ios_dir: Path) -> tuple[tuple[str, Path], ...]:
-    return (
-        (ULTRA_IOS_SCHEME_NAME, ios_dir / ULTRA_IOS_SCHEME_NAME / "Info.plist"),
-        ("ExpoWidgetsTarget", ios_dir / "ExpoWidgetsTarget" / "Info.plist"),
-        ("expo-sharing-extension", ios_dir / "expo-sharing-extension" / "Info.plist"),
-    )
-
-
 def sync_ios_bundle_versions(
     ios_dir: Path,
     config: UltraIosTestFlightConfig,
 ) -> dict[str, Any]:
-    """Ensure CFBundleVersion (and CFBundleShortVersionString) match across all 3 targets."""
+    """Ensure CFBundleVersion (and CFBundleShortVersionString) match across all targets."""
     config.validate()
-    target_plists = _target_info_plist_paths(ios_dir)
+    target_plists = (
+        (req.target_name, ios_dir / req.target_name / "Info.plist")
+        for req in config.target_requirements()
+    )
     loaded: dict[str, tuple[Path, dict[str, Any]]] = {}
     for target_name, plist_path in target_plists:
         if not plist_path.is_file():
@@ -574,6 +599,13 @@ def audit_generated_ios_project(
         share_ent_path,
         pbxproj_path,
     ]
+    notification_dir = ios_dir / NOTIFICATION_TARGET
+    if config.notification_profile:
+        required_files.extend(
+            [notification_dir / "Info.plist", notification_dir / "NotificationService.swift"]
+        )
+    elif notification_dir.exists():
+        errors.append("Unexpected notification service without a configured profile.")
     for required in required_files:
         if not required.is_file():
             errors.append(f"Missing expected generated file: {required.relative_to(ios_dir)}")
@@ -704,11 +736,8 @@ def audit_generated_ios_project(
     checks["shareEntitlements"] = share_ent
 
     # 6. Xcode project bundle IDs and upstream leak scan
-    for expected_bundle_id in (
-        config.bundle_id,
-        config.widget_bundle_id,
-        config.sharing_bundle_id,
-    ):
+    for req in config.target_requirements():
+        expected_bundle_id = req.bundle_id
         token = f'PRODUCT_BUNDLE_IDENTIFIER = "{expected_bundle_id}";'
         bare_token = f"PRODUCT_BUNDLE_IDENTIFIER = {expected_bundle_id};"
         if token not in pbxproj_text and bare_token not in pbxproj_text:
@@ -723,12 +752,22 @@ def audit_generated_ios_project(
     if config.team_id is None and "DEVELOPMENT_TEAM =" in pbxproj_text:
         errors.append("project.pbxproj unexpectedly contains DEVELOPMENT_TEAM when team_id is unset")
 
-    # 7. Bundle version consistency across all 3 targets
+    # 7. Bundle version consistency across all targets
     target_info_map = {
         ULTRA_IOS_SCHEME_NAME: main_info,
         "ExpoWidgetsTarget": widget_info,
         "expo-sharing-extension": share_info,
     }
+    if config.notification_profile:
+        info = _load_plist(notification_dir / "Info.plist")
+        target_info_map[NOTIFICATION_TARGET] = info
+        if info.get("NSExtension") != {
+            "NSExtensionPointIdentifier": "com.apple.usernotifications.service",
+            "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).NotificationService",
+        }:
+            errors.append("Invalid notification service entry point.")
+        if "UltraNotifications.appex in Copy Files" not in pbxproj_text:
+            errors.append("The notification service is not embedded in the Ultra app.")
     bundle_versions_summary: dict[str, dict[str, Any]] = {}
     literal_build_numbers: dict[str, str] = {}
     literal_short_versions: dict[str, str] = {}
@@ -801,6 +840,7 @@ def build_plan(
             "bundleId": config.bundle_id,
             "widgetBundleId": config.widget_bundle_id,
             "sharingBundleId": config.sharing_bundle_id,
+            "notificationBundleId": config.notification_bundle_id if config.notification_profile else None,
             "appGroupId": config.app_group_id,
             "urlScheme": config.url_scheme,
             "deploymentTarget": ULTRA_IOS_DEPLOYMENT_TARGET,
@@ -911,6 +951,11 @@ def _add_common_config_args(parser: argparse.ArgumentParser) -> None:
         "--sharing-profile",
         default=os.environ.get("ULTRA_IOS_SHARING_PROFILE") or ULTRA_IOS_DEFAULT_SHARING_PROFILE,
     )
+    parser.add_argument(
+        "--notification-profile",
+        default=os.environ.get("ULTRA_IOS_NOTIFICATION_PROFILE"),
+        help="Include the image attachment service using this distribution profile.",
+    )
     parser.add_argument("--output-dir", type=Path, default=None)
 
 
@@ -928,6 +973,7 @@ def _config_from_args(args: argparse.Namespace) -> UltraIosTestFlightConfig:
         main_profile=args.main_profile,
         widget_profile=args.widget_profile,
         sharing_profile=args.sharing_profile,
+        notification_profile=args.notification_profile,
     )
 
 

@@ -4,10 +4,15 @@ import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
   type OrchestrationV2DomainEvent,
   type ThreadId,
+  type ProjectId,
+  type OrchestrationV2TurnItem,
+  RunId,
+  RuntimeRequestId,
 } from "@t3tools/contracts";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { Clock, Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect";
@@ -17,6 +22,9 @@ import { ServerSecretStore, type SecretStoreError } from "../auth/ServerSecretSt
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ProjectionStore.ts";
+import { ServerConfig } from "../config.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { thumbnail } from "./UltraPushThumbnail.ts";
 import { forkParked } from "../serverActivation.ts";
 
 const Config = Schema.Struct({
@@ -50,6 +58,7 @@ export const loadConfig = (path: string) =>
   ).pipe(Effect.orElseSucceed(() => null));
 
 export const Registration = Schema.Struct({
+  rich: Schema.optionalKey(Schema.Literal(true)),
   platform: Schema.Literals(["ios", "android"]),
   token: Schema.String.check(Schema.isPattern(/^[!-~]{16,4096}$/)),
   preferences: Schema.Struct({
@@ -57,6 +66,8 @@ export const Registration = Schema.Struct({
     question: Schema.Boolean,
     completion: Schema.Boolean,
     failure: Schema.Boolean,
+    previews: Schema.optionalKey(Schema.Boolean),
+    progress: Schema.optionalKey(Schema.Boolean),
   }),
 }).check(
   Schema.makeFilter(
@@ -71,22 +82,32 @@ const encodeIdentity = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Sc
 const decodeDevices = Schema.decodeEffect(Schema.fromJsonString(Devices));
 const storageKey = "ultra-push-devices";
 
-export const isPaired = (session: Pick<AuthenticatedSession, "method" | "subject" | "scopes">) =>
+export const isPaired = (
+  session: Pick<AuthenticatedSession, "method" | "subject" | "scopes">,
+  rich = false,
+) =>
   session.subject === "one-time-token" &&
   (session.method === "bearer-access-token" || session.method === "dpop-access-token") &&
-  session.scopes.includes(AuthOrchestrationOperateScope);
+  session.scopes.includes(AuthOrchestrationOperateScope) &&
+  (!rich || session.scopes.includes(AuthOrchestrationReadScope));
 
 const preferences = {
   approval: "approval",
   question: "question",
   completed: "completion",
   failed: "failure",
+  progress: "progress",
 } as const;
 interface Notification {
   readonly kind: keyof typeof preferences;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly sourceId: string;
+  readonly stage?: "starting" | "running" | "steps";
+  readonly progressCurrent?: string;
+  readonly progressTotal?: string;
+  readonly step?: string;
+  readonly resumable?: boolean;
 }
 
 export function candidate(
@@ -102,6 +123,30 @@ export function candidate(
     return { ...base, kind: event.payload.status, sourceId: event.payload.id };
   }
   if (
+    event.type === "run.updated" &&
+    (event.payload.status === "starting" || event.payload.status === "running")
+  ) {
+    return { ...base, kind: "progress", sourceId: event.payload.id, stage: event.payload.status };
+  }
+  if (
+    event.type === "turn-item.updated" &&
+    event.payload.type === "todo_list" &&
+    event.payload.runId !== null &&
+    event.payload.steps.length > 0
+  ) {
+    const steps = event.payload.steps;
+    const step = steps.find((item) => item.status === "running");
+    return {
+      ...base,
+      kind: "progress",
+      sourceId: event.payload.runId,
+      stage: "steps",
+      progressCurrent: String(steps.filter((item) => item.status === "completed").length),
+      progressTotal: String(steps.length),
+      ...(step ? { step: step.text } : {}),
+    };
+  }
+  if (
     event.type === "runtime-request.updated" &&
     event.payload.status === "pending" &&
     event.payload.kind !== "auth_refresh"
@@ -110,28 +155,168 @@ export function candidate(
       ...base,
       kind: event.payload.kind === "user_input" ? "question" : "approval",
       sourceId: event.payload.id,
+      resumable: event.payload.responseCapability.type !== "not_resumable",
     };
   }
   return null;
 }
 
-export const payload = Effect.fnUntraced(function* (
-  { environmentId, threadId, kind, sourceId }: Notification,
-  { token, platform }: Registration,
+interface ContextInfo {
+  readonly projectId: ProjectId;
+  readonly title: string;
+}
+
+interface Preview {
+  readonly project?: string;
+  readonly detail?: string;
+  readonly image?: string;
+  readonly replyable?: boolean;
+}
+
+export function previewText(value: string, limit: number) {
+  const line = value
+    .slice(0, 1024)
+    .replace(/[\p{Cc}\p{Cf}\p{Cs}\s]+/gu, " ")
+    .trim();
+  if (
+    !line ||
+    /(?:https?:\/\/|bearer\s|private key|password|secret|token|api[ _-]?key|[a-zA-Z0-9_-]{32,})/iu.test(
+      line,
+    )
+  )
+    return;
+  return line
+    .slice(0, limit)
+    .replace(/[\uD800-\uDBFF]$/u, "")
+    .trim();
+}
+
+export function requestPreview(item: OrchestrationV2TurnItem | undefined): Preview {
+  if (item?.type === "approval_request") {
+    return item.reason ? { detail: item.reason } : {};
+  }
+  if (item?.type !== "user_input_request") return {};
+  const question = item.questions[0];
+  if (!question || item.questions.length !== 1) return {};
+  return {
+    detail: question.question,
+    replyable: question.multiSelect !== true && question.allowCustomAnswer !== false,
+  };
+}
+
+const describe = Effect.fnUntraced(function* (
+  notice: Notification,
+  context: ContextInfo,
+  previews: boolean,
 ) {
+  const { kind, sourceId, threadId } = notice;
+  const threads = yield* ThreadManagementService;
+  let detail = notice.step ?? context.title;
+  let replyable = false;
+  let image: string | undefined;
+  if ((kind === "question" && notice.resumable) || (kind === "approval" && previews)) {
+    const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRequestIds: [RuntimeRequestId.make(sourceId)],
+      turnItemTypes: [kind === "question" ? "user_input_request" : "approval_request"],
+    });
+    const request = requestPreview(
+      turnItems.findLast(
+        (item) =>
+          (item.type === "user_input_request" || item.type === "approval_request") &&
+          item.requestId === sourceId &&
+          item.threadId === threadId,
+      ),
+    );
+    detail = request.detail ?? context.title;
+    replyable = kind === "question" && request.replyable === true;
+  }
+  if (!previews) return { replyable };
+  if (kind === "failed") {
+    const { turnItems } = yield* threads.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunId: RunId.make(sourceId),
+      turnItemTypes: ["error"],
+    });
+    const error = turnItems.findLast((item) => item.type === "error" && item.runId === sourceId);
+    if (error?.type === "error") detail = error.failure.message;
+  }
+  if (kind === "completed") {
+    const { messages } = yield* threads.getThreadRecords(threadId, ["messages"], {
+      messageRunIds: [RunId.make(sourceId)],
+      messageRoles: ["assistant"],
+      recentMessageLimit: 3,
+    });
+    const results = messages.filter(
+      (m) => m.role === "assistant" && !m.streaming && m.runId === sourceId,
+    );
+    detail = results.at(-1)?.text.trim() || context.title;
+    const attachment = results
+      .toReversed()
+      .flatMap((m) => m.attachments)
+      .find((a) => a.type === "image");
+    if (attachment)
+      image = yield* thumbnail((yield* ServerConfig).attachmentsDir, threadId, attachment);
+  }
+  const project = yield* (yield* ProjectService)
+    .getById(context.projectId)
+    .pipe(Effect.orElseSucceed(() => Option.none()));
+  return {
+    replyable,
+    detail,
+    ...(Option.isSome(project) ? { project: project.value.title } : {}),
+    ...(image ? { image } : {}),
+  };
+});
+
+export const payload = Effect.fnUntraced(function* (
+  notice: Notification,
+  { token, platform, rich, preferences: prefs }: Registration,
+  context?: ContextInfo,
+  preview: Preview = {},
+) {
+  const { environmentId, threadId, kind, sourceId } = notice;
   const digest = yield* Digest.Digest;
-  const eventId = yield* digest.digestHex(
-    Digest.sha256,
-    new TextEncoder().encode(
-      yield* encodeIdentity([environmentId, threadId, kind, sourceId, platform, token]),
-    ),
-  );
-  return { eventId, environmentId, threadId, kind, platform, token };
+  const hash = Effect.fnUntraced(function* (values: string[]) {
+    return yield* digest.digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(yield* encodeIdentity(values)),
+    );
+  });
+  const eventId = yield* hash([
+    environmentId,
+    threadId,
+    kind,
+    sourceId,
+    platform,
+    token,
+    ...(kind === "progress"
+      ? [notice.stage ?? "", notice.progressCurrent ?? "", notice.progressTotal ?? ""]
+      : []),
+  ]);
+  const base = { eventId, environmentId, threadId, kind, platform, token };
+  if (!rich || !context) return base;
+  const groupId = yield* hash([environmentId, context.projectId]);
+  const project = prefs.previews && preview.project && previewText(preview.project, 80);
+  const detail = prefs.previews && preview.detail && previewText(preview.detail, 180);
+  return {
+    ...base,
+    rich: "1",
+    groupId,
+    ...(kind === "approval" || kind === "question"
+      ? { requestId: sourceId }
+      : { runId: yield* hash([environmentId, threadId, sourceId]) }),
+    ...(kind === "question" && notice.resumable && preview.replyable ? { replyable: "1" } : {}),
+    ...(kind === "progress" && notice.progressCurrent && notice.progressTotal
+      ? { progressCurrent: notice.progressCurrent, progressTotal: notice.progressTotal }
+      : {}),
+    ...(project ? { project } : {}),
+    ...(detail ? { detail } : {}),
+    ...(kind === "completed" && prefs.previews && preview.image ? { image: preview.image } : {}),
+  };
 });
 
 export const makeRegistry = Effect.fnUntraced(function* <E, F>(
   store: Pick<ServerSecretStore["Service"], "get" | "set">,
-  active: (id: AuthSessionId) => Effect.Effect<boolean, E>,
+  active: (id: AuthSessionId, rich: boolean) => Effect.Effect<boolean, E>,
   send: (body: Effect.Success<ReturnType<typeof payload>>) => Effect.Effect<number, F>,
 ) {
   const lock = yield* Semaphore.make(1);
@@ -165,7 +350,11 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
         (d) => d.sessionId !== sessionId || (token !== undefined && d.token !== token),
       ),
     );
-  const deliver = <G>(notice: Notification, current: Effect.Effect<boolean, G>) =>
+  const deliver = <G, R>(
+    notice: Notification,
+    current: Effect.Effect<ContextInfo | null, G>,
+    enrich: (context: ContextInfo, previews: boolean) => Effect.Effect<Preview, never, R>,
+  ) =>
     read.pipe(
       Effect.flatMap((devices) =>
         Effect.forEach(
@@ -173,20 +362,30 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
           (device) =>
             Effect.gen(function* () {
               const key = preferences[notice.kind];
-              if (!device.preferences[key]) return;
+              if (!device.preferences[key] || (notice.kind === "progress" && !device.rich)) return;
               for (const delay of [0, 1000, 4000]) {
                 if (delay > 0) yield* Effect.sleep(delay);
-                if (!(yield* current)) return;
-                if (!(yield* active(device.sessionId)))
+                const context = yield* current;
+                if (!context) return;
+                if (!(yield* active(device.sessionId, device.rich === true)))
                   return yield* unregister(device.sessionId, device.token);
+                const preview = device.rich
+                  ? yield* enrich(context, device.preferences.previews === true)
+                  : {};
+                if (device.rich && device.preferences.previews) {
+                  if ((yield* current)?.projectId !== context.projectId) return;
+                  if (!(yield* active(device.sessionId, device.rich === true))) {
+                    return yield* unregister(device.sessionId, device.token);
+                  }
+                }
                 const latest = (yield* read).find(
                   (d) =>
                     d.sessionId === device.sessionId &&
                     d.token === device.token &&
                     d.platform === device.platform,
                 );
-                if (!latest?.preferences[key]) return;
-                const status = yield* send(yield* payload(notice, device)).pipe(
+                if (!latest?.preferences[key] || latest.rich !== device.rich) return;
+                const status = yield* send(yield* payload(notice, latest, context, preview)).pipe(
                   Effect.timeout("8 seconds"),
                   Effect.orElseSucceed(() => 503),
                 );
@@ -229,12 +428,12 @@ export const layer = Layer.effect(
     );
     const registry = yield* makeRegistry(
       store,
-      (id) =>
+      (id, rich) =>
         auth
           .listClientSessions(id)
           .pipe(
             Effect.map((sessions) =>
-              sessions.some((session) => session.sessionId === id && isPaired(session)),
+              sessions.some((session) => session.sessionId === id && isPaired(session, rich)),
             ),
           ),
       (body) =>
@@ -268,23 +467,33 @@ export const layer = Layer.effect(
                   thread.archivedAt !== null ||
                   isSnoozed(thread, yield* Clock.currentTimeMillis)
                 )
-                  return false;
+                  return null;
                 const phase = projectThreadAwarenessV2({
                   environmentId,
                   thread,
                   project: { title: "" },
                 })?.phase;
                 if (notice.kind === "approval" || notice.kind === "question") {
-                  return (
-                    thread.pendingRuntimeRequest?.id === notice.sourceId &&
+                  return thread.pendingRuntimeRequest?.id === notice.sourceId &&
                     phase ===
                       (notice.kind === "approval" ? "waiting_for_approval" : "waiting_for_input")
-                  );
+                    ? thread
+                    : null;
                 }
-                return thread.latestRunId === notice.sourceId && phase === notice.kind;
+                if (notice.kind === "progress") {
+                  const expected = notice.stage === "starting" ? "starting" : "running";
+                  return thread.activeRunId === notice.sourceId && phase === expected
+                    ? thread
+                    : null;
+                }
+                return thread.latestRunId === notice.sourceId && phase === notice.kind
+                  ? thread
+                  : null;
               });
               return registry
-                .deliver(notice, current)
+                .deliver(notice, current, (context, previews) =>
+                  describe(notice, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
+                )
                 .pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
             { concurrency: 4 },

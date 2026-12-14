@@ -36,29 +36,47 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
   const { enabled, approval, question, completion, failure } = preferences;
   const register = enabled && device !== null;
   const url = base + "/api/ultra/push/" + (register ? "register" : "unregister");
+  const basic = { approval, question, completion, failure };
   const payload = register
-    ? { ...device, preferences: { approval, question, completion, failure } }
+    ? {
+        ...device,
+        rich: true,
+        preferences: {
+          ...basic,
+          progress: preferences.progress === true,
+          previews: preferences.previews === true,
+        },
+      }
     : {};
   const http = yield* HttpClient.HttpClient;
-  const status = yield* executeAuthenticatedEnvironmentHttpRequest({
-    prepared,
-    signer: Option.some(yield* ManagedRelay.ManagedRelayDpopSigner),
-    remoteAuthorization: Option.some(yield* RemoteEnvironmentAuthorization),
-    group: "auth",
-    method: "POST",
-    url: () => url,
-    timeoutMs: 10000,
-    requestInit: { credentials: "omit", redirect: "error" },
-    request: ({ headers }) =>
-      http
-        .execute(
-          HttpClientRequest.post(url).pipe(
-            HttpClientRequest.setHeaders({ ...headers }),
-            HttpClientRequest.bodyJsonUnsafe(payload),
-          ),
-        )
-        .pipe(Effect.map((response) => response.status)),
-    isUnauthorizedResponse: (status) => status === 401,
-  });
+  const signer = Option.some(yield* ManagedRelay.ManagedRelayDpopSigner);
+  const remoteAuthorization = Option.some(yield* RemoteEnvironmentAuthorization);
+  const post = (body: object) =>
+    executeAuthenticatedEnvironmentHttpRequest({
+      prepared,
+      signer,
+      remoteAuthorization,
+      group: "auth",
+      method: "POST",
+      url: () => url,
+      timeoutMs: 10000,
+      requestInit: { credentials: "omit", redirect: "error" },
+      request: ({ headers }) =>
+        http
+          .execute(
+            HttpClientRequest.post(url).pipe(
+              HttpClientRequest.setHeaders({ ...headers }),
+              HttpClientRequest.bodyJsonUnsafe(body),
+            ),
+          )
+          .pipe(Effect.map((response) => response.status)),
+      isUnauthorizedResponse: (status) => status === 401,
+    });
+  const status = yield* post(payload);
+  // Older paired hosts reject unknown registration fields before saving anything.
+  if (register && status === 400) {
+    const fallback = yield* post({ ...device, preferences: basic });
+    return fallback === 204 && !preferences.progress && !preferences.previews;
+  }
   return status === 204;
 });

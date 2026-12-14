@@ -42,7 +42,7 @@ import {
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { threadRequestFocusAtom, userInputDraftsByRequestKeyAtom } from "./thread-request-focus";
 
 import { environmentThreadDetails, threadEnvironment } from "./threads";
 import {
@@ -58,10 +58,6 @@ import { useAtomCommand } from "./use-atom-command";
 import { readEnvironmentScope } from "./session";
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
-
-const userInputDraftsByRequestKeyAtom = Atom.make<
-  Record<string, Record<string, PendingUserInputDraftAnswer>>
->({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
 
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(
@@ -171,6 +167,14 @@ function returnUnsentAttachmentsToThreadDraft(
 // Resolution can come from anywhere: another device, an interrupt, the turn
 // ending, or a reload over drafts for requests that resolved meanwhile.
 onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unansweredRequestIds }) => {
+  const focus = appAtomRegistry.get(threadRequestFocusAtom);
+  if (
+    focus?.environmentId === environmentId &&
+    focus.threadId === threadId &&
+    !pendingRequestIds.includes(focus.requestId)
+  ) {
+    appAtomRegistry.set(threadRequestFocusAtom, null);
+  }
   returnUnsentAttachmentsToThreadDraft(environmentId, threadId, unansweredRequestIds);
   pruneResolvedRequestDrafts(environmentId, threadId, pendingRequestIds, unansweredRequestIds);
 });
@@ -219,9 +223,29 @@ export function useSelectedThreadRequests() {
   const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
-  const activePendingApproval = activePendingApprovals[0] ?? null;
+
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const focus = useAtomValue(threadRequestFocusAtom);
+  const target =
+    focus &&
+    selectedThreadShell?.environmentId === focus.environmentId &&
+    selectedThreadShell.id === focus.threadId
+      ? focus
+      : null;
+  const focusedQuestion =
+    target?.kind === "question"
+      ? activePendingUserInputs.find((item) => item.requestId === target.requestId)
+      : undefined;
+  const focusedApproval =
+    target?.kind === "approval"
+      ? activePendingApprovals.find((item) => item.requestId === target.requestId)
+      : undefined;
+  const activePendingApproval = focusedQuestion
+    ? null
+    : (focusedApproval ?? activePendingApprovals[0] ?? null);
+  const activePendingUserInput = focusedApproval
+    ? null
+    : (focusedQuestion ?? activePendingUserInputs[0] ?? null);
   const questionServerConfig = useEnvironmentServerConfig(
     activePendingUserInput ? (selectedThreadShell?.environmentId ?? null) : null,
   );

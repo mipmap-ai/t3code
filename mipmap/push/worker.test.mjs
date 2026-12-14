@@ -280,3 +280,98 @@ NodeTest.test(
     NodeAssert.equal(calls.length, 2);
   },
 );
+
+const rich = { rich: "1", groupId: "b".repeat(64) };
+const runId = "c".repeat(64);
+NodeTest.test(
+  "rich Apple alerts group and collapse per run, only eligible questions accept replies",
+  async (t) => {
+    const { send, calls } = fixture(t, apple, () => new Response());
+    const sendRich = async (fields) => {
+      const event = { ...ios, ...rich, eventId: String(calls.length).repeat(64), ...fields };
+      NodeAssert.equal((await send(event)).status, 204);
+      const req = calls.at(-1);
+      NodeAssert.equal(req.headers["apns-collapse-id"], fields.runId ?? event.eventId);
+      NodeAssert.ok(NodeBuffer.Buffer.byteLength(req.body) <= 4096);
+      const body = JSON.parse(req.body);
+      NodeAssert.equal(body.aps["thread-id"], rich.groupId);
+      NodeAssert.equal(body.body.threadId, ios.threadId);
+      NodeAssert.equal("token" in body.body, false);
+      return body;
+    };
+    NodeAssert.equal((await sendRich({ requestId: "a" })).aps.category, "ULTRA_APPROVAL");
+    NodeAssert.equal(
+      (await sendRich({ kind: "question", requestId: "b" })).aps.category,
+      "ULTRA_OPEN",
+    );
+    const question = await sendRich({
+      kind: "question",
+      requestId: "c",
+      replyable: "1",
+      detail: "Which theme?",
+    });
+    NodeAssert.equal(question.aps.category, "ULTRA_QUESTION");
+    NodeAssert.equal(question.body.requestId, "c");
+    NodeAssert.equal(question.aps.alert.body, "Which theme?");
+    const progress = await sendRich({
+      kind: "progress",
+      runId,
+      progressCurrent: "0",
+      progressTotal: "3",
+    });
+    NodeAssert.equal(progress.aps.alert.body, "0 of 3 steps complete");
+    NodeAssert.equal(progress.aps.sound, undefined);
+    const image = "/9j/" + "A".repeat(1796);
+    const done = await sendRich({ kind: "completed", runId, image });
+    NodeAssert.equal(done.aps["mutable-content"], 1);
+    NodeAssert.equal(done.body.image, image);
+    const large = await sendRich({
+      kind: "completed",
+      runId,
+      image,
+      threadId: ios.threadId,
+      environmentId: "e".repeat(1024),
+      detail: "好".repeat(180),
+      project: "好".repeat(80),
+    });
+    NodeAssert.equal(large.body.image, undefined);
+    NodeAssert.equal(large.aps["mutable-content"], undefined);
+    const fail = await sendRich({ kind: "failed", runId, detail: "Test failed" });
+    NodeAssert.equal(fail.aps.alert.body, "Test failed");
+  },
+);
+NodeTest.test(
+  "rich FCM is data-only and malformed action fields fail before delivery",
+  async (t) => {
+    const { send, calls } = fixture(t, google, (url) =>
+      url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
+    );
+    const event = { ...android, ...rich, kind: "question", requestId: "q", replyable: "1" };
+    for (const patch of [
+      { kind: "approval" },
+      { kind: "progress" },
+      { image: "bad" },
+      { project: "bad\n" },
+      { debug: "extra" },
+      { requestId: "" },
+      { runId },
+      { progressCurrent: "1" },
+      { replyable: "0" },
+      { groupId: "invalid" },
+    ]) {
+      NodeAssert.equal((await send({ ...event, ...patch })).status, 400);
+    }
+    NodeAssert.equal(calls.length, 0);
+    NodeAssert.equal((await send(event)).status, 204);
+    const { message } = JSON.parse(calls.at(-1).body);
+    NodeAssert.deepEqual(message.data, {
+      ...data,
+      ...rich,
+      kind: "question",
+      requestId: "q",
+      replyable: "1",
+    });
+    NodeAssert.equal(message.notification, undefined);
+    NodeAssert.equal(message.android.notification, undefined);
+  },
+);

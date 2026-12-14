@@ -588,10 +588,20 @@ const ultraPushRoute = (action: "register" | "unregister") =>
       const decode =
         action === "register"
           ? HttpServerRequest.schemaBodyJson(Registration, { onExcessProperty: "error" }).pipe(
-              Effect.map((input) => push.register(session.sessionId, input)),
+              Effect.map((input) =>
+                isPaired(session, input.rich)
+                  ? push
+                      .register(session.sessionId, input)
+                      .pipe(Effect.as(HttpServerResponse.empty({ status: 204 })))
+                  : Effect.succeed(HttpServerResponse.empty({ status: 403 })),
+              ),
             )
           : HttpServerRequest.schemaBodyJson(EmptyPushBody).pipe(
-              Effect.map(() => push.unregister(session.sessionId)),
+              Effect.map(() =>
+                push
+                  .unregister(session.sessionId)
+                  .pipe(Effect.as(HttpServerResponse.empty({ status: 204 }))),
+              ),
             );
       const body = yield* decode.pipe(
         Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(8192)),
@@ -600,7 +610,6 @@ const ultraPushRoute = (action: "register" | "unregister") =>
       if (Option.isNone(body)) return HttpServerResponse.empty({ status: 400 });
       const save = body.value;
       return yield* save.pipe(
-        Effect.as(HttpServerResponse.empty({ status: 204 })),
         Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 503 })),
       );
     }),

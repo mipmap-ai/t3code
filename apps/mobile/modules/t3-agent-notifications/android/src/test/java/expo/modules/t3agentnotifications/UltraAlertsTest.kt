@@ -1,0 +1,141 @@
+package expo.modules.t3agentnotifications
+
+import android.app.Notification
+import android.graphics.Bitmap
+import android.os.Bundle
+import android.util.Base64
+import androidx.core.app.RemoteInput
+import androidx.lifecycle.Lifecycle
+import expo.modules.notifications.notifications.model.NotificationResponse
+import expo.modules.notifications.notifications.model.TextInputNotificationResponse
+import expo.modules.notifications.service.NotificationsService
+import java.io.ByteArrayOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class UltraAlertsTest : AgentNotificationsFixture() {
+  private fun payload(kind: String, event: String) = mapOf(
+    "rich" to "1", "eventId" to event.repeat(64), "kind" to kind,
+    "environmentId" to "environment", "threadId" to "thread", "groupId" to "c".repeat(64),
+    "title" to "Private title", "message" to "Private message", "project" to "Private project",
+    "detail" to "Private detail"
+  )
+
+  private fun render(data: Map<String, String>): Notification =
+    UltraAlerts.render(context, requireNotNull(UltraAlerts.prepare(context, data)), data)
+
+  @Test
+  fun inlineReplyRetainsTheExactRequestWithoutForwardingPrivatePreviews() {
+    val question = payload("question", "1") + mapOf("replyable" to "1", "requestId" to "q1")
+    val alert = render(question)
+    val reply = alert.actions.first()
+    assertTrue(reply.isAuthenticationRequired)
+    assertEquals(NotificationsService.USER_TEXT_RESPONSE_KEY, reply.remoteInputs.single().resultKey)
+    val intent = shadowOf(reply.actionIntent).savedIntent
+    val key = NotificationsService.USER_TEXT_RESPONSE_KEY
+    RemoteInput.addResultsToIntent(
+      arrayOf(RemoteInput.Builder(key).build()),
+      intent,
+      Bundle().apply {
+        putString(key, "my answer")
+      }
+    )
+    val response = NotificationsService.getNotificationResponseFromBroadcastIntent(intent)
+    assertEquals("ultra.reply", response.actionIdentifier)
+    assertEquals("my answer", (response as TextInputNotificationResponse).userText)
+    val body = requireNotNull(response.notification.notificationRequest.content.body)
+    assertEquals("q1", body.getString("requestId"))
+    assertEquals("thread", body.getString("threadId"))
+    assertFalse(body.has("detail"))
+    assertFalse(body.has("project"))
+    assertNull(UltraAlerts.prepare(context, question))
+    assertNull(render(payload("question", "2")).actions.single().remoteInputs)
+  }
+
+  @Test
+  fun reviewOnlyOpensTheRequestAndRedactsAllPublicContent() {
+    val alert = render(payload("approval", "a") + ("requestId" to "a1"))
+    assertEquals(Notification.VISIBILITY_SECRET, alert.visibility)
+    val generic = render(payload("approval", "b") - "project" - "detail")
+    assertEquals(Notification.VISIBILITY_PRIVATE, generic.visibility)
+    assertEquals(
+      context.getString(R.string.ultra_approval_title),
+      alert.extras.getString(Notification.EXTRA_TITLE)
+    )
+    assertEquals(
+      context.getString(R.string.ultra_approval_message),
+      generic.extras.getString(Notification.EXTRA_TEXT)
+    )
+    assertNull(alert.publicVersion.actions)
+    assertFalse(alert.publicVersion.extras.toString().contains("Private"))
+    val review = alert.actions.single()
+    assertTrue(review.isAuthenticationRequired)
+    val intent = shadowOf(review.actionIntent).savedIntent
+    val response = NotificationsService.getNotificationResponseFromBroadcastIntent(intent)
+    assertEquals(NotificationResponse.DEFAULT_ACTION_IDENTIFIER, response.actionIdentifier)
+    assertEquals(
+      "a1",
+      response.notification.notificationRequest.content.body?.getString("requestId")
+    )
+  }
+
+  @Test
+  fun progressSharesTheTerminalTagAndCannotReplaceALaterFailure() {
+    val run = "runId" to "f".repeat(64)
+    val data = payload("progress", "1") + run +
+      mapOf("progressCurrent" to "2", "progressTotal" to "3")
+    val request = requireNotNull(UltraAlerts.prepare(context, data))
+    val progress = UltraAlerts.render(context, request, data)
+    assertEquals(2, progress.extras.getInt(Notification.EXTRA_PROGRESS))
+    assertEquals(3, progress.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+    val failure = payload("failed", "2") + run
+    val result = requireNotNull(UltraAlerts.prepare(context, failure))
+    assertEquals(request.notificationRequest.identifier, result.notificationRequest.identifier)
+    val alert = UltraAlerts.render(context, result, failure)
+    assertEquals(
+      "${context.getString(R.string.ultra_failed_message)}\nPrivate detail",
+      alert.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+    assertEquals(progress.group, alert.group)
+    assertEquals("ultra-project:" + "c".repeat(64), alert.group)
+    assertNull(UltraAlerts.prepare(context, payload("progress", "3") + run))
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun validImageExpandsAndInvalidImageFallsBackToText() {
+    val out = ByteArrayOutputStream()
+    Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 50, out)
+    val preview = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    val picture = render(payload("completed", "d") + ("image" to preview))
+    assertEquals(
+      Notification.BigPictureStyle::class.java.name,
+      picture.extras.getString(Notification.EXTRA_TEMPLATE)
+    )
+    val fallback = render(payload("completed", "e") + ("image" to "invalid"))
+    assertEquals(
+      Notification.BigTextStyle::class.java.name,
+      fallback.extras.getString(Notification.EXTRA_TEMPLATE)
+    )
+  }
+
+  @Test
+  fun foregroundSuppressionIsScopedToTheVisibleThreadAndSurvivesRetries() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    val approval = payload("approval", "a")
+    assertNull(UltraAlerts.prepare(context, approval))
+    AgentNotifications.setThreadOnScreen("/threads/environment/other")
+    assertNull(UltraAlerts.prepare(context, approval))
+    assertTrue(UltraAlerts.prepare(context, payload("question", "b")) != null)
+  }
+}

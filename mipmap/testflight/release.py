@@ -180,6 +180,7 @@ class ExternalReleaseSettings:
     ios_main_profile: str = DEFAULT_IOS_MAIN_PROFILE
     ios_widget_profile: str = DEFAULT_IOS_WIDGET_PROFILE
     ios_sharing_profile: str = DEFAULT_IOS_SHARING_PROFILE
+    ios_notification_profile: str | None = None
     ios_signing_certificate: str = DEFAULT_IOS_SIGNING_CERTIFICATE
     associated_domains: tuple[str, ...] = ()
     min_build_number: int = 1
@@ -210,6 +211,7 @@ class ExternalReleaseSettings:
             "iosMainProfile": self.ios_main_profile,
             "iosWidgetProfile": self.ios_widget_profile,
             "iosSharingProfile": self.ios_sharing_profile,
+            "iosNotificationProfile": self.ios_notification_profile,
             "iosSigningCertificate": self.ios_signing_certificate,
             "associatedDomains": list(self.associated_domains),
             "minBuildNumber": self.min_build_number,
@@ -514,6 +516,9 @@ def load_external_settings(
     ios_sharing_profile = str(
         raw_data.get("iosSharingProfile") or DEFAULT_IOS_SHARING_PROFILE
     ).strip()
+    ios_notification_profile = raw_data.get("iosNotificationProfile")
+    if ios_notification_profile is not None and not isinstance(ios_notification_profile, str):
+        raise GateError("iosNotificationProfile must be the notification service profile name")
     ios_signing_cert = str(
         raw_data.get("iosSigningCertificate") or DEFAULT_IOS_SIGNING_CERTIFICATE
     ).strip()
@@ -541,6 +546,7 @@ def load_external_settings(
         ios_main_profile=ios_main_profile,
         ios_widget_profile=ios_widget_profile,
         ios_sharing_profile=ios_sharing_profile,
+        ios_notification_profile=ios_notification_profile,
         ios_signing_certificate=ios_signing_cert,
         associated_domains=associated_domains,
         min_build_number=min_build_raw,
@@ -1035,6 +1041,7 @@ def build_ios_config(
         main_profile=settings.ios_main_profile,
         widget_profile=settings.ios_widget_profile,
         sharing_profile=settings.ios_sharing_profile,
+        notification_profile=settings.ios_notification_profile,
     )
     cfg.validate()
     return cfg
@@ -1259,6 +1266,9 @@ def plan_release(
                         "bundleId": ios_cfg.bundle_id,
                         "widgetBundleId": ios_cfg.widget_bundle_id,
                         "sharingBundleId": ios_cfg.sharing_bundle_id,
+                        "notificationBundleId": (
+                            ios_cfg.notification_bundle_id if ios_cfg.notification_profile else None
+                        ),
                         "teamId": ios_cfg.team_id,
                         "version": ios_cfg.version,
                         "buildNumber": ios_cfg.build_number,

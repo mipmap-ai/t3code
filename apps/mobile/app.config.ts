@@ -456,7 +456,12 @@ const config: ExpoConfig = {
   },
   plugins: [
     // Mods run in reverse order; run last to keep aps-environment=production after expo-widgets.
-    ...(isUltraIosTestFlightBuild ? ["./plugins/withUltraIosTestFlightEntitlements.cjs"] : []),
+    ...(isUltraIosTestFlightBuild
+      ? [
+          "./plugins/withUltraIosTestFlightEntitlements.cjs",
+          "./plugins/withUltraIosNotifications.cjs",
+        ]
+      : []),
     "expo-asset",
     [
       "expo-font",

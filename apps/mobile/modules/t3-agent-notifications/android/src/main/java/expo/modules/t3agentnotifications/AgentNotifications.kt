@@ -21,7 +21,9 @@ import java.security.MessageDigest
 
 class AgentMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
-    if (remoteMessage.data["t3_kind"] == "agent_activity") {
+    if (packageName == "ai.mipmap.ultra" && remoteMessage.data["rich"] == "1") {
+      UltraAlerts.receive(this, remoteMessage.data)
+    } else if (remoteMessage.data["t3_kind"] == "agent_activity") {
       AgentNotifications.receive(this, remoteMessage.data)
     } else {
       super.onMessageReceived(remoteMessage)
@@ -99,6 +101,10 @@ object AgentNotifications {
   fun setThreadOnScreen(path: String?) {
     threadOnScreen = path
   }
+
+  fun isThreadVisible(path: String): Boolean =
+    threadOnScreen == path &&
+      ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
   @Synchronized
   fun dismiss(context: Context) {

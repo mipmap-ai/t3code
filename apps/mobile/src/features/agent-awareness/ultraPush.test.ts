@@ -98,7 +98,7 @@ describe("direct Ultra notifications", () => {
     }
   });
   it.each(["ios", "android"] as const)(
-    "sends native %s token with exactly the four toggles",
+    "sends native %s token with rich support and private defaults",
     async (platform) => {
       const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
       const device = { platform, token: "fixture-device" };
@@ -109,10 +109,35 @@ describe("direct Ultra notifications", () => {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-session");
       expect(await new Response(init?.body).json()).toEqual({
         ...device,
-        preferences: { approval: true, question: false, completion: true, failure: true },
+        rich: true,
+        preferences: {
+          approval: true,
+          question: false,
+          completion: true,
+          failure: true,
+          previews: false,
+          progress: false,
+        },
       });
     },
   );
+  it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const device = { platform: "android", token: "fixture-device" } as const;
+    expect(
+      await harness(send).run(target, { ...preferences, progress: true, previews: true }, device),
+    ).toBe(false);
+    const basic = { approval: true, question: false, completion: true, failure: true };
+    expect(
+      await Promise.all(send.mock.calls.map(([, init]) => new Response(init?.body).json())),
+    ).toEqual([
+      { ...device, rich: true, preferences: { ...basic, progress: true, previews: true } },
+      { ...device, preferences: basic },
+    ]);
+  });
   it("removes the registration on permission loss or disable without sending the token", async () => {
     const send = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 }));
     const { run } = harness(send);

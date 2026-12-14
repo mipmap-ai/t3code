@@ -1,0 +1,16 @@
+<resources>
+    <string name="ultra_alerts">Alertas de agentes</string>
+    <string name="ultra_open_thread">Abrir thread</string>
+    <string name="ultra_reply">Responder</string>
+    <string name="ultra_review">Revisar</string>
+    <string name="ultra_approval_title">Aprovação solicitada</string>
+    <string name="ultra_approval_message">Confira a solicitação no Ultra Code.</string>
+    <string name="ultra_question_title">Pergunta do agente</string>
+    <string name="ultra_question_message">Sua resposta é necessária.</string>
+    <string name="ultra_progress_title">Tarefa em andamento</string>
+    <string name="ultra_progress_message">O agente está trabalhando.</string>
+    <string name="ultra_completed_title">Tarefa concluída</string>
+    <string name="ultra_completed_message">O resultado está pronto.</string>
+    <string name="ultra_failed_title">Falha na tarefa</string>
+    <string name="ultra_failed_message">Abra a conversa para verificar o erro.</string>
+</resources>

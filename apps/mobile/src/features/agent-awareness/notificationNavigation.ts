@@ -3,6 +3,7 @@ import * as Notifications from "expo-notifications";
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { setAndroidThreadOnScreen } from "./androidNotifications";
+import { handleUltraNotificationAction } from "./ultraNotificationAction";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
@@ -22,6 +23,7 @@ export function setAgentNotificationPathname(pathname: string): void {
  */
 export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
   let disposed = false;
+  const lifetime = new AbortController();
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
@@ -29,7 +31,11 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {
-    routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
+    if (disposed) return;
+    const action = routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate });
+    if (action) {
+      whenRootNavigationReady(() => handleUltraNotificationAction(action, lifetime.signal));
+    }
   };
   const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
   void consumeLastAgentNotificationResponse({
@@ -50,6 +56,7 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
 
   return () => {
     disposed = true;
+    lifetime.abort();
     subscription.remove();
     Notifications.setNotificationHandler(null);
   };

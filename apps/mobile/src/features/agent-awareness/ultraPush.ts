@@ -4,6 +4,8 @@ export interface UltraPushPreferences {
   readonly question: boolean;
   readonly completion: boolean;
   readonly failure: boolean;
+  readonly progress?: boolean;
+  readonly previews?: boolean;
 }
 
 export const initialUltraPushPreferences: UltraPushPreferences = {
@@ -12,6 +14,8 @@ export const initialUltraPushPreferences: UltraPushPreferences = {
   question: true,
   completion: true,
   failure: true,
+  progress: false,
+  previews: false,
 };
 
 export function isUltraPushPreferences(value: unknown): value is UltraPushPreferences {
@@ -27,7 +31,9 @@ export function isUltraPushPreferences(value: unknown): value is UltraPushPrefer
     "completion" in value &&
     typeof value.completion === "boolean" &&
     "failure" in value &&
-    typeof value.failure === "boolean"
+    typeof value.failure === "boolean" &&
+    (!("progress" in value) || typeof value.progress === "boolean") &&
+    (!("previews" in value) || typeof value.previews === "boolean")
   );
 }
 

@@ -12,6 +12,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { savedPushPreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
 import { isUltraPushProfile } from "./ultraPushProfile";
+import { ultraIosCategories } from "./ultraIosCategories";
 import { serializePushUpdates } from "./ultraPush";
 
 type PushStatus = "waiting" | "syncing" | "ready" | "blocked" | "failed";
@@ -50,6 +51,7 @@ export function installUltraPush(): () => void {
   if (!isUltraPushProfile() || (platform !== "ios" && platform !== "android")) return () => {};
   let disposed = false;
   let token: string | null = null;
+  let registeredCategories: string | undefined;
   const status = (value: PushStatus) => {
     if (!disposed) appAtomRegistry.set(ultraPushStatus, value);
   };
@@ -62,6 +64,21 @@ export function installUltraPush(): () => void {
     status("syncing");
     const { preferences, targets } = snapshot;
     const granted = preferences.enabled && (await Notifications.getPermissionsAsync()).granted;
+    if (granted && platform === "ios") {
+      const categories = ultraIosCategories();
+      const signature = JSON.stringify(categories);
+      if (signature !== registeredCategories) {
+        // Expo reads and replaces the whole set, so concurrent writes can drop a category.
+        for (const category of categories) {
+          await Notifications.setNotificationCategoryAsync(
+            category.identifier,
+            category.actions,
+            category.options,
+          );
+        }
+        registeredCategories = signature;
+      }
+    }
     if (granted && !token) {
       const current = await readNativeToken();
       if (

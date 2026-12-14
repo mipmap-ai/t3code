@@ -254,6 +254,7 @@ vi.mock("./use-remote-environment-registry", () => ({ setPendingConnectionError:
 
 import { Alert } from "react-native";
 import { useThreadComposerState } from "./use-thread-composer-state";
+import { threadRequestFocusAtom } from "./thread-request-focus";
 import { useSelectedThreadRequests } from "./use-selected-thread-requests";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -303,6 +304,37 @@ beforeEach(() => {
 });
 
 describe("mobile task permissions", () => {
+  it("reviews the exact notified approval without responding or redirecting other threads", () => {
+    const target = {
+      environmentId: EnvironmentId.make("secondary"),
+      threadId: ThreadId.make("thread"),
+      requestId: RuntimeRequestId.make("second"),
+      kind: "approval",
+    } as const;
+    const second = {
+      requestId: target.requestId,
+      requestKind: "command",
+      createdAt: "2026-09-05T00:00:01.000Z",
+      responseCapability: "live",
+    } as const;
+    state.pendingRequests = {
+      approvals: [...state.pendingRequests.approvals, second],
+      userInputs: [],
+    };
+    try {
+      appAtomRegistry.set(threadRequestFocusAtom, target);
+      expect(useSelectedThreadRequests().activePendingApproval).toEqual(second);
+      appAtomRegistry.set(threadRequestFocusAtom, { ...target, threadId: ThreadId.make("other") });
+      expect(useSelectedThreadRequests().activePendingApproval).toEqual(
+        state.pendingRequests.approvals[0],
+      );
+      expect(state.approve).not.toHaveBeenCalled();
+      expect(state.answer).not.toHaveBeenCalled();
+    } finally {
+      appAtomRegistry.set(threadRequestFocusAtom, null);
+    }
+  });
+
   it("consumes an approval reply without queueing a parent message", async () => {
     state.grantedEnvironments.add("secondary");
     const composer = useThreadComposerState(NO_SIDE_CHATS);
