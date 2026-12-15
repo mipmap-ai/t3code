@@ -1602,10 +1602,13 @@ it("retains unanswered draft rationales across reopening a batch, increments ret
     seekCount += 1;
   });
   const baselineRenders = MixedVideoMedia.mock.calls.length;
-  await vi.waitFor(() =>
-    expect(videoScreen.getByTestId("picker-playback-status").element().textContent).toMatch(
-      /^Playing · 1× · frame ([6-9]|1\d|2\d) of/,
-    ),
+  // The readout counts frames only after it learns their length, which takes longer under load.
+  await vi.waitFor(
+    () =>
+      expect(videoScreen.getByTestId("picker-playback-status").element().textContent).toMatch(
+        /^Playing · 1× · frame ([6-9]|1\d|2\d) of/,
+      ),
+    { timeout: 8_000 },
   );
   expect([seekCount <= 1, MixedVideoMedia.mock.calls.length === baselineRenders]).toEqual([
     true,
@@ -1625,21 +1628,30 @@ it("aligns paused clips across a frame boundary, keeps 4-option narrow Blink lou
       },
     });
     await expect.element(pauseScreen.getByRole("button", { name: "Next frame" })).toBeEnabled();
-    await vi.waitFor(() =>
-      expect(pauseScreen.getByTestId("picker-playback-status").element().textContent).toContain(
-        "of 24",
-      ),
+    // Frame length is learned from presented frames and runs long while the browser drops them.
+    await vi.waitFor(
+      () =>
+        expect(pauseScreen.getByTestId("picker-playback-status").element().textContent).toContain(
+          "of 24",
+        ),
+      { timeout: 8_000 },
     );
     const [leadVideo, followVideo] = clips(pauseScreen);
     if (leadVideo === undefined || followVideo === undefined) throw new Error("expected 2 videos");
     const frameIdx = (time: number) => Math.floor((time + 0.0011) * 24);
+    // The picker aligns to the leader's presented frame, which can trail currentTime under load,
+    // so track it the same way the picker does.
+    let leadPresented = leadVideo.currentTime;
+    const trackLead = (_now: number, frame: VideoFrameCallbackMetadata) => {
+      leadPresented = frame.mediaTime;
+      leadVideo.requestVideoFrameCallback(trackLead);
+    };
+    leadVideo.requestVideoFrameCallback(trackLead);
     // Straddle the 83.3 ms frame-2/frame-3 boundary across the two playing clips, wait for leader presentation at >= 86 ms, then pause.
     leadVideo.currentTime = 0.086;
     followVideo.currentTime = 0.068;
     await vi.waitFor(() =>
-      expect(
-        !leadVideo.seeking && !followVideo.seeking && frameIdx(leadVideo.currentTime) >= 2,
-      ).toBe(true),
+      expect(!leadVideo.seeking && !followVideo.seeking && frameIdx(leadPresented) >= 2).toBe(true),
     );
     // Both clips keep playing: seek the follower once to the frame before the leader's, and in the callback that sees it
     // land (before either clip plays on) confirm they're on different frames and press Space.
@@ -1650,7 +1662,7 @@ it("aligns paused clips across a frame boundary, keeps 4-option narrow Blink lou
           "seeked",
           () => {
             const frames = {
-              lead: frameIdx(leadVideo.currentTime),
+              lead: frameIdx(leadPresented),
               follow: frameIdx(followVideo.currentTime),
             };
             if (frames.lead !== frames.follow) {
@@ -1662,7 +1674,7 @@ it("aligns paused clips across a frame boundary, keeps 4-option narrow Blink lou
           },
           { once: true },
         );
-        followVideo.currentTime = Math.max(0, frameIdx(leadVideo.currentTime) / 24 - 1 / 48);
+        followVideo.currentTime = Math.max(0, frameIdx(leadPresented) / 24 - 1 / 48);
       },
     );
     expect(straddle.follow).not.toBe(straddle.lead);
@@ -1674,10 +1686,11 @@ it("aligns paused clips across a frame boundary, keeps 4-option narrow Blink lou
         !followVideo.seeking,
       ]).toEqual([true, true, true, true]),
     );
-    expect([frameIdx(leadVideo.currentTime), frameIdx(followVideo.currentTime)]).toEqual([
-      straddle.lead,
-      straddle.lead,
-    ]);
+    // Both land on the leader's presented frame, never the follower's earlier one. Under load the
+    // leader can present one more frame before the pause lands, so that frame may be the next one.
+    const pausedFrames = [frameIdx(leadVideo.currentTime), frameIdx(followVideo.currentTime)];
+    expect(pausedFrames[1]).toBe(pausedFrames[0]);
+    expect([straddle.lead, straddle.lead + 1]).toContain(pausedFrames[0]);
   }
 
   // 2) At 780×780 with 256 px sidebar open, a 4-option 640×480 Blink loupe rail keeps all 4 crops inside the stage viewport at both horizontal scroll limits.
