@@ -369,6 +369,19 @@ export const LoadBalancingWeights = Schema.Record(
   Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
 );
 
+/** Where an untouched new-thread draft starts. Absent: follows the legacy `loadBalancingEnabled`. */
+export const NewThreadEnvironmentDefault = Schema.Literals(["auto", "last-used", "project"]);
+export type NewThreadEnvironmentDefault = typeof NewThreadEnvironmentDefault.Type;
+/** A machine's override, applied when it was the last one picked. */
+export const NewThreadEnvironmentRule = Schema.Literals(["auto", "last-used", "exclude"]);
+export type NewThreadEnvironmentRule = typeof NewThreadEnvironmentRule.Type;
+export const NewThreadEnvironmentRules = Schema.Record(
+  TrimmedNonEmptyString,
+  NewThreadEnvironmentRule,
+);
+/** The machine last picked for a draft, or `auto` for Auto balance. */
+export const NewThreadLastEnvironment = TrimmedNonEmptyString;
+
 export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
 
 export const ChatWidth = Schema.Literals(["comfortable", "wide", "full"]);
@@ -451,6 +464,11 @@ export const ClientSettingsSchema = Schema.Struct({
   effortDisplay: EffortDisplay.pipe(Schema.withDecodingDefault(Effect.succeed("label" as const))),
   loadBalancingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   loadBalancingWeights: LoadBalancingWeights.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  newThreadEnvironment: Schema.optionalKey(NewThreadEnvironmentDefault),
+  newThreadEnvironmentRules: NewThreadEnvironmentRules.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  newThreadLastEnvironment: Schema.optionalKey(NewThreadLastEnvironment),
   appearanceContrast: AppearanceContrast.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_APPEARANCE_CONTRAST)),
   ),
@@ -2513,6 +2531,9 @@ export const ClientSettingsPatch = Schema.Struct({
   effortDisplay: Schema.optionalKey(EffortDisplay),
   loadBalancingEnabled: Schema.optionalKey(Schema.Boolean),
   loadBalancingWeights: Schema.optionalKey(LoadBalancingWeights),
+  newThreadEnvironment: Schema.optionalKey(NewThreadEnvironmentDefault),
+  newThreadEnvironmentRules: Schema.optionalKey(NewThreadEnvironmentRules),
+  newThreadLastEnvironment: Schema.optionalKey(NewThreadLastEnvironment),
   appearanceContrast: Schema.optionalKey(AppearanceContrast),
   panelAnimationDurationMs: Schema.optionalKey(PanelAnimationDurationMs),
   browserDefaultViewport: Schema.optionalKey(PreviewViewportSetting),

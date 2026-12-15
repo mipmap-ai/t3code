@@ -1,4 +1,8 @@
-import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  resolveEnvironmentMachineKind,
+  type NewThreadEnvironmentDefault,
+  type NewThreadEnvironmentRule,
+} from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import {
@@ -8,45 +12,55 @@ import {
 } from "~/hooks/useSettings";
 import type { MessageResolver } from "~/i18n/messages";
 import type { EnvironmentPresentation } from "~/state/environments";
+import {
+  newThreadEnvironmentDefault,
+  newThreadEnvironmentRule,
+  type NewThreadEnvironmentSettings,
+} from "../chat/newThreadEnvironment.logic";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { useSearchableSetting } from "./settingsSearch";
 
-const preferences = [
-  { value: 100, label: msg("Prefer") },
-  { value: 50, label: msg({ context: "load balancing preference" })`Normal` },
-  { value: 25, label: msg("Less often") },
-  { value: 0, label: msg("Manual only") },
-] as const;
+const DEFAULTS = [
+  { value: "auto", label: msg("Auto balance") },
+  { value: "last-used", label: msg("Last used") },
+  { value: "project", label: msg("Project's machine") },
+] as const satisfies ReadonlyArray<{ value: NewThreadEnvironmentDefault; label: unknown }>;
 
-const summaryLabels = {
-  100: ({ environment }: { environment: string }) => msg`${{ environment }} prefer`,
-  25: ({ environment }: { environment: string }) => msg`${{ environment }} less often`,
-  0: ({ environment }: { environment: string }) => msg`${{ environment }} manual only`,
+type RuleChoice = NewThreadEnvironmentRule | "default";
+
+const RULES = [
+  { value: "default", label: msg({ context: "follow the setting for all machines" })`Default` },
+  { value: "auto", label: msg("Auto balance") },
+  { value: "last-used", label: msg("Last used") },
+  { value: "exclude", label: msg("Never auto") },
+] as const satisfies ReadonlyArray<{ value: RuleChoice; label: unknown }>;
+
+const ruleSummaries = {
+  auto: ({ environment }: { environment: string }) => msg`${{ environment }} auto balance`,
+  "last-used": ({ environment }: { environment: string }) => msg`${{ environment }} last used`,
+  exclude: ({ environment }: { environment: string }) => msg`${{ environment }} never auto`,
 } as const;
 
-type LoadPreference = (typeof preferences)[number]["value"];
-
-function loadPreferenceForWeight(weight: number | undefined): LoadPreference {
-  if (weight === undefined || weight === 50) return 50;
-  if (weight === 0) return 0;
-  return weight < 50 ? 25 : 100;
-}
-
-function summarizeLoadPreferences(
+function summarize(
   environments: ReadonlyArray<Pick<EnvironmentPresentation, "environmentId" | "label">>,
-  weights: Readonly<Record<string, number>>,
+  settings: NewThreadEnvironmentSettings,
   resolve: MessageResolver,
 ): string | null {
+  // The header control already shows the default for all machines.
   const parts = environments.flatMap((environment) => {
-    const preference = loadPreferenceForWeight(weights[environment.environmentId]);
-    return preference === 50
+    const rule = newThreadEnvironmentRule(settings, environment.environmentId);
+    return rule === undefined
       ? []
-      : [resolve(summaryLabels[preference]({ environment: environment.label }))];
+      : [resolve(ruleSummaries[rule]({ environment: environment.label }))];
   });
   return parts.length === 0 ? null : parts.join(" · ");
+}
+
+function omit<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
+  const { [key]: _removed, ...rest } = record;
+  return rest;
 }
 
 export function LoadBalancingSettings({
@@ -58,11 +72,15 @@ export function LoadBalancingSettings({
   const settings = useClientSettings((current) => ({
     loadBalancingEnabled: current.loadBalancingEnabled,
     loadBalancingWeights: current.loadBalancingWeights,
+    newThreadEnvironment: current.newThreadEnvironment,
+    newThreadEnvironmentRules: current.newThreadEnvironmentRules,
+    newThreadLastEnvironment: current.newThreadLastEnvironment,
   }));
   const settingsHydrated = useClientSettingsHydrated();
   const gt = useGT();
   const m = useMessages();
-  const items = preferences.map((entry) => ({ ...entry, label: m(entry.label) }));
+  const defaults = DEFAULTS.map((entry) => ({ ...entry, label: m(entry.label) }));
+  const rules = RULES.map((entry) => ({ ...entry, label: m(entry.label) }));
 
   if (environments.length < 2) return null;
 
@@ -71,24 +89,41 @@ export function LoadBalancingSettings({
     <FoldedSettingsSection
       id={id}
       title={title}
-      summary={
-        settings.loadBalancingEnabled
-          ? summarizeLoadPreferences(environments, settings.loadBalancingWeights, m)
-          : gt({ context: "load balancing is turned off" })`Off`
-      }
+      summary={summarize(environments, settings, m)}
       control={
-        <Switch
-          aria-label={gt`Automatically balance load`}
-          checked={settings.loadBalancingEnabled}
+        <Select
+          items={defaults}
+          value={newThreadEnvironmentDefault(settings)}
           disabled={!settingsHydrated}
-          onCheckedChange={(loadBalancingEnabled) => updateClientSettings({ loadBalancingEnabled })}
-        />
+          onValueChange={(choice) => {
+            const value = DEFAULTS.find((entry) => entry.value === choice)?.value;
+            if (value === undefined) return;
+            // Older clients read the switch this setting replaced.
+            updateClientSettings({
+              newThreadEnvironment: value,
+              loadBalancingEnabled: value !== "project",
+            });
+          }}
+        >
+          <SelectTrigger size="xs" className="w-36" aria-label={gt`New threads start on`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {defaults.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     >
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
-          New threads in shared projects start on the machine with the most free CPU and memory,
-          weighted by each machine's preference.
+          Auto balance starts new threads in shared projects on the machine with the most free CPU
+          and memory, judged by its live reading and its load over the last hour. Last used starts
+          them on the machine you picked last. A machine's own choice applies when it was your last
+          pick.
         </T>
       </p>
       {environments.map((environment) => (
@@ -99,30 +134,31 @@ export function LoadBalancingSettings({
           subtitle={<EnvironmentTransportLabel environment={environment} />}
         >
           <Select
-            items={items}
-            value={loadPreferenceForWeight(
-              settings.loadBalancingWeights[environment.environmentId],
-            )}
+            items={rules}
+            value={newThreadEnvironmentRule(settings, environment.environmentId) ?? "default"}
             disabled={!settingsHydrated}
-            onValueChange={(value) => {
-              if (value === null) return;
+            onValueChange={(choice) => {
+              const value = RULES.find((entry) => entry.value === choice)?.value;
+              if (value === undefined) return;
+              const environmentId = environment.environmentId;
+              const others = omit(settings.newThreadEnvironmentRules, environmentId);
               updateClientSettings({
-                loadBalancingWeights: {
-                  ...settings.loadBalancingWeights,
-                  [environment.environmentId]: value,
-                },
+                newThreadEnvironmentRules:
+                  value === "default" ? others : { ...others, [environmentId]: value },
+                // A legacy "Manual only" weight would otherwise keep reading as Never auto.
+                loadBalancingWeights: omit(settings.loadBalancingWeights, environmentId),
               });
             }}
           >
             <SelectTrigger
               size="xs"
               className="w-32"
-              aria-label={gt`${{ environment: environment.label }} load preference`}
+              aria-label={gt`${{ environment: environment.label }} new thread machine`}
             >
               <SelectValue />
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              {items.map(({ value, label }) => (
+              {rules.map(({ value, label }) => (
                 <SelectItem key={value} value={value}>
                   {label}
                 </SelectItem>

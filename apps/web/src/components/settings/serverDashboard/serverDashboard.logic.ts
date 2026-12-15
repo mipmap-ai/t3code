@@ -145,7 +145,7 @@ export type RoutingIneligibleReason =
   | "offline"
   | "no-reading"
   | "stale"
-  | "manual-only"
+  | "excluded"
   | "critical"
   | "cpu-saturated"
   | "memory-low";
@@ -160,7 +160,8 @@ export function resolveRoutingEligibility(input: {
   readonly connected: boolean;
   readonly resources: HostResourcesSnapshot | null;
   readonly receivedAt: number | null;
-  readonly weight: number;
+  /** The user keeps Auto balance off this machine. */
+  readonly excluded: boolean;
   readonly now: number;
 }): RoutingEligibility {
   if (!input.balancingEnabled) return { eligible: false, reason: "balancing-off" };
@@ -168,12 +169,11 @@ export function resolveRoutingEligibility(input: {
   const { resources } = input;
   if (resources === null || input.receivedAt === null)
     return { eligible: false, reason: "no-reading" };
-  if (input.weight <= 0) return { eligible: false, reason: "manual-only" };
+  if (input.excluded) return { eligible: false, reason: "excluded" };
   const candidate = {
     environmentId: "candidate",
     resources,
     receivedAt: input.receivedAt,
-    weight: input.weight,
   };
   if (chooseLoadBalancedEnvironment([candidate], input.now) !== null) return { eligible: true };
   if (

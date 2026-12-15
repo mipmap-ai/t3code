@@ -1,0 +1,14 @@
+{
+  "295650e65c5773dc": "Novas conversas começam em",
+  "3e1a3a62ec89be47": "Nunca automático",
+  "57d8044d716d2202": "Última usada",
+  "67518bedbd841f59": [["environment"], ": nunca automático"],
+  "74eeeb5701ee6d81": "Máquina para novas conversas",
+  "77e62c2b3174e084": "balanceamento de carga equilíbrio automático última usada lembrar padrão máquina ambiente recursos cpu memória capacidade histórico projetos compartilhados",
+  "95ca797463a47c57": "Máquina do projeto",
+  "a2f64d906fbbdbb7": [["environment"], ": equilíbrio automático"],
+  "cbb7ff4a503c6de0": "Equilíbrio automático inicia novas conversas em projetos compartilhados na máquina com mais CPU e memória livres, com base na leitura atual e na carga da última hora. Última usada as inicia na máquina que você escolheu por último. A opção de cada máquina vale quando ela foi sua última escolha.",
+  "db6a81ac6d091489": [["environment"], ": última usada"],
+  "faf2bcca0dacb180": [["environment"], ": máquina para novas conversas"],
+  "ff0f2bf8576869f9": "Padrão"
+}

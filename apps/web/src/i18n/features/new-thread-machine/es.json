@@ -1,0 +1,14 @@
+{
+  "295650e65c5773dc": "Los hilos nuevos empiezan en",
+  "3e1a3a62ec89be47": "Nunca automático",
+  "57d8044d716d2202": "Último usado",
+  "67518bedbd841f59": [["environment"], " nunca automático"],
+  "74eeeb5701ee6d81": "Máquina para hilos nuevos",
+  "77e62c2b3174e084": "balanceo de carga equilibrio automático último usado recordar predeterminado máquina entorno recursos cpu memoria capacidad historial proyectos compartidos",
+  "95ca797463a47c57": "Máquina del proyecto",
+  "a2f64d906fbbdbb7": [["environment"], " equilibrio automático"],
+  "cbb7ff4a503c6de0": "Equilibrio automático inicia los hilos nuevos de proyectos compartidos en la máquina con más CPU y memoria libres, según su lectura actual y su carga durante la última hora. Último usado los inicia en la máquina que elegiste por última vez. La opción propia de una máquina se aplica cuando fue tu última elección.",
+  "db6a81ac6d091489": [["environment"], " último usado"],
+  "faf2bcca0dacb180": [["environment"], ": máquina para hilos nuevos"],
+  "ff0f2bf8576869f9": "Predeterminado"
+}
