@@ -3,6 +3,7 @@ import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operation
 import {
   isPickableProjectMember,
   isRepositoryRootProject,
+  selectGroupDefaultProject,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -72,28 +73,31 @@ export function filterProjectScopes(
   if (!query) return scopes;
   return scopes.flatMap((scope) => {
     if (fold(scope.title).includes(query)) return [scope];
-    const titleMatches = scope.projects.filter((project) => fold(project.title).includes(query));
+    // Only open checkouts can be picked, so an archived one never gets a row of its own.
+    const open = scope.projects.filter(isPickableProjectMember);
+    const titleMatches = open.filter((project) => fold(project.title).includes(query));
     const matches =
       titleMatches.length > 0
         ? titleMatches
-        : scope.projects.filter((project) => fold(project.workspaceRoot).includes(query));
+        : open.filter((project) => fold(project.workspaceRoot).includes(query));
     if (matches.length === 0) return [];
-    if (matches.length === scope.projects.length) return [scope];
     // A checkout grouped under its repository's name is found by its own name, so its row shows
     // and opens that checkout instead of the group. Copies with the same name share a row.
     const byTitle = new Map<string, EnvironmentProject[]>();
     for (const project of matches) {
-      byTitle.set(project.title, [...(byTitle.get(project.title) ?? []), project]);
+      const titleKey = fold(project.title);
+      byTitle.set(titleKey, [...(byTitle.get(titleKey) ?? []), project]);
     }
-    return [...byTitle].map(([title, projects]) => {
+    if (byTitle.size === 1 && matches.length === scope.projects.length) return [scope];
+    return [...byTitle].map(([titleKey, projects]) => {
       const keys = new Set(projects.map((project) => `${project.environmentId}:${project.id}`));
       return {
         ...scope,
-        key: byTitle.size === 1 ? scope.key : `${scope.key}\u0000${title}`,
-        title,
+        key: byTitle.size === 1 ? scope.key : `${scope.key}\u0000${titleKey}`,
+        title: projects[0]!.title,
         representative: projects.includes(scope.representative)
           ? scope.representative
-          : projects[0]!,
+          : selectGroupDefaultProject(projects)!,
         projects,
         projectRefs: scope.projectRefs.filter((ref) =>
           keys.has(`${ref.environmentId}:${ref.projectId}`),
