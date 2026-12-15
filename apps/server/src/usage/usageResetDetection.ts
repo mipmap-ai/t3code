@@ -46,6 +46,8 @@ const REFILLED_PERCENT = 10;
 const SCHEDULE_GRACE_MS = 15 * 60_000;
 /** A redeemed reset credit can take a hub this long to show. */
 const REDEMPTION_MS = 2 * 60 * 60_000;
+/** Providers jitter reset times between reads; one refill keeps one id on every host. */
+const RESET_BUCKET_MS = 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const ALERT_MS = 7 * DAY_MS;
 const FORGET_MS = 30 * DAY_MS;
@@ -105,8 +107,9 @@ const readable = (account: UsageLimitSourceAccount) =>
   account.usageLimits.unavailable === undefined;
 
 /**
- * Compares a refresh with the last readings of each watched account. A failed read keeps the last
- * good reading; a provider no longer watched is forgotten.
+ * Compares fresh hub reads with the last readings of each watched account. Pass only what the hubs
+ * just returned: a reading lent across a failed read is older than the stored one and would compare
+ * backwards. A failed read keeps the stored reading; a provider no longer watched is forgotten.
  */
 export function observeResets(
   state: ResetState,
@@ -116,7 +119,6 @@ export function observeResets(
 ): {
   readonly state: ResetState;
   readonly alerts: ReadonlyArray<UsageResetAlert>;
-  readonly sources: ReadonlyArray<UsageLimitSourceSnapshot>;
 } {
   const accounts: Record<string, AccountState> = {};
   for (const [id, entry] of Object.entries(state.accounts)) {
@@ -147,6 +149,8 @@ export function observeResets(
     const credits = account.usageLimits.resetCredits?.availableCount;
     const spentCredit =
       before?.credits !== undefined && credits !== undefined && credits < before.credits;
+    // The credit count is an optional read that can time out; a gap must not forget it.
+    const lastCredits = credits ?? before?.credits;
     const redeemedAt = spentCredit ? now : before?.redeemedAt;
     const redeemed = redeemedAt !== undefined && now - redeemedAt < REDEMPTION_MS;
     const windows: Record<string, Reading> = { ...before?.windows };
@@ -160,10 +164,25 @@ export function observeResets(
       windows[window.id] = current;
       if (classifyWindow(previous, current, now, redeemed) !== "early" || !previous?.resetAt)
         continue;
-      const scheduledResetAt = iso(previous.resetAt);
-      const id = digest(["early-reset", identity, window.id, scheduledResetAt]);
-      if (known.has(id)) continue;
+      const scheduledAt = previous.resetAt;
+      const id = digest([
+        "early-reset",
+        identity,
+        window.id,
+        String(Math.round(scheduledAt / RESET_BUCKET_MS)),
+      ]);
+      if (
+        known.has(id) ||
+        stored.some(
+          (alert) =>
+            alert.account === identity &&
+            alert.windowId === window.id &&
+            Math.abs(Date.parse(alert.scheduledResetAt) - scheduledAt) <= SCHEDULE_GRACE_MS,
+        )
+      )
+        continue;
       known.add(id);
+      const scheduledResetAt = iso(scheduledAt);
       const reset = {
         id,
         windowId: window.id,
@@ -185,16 +204,11 @@ export function observeResets(
       // Only a day's precision, so an unchanged reading does not rewrite the stored state.
       seenAt: before && now - before.seenAt < DAY_MS ? before.seenAt : now,
       windows,
-      ...(credits === undefined ? {} : { credits }),
+      ...(lastCredits === undefined ? {} : { credits: lastCredits }),
       ...(redeemed && redeemedAt !== undefined ? { redeemedAt } : {}),
     };
   }
-  const kept = stored.slice(-MAX_ALERTS);
-  return {
-    state: { accounts, alerts: kept },
-    alerts,
-    sources: annotate(sources, kept, watched),
-  };
+  return { state: { accounts, alerts: stored.slice(-MAX_ALERTS) }, alerts };
 }
 
 /** A reset credit redeemed through this host refills its limits; that refill is expected. */
@@ -214,9 +228,10 @@ export function noteRedemption(
   return { ...state, accounts: { ...state.accounts, [identity]: { ...entry, redeemedAt: now } } };
 }
 
-function annotate(
+/** Lists each watched account's recent early resets on the snapshots clients see. */
+export function annotateResets(
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,
-  alerts: ResetState["alerts"],
+  { alerts }: ResetState,
   watched: ReadonlySet<string>,
 ): ReadonlyArray<UsageLimitSourceSnapshot> {
   return sources.map((source) => ({

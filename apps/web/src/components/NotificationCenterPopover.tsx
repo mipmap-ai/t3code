@@ -41,6 +41,7 @@ import { ProjectFavicon } from "./ProjectFavicon";
 import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { Button } from "./ui/button";
+import { showUsageLimitsNext } from "./usage/usagePagePreferences";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
@@ -369,6 +370,7 @@ const NotificationCenterButtonInner = memo(function NotificationCenterButtonInne
 
     if (item.category === "usage-reset") {
       markRead(item.id);
+      showUsageLimitsNext();
       void navigate({ to: "/usage" });
       return;
     }

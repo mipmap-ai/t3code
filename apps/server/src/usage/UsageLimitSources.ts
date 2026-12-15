@@ -286,7 +286,10 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
     yield* publish(
-      yield* resetAlerts.observe(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots)),
+      yield* resetAlerts.observe(
+        snapshots,
+        keepLastGoodReadings(yield* Ref.get(stateRef), snapshots),
+      ),
     );
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
@@ -321,6 +324,7 @@ export const make = Effect.gen(function* () {
     const snapshot = yield* readSource(input.sourceId, config);
     yield* publish(
       yield* resetAlerts.observe(
+        [snapshot],
         previous.map((source) => (source.id === input.sourceId ? snapshot : source)),
       ),
     );

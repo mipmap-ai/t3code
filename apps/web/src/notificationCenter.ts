@@ -359,6 +359,10 @@ export function recordNotificationCenterItem(item: NotificationCenterItem): void
   );
 }
 
+export function markStoredNotificationRead(id: string, readAt: string): void {
+  updateStoredNotifications((current) => markNotificationReadById(current, id, readAt));
+}
+
 export function markStoredThreadNotificationsRead(
   environmentId: EnvironmentId,
   threadId: ThreadId,

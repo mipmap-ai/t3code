@@ -1,9 +1,12 @@
 {
   "43dd2e67268f667a": ["Early reset alerts for ", ["provider"]],
   "85d248ba71650201": "Usage limit reset early",
+  "8cf69baa216ebb8d": "Alert when a hub account's limit refills before its scheduled reset. The host keeps checking while no app is open, and pauses while it is asleep or limited by Background activity.",
   "a9d65ada28d2fff2": "Add a CLI Proxy hub to choose providers.",
   "abe8d54617bb1b26": "usage limit reset early refill weekly allowance notification push alert account",
   "b5914f69d7910f3a": "Each signed-in account is watched separately.",
   "ca95b86df27d709e": "Early reset alerts",
-  "fba6de9ce6fada5a": "Alert when a hub account's limit refills before its scheduled reset. The host keeps checking while no app is open, within its background activity settings."
+  "ea817a09c20d1f91": "Alert when a hub account's limit refills before its scheduled reset. The host keeps checking while no app is open, and pauses while it is locked, asleep or limited by Background activity.",
+  "f0fcb62bfbbac99f": "Alert when a hub account's limit refills before its scheduled reset. Checks are off while provider refresh is off in Background activity.",
+  "f835e4b8e4459ecc": "Your CLI Proxy hub lists no accounts right now."
 }

@@ -78,6 +78,19 @@ describe("extractAgentNotificationDeepLink", () => {
     ).toBe("/threads/env%201/thread%2F2");
   });
 
+  it("opens Usage for an early usage reset", () => {
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ rich: "1", kind: "usageReset", environmentId: "env-1" }),
+      ),
+    ).toBe("/settings/usage");
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({ kind: "usageReset", environmentId: "env-1" }),
+      ),
+    ).toBeNull();
+  });
+
   it("ignores malformed or external links", () => {
     expect(
       extractAgentNotificationDeepLink(responseWithData({ deepLink: "https://example.com" })),

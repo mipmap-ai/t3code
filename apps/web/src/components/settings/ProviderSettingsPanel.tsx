@@ -1170,7 +1170,7 @@ export function EnvironmentProviderSettings({
       <UsageResetAlertSettings
         key={`usage-reset-alerts:${environmentId}`}
         environmentId={environmentId}
-        alerts={settings.usageResetAlerts}
+        settings={settings}
         readOnly={readOnly}
       />
 

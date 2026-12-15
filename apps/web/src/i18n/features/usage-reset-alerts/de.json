@@ -1,9 +1,12 @@
 {
   "43dd2e67268f667a": ["Frühe Reset-Benachrichtigungen für ", ["provider"]],
   "85d248ba71650201": "Nutzungslimit früher zurückgesetzt",
+  "8cf69baa216ebb8d": "Benachrichtigen, wenn sich das Limit eines Hub-Kontos vor dem geplanten Reset auffüllt. Der Host prüft weiter, während keine App geöffnet ist, und pausiert, solange er schläft oder durch die Hintergrundaktivität eingeschränkt ist.",
   "a9d65ada28d2fff2": "Füge einen CLI-Proxy-Hub hinzu, um Anbieter auszuwählen.",
   "abe8d54617bb1b26": "Nutzungslimit früh zurückgesetzt aufgefüllt wöchentlich Kontingent Benachrichtigung Push Hinweis Konto",
   "b5914f69d7910f3a": "Jedes angemeldete Konto wird einzeln überwacht.",
   "ca95b86df27d709e": "Frühe Reset-Benachrichtigungen",
-  "fba6de9ce6fada5a": "Benachrichtigen, wenn sich das Limit eines Hub-Kontos vor dem geplanten Reset auffüllt. Der Host prüft weiter, während keine App geöffnet ist, im Rahmen seiner Hintergrundaktivitäts-Einstellungen."
+  "ea817a09c20d1f91": "Benachrichtigen, wenn sich das Limit eines Hub-Kontos vor dem geplanten Reset auffüllt. Der Host prüft weiter, während keine App geöffnet ist, und pausiert, solange er gesperrt ist, schläft oder durch die Hintergrundaktivität eingeschränkt ist.",
+  "f0fcb62bfbbac99f": "Benachrichtigen, wenn sich das Limit eines Hub-Kontos vor dem geplanten Reset auffüllt. Die Prüfungen sind aus, solange die Anbieteraktualisierung in der Hintergrundaktivität deaktiviert ist.",
+  "f835e4b8e4459ecc": "Dein CLI-Proxy-Hub listet gerade keine Konten."
 }

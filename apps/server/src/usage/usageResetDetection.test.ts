@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
 import {
+  annotateResets,
   emptyResetState,
   noteRedemption,
   observeResets,
@@ -74,7 +75,7 @@ function run(
     const result = observeResets(state, reading, watched, tuesday + index * step);
     state = result.state;
     alerts.push(...result.alerts);
-    sources = result.sources;
+    sources = annotateResets(reading, state, watched);
   }
   return { state, alerts, sources };
 }
@@ -191,6 +192,63 @@ describe("usage reset detection", () => {
     const { state } = run([[hub([account(98)])], [hub([account(0, { resetsAt: nextFriday })])]]);
     const off = observeResets(state, [hub([account(0)])], new Set(), tuesday + hour);
     expect(off.state).toEqual(emptyResetState);
-    expect(off.sources[0]?.accounts[0]).not.toHaveProperty("earlyResets");
+    expect(
+      annotateResets([hub([account(0)])], off.state, new Set())[0]?.accounts[0],
+    ).not.toHaveProperty("earlyResets");
+  });
+
+  it("compares only fresh reads, so a reading lent across an outage cannot read as a refill", () => {
+    const failed = account(0, {
+      usageLimits: { checkedAt: iso(tuesday), windows: [], unavailable: { reason: "probeFailed" } },
+    });
+    // Hub b failed since Monday and shows its lent 0% reading; observe sees only its failed read.
+    const { alerts, state } = run([
+      [hub([account(0)], "a"), hub([account(0)], "b")],
+      [hub([account(98.3)], "a"), hub([failed], "b")],
+      [{ ...hub([], "a"), error: "Hub offline" }, hub([failed], "b")],
+    ]);
+    expect(alerts).toEqual([]);
+    const real = observeResets(
+      state,
+      [hub([account(0, { resetsAt: nextFriday })], "a")],
+      watched,
+      tuesday + 4 * hour,
+    );
+    expect(real.alerts).toHaveLength(1);
+  });
+
+  it("gives one refill one id when the provider jitters its reset time", () => {
+    const spent = run([[hub([account(98)])]]).state;
+    const first = observeResets(
+      spent,
+      [hub([account(0, { resetsAt: nextFriday })])],
+      watched,
+      tuesday + hour,
+    );
+    const otherHost = observeResets(
+      run([[hub([account(98, { resetsAt: friday + 1_500 })])]]).state,
+      [hub([account(0, { resetsAt: nextFriday })])],
+      watched,
+      tuesday + hour,
+    );
+    expect(otherHost.alerts[0]?.reset.id).toBe(first.alerts[0]?.reset.id);
+    // The jittered schedule comes back spent and refills again: still the same refill here.
+    const again = run(
+      [
+        [hub([account(98, { resetsAt: friday + 2_000 })])],
+        [hub([account(0, { resetsAt: nextFriday })])],
+      ],
+      first.state,
+    );
+    expect(again.alerts).toEqual([]);
+  });
+
+  it("keeps the credit count when a credit read times out", () => {
+    const { alerts } = run([
+      [hub([account(98, { credits: 2 })])],
+      [hub([account(98)])],
+      [hub([account(0, { resetsAt: nextFriday, credits: 1 })])],
+    ]);
+    expect(alerts).toEqual([]);
   });
 });

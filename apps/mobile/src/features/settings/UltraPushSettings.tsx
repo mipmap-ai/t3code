@@ -104,7 +104,7 @@ export function UltraPushSettings() {
           <>
             <SettingsSection
               title={gt`Notify me about`}
-              footer={gt`Early usage limit resets come from providers each server watches in its usage settings.`}
+              footer={gt`Choose which providers each server watches for early usage limit resets in Settings, Providers.`}
             >
               {rows.map(([key, label]) => (
                 <SettingsSwitchRow
@@ -117,7 +117,7 @@ export function UltraPushSettings() {
               ))}
             </SettingsSection>
             <SettingsSection
-              footer={gt`Previews send project names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
+              footer={gt`Previews send project names, account names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
             >
               <SettingsSwitchRow
                 label={gt`Content previews`}

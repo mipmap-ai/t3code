@@ -47,7 +47,7 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
 
 Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.
 
-To hear when a provider refills a hub account's limit before its scheduled reset, turn that provider on under **Settings → Providers → Early reset alerts**. Each signed-in account is tracked separately. Alerts appear in the notification center and as desktop notifications. On the Ultra mobile app, turn on **Early usage limit resets** under **Settings → Notifications**. The host keeps checking while no app is open, within its background activity settings. A reset you redeem with **Use reset** does not raise an alert, and neither does a scheduled reset.
+To hear when a provider refills a hub account's limit before its scheduled reset, turn that provider on under **Settings → Providers → Early reset alerts** on desktop, web or the Ultra mobile app. Each signed-in account is tracked separately. Alerts appear in the notification center and as desktop notifications. On the Ultra mobile app, also turn on **Early usage limit resets** under **Settings → Notifications**. The host keeps checking while no app is open, but pauses while it is locked or asleep, and whenever **Background activity** limits it; turning provider refresh off there stops the checks. A reset you redeem with **Use reset** does not raise an alert, and neither does a scheduled reset.
 
 ## Connect an HTTP quota source
 

@@ -12,11 +12,20 @@ import { msg } from "gt-react";
 import { getClientSettings } from "../hooks/useSettings";
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
 import { m } from "../i18n/messages";
-import { type NotificationCenterItem, recordNotificationCenterItem } from "../notificationCenter";
+import {
+  markStoredNotificationRead,
+  type NotificationCenterItem,
+  recordNotificationCenterItem,
+} from "../notificationCenter";
 import { environmentSummaries } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
-import { hasDesktopNotifications } from "../threadNotifications";
+import {
+  hasDesktopNotifications,
+  hasNotificationSound,
+  playNotificationSound,
+} from "../threadNotifications";
 import { toastManager } from "./ui/toast";
+import { showUsageLimitsNext } from "./usage/usagePagePreferences";
 
 const SEEN_STORAGE_KEY = "t3code:usage-reset-alerts:seen:v1";
 const SeenSchema = Schema.Array(Schema.String);
@@ -62,10 +71,19 @@ export function usageResetNotices(
   return [...notices.values()];
 }
 
-function announce(router: AnyRouter, subject: string) {
+function announce(router: AnyRouter, { item, subject }: UsageResetNotice) {
   const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
   const title = m(msg("Usage limit reset early"));
-  const openUsage = () => void router.navigate({ to: "/usage" });
+  const openUsage = () => {
+    markStoredNotificationRead(item.id, new Date().toISOString());
+    showUsageLimitsNext();
+    void router.navigate({ to: "/usage" });
+  };
+  if (hasNotificationSound(notificationMode)) {
+    void playNotificationSound("completion", () =>
+      hasNotificationSound(getClientSettings().notificationMode),
+    );
+  }
   const focused = document.visibilityState === "visible" && document.hasFocus();
   if (focused) {
     if (!inAppNotificationsEnabled) return;
@@ -128,7 +146,7 @@ export function startUsageResetNotifications(
     );
     for (const notice of notices) {
       recordNotificationCenterItem(notice.item);
-      if (notice.announce) announce(router, notice.subject);
+      if (notice.announce) announce(router, notice);
     }
   };
   const sync = () => {

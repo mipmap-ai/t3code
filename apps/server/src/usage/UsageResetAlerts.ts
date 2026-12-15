@@ -4,7 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
+  annotateResets,
   emptyResetState,
   noteRedemption,
   observeResets,
@@ -24,12 +25,15 @@ import {
 /**
  * Ultra: watches hub readings for limits that refill before their schedule. UsageLimitSources
  * reports every refresh here; the push relay and clients learn of each alert once.
+ * `alerts` has one consumer, the push relay; alerts wait for it while the server starts.
  */
 export class UsageResetAlerts extends Context.Reference<{
   /** Whether some watched provider has a hub to read, so the host polls without a client. */
   readonly watching: Effect.Effect<boolean>;
+  /** Compares what the hubs just read, then annotates what clients will see. */
   readonly observe: (
-    sources: ReadonlyArray<UsageLimitSourceSnapshot>,
+    fresh: ReadonlyArray<UsageLimitSourceSnapshot>,
+    published: ReadonlyArray<UsageLimitSourceSnapshot>,
   ) => Effect.Effect<ReadonlyArray<UsageLimitSourceSnapshot>>;
   readonly redeemed: (
     sources: ReadonlyArray<UsageLimitSourceSnapshot>,
@@ -40,13 +44,15 @@ export class UsageResetAlerts extends Context.Reference<{
 }>("t3/usage/UsageResetAlerts", {
   defaultValue: () => ({
     watching: Effect.succeed(false),
-    observe: Effect.succeed,
+    observe: (_fresh, published) => Effect.succeed(published),
     redeemed: () => Effect.void,
     alerts: Stream.empty,
   }),
 }) {}
 
 const storageKey = "ultra-usage-reset-state";
+/** Without a push relay nothing drains the queue, so it keeps only the newest alerts. */
+const MAX_PENDING = 32;
 const decodeState = Schema.decodeEffect(Schema.fromJsonString(ResetState));
 const encodeState = Schema.encodeEffect(Schema.fromJsonString(ResetState));
 
@@ -64,7 +70,10 @@ const make = Effect.gen(function* () {
   );
   const state = yield* Ref.make(loaded);
   const saved = yield* Ref.make(yield* encodeState(loaded).pipe(Effect.orElseSucceed(() => "")));
-  const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<UsageResetAlert>(), PubSub.shutdown);
+  const pending = yield* Effect.acquireRelease(
+    Queue.sliding<UsageResetAlert>(MAX_PENDING),
+    Queue.shutdown,
+  );
   const watched = settings.getSettings.pipe(
     Effect.map((current) => watchedDrivers(current.usageResetAlerts)),
     Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
@@ -81,19 +90,21 @@ const make = Effect.gen(function* () {
   );
 
   const observe = Effect.fn("UsageResetAlerts.observe")(function* (
-    sources: ReadonlyArray<UsageLimitSourceSnapshot>,
+    fresh: ReadonlyArray<UsageLimitSourceSnapshot>,
+    published: ReadonlyArray<UsageLimitSourceSnapshot>,
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const result = observeResets(yield* Ref.get(state), sources, yield* watched, now);
+    const drivers = yield* watched;
+    const result = observeResets(yield* Ref.get(state), fresh, drivers, now);
     yield* save(result.state);
     for (const alert of result.alerts) {
       yield* Effect.logInfo("Usage limit reset before its schedule", {
         provider: alert.provider,
         window: alert.reset.windowLabel,
       });
-      yield* PubSub.publish(pubsub, alert);
+      yield* Queue.offer(pending, alert);
     }
-    return result.sources;
+    return annotateResets(published, result.state, drivers);
   }, lock.withPermits(1));
 
   const redeemed = Effect.fn("UsageResetAlerts.redeemed")(function* (
@@ -125,7 +136,7 @@ const make = Effect.gen(function* () {
     ),
     observe,
     redeemed,
-    alerts: Stream.fromPubSub(pubsub),
+    alerts: Stream.fromQueue(pending),
   };
 });
 
