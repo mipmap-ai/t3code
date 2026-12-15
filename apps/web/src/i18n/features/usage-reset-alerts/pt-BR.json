@@ -1,0 +1,9 @@
+{
+  "43dd2e67268f667a": ["Alertas de redefinição antecipada para ", ["provider"]],
+  "85d248ba71650201": "Limite de uso redefinido antes do previsto",
+  "a9d65ada28d2fff2": "Adicione um hub do CLI Proxy para escolher provedores.",
+  "abe8d54617bb1b26": "limite de uso redefinido antes recarga semanal cota notificação push alerta conta",
+  "b5914f69d7910f3a": "Cada conta conectada é monitorada separadamente.",
+  "ca95b86df27d709e": "Alertas de redefinição antecipada",
+  "fba6de9ce6fada5a": "Avisar quando o limite de uma conta do hub for recarregado antes da redefinição programada. O host continua verificando mesmo sem nenhum app aberto, dentro das configurações de atividade em segundo plano."
+}

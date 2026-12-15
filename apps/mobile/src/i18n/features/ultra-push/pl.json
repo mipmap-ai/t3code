@@ -1,5 +1,6 @@
 {
   "0ee1afbb50bee8a1": "Serwery offline otrzymają zmiany po ponownym połączeniu.",
+  "1e358f352fa38941": "Wcześniejsze resety pochodzą od dostawców, których każdy serwer obserwuje w ustawieniach użycia.",
   "21684bb9088132de": "Prośby o zatwierdzenie",
   "27019536ed38cff6": "Ta prośba już nie oczekuje na odpowiedź.",
   "3144c730121c44da": "Podgląd wysyła nazwy projektów, tekst i miniatury za pośrednictwem Cloudflare oraz Apple lub Google. Ustawienia urządzenia określają, co widać na ekranie blokady.",
@@ -12,6 +13,7 @@
   "86278338501a7970": "Powiadamiaj mnie o",
   "8f8f343c71bbf387": "Sprawdź prośbę",
   "9700c9049eca60f7": "Powiązane wątki",
+  "af54f985dddc3d77": "Wcześniejsze resety limitów użycia",
   "b87ec67a0086bd70": "Nie udało się rozpocząć kontroli. Otwórz wątek, aby sprawdzić szczegóły.",
   "ca226a928b691f82": "Oczekiwanie na sparowany serwer przez Tailscale lub HTTPS.",
   "cf89c8609f7d9be1": "Pytania",

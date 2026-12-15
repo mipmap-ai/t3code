@@ -18,4 +18,6 @@
     <string name="ultra_passed">Verificação aprovada</string>
     <string name="ultra_failed">Falha na verificação</string>
     <string name="ultra_blocked">Verificação bloqueada</string>
+    <string name="ultra_usage_reset_title">Limite de uso redefinido antes do previsto</string>
+    <string name="ultra_usage_reset_message">Um limite de uso está disponível novamente.</string>
 </resources>

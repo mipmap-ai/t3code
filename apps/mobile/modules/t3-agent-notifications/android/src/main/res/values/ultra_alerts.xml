@@ -18,4 +18,6 @@
     <string name="ultra_passed">Check passed</string>
     <string name="ultra_failed">Check failed</string>
     <string name="ultra_blocked">Verification blocked</string>
+    <string name="ultra_usage_reset_title">Usage limit reset early</string>
+    <string name="ultra_usage_reset_message">A usage limit is available again.</string>
 </resources>

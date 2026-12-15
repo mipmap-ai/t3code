@@ -1,5 +1,6 @@
 {
   "0ee1afbb50bee8a1": "Los servidores sin conexión recibirán los cambios cuando vuelvas a conectarte.",
+  "1e358f352fa38941": "Los restablecimientos anticipados vienen de los proveedores que cada servidor vigila en su configuración de uso.",
   "21684bb9088132de": "Solicitudes de aprobación",
   "27019536ed38cff6": "Esta solicitud ya no está pendiente.",
   "3144c730121c44da": "Las vistas previas envían nombres de proyectos, texto y miniaturas a través de Cloudflare y Apple o Google. Los ajustes del dispositivo controlan lo que aparece en la pantalla de bloqueo.",
@@ -12,6 +13,7 @@
   "86278338501a7970": "Notificarme sobre",
   "8f8f343c71bbf387": "Revisar solicitud",
   "9700c9049eca60f7": "Hilos relacionados",
+  "af54f985dddc3d77": "Restablecimientos anticipados de límites de uso",
   "b87ec67a0086bd70": "No se pudo iniciar la verificación. Abre el hilo para revisarla.",
   "ca226a928b691f82": "Esperando un servidor vinculado por Tailscale o HTTPS.",
   "cf89c8609f7d9be1": "Preguntas",

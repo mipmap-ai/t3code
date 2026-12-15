@@ -6,6 +6,7 @@ export interface UltraPushPreferences {
   readonly failure: boolean;
   readonly progress?: boolean;
   readonly previews?: boolean;
+  readonly usageReset?: boolean;
 }
 
 export const initialUltraPushPreferences: UltraPushPreferences = {
@@ -16,6 +17,7 @@ export const initialUltraPushPreferences: UltraPushPreferences = {
   failure: true,
   progress: false,
   previews: false,
+  usageReset: false,
 };
 
 export function isUltraPushPreferences(value: unknown): value is UltraPushPreferences {
@@ -33,7 +35,8 @@ export function isUltraPushPreferences(value: unknown): value is UltraPushPrefer
     "failure" in value &&
     typeof value.failure === "boolean" &&
     (!("progress" in value) || typeof value.progress === "boolean") &&
-    (!("previews" in value) || typeof value.previews === "boolean")
+    (!("previews" in value) || typeof value.previews === "boolean") &&
+    (!("usageReset" in value) || typeof value.usageReset === "boolean")
   );
 }
 

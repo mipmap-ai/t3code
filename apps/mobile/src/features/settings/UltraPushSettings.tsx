@@ -60,6 +60,7 @@ export function UltraPushSettings() {
     ["progress", gt`Task progress`],
     ["completion", gt`Completed turns`],
     ["failure", gt`Failed turns`],
+    ["usageReset", gt`Early usage limit resets`],
   ] as const;
   const subtitle =
     status === "failed"
@@ -101,7 +102,10 @@ export function UltraPushSettings() {
         </SettingsSection>
         {preferences.enabled && (
           <>
-            <SettingsSection title={gt`Notify me about`}>
+            <SettingsSection
+              title={gt`Notify me about`}
+              footer={gt`Early usage limit resets come from providers each server watches in its usage settings.`}
+            >
               {rows.map(([key, label]) => (
                 <SettingsSwitchRow
                   key={key}

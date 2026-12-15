@@ -1,0 +1,9 @@
+{
+  "43dd2e67268f667a": ["Alertas de restablecimiento anticipado para ", ["provider"]],
+  "85d248ba71650201": "Límite de uso restablecido antes de tiempo",
+  "a9d65ada28d2fff2": "Añade un hub de CLI Proxy para elegir proveedores.",
+  "abe8d54617bb1b26": "límite de uso restablecido antes recarga semanal asignación notificación push alerta cuenta",
+  "b5914f69d7910f3a": "Cada cuenta con sesión iniciada se vigila por separado.",
+  "ca95b86df27d709e": "Alertas de restablecimiento anticipado",
+  "fba6de9ce6fada5a": "Avisa cuando el límite de una cuenta del hub se recarga antes de su restablecimiento programado. El host sigue comprobando aunque no haya ninguna app abierta, dentro de su configuración de actividad en segundo plano."
+}

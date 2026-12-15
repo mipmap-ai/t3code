@@ -1,0 +1,9 @@
+{
+  "43dd2e67268f667a": ["Varningar om tidig återställning för ", ["provider"]],
+  "85d248ba71650201": "Användningsgräns återställd i förtid",
+  "a9d65ada28d2fff2": "Lägg till en CLI Proxy-hubb för att välja leverantörer.",
+  "abe8d54617bb1b26": "användningsgräns tidig återställning påfyllning veckovis kvot avisering push varning konto",
+  "b5914f69d7910f3a": "Varje inloggat konto bevakas separat.",
+  "ca95b86df27d709e": "Varningar om tidig återställning",
+  "fba6de9ce6fada5a": "Varna när ett hubbkontos gräns fylls på före den schemalagda återställningen. Värden fortsätter kontrollera när ingen app är öppen, inom sina inställningar för bakgrundsaktivitet."
+}

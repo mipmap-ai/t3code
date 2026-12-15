@@ -7,6 +7,7 @@ const messages = {
   question: "An agent has a question.",
   completed: "An agent finished a turn.",
   failed: "An agent encountered an error.",
+  usageReset: "A usage limit reset before its schedule.",
 };
 const encoder = new TextEncoder();
 const maxBytes = 16384;
@@ -53,14 +54,48 @@ const richKeys = new Set([
   "image",
   "progressCurrent",
   "progressTotal",
+  "provider",
+  "window",
 ]);
+
+const usageKeys = new Set([
+  "eventId",
+  "environmentId",
+  "kind",
+  "platform",
+  "token",
+  "rich",
+  "groupId",
+  "provider",
+  "window",
+  "project",
+]);
+
+function validUsageReset(event) {
+  return (
+    event.rich === "1" &&
+    /^[a-f0-9]{64}$/.test(event.groupId) &&
+    Object.keys(event).every((key) => usageKeys.has(key)) &&
+    [
+      ["provider", 40],
+      ["window", 40],
+      ["project", 80],
+    ].every(
+      ([key, maximum]) =>
+        !(key in event) ||
+        (event[key] && event[key].length <= maximum && !/[\p{Cc}\p{Cs}]/u.test(event[key])),
+    )
+  );
+}
 
 function validRich(event) {
   const digest = /^[a-f0-9]{64}$/;
   if (
     event.rich !== "1" ||
     !digest.test(event.groupId) ||
-    Object.keys(event).some((key) => !richKeys.has(key))
+    Object.keys(event).some((key) => !richKeys.has(key)) ||
+    "provider" in event ||
+    "window" in event
   )
     return false;
   if ("outcome" in event || "check" in event || "proofMessageId" in event) {
@@ -115,6 +150,7 @@ const titles = {
   progress: "Task in progress",
   completed: "Task completed",
   failed: "Task failed",
+  usageReset: "Usage limit reset early",
 };
 
 function applePayload(data, releaseAlert) {
@@ -130,8 +166,21 @@ function applePayload(data, releaseAlert) {
       ? "ULTRA_OPEN"
       : "ULTRA_" + kind.toUpperCase();
   const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
-  const body = [steps, detail].filter(Boolean).join(" · ") || messages[kind];
-  const { project: _project, detail: _detail, check: _check, ...routing } = data;
+  const limit = [data.provider, data.window].filter(Boolean).join(" · ");
+  const body =
+    kind === "usageReset"
+      ? limit
+        ? limit + " is available again."
+        : messages[kind]
+      : [steps, detail].filter(Boolean).join(" · ") || messages[kind];
+  const {
+    project: _project,
+    detail: _detail,
+    check: _check,
+    provider: _provider,
+    window: _window,
+    ...routing
+  } = data;
   return {
     aps: {
       alert: releaseAlert ?? {
@@ -139,7 +188,7 @@ function applePayload(data, releaseAlert) {
         ...(project ? { subtitle: project } : {}),
         body: verdict && !detail ? "Open Ultra to review the check." : body,
       },
-      category,
+      ...(kind === "usageReset" ? {} : { category }),
       "thread-id": groupId,
       ...(kind === "progress" ? { "interruption-level": "passive" } : { sound: "default" }),
       ...(image ? { "mutable-content": 1 } : {}),
@@ -190,6 +239,19 @@ async function parseEvent(request) {
   )
     return null;
   if (event.kind === "tagWatch") return validWatch(event, validId) ? event : null;
+  if (event.kind === "usageReset") {
+    const { eventId, environmentId, platform, token } = event;
+    if (
+      !validUsageReset(event) ||
+      !/^[a-f0-9]{64}$/.test(eventId ?? "") ||
+      !validId(environmentId) ||
+      (platform === "ios"
+        ? !/^[a-fA-F0-9]{64}$/.test(token ?? "")
+        : platform !== "android" || !/^[!-~]{16,4096}$/.test(token ?? ""))
+    )
+      return null;
+    return event;
+  }
   const { releasePlatform, releaseBuild, ...fields } = event;
   if (releasePlatform !== undefined || releaseBuild !== undefined) {
     if (

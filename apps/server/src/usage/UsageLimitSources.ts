@@ -33,6 +33,7 @@ import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { UsageResetAlerts } from "./UsageResetAlerts.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -150,13 +151,14 @@ function samePlainValue(left: unknown, right: unknown): boolean {
 }
 
 function watchedUsageLimitSettings(
-  settings: Pick<ServerSettings, "usageLimitSources" | "secretProviders">,
+  settings: Pick<ServerSettings, "usageLimitSources" | "secretProviders" | "usageResetAlerts">,
 ) {
   const hasEnabledSecretSource = Object.values(settings.usageLimitSources).some(
     (config) => config.enabled && typeof config.managementKey !== "string",
   );
   return {
     usageLimitSources: settings.usageLimitSources,
+    usageResetAlerts: settings.usageResetAlerts,
     ...(hasEnabledSecretSource ? { secretProviders: settings.secretProviders } : {}),
   };
 }
@@ -174,6 +176,7 @@ export const make = Effect.gen(function* () {
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const resetAlerts = yield* UsageResetAlerts;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
@@ -282,7 +285,9 @@ export const make = Effect.gen(function* () {
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    yield* publish(
+      yield* resetAlerts.observe(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots)),
+    );
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
@@ -308,15 +313,23 @@ export const make = Effect.gen(function* () {
       input.accountId,
       input.creditId,
     );
+    const previous = yield* Ref.get(stateRef);
+    if (result.outcome === "reset" || result.outcome === "alreadyRedeemed") {
+      yield* resetAlerts.redeemed(previous, input.sourceId, input.accountId);
+    }
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const snapshot = yield* readSource(input.sourceId, config);
-    const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    yield* publish(
+      yield* resetAlerts.observe(
+        previous.map((source) => (source.id === input.sourceId ? snapshot : source)),
+      ),
+    );
     return result;
   }, refreshLock.withPermits(1));
 
   const emptyWatchedSettings = {
     usageLimitSources: {} as ServerSettings["usageLimitSources"],
+    usageResetAlerts: {},
   };
   const settingsChanges = yield* settingsService.subscribeChanges;
   yield* Stream.concat(
@@ -346,7 +359,18 @@ export const make = Effect.gen(function* () {
       Effect.andThen(interval),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
-          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
+          ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" }).pipe(
+              // Reset alerts need readings while no client is open, within the host's power policy.
+              Effect.flatMap((viewed) =>
+                viewed
+                  ? Effect.succeed(true)
+                  : resetAlerts.watching.pipe(
+                      Effect.flatMap((watching) =>
+                        watching ? backgroundPolicy.shouldRunHostWork : Effect.succeed(false),
+                      ),
+                    ),
+              ),
+            )
           : Effect.succeed(false),
       ),
       Effect.flatMap((shouldRun) => (shouldRun ? refresh : Effect.void)),

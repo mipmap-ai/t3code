@@ -18,4 +18,6 @@
     <string name="ultra_passed">Kontrollen godkändes</string>
     <string name="ultra_failed">Kontrollen misslyckades</string>
     <string name="ultra_blocked">Verifieringen blockerades</string>
+    <string name="ultra_usage_reset_title">Användningsgräns återställd i förtid</string>
+    <string name="ultra_usage_reset_message">En användningsgräns är tillgänglig igen.</string>
 </resources>

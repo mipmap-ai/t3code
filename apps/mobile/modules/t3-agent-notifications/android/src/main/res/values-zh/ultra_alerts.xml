@@ -18,4 +18,6 @@
     <string name="ultra_passed">验证通过</string>
     <string name="ultra_failed">验证失败</string>
     <string name="ultra_blocked">验证受阻</string>
+    <string name="ultra_usage_reset_title">使用额度提前重置</string>
+    <string name="ultra_usage_reset_message">使用额度已再次可用。</string>
 </resources>

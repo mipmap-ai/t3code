@@ -42,6 +42,8 @@ import {
   type Outcome,
 } from "./VerifiedOutcome.ts";
 import { forkParked } from "../serverActivation.ts";
+import { UsageResetAlerts } from "../usage/UsageResetAlerts.ts";
+import type { UsageResetAlert } from "../usage/usageResetDetection.ts";
 
 const Polls = Schema.Struct({
   play: Schema.String,
@@ -125,6 +127,7 @@ export const Registration = Schema.Struct({
     failure: Schema.Boolean,
     previews: Schema.optionalKey(Schema.Boolean),
     progress: Schema.optionalKey(Schema.Boolean),
+    usageReset: Schema.optionalKey(Schema.Boolean),
   }),
 }).check(
   Schema.makeFilter(
@@ -420,10 +423,44 @@ export const payload = Effect.fnUntraced(function* (
   };
 });
 
+/** Alerts every host sends for one account share an event, so a phone paired to several hears one. */
+export const resetPayload = Effect.fnUntraced(function* (
+  alert: UsageResetAlert,
+  environmentId: EnvironmentId,
+  { token, platform, preferences: prefs }: Registration,
+) {
+  const digest = yield* Digest.Digest;
+  const hash = Effect.fnUntraced(function* (values: string[]) {
+    return yield* digest.digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(yield* encodeIdentity(values)),
+    );
+  });
+  const provider = previewText(alert.provider, 40);
+  const window = previewText(alert.reset.windowLabel, 40);
+  const account = prefs.previews === true && previewText(alert.account, 80);
+  return {
+    eventId: yield* hash(["usageReset", alert.reset.id, platform, token]),
+    environmentId,
+    kind: "usageReset" as const,
+    platform,
+    token,
+    rich: "1",
+    groupId: yield* hash(["usageReset", token]),
+    ...(provider ? { provider } : {}),
+    ...(window ? { window } : {}),
+    ...(account ? { project: account } : {}),
+  };
+});
+
+export type PushBody =
+  | Effect.Success<ReturnType<typeof payload>>
+  | Effect.Success<ReturnType<typeof resetPayload>>;
+
 export const makeRegistry = Effect.fnUntraced(function* <E, F>(
   store: Pick<ServerSecretStore["Service"], "get" | "set">,
   active: (id: AuthSessionId, rich: boolean) => Effect.Effect<boolean, E>,
-  send: (body: Effect.Success<ReturnType<typeof payload>>) => Effect.Effect<number, F>,
+  send: (body: PushBody) => Effect.Effect<number, F>,
 ) {
   const lock = yield* Semaphore.make(1);
   const read = store
@@ -515,7 +552,38 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
       ),
       Effect.map((results) => !results.includes(false)),
     );
-  return { register, unregister, deliver, read, active };
+  const deliverReset = (alert: UsageResetAlert, environmentId: EnvironmentId) =>
+    read.pipe(
+      Effect.flatMap((devices) =>
+        Effect.forEach(
+          devices.filter((device) => device.rich && device.preferences.usageReset === true),
+          (device) =>
+            Effect.gen(function* () {
+              for (const delay of [0, 1000, 4000]) {
+                if (delay > 0) yield* Effect.sleep(delay);
+                if (!(yield* active(device.sessionId, true)))
+                  return yield* unregister(device.sessionId, device.token);
+                const latest = (yield* read).find(
+                  (d) =>
+                    d.sessionId === device.sessionId &&
+                    d.token === device.token &&
+                    d.platform === device.platform,
+                );
+                if (!latest?.rich || latest.preferences.usageReset !== true) return;
+                const status = yield* send(yield* resetPayload(alert, environmentId, latest)).pipe(
+                  Effect.timeout("8 seconds"),
+                  Effect.orElseSucceed(() => 503),
+                );
+                if (status === 410) return yield* unregister(device.sessionId, device.token);
+                if (status !== 429 && status < 500) return;
+              }
+              yield* Effect.logWarning("Ultra push retries exhausted");
+            }).pipe(Effect.catch(() => Effect.logWarning("Ultra push device check failed"))),
+          { concurrency: 4, discard: true },
+        ),
+      ),
+    );
+  return { register, unregister, deliver, deliverReset, read, active };
 });
 
 export const Recheck = Schema.Struct({
@@ -645,6 +713,16 @@ export const layer = Layer.effect(
       Effect.orElseSucceed(() => false),
     );
     if (config !== null) {
+      const resetAlerts = yield* UsageResetAlerts;
+      yield* forkParked(
+        resetAlerts.alerts.pipe(
+          Stream.runForEach((alert) =>
+            registry
+              .deliverReset(alert, environmentId)
+              .pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable"))),
+          ),
+        ),
+      );
       const delivered = new Map<AuthSessionId, { signature: string; time: number }>();
       const refresh = Effect.gen(function* () {
         const tags = (yield* settings.getSettings).watchedThreadTags;

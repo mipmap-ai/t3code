@@ -18,4 +18,6 @@
     <string name="ultra_passed">Prüfung bestanden</string>
     <string name="ultra_failed">Prüfung fehlgeschlagen</string>
     <string name="ultra_blocked">Prüfung blockiert</string>
+    <string name="ultra_usage_reset_title">Nutzungslimit früher zurückgesetzt</string>
+    <string name="ultra_usage_reset_message">Ein Nutzungslimit ist wieder verfügbar.</string>
 </resources>

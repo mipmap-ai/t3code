@@ -22,6 +22,7 @@ const NotificationCategorySchema = Schema.Literals([
   "guide-ready",
   "guide-failed",
   "picks",
+  "usage-reset",
 ]);
 export type NotificationCategory = typeof NotificationCategorySchema.Type;
 

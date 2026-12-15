@@ -34,7 +34,8 @@ internal object UltraAlerts {
     "question" to (R.string.ultra_question_title to R.string.ultra_question_message),
     "progress" to (R.string.ultra_progress_title to R.string.ultra_progress_message),
     "completed" to (R.string.ultra_completed_title to R.string.ultra_completed_message),
-    "failed" to (R.string.ultra_failed_title to R.string.ultra_failed_message)
+    "failed" to (R.string.ultra_failed_title to R.string.ultra_failed_message),
+    "usageReset" to (R.string.ultra_usage_reset_title to R.string.ultra_usage_reset_message)
   )
   private val routingKeys = setOf(
     "rich",
@@ -86,7 +87,9 @@ internal object UltraAlerts {
     val environment = data["environmentId"].orEmpty()
     val thread = data["threadId"].orEmpty()
     val kind = data["kind"]
-    val hasTarget = environment.isNotBlank() && thread.isNotBlank()
+    // A usage reset belongs to an account, not a thread.
+    val usage = kind == "usageReset"
+    val hasTarget = environment.isNotBlank() && (usage || thread.isNotBlank())
     if (!digest.matches(event) || !hasTarget ||
       kind !in labels
     ) {
@@ -102,7 +105,7 @@ internal object UltraAlerts {
     val path = "/threads/${Uri.encode(environment)}/${Uri.encode(thread)}"
     return when {
       !remember(context, event, run, terminal) -> null
-      AgentNotifications.isThreadVisible(path) -> {
+      !usage && AgentNotifications.isThreadVisible(path) -> {
         if (terminal) ExpoPresentationDelegate(context).dismissNotifications(listOf(tag))
         null
       }
@@ -142,7 +145,9 @@ internal object UltraAlerts {
       "blocked" -> R.string.ultra_blocked
       else -> null
     }
-    val message = context.getString(if (verdict == null) messageId else R.string.ultra_proof)
+    val limit = listOfNotNull(data["provider"]?.take(40), data["window"]?.take(40))
+      .joinToString(" · ").takeIf { kind == "usageReset" && it.isNotEmpty() }
+    val message = limit ?: context.getString(if (verdict == null) messageId else R.string.ultra_proof)
     val title = if (verdict == null) context.getString(titleId) else
       listOfNotNull(context.getString(verdict), data["check"]?.take(64)).joinToString(" · ")
     val detail = data["detail"]?.take(180)
@@ -195,14 +200,17 @@ internal object UltraAlerts {
       )
     }
     val label = when {
+      kind == "usageReset" -> null
       verdict != null -> R.string.ultra_proof
       kind == "approval" -> R.string.ultra_review
       else -> R.string.ultra_open_thread
     }
-    builder.addAction(
-      NotificationCompat.Action.Builder(0, context.getString(label), open)
-        .setAuthenticationRequired(true).build()
-    )
+    if (label != null) {
+      builder.addAction(
+        NotificationCompat.Action.Builder(0, context.getString(label), open)
+          .setAuthenticationRequired(true).build()
+      )
+    }
     return builder.build()
   }
 

@@ -11,6 +11,7 @@ import {
   TurnItemId,
   MessageId,
   NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
@@ -45,6 +46,8 @@ import {
   makeReleaseNotifier,
   pollChannel,
   payload,
+  type PushBody,
+  resetPayload,
   UltraPush,
 } from "./UltraPush.ts";
 
@@ -67,7 +70,7 @@ const current = Effect.succeed(context);
 const noPreview = () => Effect.succeed({});
 const fixture = Effect.gen(function* () {
   const data = yield* Ref.make(Option.none<Uint8Array>());
-  const sent: Array<Effect.Success<ReturnType<typeof payload>>> = [];
+  const sent: Array<PushBody> = [];
   const revoked = new Set<AuthSessionId>();
   const statuses: number[] = [];
   const create = makeRegistry(
@@ -341,6 +344,51 @@ describe("Ultra push", () => {
       assert.equal(previewText("Yarn token=abc", 180), undefined);
       assert.equal(previewText("Status\nready", 180), "Status ready");
     }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect(
+    "sends usage resets only to phones that opted in, with the account behind previews",
+    () =>
+      Effect.gen(function* () {
+        const { create, sent } = yield* fixture;
+        const registry = yield* create;
+        const rich = { ...first, rich: true } as const;
+        const opted = { ...rich, preferences: { ...rich.preferences, usageReset: true } };
+        const previewing = {
+          ...second,
+          rich: true,
+          preferences: { ...opted.preferences, previews: true },
+        } as const;
+        yield* registry.register(sessionId, rich);
+        const alert = {
+          reset: {
+            id: "reset",
+            windowId: "weekly",
+            windowLabel: "Weekly",
+            previousUsedPercent: 98.3,
+            scheduledResetAt: "2026-12-18T09:00:00.000Z",
+            detectedAt: "2026-12-15T12:00:00.000Z",
+          },
+          driver: ProviderDriverKind.make("codex"),
+          provider: "Codex",
+          account: "dev@example.com",
+        };
+        const env = EnvironmentId.make("env");
+        yield* registry.deliverReset(alert, env);
+        assert.deepEqual(sent, []);
+        yield* registry.register(sessionId, opted);
+        yield* registry.register(secondId, previewing);
+        yield* registry.deliverReset(alert, env);
+        assert.deepEqual(sent, [
+          yield* resetPayload(alert, env, opted),
+          yield* resetPayload(alert, env, previewing),
+        ]);
+        assert.deepInclude(sent[0], { kind: "usageReset", provider: "Codex", window: "Weekly" });
+        assert.notProperty(sent[0], "project");
+        assert.notProperty(sent[0], "threadId");
+        assert.deepInclude(sent[1], { project: "dev@example.com" });
+        const other = yield* resetPayload(alert, EnvironmentId.make("other"), opted);
+        assert.equal(other.eventId, sent[0]?.eventId);
+      }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect("uses only the watched run, verifier, build and consistent exit status", () =>
     Effect.gen(function* () {
