@@ -844,6 +844,7 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
     activityRunStartedAt: null,
     activityRunStatus: null,
     blockedOnThreadWait: false,
+    waitingForCapacity: false,
     status: "running",
     lastError: null,
     lastErrorClass: null,

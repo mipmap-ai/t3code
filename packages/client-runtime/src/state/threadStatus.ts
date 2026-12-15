@@ -9,6 +9,7 @@ export type ThreadListStatus =
   | "input"
   | "request"
   | "preparing"
+  | "queued"
   | "working"
   | "waiting"
   | "failed"
@@ -23,6 +24,7 @@ export type ThreadListStatusInput = Pick<
   | "pendingGuestMessageCount"
   | "runtime"
   | "blockedOnThreadWait"
+  | "waitingForCapacity"
   | "connectionPhase"
   | "remoteWorking"
 > & {
@@ -68,6 +70,9 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (thread.runtime?.status === "preparing") {
     return "preparing";
   }
+  if (thread.runtime?.status === "starting" && thread.waitingForCapacity === true) {
+    return "queued";
+  }
   if (
     thread.runtime !== null &&
     ["queued", "starting", "running", "waiting"].includes(thread.runtime.status)
@@ -108,7 +113,12 @@ export function shouldRecedeThreadListRow(input: {
   ) {
     return false;
   }
-  if (input.status === "preparing" || input.status === "working" || input.status === "waiting") {
+  if (
+    input.status === "preparing" ||
+    input.status === "queued" ||
+    input.status === "working" ||
+    input.status === "waiting"
+  ) {
     return true;
   }
   if (input.status === "ready" || input.status === "approval") {
