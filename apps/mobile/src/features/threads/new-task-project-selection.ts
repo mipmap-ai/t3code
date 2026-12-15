@@ -72,27 +72,34 @@ export function filterProjectScopes(
   if (!query) return scopes;
   return scopes.flatMap((scope) => {
     if (fold(scope.title).includes(query)) return [scope];
-    const matches = scope.projects.filter(
-      (project) =>
-        fold(project.title).includes(query) || fold(project.workspaceRoot).includes(query),
-    );
+    const titleMatches = scope.projects.filter((project) => fold(project.title).includes(query));
+    const matches =
+      titleMatches.length > 0
+        ? titleMatches
+        : scope.projects.filter((project) => fold(project.workspaceRoot).includes(query));
     if (matches.length === 0) return [];
     if (matches.length === scope.projects.length) return [scope];
-    // A checkout grouped under its repository's name is found by its own name, so the row shows
-    // and opens that checkout instead of the group.
-    const titles = new Set(matches.map((project) => project.title));
-    const matchedKeys = new Set(matches.map((project) => `${project.environmentId}:${project.id}`));
-    return [
-      {
+    // A checkout grouped under its repository's name is found by its own name, so its row shows
+    // and opens that checkout instead of the group. Copies with the same name share a row.
+    const byTitle = new Map<string, EnvironmentProject[]>();
+    for (const project of matches) {
+      byTitle.set(project.title, [...(byTitle.get(project.title) ?? []), project]);
+    }
+    return [...byTitle].map(([title, projects]) => {
+      const keys = new Set(projects.map((project) => `${project.environmentId}:${project.id}`));
+      return {
         ...scope,
-        title: titles.size === 1 ? matches[0]!.title : scope.title,
-        representative: matches.includes(scope.representative) ? scope.representative : matches[0]!,
-        projects: matches,
+        key: byTitle.size === 1 ? scope.key : `${scope.key}\u0000${title}`,
+        title,
+        representative: projects.includes(scope.representative)
+          ? scope.representative
+          : projects[0]!,
+        projects,
         projectRefs: scope.projectRefs.filter((ref) =>
-          matchedKeys.has(`${ref.environmentId}:${ref.projectId}`),
+          keys.has(`${ref.environmentId}:${ref.projectId}`),
         ),
-      },
-    ];
+      };
+    });
   });
 }
 

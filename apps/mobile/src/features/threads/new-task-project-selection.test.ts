@@ -115,6 +115,31 @@ describe("filterProjectScopes", () => {
     // The group's own name still offers the whole group.
     expect(filterProjectScopes([scope], "t3 code")).toEqual([scope]);
   });
+
+  it("prefers a checkout named for the search over one whose folder path contains it", () => {
+    const repo = "github.com/t3tools/t3code";
+    const named = makeProject("named", "mac", { title: "Ultra", repositoryKey: repo });
+    const nested = makeProject("nested", "mac", {
+      title: "server",
+      workspaceRoot: "/work/ultra-search/apps/server",
+      repositoryKey: repo,
+    });
+    const other = makeProject("other", "mac", {
+      title: "t3code",
+      workspaceRoot: "/home/t3code",
+      repositoryKey: repo,
+    });
+    const scope = makeScope([other, named, nested]);
+
+    expect(filterProjectScopes([scope], "ultra").map((found) => found.projects)).toEqual([[named]]);
+    // With only path matches, each differently named checkout gets its own row.
+    const byPath = filterProjectScopes([scope], "/work/");
+    expect(byPath.map((found) => [found.title, found.projects])).toEqual([
+      ["Ultra", [named]],
+      ["server", [nested]],
+    ]);
+    expect(new Set(byPath.map((found) => found.key)).size).toBe(2);
+  });
 });
 
 describe("newTaskListEnvironmentId", () => {
