@@ -9,6 +9,8 @@ import {
 } from "react";
 import { View } from "react-native";
 
+import { hasCollapsedThreadListV2ActiveHeader } from "./threadListV2";
+
 export const THREAD_LIST_SHELF_SPACER_KEY = "v2-shelf-spacer";
 
 export interface ThreadListV2ShelfSpacerItem {
@@ -33,6 +35,7 @@ function isShelfHeaderItem(item: { readonly type: string }): boolean {
 export function insertThreadListShelfSpacer<T extends { readonly type: string }>(
   items: ReadonlyArray<T>,
 ): ReadonlyArray<T | ThreadListV2ShelfSpacerItem> {
+  if (hasCollapsedThreadListV2ActiveHeader(items)) return items;
   const firstShelfIndex = items.findIndex(isShelfHeaderItem);
   if (firstShelfIndex < 0) return items;
   return [...items.slice(0, firstShelfIndex), SHELF_SPACER_ITEM, ...items.slice(firstShelfIndex)];
