@@ -101,11 +101,13 @@ import {
   type ThreadListV2ListItem,
 } from "../threads/threadListV2";
 import {
-  insertThreadListShelfSpacer,
   ThreadListV2ShelfSpacer,
   useThreadListShelfAnchor,
-  type ThreadListV2ShelfSpacerItem,
 } from "../threads/thread-list-shelf-anchor";
+import {
+  insertThreadListShelfSpacer,
+  type ThreadListV2ShelfSpacerItem,
+} from "../threads/thread-list-shelf-spacer";
 import { useThreadListScrollAnchor } from "../threads/thread-list-scroll-anchor";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";

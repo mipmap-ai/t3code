@@ -112,12 +112,11 @@ import {
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   type ThreadListV2ListItem,
 } from "./threadListV2";
+import { ThreadListV2ShelfSpacer, useThreadListShelfAnchor } from "./thread-list-shelf-anchor";
 import {
   insertThreadListShelfSpacer,
-  ThreadListV2ShelfSpacer,
-  useThreadListShelfAnchor,
   type ThreadListV2ShelfSpacerItem,
-} from "./thread-list-shelf-anchor";
+} from "./thread-list-shelf-spacer";
 import { useThreadListScrollAnchor } from "./thread-list-scroll-anchor";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
