@@ -23,6 +23,7 @@ import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { TerminalContextSheet } from "./TerminalContextSheet";
+import { useVoicePillBottomClearance } from "../voice-input/voicePillClearance";
 import { hasNativeTerminalSurface, supportsNativeTerminalOutput } from "./nativeTerminalModule";
 import * as Clipboard from "expo-clipboard";
 import * as Schema from "effect/Schema";
@@ -640,6 +641,13 @@ function ThreadTerminal(props: {
       : !SHOWCASE_ENABLED;
   const terminalBottomInset =
     (isKeyboardVisible ? keyboardHeight : 0) + (isAccessoryVisible ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  useVoicePillBottomClearance(
+    isAccessoryVisible
+      ? { kind: "sticky", bottom: TERMINAL_ACCESSORY_HEIGHT + 8, keyboardOffset: 0 }
+      : Platform.OS === "android" && !isKeyboardVisible
+        ? { kind: "safeArea", offset: 57 }
+        : null,
+  );
 
   const terminalMenuSessions: ReadonlyArray<TerminalMenuSession> = buildTerminalMenuSessions(
     {

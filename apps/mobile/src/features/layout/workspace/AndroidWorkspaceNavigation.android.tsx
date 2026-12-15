@@ -42,6 +42,7 @@ import {
 
 // Matches RAIL_WIDTH in the native rail.
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
+export const ANDROID_WORKSPACE_BAR_HEIGHT = 80;
 
 interface NativeNavigationProps extends ViewProps {
   readonly rail: boolean;
@@ -214,7 +215,7 @@ export function AndroidWorkspaceNavigation(props: {
                   width: metrics.pill + 2 * FLOATING_TABS.shadow,
                   height: metrics.height + 2 * FLOATING_TABS.shadow,
                 }
-              : { height: 80 * Math.max(1, scale) }
+              : { height: ANDROID_WORKSPACE_BAR_HEIGHT * Math.max(1, scale) }
         }
       />
     </View>
