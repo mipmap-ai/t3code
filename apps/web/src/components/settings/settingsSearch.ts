@@ -1324,6 +1324,15 @@ const SETTINGS_SEARCH_ITEMS = [
     providerSettingsOnly: true,
   },
   {
+    id: "usage-reset-alerts",
+    title: msg("Early reset alerts"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg("usage limit reset early refill weekly allowance notification push alert account"),
+    ],
+    providerSettingsOnly: true,
+  },
+  {
     id: "text-generators",
     title: msg("Text generators"),
     to: "/settings/providers",

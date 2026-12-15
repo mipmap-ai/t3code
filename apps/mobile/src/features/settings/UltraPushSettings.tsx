@@ -60,6 +60,7 @@ export function UltraPushSettings() {
     ["progress", gt`Task progress`],
     ["completion", gt`Completed turns`],
     ["failure", gt`Failed turns`],
+    ["usageReset", gt`Early usage limit resets`],
   ] as const;
   const subtitle =
     status === "failed"
@@ -101,7 +102,10 @@ export function UltraPushSettings() {
         </SettingsSection>
         {preferences.enabled && (
           <>
-            <SettingsSection title={gt`Notify me about`}>
+            <SettingsSection
+              title={gt`Notify me about`}
+              footer={gt`Choose which providers each server watches for early usage limit resets in Settings, Providers.`}
+            >
               {rows.map(([key, label]) => (
                 <SettingsSwitchRow
                   key={key}
@@ -113,7 +117,7 @@ export function UltraPushSettings() {
               ))}
             </SettingsSection>
             <SettingsSection
-              footer={gt`Previews send project names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
+              footer={gt`Previews send project names, account names, text, and thumbnails through Cloudflare and Apple or Google. Your device settings control what appears on the lock screen.`}
             >
               <SettingsSwitchRow
                 label={gt`Content previews`}

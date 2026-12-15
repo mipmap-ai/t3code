@@ -11,6 +11,7 @@ import {
   BookOpenIcon,
   CircleAlertIcon,
   CircleCheckIcon,
+  GaugeIcon,
   MessageCircleQuestionIcon,
   ScaleIcon,
   ShieldQuestionIcon,
@@ -40,6 +41,7 @@ import { ProjectFavicon } from "./ProjectFavicon";
 import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { Button } from "./ui/button";
+import { showUsageLimitsNext } from "./usage/usagePagePreferences";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
@@ -63,6 +65,8 @@ function categoryLabel(category: NotificationCategory, resolve: MessageResolver)
       return resolve(msg("Review guide failed"));
     case "picks":
       return resolve(msg("Picks requested"));
+    case "usage-reset":
+      return resolve(msg("Usage limit reset early"));
   }
 }
 
@@ -102,6 +106,15 @@ function CategoryGlyph({ category }: { readonly category: NotificationCategory }
           className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-info/15 text-info-foreground"
         >
           <ScaleIcon className="size-3.5" />
+        </span>
+      );
+    case "usage-reset":
+      return (
+        <span
+          aria-hidden
+          className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-success/15 text-success-foreground"
+        >
+          <GaugeIcon className="size-3.5" />
         </span>
       );
     case "approval":
@@ -352,6 +365,13 @@ const NotificationCenterButtonInner = memo(function NotificationCenterButtonInne
                 batchId: item.target.batchId,
               },
       });
+      return;
+    }
+
+    if (item.category === "usage-reset") {
+      markRead(item.id);
+      showUsageLimitsNext();
+      void navigate({ to: "/usage" });
       return;
     }
 

@@ -479,6 +479,62 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("usage resets need no thread and keep the account behind previews", async (t) => {
+  const { send, calls } = fixture(t, { ...apple, ...google }, (url) =>
+    url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
+  );
+  const reset = {
+    eventId: "e".repeat(64),
+    environmentId: "mini",
+    kind: "usageReset",
+    ...rich,
+    provider: "Codex",
+    window: "Weekly",
+  };
+  for (const patch of [
+    { rich: undefined },
+    { threadId: "thread-1" },
+    { runId },
+    { detail: "extra" },
+    { provider: "x".repeat(41) },
+    { window: "bad\n" },
+  ]) {
+    const event = { ...reset, platform: "ios", token: ios.token, ...patch };
+    NodeAssert.equal((await send(event)).status, 400);
+  }
+  NodeAssert.equal(calls.length, 0);
+  const iosEvent = { ...reset, platform: "ios", token: ios.token };
+  NodeAssert.equal((await send(iosEvent)).status, 204);
+  const apns = JSON.parse(calls.at(-1).body);
+  NodeAssert.equal(apns.aps.alert.title, "Usage limit reset early");
+  NodeAssert.equal(apns.aps.alert.body, "Codex · Weekly is available again.");
+  NodeAssert.equal(apns.aps.alert.subtitle, undefined);
+  NodeAssert.equal(apns.aps.category, undefined);
+  NodeAssert.equal(apns.body.provider, undefined);
+  const previewed = { ...iosEvent, eventId: "f".repeat(64), project: "dev@example.com" };
+  NodeAssert.equal((await send(previewed)).status, 204);
+  NodeAssert.equal(JSON.parse(calls.at(-1).body).aps.alert.subtitle, "dev@example.com");
+  NodeAssert.equal((await send(previewed)).status, 204);
+  NodeAssert.equal(calls.filter((call) => call.url.includes("push.apple.com")).length, 2);
+  const androidEvent = {
+    ...reset,
+    eventId: "1".repeat(64),
+    platform: "android",
+    token: android.token,
+  };
+  NodeAssert.equal((await send(androidEvent)).status, 204);
+  const { message } = JSON.parse(calls.at(-1).body);
+  NodeAssert.equal(message.notification, undefined);
+  NodeAssert.deepEqual(message.data, {
+    eventId: androidEvent.eventId,
+    environmentId: "mini",
+    kind: "usageReset",
+    ...rich,
+    provider: "Codex",
+    window: "Weekly",
+  });
+});
+
 NodeTest.test("ordinary completed turns keep generic copy without previews", async (t) => {
   const { send, calls } = fixture(t, apple, () => new Response());
   for (const format of [{}, { ...rich, runId, eventId: "1".repeat(64) }]) {

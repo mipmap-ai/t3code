@@ -411,6 +411,15 @@ export interface ThreadListV2ActiveHeaderListItem {
   readonly disabled: boolean;
 }
 
+/** A collapsed Active section keeps the shelves right below its header instead of docking them at the bottom. */
+export function hasCollapsedThreadListV2ActiveHeader(
+  items: ReadonlyArray<{ readonly type: string }>,
+): boolean {
+  return items.some(
+    (item) => item.type === "v2-active-header" && "expanded" in item && item.expanded === false,
+  );
+}
+
 export interface ThreadListV2WorkingShelfListItem {
   readonly type: "v2-working-shelf";
   readonly key: "v2-working-shelf";

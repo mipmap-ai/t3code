@@ -1,17 +1,30 @@
 {
   "0ee1afbb50bee8a1": "Serwery offline otrzymają zmiany po ponownym połączeniu.",
+  "213a59a459dffa25": "W Ustawieniach, Dostawcy wybierz, których dostawców każdy serwer obserwuje pod kątem wcześniejszych resetów limitów użycia.",
   "21684bb9088132de": "Prośby o zatwierdzenie",
   "27019536ed38cff6": "Ta prośba już nie oczekuje na odpowiedź.",
-  "3144c730121c44da": "Podgląd wysyła nazwy projektów, tekst i miniatury za pośrednictwem Cloudflare oraz Apple lub Google. Ustawienia urządzenia określają, co widać na ekranie blokady.",
   "3238b35bfb90805e": "Uruchom ponownie",
+  "35efc83729c3cae4": "Host sprawdza dalej, gdy żadna aplikacja nie jest otwarta, i wstrzymuje się, gdy jest uśpiony lub ograniczony przez aktywność w tle.",
+  "3d81a7f4aebb8364": "Podgląd wysyła nazwy projektów, nazwy kont, tekst i miniatury za pośrednictwem Cloudflare oraz Apple lub Google. Ustawienia urządzenia określają, co widać na ekranie blokady.",
   "3ec252e98dec584c": "Podgląd treści",
   "5066d11ccd6049d1": "Alerty są włączone dla połączonych serwerów.",
   "60349195ed338906": "Nie udało się zapisać ustawień powiadomień.",
   "76f8ed0f90a3dc40": "Niektóre serwery nie mogły zaktualizować alertów. Sprawdź ich konfigurację powiadomień push i połącz się ponownie.",
+  "78430708f500ba2e": ["Alerty o wcześniejszym resecie · ", ["environment"]],
   "8398f1aacb6fa13c": "Czeka na ten wątek",
   "86278338501a7970": "Powiadamiaj mnie o",
+  "8d3ed709e2a7274d": "Host sprawdza dalej, gdy żadna aplikacja nie jest otwarta, i wstrzymuje się, gdy jest zablokowany, uśpiony lub ograniczony przez aktywność w tle.",
   "8f8f343c71bbf387": "Sprawdź prośbę",
   "9700c9049eca60f7": "Powiązane wątki",
+  "a9d65ada28d2fff2": "Dodaj hub CLI Proxy, aby wybrać dostawców.",
+  "ad990fc051d64daf": "Sprawdzanie jest wyłączone, dopóki odświeżanie dostawców jest wyłączone w ustawieniach aktywności w tle hosta.",
+  "af54f985dddc3d77": "Wcześniejsze resety limitów użycia",
+  "b5914f69d7910f3a": "Każde zalogowane konto jest obserwowane osobno.",
+  "b592a080065b5d7a": [
+    "Ta sesja nie może wybrać dostawców obserwowanych przez ",
+    ["environment"],
+    "."
+  ],
   "b87ec67a0086bd70": "Nie udało się rozpocząć kontroli. Otwórz wątek, aby sprawdzić szczegóły.",
   "ca226a928b691f82": "Oczekiwanie na sparowany serwer przez Tailscale lub HTTPS.",
   "cf89c8609f7d9be1": "Pytania",
@@ -23,5 +36,6 @@
   "dd2388800809f0b1": "Odbieraj alerty z serwerów sparowanych bezpośrednio przez Tailscale lub HTTPS.",
   "e828fb873e478382": "Zakończone tury",
   "f385abbe0838de5b": "Nieudane tury",
+  "f835e4b8e4459ecc": "Twój hub CLI Proxy nie pokazuje teraz żadnych kont.",
   "ff674551cb3f96d7": "Zezwól na powiadomienia w ustawieniach systemu."
 }

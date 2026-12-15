@@ -1,0 +1,12 @@
+{
+  "43dd2e67268f667a": ["Alerty o wcześniejszym resecie dla ", ["provider"]],
+  "85d248ba71650201": "Limit użycia zresetowany wcześniej",
+  "8cf69baa216ebb8d": "Powiadamiaj, gdy limit konta w hubie odnowi się przed zaplanowanym resetem. Host sprawdza dalej, gdy żadna aplikacja nie jest otwarta, i wstrzymuje się, gdy jest uśpiony lub ograniczony przez aktywność w tle.",
+  "a9d65ada28d2fff2": "Dodaj hub CLI Proxy, aby wybrać dostawców.",
+  "abe8d54617bb1b26": "limit użycia wcześniejszy reset odnowienie tygodniowy przydział powiadomienie push alert konto",
+  "b5914f69d7910f3a": "Każde zalogowane konto jest obserwowane osobno.",
+  "ca95b86df27d709e": "Alerty o wcześniejszym resecie",
+  "ea817a09c20d1f91": "Powiadamiaj, gdy limit konta w hubie odnowi się przed zaplanowanym resetem. Host sprawdza dalej, gdy żadna aplikacja nie jest otwarta, i wstrzymuje się, gdy jest zablokowany, uśpiony lub ograniczony przez aktywność w tle.",
+  "f0fcb62bfbbac99f": "Powiadamiaj, gdy limit konta w hubie odnowi się przed zaplanowanym resetem. Sprawdzanie jest wyłączone, dopóki odświeżanie dostawców jest wyłączone w Aktywności w tle.",
+  "f835e4b8e4459ecc": "Twój hub CLI Proxy nie pokazuje teraz żadnych kont."
+}

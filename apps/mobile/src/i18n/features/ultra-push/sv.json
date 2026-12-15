@@ -1,17 +1,30 @@
 {
   "0ee1afbb50bee8a1": "Frånkopplade servrar får ändringarna när du ansluter igen.",
+  "213a59a459dffa25": "Välj under Inställningar, Leverantörer vilka leverantörer varje server bevakar för tidiga återställningar av användningsgränser.",
   "21684bb9088132de": "Begäran om godkännande",
   "27019536ed38cff6": "Den här begäran väntar inte längre på svar.",
-  "3144c730121c44da": "Förhandsvisningar skickar projektnamn, text och miniatyrbilder via Cloudflare och Apple eller Google. Enhetens inställningar styr vad som visas på låsskärmen.",
   "3238b35bfb90805e": "Kör igen",
+  "35efc83729c3cae4": "Värden fortsätter kontrollera när ingen app är öppen och pausar medan den är i viloläge eller begränsas av bakgrundsaktivitet.",
+  "3d81a7f4aebb8364": "Förhandsvisningar skickar projektnamn, kontonamn, text och miniatyrbilder via Cloudflare och Apple eller Google. Enhetens inställningar styr vad som visas på låsskärmen.",
   "3ec252e98dec584c": "Förhandsvisning av innehåll",
   "5066d11ccd6049d1": "Aviseringar är aktiverade för anslutna servrar.",
   "60349195ed338906": "Det gick inte att spara aviseringsinställningarna.",
   "76f8ed0f90a3dc40": "Vissa servrar kunde inte uppdatera aviseringar. Kontrollera deras pushinställningar och anslut igen.",
+  "78430708f500ba2e": ["Varningar om tidig återställning · ", ["environment"]],
   "8398f1aacb6fa13c": "Väntar på den här tråden",
   "86278338501a7970": "Meddela mig om",
+  "8d3ed709e2a7274d": "Värden fortsätter kontrollera när ingen app är öppen och pausar medan den är låst, i viloläge eller begränsas av bakgrundsaktivitet.",
   "8f8f343c71bbf387": "Granska begäran",
   "9700c9049eca60f7": "Relaterade trådar",
+  "a9d65ada28d2fff2": "Lägg till en CLI Proxy-hubb för att välja leverantörer.",
+  "ad990fc051d64daf": "Kontrollerna är avstängda medan leverantörsuppdatering är avstängd i värdens inställningar för bakgrundsaktivitet.",
+  "af54f985dddc3d77": "Tidiga återställningar av gränser",
+  "b5914f69d7910f3a": "Varje inloggat konto bevakas separat.",
+  "b592a080065b5d7a": [
+    "Den här sessionen kan inte välja vilka leverantörer ",
+    ["environment"],
+    " bevakar."
+  ],
   "b87ec67a0086bd70": "Det gick inte att starta kontrollen. Öppna tråden för mer information.",
   "ca226a928b691f82": "Väntar på en parkopplad server via Tailscale eller HTTPS.",
   "cf89c8609f7d9be1": "Frågor",
@@ -23,5 +36,6 @@
   "dd2388800809f0b1": "Ta emot aviseringar från servrar som parkopplats direkt via Tailscale eller HTTPS.",
   "e828fb873e478382": "Slutförda turer",
   "f385abbe0838de5b": "Misslyckade turer",
+  "f835e4b8e4459ecc": "Din CLI Proxy-hubb listar inga konton just nu.",
   "ff674551cb3f96d7": "Tillåt aviseringar i systeminställningarna."
 }

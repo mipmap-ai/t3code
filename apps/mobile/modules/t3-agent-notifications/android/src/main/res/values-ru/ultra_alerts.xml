@@ -18,4 +18,6 @@
     <string name="ultra_passed">Проверка пройдена</string>
     <string name="ultra_failed">Проверка не пройдена</string>
     <string name="ultra_blocked">Проверка заблокирована</string>
+    <string name="ultra_usage_reset_title">Лимит использования сброшен досрочно</string>
+    <string name="ultra_usage_reset_message">Лимит использования снова доступен.</string>
 </resources>

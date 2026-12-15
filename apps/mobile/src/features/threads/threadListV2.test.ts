@@ -47,6 +47,7 @@ import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
+  hasCollapsedThreadListV2ActiveHeader,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
@@ -68,6 +69,24 @@ function makeThread(
 }
 
 const NOW = "2026-06-02T00:00:00.000Z";
+
+describe("hasCollapsedThreadListV2ActiveHeader", () => {
+  const header = (expanded: boolean) => ({
+    type: "v2-active-header",
+    key: "v2-active-header",
+    count: 2,
+    expanded,
+    disabled: false,
+  });
+  const shelf = { type: "v2-settled-shelf", key: "v2-settled-shelf", expanded: false };
+
+  it("is true only while the Active header is collapsed", () => {
+    expect(hasCollapsedThreadListV2ActiveHeader([header(false), shelf])).toBe(true);
+    expect(hasCollapsedThreadListV2ActiveHeader([header(true), shelf])).toBe(false);
+    // A collapsed shelf is not the Active section.
+    expect(hasCollapsedThreadListV2ActiveHeader([shelf])).toBe(false);
+  });
+});
 
 describe("layoutThreadListV2RowMenuActions", () => {
   const actions = (...ids: string[]): MenuAction[] => ids.map((id) => ({ id, title: id }));

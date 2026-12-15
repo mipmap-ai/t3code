@@ -18,4 +18,6 @@
     <string name="ultra_passed">Kontrola zakończona pomyślnie</string>
     <string name="ultra_failed">Kontrola nie powiodła się</string>
     <string name="ultra_blocked">Weryfikacja zablokowana</string>
+    <string name="ultra_usage_reset_title">Limit użycia zresetowany wcześniej</string>
+    <string name="ultra_usage_reset_message">Limit użycia jest znowu dostępny.</string>
 </resources>
