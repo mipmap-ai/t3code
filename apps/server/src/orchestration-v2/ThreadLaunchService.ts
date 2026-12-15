@@ -1,3 +1,6 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ServerConfig from "../config.ts";
+import { resolveWorktreesDirectory, worktreeSpaceWarning } from "../worktreesDirectory.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
@@ -340,6 +343,8 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const home = yield* HostProcess.HomeDirectory;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -884,6 +889,25 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
+        const destination = Option.isNone(config)
+          ? null
+          : resolveWorktreesDirectory(
+              yield* serverSettings.getSettings.pipe(
+                Effect.map((settings) => settings.worktreesDirectory),
+                Effect.orElseSucceed(() => ""),
+              ),
+              config.value.worktreesDir,
+              path,
+              home,
+            );
+        const diskWarning =
+          destination === null
+            ? null
+            : yield* Effect.promise(() => worktreeSpaceWarning(destination, path.dirname)).pipe(
+                Effect.timeoutOption("1 second"),
+                Effect.map(Option.getOrNull),
+              );
+        if (diskWarning) yield* setupTracker.stage(threadId, "checkout", { detail: diskWarning });
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
           onWorktreeClaimed: (path) =>
@@ -999,9 +1023,10 @@ const make = Effect.gen(function* () {
               : stage,
           ),
         }));
-        yield* leftOutDetail === undefined
+        const checkoutWarning = [diskWarning, leftOutDetail].filter(Boolean).join(" ");
+        yield* checkoutWarning === ""
           ? setupTracker.stageStatus(threadId, "checkout", "done")
-          : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
+          : setupTracker.stageStatus(threadId, "checkout", "warning", checkoutWarning);
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.

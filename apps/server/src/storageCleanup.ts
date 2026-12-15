@@ -302,10 +302,10 @@ function worktreeSettlementChain(
 
 /** Squash/rebase merges require the merged PR to name this exact head commit. */
 export function storageCleanupPullRequestMerged(
-  pullRequest: Pick<
-    GitManager.GitBranchPullRequest,
-    "state" | "headRef" | "baseRef" | "headSha"
-  > | null,
+  pullRequest:
+    | (Pick<GitManager.GitBranchPullRequest, "state" | "headRef" | "baseRef" | "headSha"> &
+        Partial<Pick<GitManager.GitBranchPullRequest, "repositoryKey">>)
+    | null,
   worktree: {
     readonly branch: string;
     readonly defaultBranch: string;
@@ -319,7 +319,10 @@ export function storageCleanupPullRequestMerged(
     pullRequest?.state === "merged" &&
     (worktree.integrated ||
       ((pullRequest.headRef === worktree.branch || worktree.checkedOut === true) &&
-        pullRequest.baseRef === worktree.defaultBranch &&
+        (pullRequest.baseRef === worktree.defaultBranch ||
+          // This fork ships from ultra while origin/HEAD remains on main.
+          (pullRequest.repositoryKey?.toLowerCase() === "github.com/mipmap-ai/t3code" &&
+            pullRequest.baseRef === "ultra")) &&
         pullRequest.headSha === worktree.headSha))
   );
 }
