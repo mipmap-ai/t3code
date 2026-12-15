@@ -3,5 +3,6 @@
   "490cb86f422df68e": "Autopilot",
   "6edc4577cfd40336": "När datorn är upptagen får nya turer vänta tills resurser blir lediga. Pågående kommandon körs klart som vanligt.",
   "b5a6922fe2de17dc": ["Autopilot · ", ["running"], " körs · ", ["parked"], " väntar på resurser"],
-  "c0630015241b6b83": "Resurssnål"
+  "c0630015241b6b83": "Resurssnål",
+  "cbbdc256674fbd78": "I kö"
 }

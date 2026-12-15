@@ -247,6 +247,14 @@ describe("resolveThreadStatusPill", () => {
     };
     expect(resolveThreadListStatus(blocked)).toBe("waiting");
     expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({ label: "Waiting" });
+
+    const capacityQueued = {
+      ...watching,
+      runtime: { ...failed.runtime, status: "starting" as const },
+      waitingForCapacity: true,
+    };
+    expect(resolveThreadListStatus(capacityQueued)).toBe("queued");
+    expect(isSidebarThreadWorking(capacityQueued)).toBe(true);
   });
 });
 
