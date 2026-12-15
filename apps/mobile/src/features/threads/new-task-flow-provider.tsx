@@ -1,4 +1,8 @@
-import { hasSharedRepository, pickBalancedProject } from "@t3tools/client-runtime/load-balancing";
+import {
+  hasSharedRepository,
+  pickBalancedProject,
+  resolveBalancedModelSelection,
+} from "@t3tools/client-runtime/load-balancing";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { serverEnvironment } from "../../state/server";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
@@ -1041,10 +1045,19 @@ export function NewTaskFlowProvider(
         return false;
       if (target.environmentId !== selectedEnvironmentId) {
         if (!selectedModel) return false;
+        const resolvedModel = resolveBalancedModelSelection({
+          selection: selectedModel,
+          sourceProviders: selectedEnvironmentId
+            ? (serverConfigs.get(selectedEnvironmentId)?.providers ?? [])
+            : [],
+          targetProviders: serverConfigs.get(target.environmentId)?.providers ?? [],
+          targetSettings: serverConfigs.get(target.environmentId)?.settings,
+          targetProjectId: target.id,
+        });
         if (isScratchDraft) setProject(target);
         else selectEnvironment(target.environmentId, target);
         const key = readFlow().draftKey;
-        if (key) updateComposerDraftSettings(key, { modelSelection: selectedModel });
+        if (key) updateComposerDraftSettings(key, { modelSelection: resolvedModel });
       }
       return true;
     },

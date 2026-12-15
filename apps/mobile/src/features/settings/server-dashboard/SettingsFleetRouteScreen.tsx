@@ -166,13 +166,13 @@ function routingText(gt: ReturnType<typeof useGT>, row: UltraFleetRow): string {
     case "offline":
       return gt`Not routed while offline`;
     case "stale":
-      return gt`Not routed until it reports fresh readings`;
+      return gt`Queues if all busy: reading delayed`;
     case "autopilot-off":
       return gt`Not routed: Autopilot is off`;
     case "overloaded":
-      return gt`Not routed: the machine is too busy`;
+      return gt`Queues if all busy: under heavy load`;
     case "unsupported":
-      return gt`Not routed: this server doesn't report its load`;
+      return gt`Queues if all busy: load unavailable`;
     default:
       return gt`Routing eligibility unknown`;
   }

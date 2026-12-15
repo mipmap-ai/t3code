@@ -1,9 +1,22 @@
-import { EnvironmentId, ProjectId, SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  SourceControlProviderKind,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { mFallback, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
-import { chooseLoadBalancedEnvironment, hasSharedRepository } from "../load-balancing.ts";
+import {
+  chooseFallbackLoadBalancedEnvironment,
+  chooseLoadBalancedEnvironment,
+  findMatchingBalancedProvider,
+  hasSharedRepository,
+  resolveBalancedModelSelection,
+} from "../load-balancing.ts";
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
@@ -106,6 +119,102 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBeNull();
+  });
+
+  it("falls back to the least-loaded eligible machine when every host is busy or critical so Autopilot can queue the run", () => {
+    const busy = { ...resources, cpuUtilization: 0.97 };
+    const critical = {
+      ...resources,
+      autopilot: { running: 4, parked: 3, capacity: 4, constrained: true, critical: true },
+    };
+    const criticalLighter = {
+      ...resources,
+      autopilot: { running: 2, parked: 0, capacity: 4, constrained: true, critical: true },
+    };
+    expect(chooseFallbackLoadBalancedEnvironment([], now)).toBeNull();
+    // Prefers a non-critical saturated host over a critically stalled one.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          { environmentId: "critical", resources: critical },
+          { environmentId: "busy", resources: busy },
+        ],
+        now,
+      ),
+    ).toBe("busy");
+    // When every host is critical, prefers the one with the shorter queue.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          { environmentId: "heavy", resources: critical },
+          { environmentId: "lighter", resources: criticalLighter },
+        ],
+        now,
+      ),
+    ).toBe("lighter");
+    // Still picks a connected eligible candidate when telemetry timed out.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          { environmentId: "laptop", resources: null, alwaysOn: false },
+          { environmentId: "mini", resources: null, alwaysOn: true },
+        ],
+        now,
+      ),
+    ).toBe("mini");
+  });
+
+  it("matches an enabled same-driver provider instance across hosts and remaps modelSelection", () => {
+    const makeProvider = (
+      instanceId: string,
+      driver: string,
+      overrides: Partial<ServerProvider> = {},
+    ): ServerProvider => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make(driver),
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      availability: "available",
+      version: null,
+      checkedAt: "2026-12-15T14:00:00.000Z",
+      models: [
+        { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+      ...overrides,
+    });
+    const miniProviders = [makeProvider("antigravity", "antigravity")];
+    const airProviders = [
+      makeProvider("antigravity", "antigravity", { enabled: false }),
+      makeProvider("antigravity_easyproxy", "antigravity"),
+    ];
+    const matchedOnAir = findMatchingBalancedProvider({
+      providers: airProviders,
+      projectId: null,
+      preferredInstanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      model: "gemini-4-neon",
+    });
+    expect(matchedOnAir?.instanceId).toBe("antigravity_easyproxy");
+
+    const remapped = resolveBalancedModelSelection({
+      selection: {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "medium" }],
+      },
+      sourceProviders: miniProviders,
+      targetProviders: airProviders,
+      targetProjectId: null,
+    });
+    expect(remapped).toEqual({
+      instanceId: ProviderInstanceId.make("antigravity_easyproxy"),
+      model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "medium" }],
+    });
   });
 });
 const repositoryIdentity = {

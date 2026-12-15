@@ -164,13 +164,13 @@ function routingText(m: MessageResolver, row: UltraFleetRow): string {
     case "offline":
       return m(msg("Not routed while offline"));
     case "stale":
-      return m(msg("Not routed until it reports fresh readings"));
+      return m(msg("Queues if all busy: reading delayed"));
     case "autopilot-off":
       return m(msg("Not routed: Autopilot is off"));
     case "overloaded":
-      return m(msg("Not routed: the machine is too busy"));
+      return m(msg("Queues if all busy: under heavy load"));
     case "unsupported":
-      return m(msg("Not routed: this server doesn't report its load"));
+      return m(msg("Queues if all busy: load unavailable"));
     default:
       return m(msg("Routing eligibility unknown"));
   }

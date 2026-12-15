@@ -1,5 +1,8 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
+import {
+  chooseFallbackLoadBalancedEnvironment,
+  chooseLoadBalancedEnvironment,
+} from "@t3tools/client-runtime/load-balancing";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
@@ -27,14 +30,25 @@ const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
         failed: result._tag === "Failure",
       };
     });
-    // Re-read when the next fresh snapshot ages out, so a frozen evaluatedAt never selects it.
+    // Refresh expiring readings instead of only re-evaluating the stale cache into null.
     const nextExpiry = Math.min(
       ...resources
         .map((resource) => resource.receivedAt + HOST_RESOURCES_FRESH_MS)
         .filter((expiresAt) => expiresAt >= evaluatedAt),
     );
     if (Number.isFinite(nextExpiry)) {
-      const timer = setTimeout(() => get.refreshSelf(), nextExpiry - evaluatedAt + 1);
+      const expiringIds = resources
+        .filter((resource) => resource.receivedAt + HOST_RESOURCES_FRESH_MS === nextExpiry)
+        .map((resource) => resource.environmentId);
+      const timer = setTimeout(
+        () => {
+          for (const environmentId of expiringIds) {
+            get.refresh(serverEnvironment.hostResources({ environmentId, input: {} }));
+          }
+          get.refreshSelf();
+        },
+        nextExpiry - evaluatedAt + 1,
+      );
       get.addFinalizer(() => clearTimeout(timer));
     }
     return { evaluatedAt, resources };
@@ -66,7 +80,7 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
         };
       }),
     );
-    return chooseLoadBalancedEnvironment(candidates, Date.now()) as EnvironmentId | null;
+    return chooseFallbackLoadBalancedEnvironment(candidates, Date.now()) as EnvironmentId | null;
   };
   const { evaluatedAt, resources } = useAtomValue(hostResourcesAtom(environmentIds.join("\n")));
   const pending = resources.some((resource) => resource.pending);
