@@ -94,6 +94,7 @@ export class VoiceInputSession {
     draftHadText: false,
   };
   private readonly listeners = new Set<() => void>();
+  private readonly focusCounts = new Map<string, number>();
   private audioLevels = SILENT_LEVELS;
   private releaseKeepAwake: (() => void) | null = null;
   private meteringInterval: ReturnType<typeof setInterval> | null = null;
@@ -137,13 +138,16 @@ export class VoiceInputSession {
   readonly getSnapshot = (): VoiceInputSnapshot => this.snapshot;
 
   setOwnerFocused(ownerKey: string, focused: boolean): void {
+    const previousCount = this.focusCounts.get(ownerKey) ?? 0;
+    const nextCount = focused ? previousCount + 1 : Math.max(0, previousCount - 1);
+    if (nextCount > 0) this.focusCounts.set(ownerKey, nextCount);
+    else this.focusCounts.delete(ownerKey);
+    const nowFocused = nextCount > 0;
     // A draft the user left never sends on its own; its transcript still lands in it.
-    const dropsSend = !focused && this.pendingSend?.ownerKey === ownerKey;
+    const dropsSend = !nowFocused && this.pendingSend?.ownerKey === ownerKey;
     if (dropsSend) this.pendingSend = null;
-    if (this.snapshot.focusedOwners.has(ownerKey) === focused && !dropsSend) return;
-    const focusedOwners = new Set(this.snapshot.focusedOwners);
-    if (focused) focusedOwners.add(ownerKey);
-    else focusedOwners.delete(ownerKey);
+    if (this.snapshot.focusedOwners.has(ownerKey) === nowFocused && !dropsSend) return;
+    const focusedOwners = new Set(this.focusCounts.keys());
     this.publish({
       ...this.snapshot,
       focusedOwners,

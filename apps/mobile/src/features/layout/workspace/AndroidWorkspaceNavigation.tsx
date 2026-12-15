@@ -11,6 +11,7 @@ export function AndroidWorkspaceNavigation(_props: {
 }
 
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
+export const ANDROID_WORKSPACE_BAR_HEIGHT = 80;
 
 export function FloatingWorkspaceTabs(_props: {
   readonly fillWidth?: boolean;

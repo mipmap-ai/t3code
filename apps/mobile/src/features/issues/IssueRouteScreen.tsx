@@ -61,6 +61,7 @@ import { ReactionPills } from "../pull-requests/PullRequestReactions";
 import { PullRequestSectionHeading } from "../pull-requests/PullRequestSectionHeading";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import { usePullRequestConnected } from "../pull-requests/usePullRequestConnected";
+import { useVoicePillBottomClearance } from "../voice-input/voicePillClearance";
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { issueIdentity, issueParamsKey, issueTarget, type IssueParams } from "./issueParams";
 import {
@@ -597,6 +598,18 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
     void run("state", () => setState({ ...target, input: { ...target.input, state } }));
 
   const showComposer = detail?.capabilities.comment === true;
+  useVoicePillBottomClearance(
+    showComposer && composerHeight > 0
+      ? {
+          kind: "sticky",
+          bottom: controlInsets.bottom + composerHeight + 2,
+          keyboardOffset:
+            deviceType !== "duo-unfolded" || composerFocused
+              ? composerBottomInset
+              : Number.POSITIVE_INFINITY,
+        }
+      : null,
+  );
   const commentBlocked =
     access?.comment === true ? null : (access?.blocked ?? gt`You cannot comment here.`);
   const contentMaxWidth =
