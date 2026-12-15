@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import type { ThreadListV2ListItem } from "./threadListV2";
-import type { ThreadListV2ShelfSpacerItem } from "./thread-list-shelf-spacer";
+import type { ThreadListV2ShelfSpacerItem } from "./thread-list-shelf-anchor";
 
 type ScrollAnchorItem =
   | ThreadListV2ListItem
