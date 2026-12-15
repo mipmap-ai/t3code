@@ -89,6 +89,32 @@ describe("filterProjectScopes", () => {
     expect(filterProjectScopes([composed], "resume")).toEqual([composed]);
     expect(filterProjectScopes([decomposed], "résumé")).toEqual([decomposed]);
   });
+
+  it("finds a checkout by its own name when it shares a repository group", () => {
+    const repo = "github.com/t3tools/t3code";
+    const main = makeProject("main", "mac", { title: "t3code", repositoryKey: repo });
+    const fork = makeProject("fork", "mac", {
+      title: "Ultra",
+      workspaceRoot: "/volumes/cache/integration",
+      repositoryKey: repo,
+    });
+    const scope = makeScope([main, fork]);
+
+    for (const query of ["ultra", "integration"]) {
+      const [found, ...rest] = filterProjectScopes([scope], query);
+      expect(rest).toEqual([]);
+      expect(found?.title).toBe("Ultra");
+      expect(found?.projects).toEqual([fork]);
+      expect(found?.projectRefs).toEqual([
+        { environmentId: fork.environmentId, projectId: fork.id },
+      ]);
+      expect(getProjectScopeSelectionTarget(found!, null, new Set([fork.environmentId]))).toBe(
+        fork,
+      );
+    }
+    // The group's own name still offers the whole group.
+    expect(filterProjectScopes([scope], "t3 code")).toEqual([scope]);
+  });
 });
 
 describe("newTaskListEnvironmentId", () => {

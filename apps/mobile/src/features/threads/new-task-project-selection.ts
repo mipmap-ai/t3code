@@ -70,14 +70,30 @@ export function filterProjectScopes(
   const fold = (text: string) => foldLatinDiacritics(text).toLowerCase();
   const query = fold(searchText.trim());
   if (!query) return scopes;
-  return scopes.filter(
-    (scope) =>
-      fold(scope.title).includes(query) ||
-      scope.projects.some(
-        (project) =>
-          fold(project.title).includes(query) || fold(project.workspaceRoot).includes(query),
-      ),
-  );
+  return scopes.flatMap((scope) => {
+    if (fold(scope.title).includes(query)) return [scope];
+    const matches = scope.projects.filter(
+      (project) =>
+        fold(project.title).includes(query) || fold(project.workspaceRoot).includes(query),
+    );
+    if (matches.length === 0) return [];
+    if (matches.length === scope.projects.length) return [scope];
+    // A checkout grouped under its repository's name is found by its own name, so the row shows
+    // and opens that checkout instead of the group.
+    const titles = new Set(matches.map((project) => project.title));
+    const matchedKeys = new Set(matches.map((project) => `${project.environmentId}:${project.id}`));
+    return [
+      {
+        ...scope,
+        title: titles.size === 1 ? matches[0]!.title : scope.title,
+        representative: matches.includes(scope.representative) ? scope.representative : matches[0]!,
+        projects: matches,
+        projectRefs: scope.projectRefs.filter((ref) =>
+          matchedKeys.has(`${ref.environmentId}:${ref.projectId}`),
+        ),
+      },
+    ];
+  });
 }
 
 // Cached configuration or an existing scratch project reserves the row; an existing local
