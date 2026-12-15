@@ -19,6 +19,7 @@ import {
   WorkspaceTabsContext,
   useWorkspaceTabControls,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { ANDROID_WORKSPACE_BAR_HEIGHT } from "../layout/workspace/AndroidWorkspaceNavigation";
 import {
   FLOATING_TABS,
   floatingTabsBarWidth,
@@ -31,6 +32,7 @@ import {
   useAppearancePreferences,
   useAndroidFloatingTabs,
 } from "../settings/appearance/AppearancePreferencesProvider";
+import { useVoicePillBottomClearance } from "../voice-input/voicePillClearance";
 
 export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidHomeFabLayout>) {
   const floatingTabsEnabled = useAndroidFloatingTabs();
@@ -92,6 +94,19 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
       : workspace;
   // Floating navigation already reports its row, FAB included, through bottomClearance.
   const fabTop = fabActive && !floatingTabsEnabled ? fabPosition.bottom + size : undefined;
+  useVoicePillBottomClearance(
+    active && !props.sidebar && !keyboardVisible
+      ? floatingTabsEnabled
+        ? { kind: "window", bottom: insets.bottom + FLOATING_TABS.bottom + size + 12 }
+        : {
+            kind: "safeArea",
+            offset:
+              Math.round(ANDROID_WORKSPACE_BAR_HEIGHT * Math.max(1, scale)) +
+              (showFab ? fabPosition.bottom + size : 0) +
+              12,
+          }
+      : null,
+  );
   const contentInsets =
     active && props.reserveSafeAreaBottom
       ? floatingTabsEnabled

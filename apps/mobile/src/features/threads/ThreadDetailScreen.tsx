@@ -246,6 +246,7 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
+import { useVoicePillStickyClearance } from "../voice-input/voicePillClearance";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
@@ -1581,6 +1582,14 @@ function ThreadDetailBody(
   };
 
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
+  const updateVoicePillOverlayHeight = useVoicePillStickyClearance({
+    active: showContent,
+    fallbackHeight: estimatedOverlayHeight,
+    baseBottom:
+      controlInsets.bottom +
+      (showFloatingStatus || showScrollToEndButton ? FLOATING_WORKING_CONTROL_COVERAGE : 2),
+    keyboardOffset: keyboardStickyEnabled ? composerKeyboardOffset : Number.POSITIVE_INFINITY,
+  });
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
 
@@ -1845,7 +1854,13 @@ function ThreadDetailBody(
               {/* No paddingTop here: the overlay's measured height becomes the
                 list's bottom inset, so any padding above the pill/composer
                 pushes the resting content floor up by the same amount. */}
-              <View onLayout={handleComposerOverlayLayout} className="w-full">
+              <View
+                onLayout={(event) => {
+                  handleComposerOverlayLayout(event);
+                  updateVoicePillOverlayHeight(event.nativeEvent.layout.height);
+                }}
+                className="w-full"
+              >
                 <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
                   <FloatingWorkingControl
                     colorScheme={isDarkMode ? "dark" : "light"}
