@@ -32,6 +32,8 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { AUTO_ENVIRONMENT_PICK } from "./newThreadEnvironment.logic";
 import { type EnvironmentPresentation, useEnvironmentProviders } from "../../state/environments";
 import { currentClientMetadata } from "../../connection/platform";
 import { readProject, readProjects, subscribeProjects, useProjects } from "../../state/entities";
@@ -55,9 +57,10 @@ interface DraftEnvironmentRoutingInput {
   readonly logicalProjectEnvironments: ReturnType<typeof useLogicalProjectEnvironments>;
   readonly environmentById: ReadonlyMap<EnvironmentId, EnvironmentPresentation>;
   readonly providersByEnvironment: ReturnType<typeof useEnvironmentProviders>;
-  readonly loadBalancingSettings: {
-    readonly loadBalancingWeights: Readonly<Record<string, number>>;
-  };
+  /** Machines Auto balance never picks. */
+  readonly excludedEnvironmentIds: readonly EnvironmentId[];
+  /** The last-picked machine an untouched draft should start on, when the settings say so. */
+  readonly rememberedEnvironmentId: EnvironmentId | null;
   readonly referencedThreadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly activeProviderInstanceId: ProviderInstanceId | null;
   readonly selectedProvider: ProviderDriverKind;
@@ -114,7 +117,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     logicalProjectEnvironments,
     environmentById,
     providersByEnvironment,
-    loadBalancingSettings,
+    excludedEnvironmentIds,
+    rememberedEnvironmentId,
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,
@@ -142,7 +146,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&
-            (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
+            !excludedEnvironmentIds.includes(candidate.environmentId) &&
             referencedThreadContexts.every(
               (record) => record.environmentId === candidate.environmentId,
             ) &&
@@ -175,7 +179,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     : [];
   const loadBalancing = useLoadBalancedEnvironment(
     needsLoadBalancing ? loadBalancingCandidates : [],
-    loadBalancingSettings.loadBalancingWeights,
   );
   const mountedRoutingScope = useRef<object | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates send preparation when the draft or project scope closes
@@ -252,8 +255,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         current.input.activeProjectKey === activeProjectKey &&
         current.input.selectedProvider === selectedProvider &&
         current.input.activeProviderInstanceId === activeProviderInstanceId &&
-        current.input.loadBalancingSettings.loadBalancingWeights ===
-          loadBalancingSettings.loadBalancingWeights &&
+        current.input.excludedEnvironmentIds.join("\n") === excludedEnvironmentIds.join("\n") &&
         current.loadBalancingCandidates.join("\n") === loadBalancingCandidates.join("\n") &&
         draftMatches &&
         useComposerDraftStore.getState().getComposerDraft(draftId) === composerDraft
@@ -416,6 +418,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     const pending = environmentChangeRef.current;
     return pending !== null && pending.scope === environmentChangeScopeRef.current ? pending : null;
   };
+  const lastEnvironmentPick = useClientSettings((settings) => settings.newThreadLastEnvironment);
+  const rememberPick = (pick: EnvironmentId | typeof AUTO_ENVIRONMENT_PICK) => {
+    if (lastEnvironmentPick !== pick) updateClientSettings({ newThreadLastEnvironment: pick });
+  };
   const onAutoEnvironment = () => {
     if (envLocked || !draftId || sendInFlightRef.current) return;
     if (composerHasAttachments) {
@@ -431,6 +437,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       });
       return;
     }
+    rememberPick(AUTO_ENVIRONMENT_PICK);
     environmentChangeRef.current?.controller.abort();
     environmentChangeRef.current = null;
     setBusyEnvironmentChange(null);
@@ -464,6 +471,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       (env) => env.environmentId === nextEnvironmentId,
     );
     if (!target) return;
+    rememberPick(target.environmentId);
     environmentChangeRef.current?.controller.abort();
     const request = {
       controller: new AbortController(),
@@ -621,6 +629,34 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     void switchMachine().finally(finish);
   };
   const onEnvironmentChangeStable = useStableCallback(onEnvironmentChange);
+
+  // One attempt per draft: a switch that cannot complete (project gone) must not retry forever.
+  const rememberedAttemptRef = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves an untouched draft to the remembered machine once its project list and connection are known
+  useEffect(() => {
+    if (!draftId || !rememberedEnvironmentId || envLocked || sendInFlightRef.current) return;
+    const draft = draftThread;
+    if (!draft || draft.promotedTo || draft.environmentSelection !== undefined) return;
+    if (draft.environmentId === rememberedEnvironmentId) return;
+    const attempt = `${draftId}:${rememberedEnvironmentId}`;
+    if (rememberedAttemptRef.current === attempt) return;
+    const target = logicalProjectEnvironments.find(
+      (candidate) => candidate.environmentId === rememberedEnvironmentId,
+    );
+    if (environmentById.get(rememberedEnvironmentId)?.connection.phase !== "connected" || !target)
+      return;
+    rememberedAttemptRef.current = attempt;
+    onEnvironmentChangeStable(rememberedEnvironmentId);
+  }, [
+    draftId,
+    draftThread,
+    rememberedEnvironmentId,
+    envLocked,
+    logicalProjectEnvironments,
+    environmentById,
+    onEnvironmentChangeStable,
+    sendInFlightRef,
+  ]);
 
   return {
     needsLoadBalancing,

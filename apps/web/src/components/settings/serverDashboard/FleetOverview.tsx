@@ -12,6 +12,10 @@ import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { environmentHostPressureAtom } from "~/state/presentation";
 import { serverEnvironment } from "~/state/server";
+import {
+  isExcludedFromAuto,
+  newThreadEnvironmentDefault,
+} from "../../chat/newThreadEnvironment.logic";
 import { EnvironmentRow } from "../EnvironmentRow";
 import { SettingsSection } from "../settingsLayout";
 import { useSearchableSetting } from "../settingsSearch";
@@ -50,8 +54,8 @@ function useRoutingLabel() {
         return gt`Not routed: no reading yet`;
       case "stale":
         return gt`Not routed: reading delayed`;
-      case "manual-only":
-        return gt`Manual only`;
+      case "excluded":
+        return gt`Never auto`;
       case "critical":
         return gt`Not routed: under heavy load`;
       case "cpu-saturated":
@@ -66,12 +70,12 @@ function FleetRow({
   environment,
   visible,
   balancingEnabled,
-  weight,
+  excluded,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly visible: boolean;
   readonly balancingEnabled: boolean;
-  readonly weight: number;
+  readonly excluded: boolean;
 }) {
   const gt = useGT();
   const now = useNowSecond();
@@ -118,7 +122,7 @@ function FleetRow({
     connected,
     resources,
     receivedAt,
-    weight,
+    excluded,
     now,
   });
   const refreshDelay = routingRefreshDelay({
@@ -214,7 +218,11 @@ export function FleetOverview({
   const settings = useClientSettings((current) => ({
     loadBalancingEnabled: current.loadBalancingEnabled,
     loadBalancingWeights: current.loadBalancingWeights,
+    newThreadEnvironment: current.newThreadEnvironment,
+    newThreadEnvironmentRules: current.newThreadEnvironmentRules,
+    newThreadLastEnvironment: current.newThreadLastEnvironment,
   }));
+  const balancingEnabled = newThreadEnvironmentDefault(settings) !== "project";
   const { id, title } = useSearchableSetting()("fleet-overview");
   if (environments.length === 0) return null;
   return (
@@ -228,8 +236,8 @@ export function FleetOverview({
           key={environment.environmentId}
           environment={environment}
           visible={visible}
-          balancingEnabled={settings.loadBalancingEnabled}
-          weight={settings.loadBalancingWeights[environment.environmentId] ?? 50}
+          balancingEnabled={balancingEnabled}
+          excluded={isExcludedFromAuto(settings, environment.environmentId)}
         />
       ))}
     </SettingsSection>

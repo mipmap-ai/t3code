@@ -31,14 +31,37 @@ describe("load balancing shared project machines", () => {
     expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
     expect(hasSharedRepository(here, [here, there])).toBe(true);
   });
-  it("compares three machines using free capacity and preference", () => {
+  it("compares three machines by measured free capacity alone", () => {
     const candidates = [
-      { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 }, weight: 1 },
-      { environmentId: "idle", resources, weight: 1 },
-      { environmentId: "preferred", resources: { ...resources, cpuCount: 4 }, weight: 3 },
+      { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 } },
+      { environmentId: "idle", resources },
+      { environmentId: "smaller", resources: { ...resources, cpuCount: 4 } },
     ];
-    expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("preferred");
-    expect(chooseLoadBalancedEnvironment(candidates.slice(0, 2), now)).toBe("idle");
+    expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("idle");
+    expect(chooseLoadBalancedEnvironment([candidates[0]!, candidates[2]!], now)).toBe("smaller");
+  });
+
+  it("weighs a machine's recent history against a momentary lull", () => {
+    const hour = { memoryAvailableShare: 0.5, coveredMs: 60 * 60_000 };
+    const usuallyBusy = {
+      ...resources,
+      history: { ...hour, cpuUtilization: 0.9, constrainedShare: 0.6 },
+    };
+    const steady = {
+      ...resources,
+      cpuUtilization: 0.35,
+      history: { ...hour, cpuUtilization: 0.35, constrainedShare: 0 },
+    };
+    const candidates = [
+      { environmentId: "usually-busy", resources: usuallyBusy },
+      { environmentId: "steady", resources: steady },
+    ];
+    expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("steady");
+    // A minute of history barely counts yet.
+    const fresh = { ...usuallyBusy, history: { ...usuallyBusy.history, coveredMs: 60_000 } };
+    expect(
+      chooseLoadBalancedEnvironment([{ ...candidates[0]!, resources: fresh }, candidates[1]!], now),
+    ).toBe("usually-busy");
   });
 
   it("routes around critical pressure and outstanding reservations on otherwise idle hosts", () => {
@@ -49,41 +72,35 @@ describe("load balancing shared project machines", () => {
           {
             environmentId: "critical",
             resources: { ...resources, autopilot: { ...load, critical: true } },
-            weight: 100,
           },
-          { environmentId: "backlog", resources: { ...resources, autopilot: load }, weight: 2 },
-          { environmentId: "ready", resources, weight: 1 },
+          { environmentId: "backlog", resources: { ...resources, autopilot: load } },
+          { environmentId: "ready", resources },
         ],
         now,
       ),
     ).toBe("ready");
   });
 
-  it("rejects stale, unknown, excluded and saturated machines", () => {
+  it("rejects stale, unknown and saturated machines", () => {
     expect(
       chooseLoadBalancedEnvironment(
         [
           {
             environmentId: "stale",
             resources: { ...resources, sampledAt: now - 15_001 },
-            weight: 1,
           },
-          { environmentId: "unknown", resources: null, weight: 1 },
+          { environmentId: "unknown", resources: null },
           {
             environmentId: "no-cpu-sample",
             resources: { ...resources, cpuUtilization: null },
-            weight: 1,
           },
-          { environmentId: "excluded", resources, weight: 0 },
           {
             environmentId: "cpu-full",
             resources: { ...resources, cpuUtilization: 0.95 },
-            weight: 1,
           },
           {
             environmentId: "memory-full",
             resources: { ...resources, availableMemoryBytes: 100 },
-            weight: 1,
           },
         ],
         now,

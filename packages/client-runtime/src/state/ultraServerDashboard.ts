@@ -228,7 +228,6 @@ export function ultraFleetRow(input: {
               environmentId: input.environmentId,
               resources,
               ...(input.receivedAt === null ? {} : { receivedAt: input.receivedAt }),
-              weight: 1,
             },
           ],
           input.now,

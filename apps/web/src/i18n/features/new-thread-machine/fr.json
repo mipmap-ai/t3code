@@ -1,0 +1,14 @@
+{
+  "295650e65c5773dc": "Les nouveaux fils démarrent sur",
+  "3e1a3a62ec89be47": "Jamais automatique",
+  "57d8044d716d2202": "Dernière utilisée",
+  "67518bedbd841f59": [["environment"], " jamais automatique"],
+  "74eeeb5701ee6d81": "Machine des nouveaux fils",
+  "77e62c2b3174e084": "répartition de charge équilibrage automatique dernière utilisée mémoriser défaut machine environnement ressources cpu mémoire capacité historique projets partagés",
+  "95ca797463a47c57": "Machine du projet",
+  "a2f64d906fbbdbb7": [["environment"], " équilibrage automatique"],
+  "cbb7ff4a503c6de0": "Équilibrage automatique démarre les nouveaux fils des projets partagés sur la machine qui a le plus de processeur et de mémoire libres, d’après sa mesure actuelle et sa charge de la dernière heure. Dernière utilisée les démarre sur la machine que vous avez choisie en dernier. Le choix propre à une machine s’applique quand elle était votre dernier choix.",
+  "db6a81ac6d091489": [["environment"], " dernière utilisée"],
+  "faf2bcca0dacb180": [["environment"], " : machine des nouveaux fils"],
+  "ff0f2bf8576869f9": "Par défaut"
+}

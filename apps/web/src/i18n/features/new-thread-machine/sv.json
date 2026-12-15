@@ -1,0 +1,14 @@
+{
+  "295650e65c5773dc": "Nya trådar startar på",
+  "3e1a3a62ec89be47": "Aldrig automatiskt",
+  "57d8044d716d2202": "Senast använd",
+  "67518bedbd841f59": [["environment"], ": aldrig automatiskt"],
+  "74eeeb5701ee6d81": "Dator för nya trådar",
+  "77e62c2b3174e084": "lastbalansering automatisk balansering senast använd kom ihåg standard dator miljö resurser cpu minne kapacitet historik delade projekt",
+  "95ca797463a47c57": "Projektets dator",
+  "a2f64d906fbbdbb7": [["environment"], ": automatisk balansering"],
+  "cbb7ff4a503c6de0": "Automatisk balansering startar nya trådar i delade projekt på den dator som har mest ledig CPU och minne, bedömt utifrån aktuell mätning och belastningen den senaste timmen. Senast använd startar dem på datorn du valde senast. En dators eget val gäller när den var ditt senaste val.",
+  "db6a81ac6d091489": [["environment"], ": senast använd"],
+  "faf2bcca0dacb180": [["environment"], ": dator för nya trådar"],
+  "ff0f2bf8576869f9": "Standard"
+}

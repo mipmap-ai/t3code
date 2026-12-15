@@ -42,10 +42,7 @@ const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
 );
 
 /** Only mounted for unresolved automatic drafts, so idle clients do not poll hosts. */
-export function useLoadBalancedEnvironment(
-  environmentIds: readonly EnvironmentId[],
-  weights: Readonly<Record<string, number>>,
-) {
+export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentId[]) {
   const registry = useContext(RegistryContext);
   const refresh = (ids: readonly EnvironmentId[]) => {
     for (const environmentId of ids) {
@@ -64,7 +61,6 @@ export function useLoadBalancedEnvironment(
           environmentId,
           resources: result._tag === "Success" ? result.value : null,
           receivedAt: Date.now(),
-          weight: weights[environmentId] ?? 50,
           alwaysOn: registry.get(serverEnvironment.configValueAtom(environmentId))?.environment
             .alwaysOn,
         };
@@ -75,10 +71,7 @@ export function useLoadBalancedEnvironment(
   const { evaluatedAt, resources } = useAtomValue(hostResourcesAtom(environmentIds.join("\n")));
   const pending = resources.some((resource) => resource.pending);
   const environmentId = chooseLoadBalancedEnvironment(
-    resources.map((resource) => ({
-      ...resource,
-      weight: weights[resource.environmentId] ?? 50,
-    })),
+    resources,
     evaluatedAt,
   ) as EnvironmentId | null;
   return {

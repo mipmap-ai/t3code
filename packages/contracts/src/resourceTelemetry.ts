@@ -110,6 +110,19 @@ export const HostDiskSnapshot = Schema.Struct({
 });
 export type HostDiskSnapshot = typeof HostDiskSnapshot.Type;
 
+const Share = Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 }));
+
+/** Time-decayed averages of this host's own samples, so one quiet moment does not hide a busy hour. */
+export const HostPlacementHistory = Schema.Struct({
+  cpuUtilization: Schema.NullOr(Share),
+  memoryAvailableShare: Schema.NullOr(Share),
+  /** Share of recent time Autopilot spent constrained. */
+  constrainedShare: Share,
+  /** How much history the averages hold, in ms, capped at a few half-lives. */
+  coveredMs: NonNegativeInt,
+});
+export type HostPlacementHistory = typeof HostPlacementHistory.Type;
+
 export const HostResourcesSnapshot = Schema.Struct({
   autopilot: Schema.optionalKey(
     Schema.Struct({
@@ -130,6 +143,8 @@ export const HostResourcesSnapshot = Schema.Struct({
   diskTotalBytes: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** Mounted local storage volumes on the host; absent from older servers or when unreadable. */
   disks: Schema.optionalKey(Schema.Array(HostDiskSnapshot)),
+  /** What this host learned about itself; absent from older servers. */
+  history: Schema.optionalKey(HostPlacementHistory),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 

@@ -8,14 +8,28 @@ import {
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "./state/models.ts";
 
-/** Callers supply only connected machines hosting the project and selected provider. */
+// Mirrors the server's placement-history half-life: history counts fully once it spans one.
+const HISTORY_FULL_TRUST_MS = 20 * 60_000;
+const HISTORY_SHARE = 0.4;
+
+/** Blends a live reading with the host's own decayed average, trusting history as it accumulates. */
+function withHistory(live: number, learned: number | null | undefined, coveredMs: number) {
+  if (learned === null || learned === undefined) return live;
+  const share = HISTORY_SHARE * Math.min(1, coveredMs / HISTORY_FULL_TRUST_MS);
+  return live * (1 - share) + learned * share;
+}
+
+/**
+ * Scores machines on measured capacity only: free cores and memory now, blended with each
+ * host's recent history, discounted by Autopilot's queue and how often it has been constrained.
+ * Callers supply only connected machines hosting the project and selected provider.
+ */
 export function chooseLoadBalancedEnvironment(
   candidates: ReadonlyArray<{
     environmentId: string;
     resources: HostResourcesSnapshot | null;
     /** Client receipt time avoids comparing clocks on different machines. */
     receivedAt?: number;
-    weight: number;
     /** The environment descriptor's `alwaysOn`. */
     alwaysOn?: boolean | undefined;
   }>,
@@ -25,12 +39,10 @@ export function chooseLoadBalancedEnvironment(
   let bestScore = 0;
   // A machine that is often offline can leave in the middle of the work it is given.
   let selectedStays = false;
-  for (const { environmentId, resources, receivedAt, weight, alwaysOn } of candidates) {
+  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
     if (
       !resources ||
-      !Number.isFinite(weight) ||
-      weight <= 0 ||
       now - sampledAt > 15_000 ||
       sampledAt > now + 5_000 ||
       resources.autopilot?.critical ||
@@ -43,11 +55,20 @@ export function chooseLoadBalancedEnvironment(
     }
     const memoryAvailable = resources.availableMemoryBytes / resources.totalMemoryBytes;
     if (memoryAvailable <= 0.05) continue;
+    const history = resources.history;
+    const covered = history?.coveredMs ?? 0;
+    const cpuBusy = withHistory(resources.cpuUtilization, history?.cpuUtilization, covered);
+    const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
     const load = resources.autopilot;
     const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
+    const recentlyConstrained = withHistory(
+      load?.constrained ? 1 : 0,
+      history?.constrainedShare,
+      covered,
+    );
     const score =
-      (weight * resources.cpuCount * (1 - resources.cpuUtilization) * memoryAvailable) /
-      ((1 + backlog) * (load?.constrained ? 2 : 1));
+      (resources.cpuCount * (1 - cpuBusy) * memoryFree) /
+      ((1 + backlog) * (1 + recentlyConstrained));
     const stays = alwaysOn !== false;
     if (stays === selectedStays ? score > bestScore : stays) {
       selected = environmentId;
@@ -120,7 +141,6 @@ export async function pickBalancedProject(input: {
       resources: await input.read(environmentId, AbortSignal.timeout(5000)).catch(() => null),
       receivedAt: input.now(),
       alwaysOn: input.config(environmentId)?.environment.alwaysOn,
-      weight: 1,
     })),
   );
   const chosen = chooseLoadBalancedEnvironment(candidates, input.now());

@@ -34,6 +34,7 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { Autopilot } from "./Autopilot.ts";
 import * as Config from "../config.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
+import { PlacementHistory } from "./PlacementHistory.ts";
 
 export class HostResources extends Context.Service<
   HostResources,
@@ -1230,9 +1231,20 @@ const make = Effect.fn("makeHostResources")(function* () {
     }),
     "2 seconds",
   );
+  const history = new PlacementHistory();
   const read = refresh.pipe(
     Effect.andThen(Cache.get(cache, "host")),
-    Effect.map((host) => ({ ...host, autopilot: autopilot.snapshot })),
+    Effect.map((host) => {
+      const load = autopilot.snapshot;
+      history.record({
+        at: host.sampledAt,
+        cpuUtilization: host.cpuUtilization,
+        memoryAvailableShare:
+          host.totalMemoryBytes > 0 ? host.availableMemoryBytes / host.totalMemoryBytes : null,
+        constrained: load.constrained,
+      });
+      return { ...host, autopilot: load, history: history.snapshot };
+    }),
   );
   return HostResources.of({ read, pressure, readPressure, autopilot });
 });

@@ -211,7 +211,8 @@ function setup() {
       ]),
     ),
     providersByEnvironment: new Map([a, b].map((id) => [id, [provider]])),
-    loadBalancingSettings: { loadBalancingWeights: {} },
+    excludedEnvironmentIds: [],
+    rememberedEnvironmentId: null,
     referencedThreadContexts: [],
     activeProviderInstanceId: provider.instanceId,
     selectedProvider: provider.driver,
@@ -407,6 +408,29 @@ it.each([
     envMode: "worktree",
     branch: expected,
   });
+});
+
+it("starts an untouched draft on the remembered machine once", async () => {
+  const { a, b, draftId, input, store } = fanoutSetup();
+  store.clearDraftThread(draftId);
+  store.setProjectDraftThreadId(scopeProjectRef(a, ProjectId.make("project")), draftId);
+  await using screen = await render(
+    <Harness
+      input={{
+        ...input,
+        automaticEnvironment: false,
+        rememberedEnvironmentId: b,
+        draftThread: store.getDraftSession(draftId),
+      }}
+    />,
+  );
+  await vi.waitFor(() =>
+    expect(store.getDraftSession(draftId)).toMatchObject({
+      environmentId: b,
+      environmentSelection: "manual",
+    }),
+  );
+  await expect.element(screen.getByText(b)).toBeInTheDocument();
 });
 
 it("keeps the selected models when the draft switches machine by hand", async () => {

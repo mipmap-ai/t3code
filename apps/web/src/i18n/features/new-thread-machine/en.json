@@ -1,0 +1,14 @@
+{
+  "295650e65c5773dc": "New threads start on",
+  "3e1a3a62ec89be47": "Never auto",
+  "57d8044d716d2202": "Last used",
+  "67518bedbd841f59": [["environment"], " never auto"],
+  "74eeeb5701ee6d81": "New thread machine",
+  "77e62c2b3174e084": "load balancing auto balance last used remember default automatic machine environment resources cpu memory capacity history shared projects",
+  "95ca797463a47c57": "Project's machine",
+  "a2f64d906fbbdbb7": [["environment"], " auto balance"],
+  "cbb7ff4a503c6de0": "Auto balance starts new threads in shared projects on the machine with the most free CPU and memory, judged by its live reading and its load over the last hour. Last used starts them on the machine you picked last. A machine's own choice applies when it was your last pick.",
+  "db6a81ac6d091489": [["environment"], " last used"],
+  "faf2bcca0dacb180": [["environment"], " new thread machine"],
+  "ff0f2bf8576869f9": "Default"
+}

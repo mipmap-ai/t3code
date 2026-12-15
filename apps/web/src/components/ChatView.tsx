@@ -396,6 +396,7 @@ import {
   shouldShowComposerContextStrip,
   shouldShowEnvironmentIndicator,
 } from "./BranchToolbar.logic";
+import { isExcludedFromAuto, resolveNewThreadStart } from "./chat/newThreadEnvironment.logic";
 import {
   getProviderStatusDismissalKey,
   shouldShowProviderStatusBanner,
@@ -1616,20 +1617,38 @@ export default function ChatView(props: ChatViewProps) {
   const canChangeEnvironment =
     hasMultipleEnvironments && !envLocked && draftId !== null && !draftThread?.promotedTo;
 
-  const loadBalancingSettings = useClientSettings((settings) => ({
+  const newThreadSettings = useClientSettings((settings) => ({
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
+    newThreadEnvironment: settings.newThreadEnvironment,
+    newThreadEnvironmentRules: settings.newThreadEnvironmentRules,
+    newThreadLastEnvironment: settings.newThreadLastEnvironment,
   }));
+  const newThreadStart = resolveNewThreadStart(newThreadSettings);
+  const excludedEnvironmentIds = logicalProjectEnvironments.flatMap(({ environmentId }) =>
+    isExcludedFromAuto(newThreadSettings, environmentId) ? [environmentId] : [],
+  );
+  const rememberedEnvironmentId =
+    clientSettingsHydrated &&
+    canAutoBalanceEnvironments &&
+    newThreadStart.kind === "environment" &&
+    environmentById.get(newThreadStart.environmentId as EnvironmentId)?.connection.phase ===
+      "connected" &&
+    logicalProjectEnvironments.some(
+      ({ environmentId }) => environmentId === newThreadStart.environmentId,
+    )
+      ? (newThreadStart.environmentId as EnvironmentId)
+      : null;
+  // A remembered machine that is offline or lacks this project falls back to Auto balance.
+  const startsOnAuto =
+    newThreadStart.kind === "auto" ||
+    (newThreadStart.kind === "environment" && rememberedEnvironmentId === null);
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
     !envLocked &&
     canAutoBalanceEnvironments &&
-    shouldBalanceDraft(
-      loadBalancingSettings.loadBalancingEnabled,
-      draftThread?.environmentSelection,
-      draftThread?.branch,
-    ) &&
+    shouldBalanceDraft(startsOnAuto, draftThread?.environmentSelection, draftThread?.branch) &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     !draftThread?.worktreePath,
   );
@@ -2216,7 +2235,8 @@ export default function ChatView(props: ChatViewProps) {
     logicalProjectEnvironments,
     environmentById,
     providersByEnvironment,
-    loadBalancingSettings,
+    excludedEnvironmentIds,
+    rememberedEnvironmentId,
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,

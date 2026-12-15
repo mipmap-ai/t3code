@@ -1742,11 +1742,11 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "load-balancing",
-    title: msg("Load balancing"),
+    title: msg("New thread machine"),
     to: "/settings/connections",
     searchTerms: [
       msg(
-        "automatic machine environment resources cpu memory capacity preference weight shared projects",
+        "load balancing auto balance last used remember default automatic machine environment resources cpu memory capacity history shared projects",
       ),
     ],
   },
