@@ -89,6 +89,87 @@ describe("filterProjectScopes", () => {
     expect(filterProjectScopes([composed], "resume")).toEqual([composed]);
     expect(filterProjectScopes([decomposed], "résumé")).toEqual([decomposed]);
   });
+
+  it("finds a checkout by its own name when it shares a repository group", () => {
+    const repo = "github.com/t3tools/t3code";
+    const main = makeProject("main", "mac", { title: "t3code", repositoryKey: repo });
+    const fork = makeProject("fork", "mac", {
+      title: "Ultra",
+      workspaceRoot: "/volumes/cache/integration",
+      repositoryKey: repo,
+    });
+    const scope = makeScope([main, fork]);
+
+    for (const query of ["ultra", "integration"]) {
+      const [found, ...rest] = filterProjectScopes([scope], query);
+      expect(rest).toEqual([]);
+      expect(found?.title).toBe("Ultra");
+      expect(found?.projects).toEqual([fork]);
+      expect(found?.projectRefs).toEqual([
+        { environmentId: fork.environmentId, projectId: fork.id },
+      ]);
+      expect(getProjectScopeSelectionTarget(found!, null, new Set([fork.environmentId]))).toBe(
+        fork,
+      );
+    }
+    // The group's own name still offers the whole group.
+    expect(filterProjectScopes([scope], "t3 code")).toEqual([scope]);
+  });
+
+  it("prefers a checkout named for the search over one whose folder path contains it", () => {
+    const repo = "github.com/t3tools/t3code";
+    const named = makeProject("named", "mac", { title: "Ultra", repositoryKey: repo });
+    const nested = makeProject("nested", "mac", {
+      title: "server",
+      workspaceRoot: "/work/ultra-search/apps/server",
+      repositoryKey: repo,
+    });
+    const other = makeProject("other", "mac", {
+      title: "t3code",
+      workspaceRoot: "/home/t3code",
+      repositoryKey: repo,
+    });
+    const scope = makeScope([other, named, nested]);
+
+    expect(filterProjectScopes([scope], "ultra").map((found) => found.projects)).toEqual([[named]]);
+    // With only path matches, each differently named checkout gets its own row.
+    const byPath = filterProjectScopes([scope], "/work/");
+    expect(byPath.map((found) => [found.title, found.projects])).toEqual([
+      ["Ultra", [named]],
+      ["server", [nested]],
+    ]);
+    expect(new Set(byPath.map((found) => found.key)).size).toBe(2);
+  });
+
+  it("never gives an archived checkout its own row", () => {
+    const repo = "github.com/t3tools/t3code";
+    const open = makeProject("open", "mac", { title: "t3code", repositoryKey: repo });
+    const archived = {
+      ...makeProject("archived", "mac", { title: "Ultra", repositoryKey: repo }),
+      archivedAt: "2026-07-02T00:00:00.000Z",
+    };
+    expect(filterProjectScopes([makeScope([open, archived])], "ultra")).toEqual([]);
+  });
+
+  it("names each checkout when every checkout in the group matches", () => {
+    const repo = "github.com/t3tools/t3code";
+    const ultra = makeProject("ultra", "mac", { title: "Ultra", repositoryKey: repo });
+    const ultra2 = makeProject("ultra-2", "mac", { title: "Ultra-2", repositoryKey: repo });
+    const found = filterProjectScopes([makeScope([ultra, ultra2])], "ultra");
+    expect(found.map((row) => [row.title, row.projects])).toEqual([
+      ["Ultra", [ultra]],
+      ["Ultra-2", [ultra2]],
+    ]);
+  });
+
+  it("keeps copies whose names differ only in case or accents in one row", () => {
+    const repo = "github.com/t3tools/t3code";
+    const mac = makeProject("cv", "mac", { title: "Résumé", repositoryKey: repo });
+    const server = makeProject("cv", "server", { title: "résumé", repositoryKey: repo });
+    const other = makeProject("other", "mac", { title: "t3code", repositoryKey: repo });
+    const found = filterProjectScopes([makeScope([other, mac, server])], "resume");
+    expect(found.map((row) => row.projects)).toEqual([[mac, server]]);
+  });
 });
 
 describe("newTaskListEnvironmentId", () => {

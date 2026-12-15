@@ -3,6 +3,7 @@ import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operation
 import {
   isPickableProjectMember,
   isRepositoryRootProject,
+  selectGroupDefaultProject,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -70,14 +71,40 @@ export function filterProjectScopes(
   const fold = (text: string) => foldLatinDiacritics(text).toLowerCase();
   const query = fold(searchText.trim());
   if (!query) return scopes;
-  return scopes.filter(
-    (scope) =>
-      fold(scope.title).includes(query) ||
-      scope.projects.some(
-        (project) =>
-          fold(project.title).includes(query) || fold(project.workspaceRoot).includes(query),
-      ),
-  );
+  return scopes.flatMap((scope) => {
+    if (fold(scope.title).includes(query)) return [scope];
+    // Only open checkouts can be picked, so an archived one never gets a row of its own.
+    const open = scope.projects.filter(isPickableProjectMember);
+    const titleMatches = open.filter((project) => fold(project.title).includes(query));
+    const matches =
+      titleMatches.length > 0
+        ? titleMatches
+        : open.filter((project) => fold(project.workspaceRoot).includes(query));
+    if (matches.length === 0) return [];
+    // A checkout grouped under its repository's name is found by its own name, so its row shows
+    // and opens that checkout instead of the group. Copies with the same name share a row.
+    const byTitle = new Map<string, EnvironmentProject[]>();
+    for (const project of matches) {
+      const titleKey = fold(project.title);
+      byTitle.set(titleKey, [...(byTitle.get(titleKey) ?? []), project]);
+    }
+    if (byTitle.size === 1 && matches.length === scope.projects.length) return [scope];
+    return [...byTitle].map(([titleKey, projects]) => {
+      const keys = new Set(projects.map((project) => `${project.environmentId}:${project.id}`));
+      return {
+        ...scope,
+        key: byTitle.size === 1 ? scope.key : `${scope.key}\u0000${titleKey}`,
+        title: projects[0]!.title,
+        representative: projects.includes(scope.representative)
+          ? scope.representative
+          : selectGroupDefaultProject(projects)!,
+        projects,
+        projectRefs: scope.projectRefs.filter((ref) =>
+          keys.has(`${ref.environmentId}:${ref.projectId}`),
+        ),
+      };
+    });
+  });
 }
 
 // Cached configuration or an existing scratch project reserves the row; an existing local
