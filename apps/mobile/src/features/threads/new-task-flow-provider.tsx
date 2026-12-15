@@ -1041,25 +1041,35 @@ export function NewTaskFlowProvider(
         return false;
       if (target.environmentId !== selectedEnvironmentId) {
         if (!selectedModel) return false;
-        selectEnvironment(target.environmentId, target);
+        if (isScratchDraft) setProject(target);
+        else selectEnvironment(target.environmentId, target);
         const key = readFlow().draftKey;
         if (key) updateComposerDraftSettings(key, { modelSelection: selectedModel });
       }
       return true;
     },
     pickAutoEnvironment:
-      !isScratchDraft &&
-      selectedProject?.repositoryIdentity &&
+      selectedProject &&
       selectedModel &&
       !selectedWorktreePath &&
       attachments.length === 0 &&
       !selectedProjectDraft.context?.records.length &&
       !selectedProjectDraft.workspaceSelection?.pullRequestReference &&
-      hasSharedRepository(selectedProject, projects)
+      (isScratchDraft
+        ? scratchEnvironments.length > 1 && !isTriagePrompt(prompt)
+        : hasSharedRepository(selectedProject, projects))
         ? () =>
             pickBalancedProject({
               now: Date.now,
               project: selectedProject,
+              ...(isScratchDraft
+                ? {
+                    openScratch: async (environmentId: EnvironmentId) => {
+                      const result = await openScratch({ environmentId, input: {} });
+                      return result._tag === "Success" ? result.value : null;
+                    },
+                  }
+                : {}),
               projects,
               selection: selectedModel,
               connected: new Set(

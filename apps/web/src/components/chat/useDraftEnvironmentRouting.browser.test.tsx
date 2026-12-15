@@ -29,6 +29,7 @@ import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
+  openScratchProject: vi.fn<(id: EnvironmentId) => Promise<EnvironmentProject | null>>(),
   refs: [] as VcsRef[],
   refsEnvironment: "machine-b",
   beforeRefs: vi.fn<() => Promise<void>>(),
@@ -65,7 +66,9 @@ vi.mock("../../state/entities", () => ({
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
     ) ?? null,
 }));
-vi.mock("../../hooks/useScratchProject", () => ({ useScratchProject: () => ({}) }));
+vi.mock("../../hooks/useScratchProject", () => ({
+  useScratchProject: () => ({ openScratchProject: resources.openScratchProject }),
+}));
 
 vi.mock(import("../../state/vcs"), async (original) => {
   const { vcsEnvironment } = await original();
@@ -616,4 +619,45 @@ it("keeps a remote base the user picked when Auto balance moves the draft to ano
     envMode: "worktree",
     branch: "origin/release/next",
   });
+});
+
+it("opens only the chosen machine's first scratch folder at send time", async () => {
+  const { a, b, input, store, draftId } = fanoutSetup();
+  const project = {
+    ...resources.projects[1]!,
+    id: ProjectId.make("new-scratch"),
+    isScratch: true as const,
+  };
+  resources.openScratchProject.mockResolvedValue(project);
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "explicit-auto",
+    loadBalancedEnvironmentId: null,
+    envMode: "local",
+    branch: null,
+  });
+  const onPrepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      onPrepared={onPrepared}
+      input={{
+        ...input,
+        activeProjectIsScratch: true,
+        draftThread: store.getDraftSession(draftId),
+        logicalProjectEnvironments: input.logicalProjectEnvironments.map((option) =>
+          option.environmentId === a ? option : { ...option, projectId: null },
+        ),
+      }}
+    />,
+  );
+  expect(resources.openScratchProject).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
+  expect(resources.openScratchProject).toHaveBeenCalledWith(b);
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentId: b,
+    projectId: project.id,
+    envMode: "local",
+    branch: null,
+  });
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
 });
