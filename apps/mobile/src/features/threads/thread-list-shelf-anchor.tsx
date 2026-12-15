@@ -31,13 +31,13 @@ function isShelfHeaderItem(item: { readonly type: string }): boolean {
   );
 }
 
-/** Places a single anchor spacer right before the first shelf header so shelves sit at the bottom when content is short. */
+/** Places a single anchor spacer right before the first shelf header so shelves sit at the bottom when active content above them is short. */
 export function insertThreadListShelfSpacer<T extends { readonly type: string }>(
   items: ReadonlyArray<T>,
 ): ReadonlyArray<T | ThreadListV2ShelfSpacerItem> {
   if (hasCollapsedThreadListV2ActiveHeader(items)) return items;
   const firstShelfIndex = items.findIndex(isShelfHeaderItem);
-  if (firstShelfIndex < 0) return items;
+  if (firstShelfIndex <= 0) return items;
   return [...items.slice(0, firstShelfIndex), SHELF_SPACER_ITEM, ...items.slice(firstShelfIndex)];
 }
 
