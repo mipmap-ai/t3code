@@ -6,6 +6,7 @@ import {
   type ModelSelection,
   type ServerConfig,
 } from "@t3tools/contracts";
+import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
 
 /** Callers supply only connected machines hosting the project and selected provider. */
@@ -73,10 +74,11 @@ export function hasSharedRepository(
   );
 }
 
-/** Automatic placement may only cross machines for a verified copy of the repository. */
+/** Repository drafts require a verified copy. Scratch drafts use the chosen host’s own folder. */
 export async function pickBalancedProject(input: {
   now: () => number;
   project: EnvironmentProject;
+  openScratch?: (id: EnvironmentId) => Promise<EnvironmentProject | null>;
   projects: readonly EnvironmentProject[];
   selection: ModelSelection;
   connected: ReadonlySet<EnvironmentId>;
@@ -84,19 +86,8 @@ export async function pickBalancedProject(input: {
   read: (id: EnvironmentId, signal: AbortSignal) => Promise<HostResourcesSnapshot | null>;
 }) {
   const identity = input.project.repositoryIdentity;
-  if (!identity) return null;
-  const key = repositoryGroupingKeyOf(identity);
-  const eligible = new Map<EnvironmentId, EnvironmentProject>();
-  for (const project of input.projects) {
-    const id = project.environmentId;
-    if (
-      !input.connected.has(id) ||
-      project.archivedAt != null ||
-      !project.repositoryIdentity ||
-      repositoryGroupingKeyOf(project.repositoryIdentity) !== key ||
-      (id === input.project.environmentId && project.id !== input.project.id)
-    )
-      continue;
+  const eligible = new Map<EnvironmentId, EnvironmentProject | null>();
+  const consider = (id: EnvironmentId, project: EnvironmentProject | null) => {
     const config = input.config(id);
     const provider = config?.providers.find((p) => p.instanceId === input.selection.instanceId);
     if (
@@ -109,10 +100,42 @@ export async function pickBalancedProject(input: {
       provider.status === "error" ||
       provider.auth.status === "unauthenticated" ||
       provider.availability === "unavailable" ||
-      !resolveProjectProviderInstanceEnabled(config.settings, project.id, provider.instanceId)
+      !resolveProjectProviderInstanceEnabled(
+        config.settings,
+        project?.id ?? null,
+        provider.instanceId,
+      )
     )
-      continue;
+      return;
     if (!eligible.has(id)) eligible.set(id, project);
+  };
+  if (input.openScratch) {
+    for (const id of input.connected) {
+      if (input.config(id)?.scratchWorkspaceRoot) {
+        const existing = input.projects.find(
+          (p) =>
+            p.environmentId === id &&
+            p.archivedAt == null &&
+            isScratchProject(p, input.config(id)?.scratchWorkspaceRoot),
+        );
+        consider(id, id === input.project.environmentId ? input.project : (existing ?? null));
+      }
+    }
+  } else {
+    if (!identity) return null;
+    const key = repositoryGroupingKeyOf(identity);
+    for (const project of input.projects) {
+      const id = project.environmentId;
+      if (
+        !input.connected.has(id) ||
+        project.archivedAt != null ||
+        !project.repositoryIdentity ||
+        repositoryGroupingKeyOf(project.repositoryIdentity) !== key ||
+        (id === input.project.environmentId && project.id !== input.project.id)
+      )
+        continue;
+      consider(id, project);
+    }
   }
   const candidates = await Promise.all(
     Array.from(eligible.keys(), async (environmentId) => ({
@@ -125,5 +148,5 @@ export async function pickBalancedProject(input: {
   );
   const chosen = chooseLoadBalancedEnvironment(candidates, input.now());
   const id = candidates.find((c) => c.environmentId === chosen)?.environmentId;
-  return id ? (eligible.get(id) ?? null) : null;
+  return id ? (eligible.get(id) ?? input.openScratch?.(id) ?? null) : null;
 }

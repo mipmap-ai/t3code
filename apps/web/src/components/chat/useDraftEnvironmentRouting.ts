@@ -135,7 +135,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
-  const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
+  // A scratch folder may not exist yet. Only open it on the machine chosen at send time.
+  const needsLoadBalancing =
+    automaticEnvironment && !activeProjectIsScratch && !draftThread?.loadBalancedEnvironmentId;
   const loadBalancingCandidates = automaticEnvironment
     ? logicalProjectEnvironments
         .filter((candidate) => {
@@ -221,7 +223,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     if (
       !automaticEnvironment ||
       !draftId ||
-      !draftThread?.loadBalancedEnvironmentId ||
+      !draftThread ||
+      (!activeProjectIsScratch && !draftThread.loadBalancedEnvironmentId) ||
       draftThread.promotedTo ||
       composerHasAttachments
     )
@@ -260,12 +263,42 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         ? current
         : null;
     };
-    return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
+    const candidates =
+      activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
+        ? loadBalancingCandidates.filter((id) => id === originalDraft.environmentId)
+        : loadBalancingCandidates;
+    return loadBalancing.refreshSelection(candidates).then(async (environmentId) => {
       const current = readCurrentRouting();
       if (!current) return false;
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
+      if (target && activeProjectIsScratch) {
+        if (target.environmentId === originalDraft.environmentId) return true;
+        const project =
+          target.projectId === null
+            ? await openScratchProject(target.environmentId)
+            : readProject(scopeProjectRef(target.environmentId, target.projectId));
+        if (!project || !readCurrentRouting() || project.environmentId !== target.environmentId)
+          return false;
+        const projectRef = scopeProjectRef(target.environmentId, project.id);
+        carryFanoutSelections(originalDraft, target.environmentId);
+        flushSync(() =>
+          setLogicalProjectDraftThreadId(
+            deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
+            projectRef,
+            draftId,
+            {
+              environmentSelection: originalDraft.environmentSelection ?? "auto",
+              loadBalancedEnvironmentId: target.environmentId,
+              envMode: "local",
+              branch: null,
+              worktreePath: null,
+            },
+          ),
+        );
+        return true;
+      }
       if (!target?.projectId) {
         toastManager.add({
           type: "warning",
