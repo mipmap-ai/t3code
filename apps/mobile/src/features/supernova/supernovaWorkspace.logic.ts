@@ -149,3 +149,40 @@ export function filterThreadsBySupernovaFilter<T extends ThreadAttentionCandidat
     return true;
   });
 }
+
+export interface SupernovaFilterBarLayout {
+  readonly horizontalPadding: number;
+  readonly row1PaddingTop: number;
+  readonly hasActiveFilter: boolean;
+  readonly showTagMenu: boolean;
+  readonly showResetButton: boolean;
+  readonly showSecondaryTagRow: boolean;
+  readonly showInlineControls: boolean;
+  readonly showWatchButton: boolean;
+}
+
+export function deriveSupernovaFilterBarLayout(input: {
+  readonly filter: SupernovaThreadFilter;
+  readonly tagCount: number;
+  readonly selectedTagKey: string | null;
+  readonly hasMatchedSelectedTag: boolean;
+  readonly hasWatch: boolean;
+  readonly sidebarSurface?: boolean;
+  readonly gutter?: number;
+  readonly platformOS: "android" | "ios" | "web" | "macos" | "windows";
+}): SupernovaFilterBarLayout {
+  const hasActiveFilter = input.filter !== "all" || input.selectedTagKey !== null;
+  const showTagMenu = input.tagCount > 0;
+  const showResetButton = hasActiveFilter;
+  const showSecondaryTagRow = input.hasMatchedSelectedTag;
+  return {
+    horizontalPadding: (input.sidebarSurface ? 12 : 16) + (input.gutter ?? 0),
+    row1PaddingTop: input.platformOS === "android" ? 6 : 2,
+    hasActiveFilter,
+    showTagMenu,
+    showResetButton,
+    showSecondaryTagRow,
+    showInlineControls: !showSecondaryTagRow && (showTagMenu || showResetButton),
+    showWatchButton: showSecondaryTagRow && input.hasWatch,
+  };
+}

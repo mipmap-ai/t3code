@@ -2,10 +2,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeSupernovaFilterCounts,
+  deriveSupernovaFilterBarLayout,
   filterThreadsBySupernovaFilter,
   SUPERNOVA_STATUS_BANDS,
   threadIsRunning,
   threadNeedsAttention,
+  type SupernovaThreadFilter,
   type ThreadAttentionCandidate,
 } from "./supernovaWorkspace.logic";
 
@@ -83,6 +85,51 @@ describe("supernovaWorkspace.logic", () => {
         bands.settled.accent,
       ]);
       expect(accents.size).toBe(4);
+    }
+  });
+
+  it("derives consistent filter bar layout invariants across every state combination", () => {
+    const filters: ReadonlyArray<SupernovaThreadFilter> = ["all", "needs-you", "running"];
+    for (const filter of filters) {
+      for (const tagCount of [0, 3]) {
+        for (const selectedTagKey of [null, "release"]) {
+          for (const hasMatchedSelectedTag of selectedTagKey === null ? [false] : [false, true]) {
+            for (const hasWatch of [false, true]) {
+              for (const sidebarSurface of [false, true]) {
+                for (const gutter of [0, 48]) {
+                  for (const platformOS of ["android", "ios"] as const) {
+                    const layout = deriveSupernovaFilterBarLayout({
+                      filter,
+                      tagCount,
+                      selectedTagKey,
+                      hasMatchedSelectedTag,
+                      hasWatch,
+                      sidebarSurface,
+                      gutter,
+                      platformOS,
+                    });
+
+                    expect(layout.horizontalPadding).toBe((sidebarSurface ? 12 : 16) + gutter);
+                    expect(layout.row1PaddingTop).toBe(platformOS === "android" ? 6 : 2);
+                    expect(layout.hasActiveFilter).toBe(
+                      filter !== "all" || selectedTagKey !== null,
+                    );
+                    expect(layout.showResetButton).toBe(layout.hasActiveFilter);
+                    expect(layout.showTagMenu).toBe(tagCount > 0);
+                    expect(layout.showSecondaryTagRow).toBe(hasMatchedSelectedTag);
+                    expect(layout.showInlineControls).toBe(
+                      !hasMatchedSelectedTag && (tagCount > 0 || layout.hasActiveFilter),
+                    );
+                    expect(layout.showWatchButton).toBe(hasMatchedSelectedTag && hasWatch);
+                    // Controls never appear in both rows simultaneously.
+                    expect(layout.showInlineControls && layout.showSecondaryTagRow).toBe(false);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   });
 });
