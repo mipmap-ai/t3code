@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem does not expose statfs.
+import * as NodeFSP from "node:fs/promises";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -95,3 +97,26 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
     });
   });
 });
+
+// The destination usually doesn't exist yet and may be on another volume than the repository.
+export async function worktreeSpaceWarning(
+  destination: string,
+  dirname: (path: string) => string,
+  readSpace: (path: string) => Promise<{ bavail: number; bsize: number }> = NodeFSP.statfs,
+): Promise<string | null> {
+  let directory = destination;
+  for (;;) {
+    try {
+      const { bavail, bsize } = await readSpace(directory);
+      const free = (bavail * bsize) / 2 ** 30;
+      return free < 10
+        ? `Low disk space on the worktree volume (${free.toFixed(1)} GiB free). Setup may fail. Free space or choose another location in Settings → Worktrees.`
+        : null;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return null;
+      const parent = dirname(directory);
+      if (parent === directory) return null;
+      directory = parent;
+    }
+  }
+}

@@ -45,11 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
-import {
-  isNonRepositoryGitStderr,
-  makeGitVcsDriverCore,
-  worktreeSpaceWarning,
-} from "./GitVcsDriverCore.ts";
+import { isNonRepositoryGitStderr, makeGitVcsDriverCore } from "./GitVcsDriverCore.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
@@ -10055,30 +10051,6 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       const status = yield* read;
       assert.strictEqual(listings, 3);
       assert.deepStrictEqual(status.branchChanges, { baseRef: null, insertions: 2, deletions: 0 });
-    }),
-  );
-});
-
-it("checks free space on the closest existing ancestor of a new worktree", async () => {
-  const warning = await worktreeSpaceWarning(
-    "/external/repo/topic",
-    NodePath.posix.dirname,
-    async (directory) => {
-      if (directory === "/external") return { bavail: 1024 ** 2, bsize: 4096 };
-      if (directory === "/") return { bavail: 100 * 1024 ** 2, bsize: 4096 };
-      throw Object.assign(new Error("missing"), { code: "ENOENT" });
-    },
-  );
-  assert.include(warning ?? "", "4.0 GiB");
-  assert.isNull(
-    await worktreeSpaceWarning("/repo", NodePath.posix.dirname, async () => ({
-      bavail: 10 * 1024 ** 2,
-      bsize: 1024,
-    })),
-  );
-  assert.isNull(
-    await worktreeSpaceWarning("/repo", NodePath.posix.dirname, async () => {
-      throw new Error("unavailable");
     }),
   );
 });

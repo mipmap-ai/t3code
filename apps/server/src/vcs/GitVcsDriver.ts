@@ -147,7 +147,6 @@ export interface ExecuteGitProgress {
 }
 
 export interface CreateWorktreeProgress {
-  readonly onLowDiskSpace?: (detail: string) => Effect.Effect<void, never>;
   /**
    * Runs uninterruptibly once the worktree exists; from then on the caller owns its cleanup.
    * For new-branch calls on Git supporting add --reason, cancellation before the claim removes what it made.

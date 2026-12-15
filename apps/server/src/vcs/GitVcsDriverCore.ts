@@ -8973,16 +8973,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     const checkoutRef = newRefName ?? input.refName;
     const progress = options?.progress;
-    const destination = path.resolve(input.cwd, rawWorktreePath);
-    const warning = yield* Effect.promise(() =>
-      worktreeSpaceWarning(destination, path.dirname, (directory) =>
-        NodeFS.promises.statfs(directory),
-      ),
-    ).pipe(Effect.timeoutOption("1 second"));
-    if (Option.isSome(warning) && warning.value !== null) {
-      yield* Effect.logWarning(warning.value);
-      if (progress?.onLowDiskSpace) yield* progress.onLowDiskSpace(warning.value);
-    }
     const onCheckoutProgress = progress?.onCheckoutProgress;
     const checkoutProgressOptions: ExecuteGitOptions = onCheckoutProgress
       ? {
@@ -9038,7 +9028,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
         // Later steps run git inside the worktree, so resolve a relative path the way
         // worktree add does.
-        let worktreePath = destination;
+        let worktreePath = path.resolve(input.cwd, rawWorktreePath);
         if (input.path == null) {
           // The name is stable per branch, so a folder left by an earlier worktree must not block it.
           const basePath = worktreePath;
@@ -10322,26 +10312,3 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     listWorktreePaths,
   });
 });
-
-// The destination usually doesn't exist yet and may be on another volume than the repository.
-export async function worktreeSpaceWarning(
-  destination: string,
-  dirname: (path: string) => string,
-  statfs: (path: string) => Promise<{ bavail: number; bsize: number }>,
-): Promise<string | null> {
-  let directory = destination;
-  for (;;) {
-    try {
-      const { bavail, bsize } = await statfs(directory);
-      const free = (bavail * bsize) / 2 ** 30;
-      return free < 10
-        ? `Low disk space on the worktree volume (${free.toFixed(1)} GiB free). Setup may fail. Free space or choose another location in Settings → Worktrees.`
-        : null;
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return null;
-      const parent = dirname(directory);
-      if (parent === directory) return null;
-      directory = parent;
-    }
-  }
-}
