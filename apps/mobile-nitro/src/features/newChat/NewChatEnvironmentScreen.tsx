@@ -5,7 +5,9 @@ import {
 } from "../../state/composerDrafts.ts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { hasSharedRepository, pickBalancedProject } from "@t3tools/client-runtime/load-balancing";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
+import { projectEnvironment } from "../../state/projects.ts";
+import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { serverEnvironment } from "../../state/server.ts";
 import { composerSettingsAtom } from "../../state/threads.ts";
 import { readDraftAttachments, useDraftAttachments } from "../../state/composerAttachments.ts";
@@ -171,12 +173,18 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const sourceKey = `${environmentId}:${props.draft.threadId}`;
   const attachments = useDraftAttachments(sourceKey);
   const canChooseAuto =
-    !isScratchDraft &&
     environmentId !== null &&
     !props.draft.pullRequestReference &&
     attachments.length === 0 &&
     !readComposerDraft(sourceKey).records.length &&
-    hasSharedRepository(project, allProjects);
+    (isScratchDraft
+      ? targets.filter(
+          (target) =>
+            target.connected &&
+            appAtomRegistry.get(serverEnvironment.configValueAtom(target.environmentId))
+              ?.scratchWorkspaceRoot,
+        ).length > 1 && !isTriagePrompt(readComposerDraft(sourceKey).text)
+      : hasSharedRepository(project, allProjects));
   const [autoState, setAutoState] = useState<"idle" | "busy" | "failed">("idle");
   const select = (chosen: EnvironmentId, automatic?: EnvironmentProject) => {
     if (chosen !== environmentId) {
@@ -236,6 +244,19 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
       now: Date.now,
       project,
       projects: allProjects,
+      ...(isScratchDraft
+        ? {
+            openScratch: async (environmentId: EnvironmentId) => {
+              const result = await runAtomCommand(
+                appAtomRegistry,
+                projectEnvironment.openScratch,
+                { environmentId, input: {} },
+                { reportFailure: false },
+              );
+              return result._tag === "Success" ? result.value : null;
+            },
+          }
+        : {}),
       selection,
       config,
       connected: new Set(targets.filter((t) => t.connected).map((t) => t.environmentId)),
