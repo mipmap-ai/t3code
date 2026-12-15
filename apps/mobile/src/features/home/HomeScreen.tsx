@@ -978,6 +978,7 @@ export function HomeScreen(props: HomeScreenProps) {
         selectedTagKey={selectedTagKey}
         onTagChange={setSelectedTagKey}
         sidebarSurface={sidebarSurface}
+        gutter={androidListGutter}
       />
     ) : null;
 
@@ -1060,9 +1061,10 @@ export function HomeScreen(props: HomeScreenProps) {
         <ScreenContent surface="screen">
           {supernovaFilterBar}
           <View
-            className="flex-1 items-center justify-center px-4"
+            className="flex-1 items-center justify-center overflow-hidden px-4"
             style={{ paddingBottom: insets.bottom }}
           >
+            <SupernovaPrismBackdrop />
             {v2ListEmpty}
           </View>
         </ScreenContent>
@@ -1074,12 +1076,12 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <View className={containerClassName}>
       <ScreenContent surface="screen">
-        <SupernovaPrismBackdrop />
         {Platform.OS === "android" ? supernovaFilterBar : null}
         <View
           ref={bindContainer}
-          className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+          className={cn("flex-1 overflow-hidden", Platform.OS !== "android" && contentBackground)}
         >
+          <SupernovaPrismBackdrop />
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
