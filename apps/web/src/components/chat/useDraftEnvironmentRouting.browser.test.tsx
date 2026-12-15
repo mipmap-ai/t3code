@@ -661,3 +661,80 @@ it("opens only the chosen machine's first scratch folder at send time", async ()
   });
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
 });
+
+it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId was still null", async () => {
+  const { a, b, draftId, input, store } = fanoutSetup();
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "explicit-auto",
+    loadBalancedEnvironmentId: null,
+    envMode: "local",
+    branch: null,
+  });
+  const onPrepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{ ...input, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={onPrepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentId: b,
+    loadBalancedEnvironmentId: b,
+  });
+});
+
+it("includes a host with a differently-named instance of the same driver and remaps modelSelection", async () => {
+  const { a, b, draftId, input, store } = fanoutSetup();
+  const directId = ProviderInstanceId.make("antigravity");
+  const proxyId = ProviderInstanceId.make("antigravity_easyproxy");
+  const driver = ProviderDriverKind.make("antigravity");
+  const makeProvider = (instanceId: ProviderInstanceId, enabled: boolean): ServerProvider => ({
+    instanceId,
+    driver,
+    enabled,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    availability: "available",
+    version: null,
+    checkedAt: "2026-12-15T14:00:00.000Z",
+    models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  });
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "explicit-auto",
+    loadBalancedEnvironmentId: null,
+    envMode: "local",
+    branch: null,
+  });
+  store.setModelSelection(draftId, createModelSelection(directId, "gemini-4-neon"), {
+    explicit: true,
+  });
+  const onPrepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{
+        ...input,
+        draftThread: store.getDraftSession(draftId),
+        activeProviderInstanceId: directId,
+        selectedProvider: driver,
+        providersByEnvironment: new Map([
+          [a, [makeProvider(directId, true)]],
+          [b, [makeProvider(directId, false), makeProvider(proxyId, true)]],
+        ]),
+      }}
+      onPrepared={onPrepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(b);
+  const draft = store.getComposerDraft(draftId);
+  expect(draft?.activeProvider).toBe(proxyId);
+  expect(draft?.modelSelectionByProvider[proxyId]?.model).toBe("gemini-4-neon");
+});

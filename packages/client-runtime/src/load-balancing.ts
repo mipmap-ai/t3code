@@ -4,7 +4,12 @@ import {
   type EnvironmentId,
   type HostResourcesSnapshot,
   type ModelSelection,
+  type ProjectId,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
   type ServerConfig,
+  type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
@@ -13,11 +18,24 @@ import type { EnvironmentProject } from "./state/models.ts";
 const HISTORY_FULL_TRUST_MS = 20 * 60_000;
 const HISTORY_SHARE = 0.4;
 
+export interface LoadBalancingCandidate {
+  readonly environmentId: string;
+  readonly resources: HostResourcesSnapshot | null;
+  /** Client receipt time avoids comparing clocks on different machines. */
+  readonly receivedAt?: number;
+  /** The environment descriptor's `alwaysOn`. */
+  readonly alwaysOn?: boolean | undefined;
+}
+
 /** Blends a live reading with the host's own decayed average, trusting history as it accumulates. */
 function withHistory(live: number, learned: number | null | undefined, coveredMs: number) {
   if (learned === null || learned === undefined) return live;
   const share = HISTORY_SHARE * Math.min(1, coveredMs / HISTORY_FULL_TRUST_MS);
   return live * (1 - share) + learned * share;
+}
+
+function isFreshSample(resources: HostResourcesSnapshot | null, sampledAt: number, now: number) {
+  return resources !== null && now - sampledAt <= 15_000 && sampledAt <= now + 5_000;
 }
 
 /**
@@ -26,14 +44,7 @@ function withHistory(live: number, learned: number | null | undefined, coveredMs
  * Callers supply only connected machines hosting the project and selected provider.
  */
 export function chooseLoadBalancedEnvironment(
-  candidates: ReadonlyArray<{
-    environmentId: string;
-    resources: HostResourcesSnapshot | null;
-    /** Client receipt time avoids comparing clocks on different machines. */
-    receivedAt?: number;
-    /** The environment descriptor's `alwaysOn`. */
-    alwaysOn?: boolean | undefined;
-  }>,
+  candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
 ): string | null {
   let selected: string | null = null;
@@ -44,8 +55,7 @@ export function chooseLoadBalancedEnvironment(
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
     if (
       !resources ||
-      now - sampledAt > 15_000 ||
-      sampledAt > now + 5_000 ||
+      !isFreshSample(resources, sampledAt, now) ||
       resources.autopilot?.critical ||
       resources.cpuUtilization === null ||
       resources.cpuUtilization >= 0.95 ||
@@ -80,6 +90,127 @@ export function chooseLoadBalancedEnvironment(
   return selected;
 }
 
+/**
+ * When every eligible machine is momentarily constrained, critical, or slow to answer telemetry,
+ * pick the least-loaded eligible host so the run can queue in Autopilot instead of blocking send.
+ */
+export function chooseFallbackLoadBalancedEnvironment(
+  candidates: ReadonlyArray<LoadBalancingCandidate>,
+  now: number,
+): string | null {
+  const ready = chooseLoadBalancedEnvironment(candidates, now);
+  if (ready !== null) return ready;
+  let selected: string | null = null;
+  let bestRank: readonly [number, number, number, number] | null = null;
+  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
+    const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
+    const fresh = isFreshSample(resources, sampledAt, now) ? 1 : 0;
+    const notCritical = resources?.autopilot?.critical ? 0 : 1;
+    const stays = alwaysOn !== false ? 1 : 0;
+    let score = 0;
+    if (resources && resources.totalMemoryBytes > 0 && resources.cpuCount > 0) {
+      const memoryAvailable = Math.max(
+        0.01,
+        Math.min(1, resources.availableMemoryBytes / resources.totalMemoryBytes),
+      );
+      const history = resources.history;
+      const covered = history?.coveredMs ?? 0;
+      const cpuBusy = withHistory(resources.cpuUtilization ?? 1, history?.cpuUtilization, covered);
+      const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
+      const load = resources.autopilot;
+      const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
+      const recentlyConstrained = withHistory(
+        load?.constrained ? 1 : 0,
+        history?.constrainedShare,
+        covered,
+      );
+      score =
+        (resources.cpuCount * Math.max(0.01, 1 - cpuBusy) * Math.max(0.01, memoryFree)) /
+        ((1 + backlog) * (1 + recentlyConstrained));
+    }
+    const rank = [fresh, notCritical, stays, score] as const;
+    if (
+      bestRank === null ||
+      rank[0] > bestRank[0] ||
+      (rank[0] === bestRank[0] &&
+        (rank[1] > bestRank[1] ||
+          (rank[1] === bestRank[1] &&
+            (rank[2] > bestRank[2] || (rank[2] === bestRank[2] && rank[3] > bestRank[3])))))
+    ) {
+      selected = environmentId;
+      bestRank = rank;
+    }
+  }
+  return selected;
+}
+
+function providerSupportsModel(provider: ServerProvider, model: string): boolean {
+  return provider.models.some((m) => m.slug === model || m.aliases?.includes(model));
+}
+
+/**
+ * Finds an eligible provider on a candidate host: prefers the exact instance id, then falls back
+ * to another enabled instance of the same driver (e.g. a proxy-backed instance on another host).
+ */
+export function findMatchingBalancedProvider(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings?: ServerSettings | null | undefined;
+  readonly projectId: ProjectId | null;
+  readonly preferredInstanceId: ProviderInstanceId | null;
+  readonly driver: ProviderDriverKind | null;
+  readonly model?: string | null | undefined;
+  readonly requireModelMatch?: boolean | undefined;
+}): ServerProvider | null {
+  const eligible = input.providers.filter((provider) => {
+    const enabled = input.settings
+      ? resolveProjectProviderInstanceEnabled(input.settings, input.projectId, provider.instanceId)
+      : provider.enabled;
+    if (
+      !enabled ||
+      !provider.installed ||
+      provider.status === "error" ||
+      provider.auth.status === "unauthenticated" ||
+      provider.availability === "unavailable"
+    ) {
+      return false;
+    }
+    if (input.driver !== null && provider.driver !== input.driver) return false;
+    if (input.model && (input.requireModelMatch || provider.models.length > 0)) {
+      return providerSupportsModel(provider, input.model);
+    }
+    return true;
+  });
+  if (eligible.length === 0) return null;
+  if (input.preferredInstanceId !== null) {
+    const exact = eligible.find((provider) => provider.instanceId === input.preferredInstanceId);
+    if (exact) return exact;
+  }
+  return input.driver !== null || input.preferredInstanceId === null ? (eligible[0] ?? null) : null;
+}
+
+/** Remaps a draft's model selection when the chosen host uses a different instance id for the same driver. */
+export function resolveBalancedModelSelection(input: {
+  readonly selection: ModelSelection;
+  readonly sourceProviders: ReadonlyArray<ServerProvider>;
+  readonly targetProviders: ReadonlyArray<ServerProvider>;
+  readonly targetSettings?: ServerSettings | null | undefined;
+  readonly targetProjectId: ProjectId | null;
+}): ModelSelection {
+  const sourceDriver =
+    input.sourceProviders.find((provider) => provider.instanceId === input.selection.instanceId)
+      ?.driver ?? null;
+  const matched = findMatchingBalancedProvider({
+    providers: input.targetProviders,
+    settings: input.targetSettings,
+    projectId: input.targetProjectId,
+    preferredInstanceId: input.selection.instanceId,
+    driver: sourceDriver,
+    model: input.selection.model,
+  });
+  if (!matched || matched.instanceId === input.selection.instanceId) return input.selection;
+  return { ...input.selection, instanceId: matched.instanceId };
+}
+
 export function hasSharedRepository(
   project: EnvironmentProject | null,
   projects: readonly EnvironmentProject[],
@@ -107,27 +238,24 @@ export async function pickBalancedProject(input: {
   read: (id: EnvironmentId, signal: AbortSignal) => Promise<HostResourcesSnapshot | null>;
 }) {
   const identity = input.project.repositoryIdentity;
+  const sourceDriver =
+    input
+      .config(input.project.environmentId)
+      ?.providers.find((p) => p.instanceId === input.selection.instanceId)?.driver ?? null;
   const eligible = new Map<EnvironmentId, EnvironmentProject | null>();
   const consider = (id: EnvironmentId, project: EnvironmentProject | null) => {
     const config = input.config(id);
-    const provider = config?.providers.find((p) => p.instanceId === input.selection.instanceId);
-    if (
-      !config ||
-      !provider ||
-      !provider.installed ||
-      !provider.models.some(
-        (m) => m.slug === input.selection.model || m.aliases?.includes(input.selection.model),
-      ) ||
-      provider.status === "error" ||
-      provider.auth.status === "unauthenticated" ||
-      provider.availability === "unavailable" ||
-      !resolveProjectProviderInstanceEnabled(
-        config.settings,
-        project?.id ?? null,
-        provider.instanceId,
-      )
-    )
-      return;
+    if (!config) return;
+    const provider = findMatchingBalancedProvider({
+      providers: config.providers,
+      settings: config.settings,
+      projectId: project?.id ?? null,
+      preferredInstanceId: input.selection.instanceId,
+      driver: sourceDriver,
+      model: input.selection.model,
+      requireModelMatch: true,
+    });
+    if (!provider) return;
     if (!eligible.has(id)) eligible.set(id, project);
   };
   if (input.openScratch) {
@@ -166,7 +294,7 @@ export async function pickBalancedProject(input: {
       alwaysOn: input.config(environmentId)?.environment.alwaysOn,
     })),
   );
-  const chosen = chooseLoadBalancedEnvironment(candidates, input.now());
+  const chosen = chooseFallbackLoadBalancedEnvironment(candidates, input.now());
   const id = candidates.find((c) => c.environmentId === chosen)?.environmentId;
   return id ? (eligible.get(id) ?? input.openScratch?.(id) ?? null) : null;
 }

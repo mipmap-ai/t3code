@@ -51,17 +51,17 @@ function useRoutingLabel() {
       case "offline":
         return gt`Not routed: offline`;
       case "no-reading":
-        return gt`Not routed: no reading yet`;
+        return gt`Queues if all busy: no reading yet`;
       case "stale":
-        return gt`Not routed: reading delayed`;
+        return gt`Queues if all busy: reading delayed`;
       case "excluded":
         return gt`Never auto`;
       case "critical":
-        return gt`Not routed: under heavy load`;
+        return gt`Queues if all busy: under heavy load`;
       case "cpu-saturated":
-        return gt`Not routed: CPU saturated`;
+        return gt`Queues if all busy: CPU saturated`;
       case "memory-low":
-        return gt`Not routed: memory low`;
+        return gt`Queues if all busy: memory low`;
     }
   };
 }

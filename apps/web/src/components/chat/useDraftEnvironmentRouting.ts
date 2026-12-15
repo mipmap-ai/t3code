@@ -9,10 +9,10 @@ import {
   type EnvironmentId,
   type ProviderDriverKind,
   ProviderInstanceId,
-  resolveProjectProviderInstanceEnabled,
   type ScopedProjectRef,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
+import { findMatchingBalancedProvider } from "@t3tools/client-runtime/load-balancing";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -139,6 +139,44 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject } = useScratchProject();
+  const activeDraftModel =
+    draftId && activeProviderInstanceId !== null
+      ? (getComposerDraft(draftId)?.modelSelectionByProvider[activeProviderInstanceId]?.model ??
+        null)
+      : null;
+  const findProviderForCandidate = (
+    environmentId: EnvironmentId,
+    projectId: ScopedProjectRef["projectId"] | null,
+  ) =>
+    findMatchingBalancedProvider({
+      providers: providersByEnvironment.get(environmentId) ?? [],
+      settings: environmentById.get(environmentId)?.serverConfig?.settings,
+      projectId,
+      preferredInstanceId: activeProviderInstanceId,
+      driver: selectedProvider,
+      model: activeDraftModel,
+    });
+  const remapBalancedModelSelection = (
+    targetDraftId: DraftId,
+    environmentId: EnvironmentId,
+    projectId: ScopedProjectRef["projectId"] | null,
+  ) => {
+    const matched = findProviderForCandidate(environmentId, projectId);
+    if (!matched) return;
+    const composerDraft = getComposerDraft(targetDraftId);
+    const currentInstanceId = composerDraft?.activeProvider ?? activeProviderInstanceId;
+    if (!currentInstanceId || matched.instanceId === currentInstanceId) return;
+    const currentSelection = composerDraft?.modelSelectionByProvider[currentInstanceId];
+    if (!currentSelection) return;
+    useComposerDraftStore
+      .getState()
+      .setModelSelection(
+        targetDraftId,
+        { ...currentSelection, instanceId: matched.instanceId },
+        { explicit: composerDraft.modelSelectionExplicit === true },
+      );
+  };
+  const remapBalancedModelSelectionStable = useStableCallback(remapBalancedModelSelection);
   // A scratch folder may not exist yet. Only open it on the machine chosen at send time.
   const needsLoadBalancing =
     automaticEnvironment && !activeProjectIsScratch && !draftThread?.loadBalancedEnvironmentId;
@@ -152,25 +190,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             referencedThreadContexts.every(
               (record) => record.environmentId === candidate.environmentId,
             ) &&
-            providersByEnvironment
-              .get(candidate.environmentId)
-              ?.some(
-                (provider) =>
-                  (activeProviderInstanceId === null ||
-                    provider.instanceId === activeProviderInstanceId) &&
-                  provider.driver === selectedProvider &&
-                  (environment.serverConfig?.settings
-                    ? resolveProjectProviderInstanceEnabled(
-                        environment.serverConfig.settings,
-                        candidate.projectId,
-                        provider.instanceId,
-                      )
-                    : provider.enabled) &&
-                  provider.installed &&
-                  provider.status !== "error" &&
-                  provider.auth.status !== "unauthenticated" &&
-                  provider.availability !== "unavailable",
-              )
+            findProviderForCandidate(candidate.environmentId, candidate.projectId) !== null
           );
         })
         .toSorted((a, b) => {
@@ -227,7 +247,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       !automaticEnvironment ||
       !draftId ||
       !draftThread ||
-      (!activeProjectIsScratch && !draftThread.loadBalancedEnvironmentId) ||
       draftThread.promotedTo ||
       composerHasAttachments
     )
@@ -285,7 +304,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           return false;
         const projectRef = scopeProjectRef(target.environmentId, project.id);
         carryFanoutSelections(originalDraft, target.environmentId);
-        flushSync(() =>
+        flushSync(() => {
           setLogicalProjectDraftThreadId(
             deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
             projectRef,
@@ -297,8 +316,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               branch: null,
               worktreePath: null,
             },
-          ),
-        );
+          );
+          remapBalancedModelSelection(draftId, target.environmentId, project.id);
+        });
         return true;
       }
       if (!target?.projectId) {
@@ -332,15 +352,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
-      flushSync(() =>
+      flushSync(() => {
         setDraftThreadContext(draftId, {
           projectRef,
           environmentSelection: originalDraft.environmentSelection ?? "auto",
           loadBalancedEnvironmentId: target.environmentId,
           ...workspace,
           branch,
-        }),
-      );
+        });
+        remapBalancedModelSelection(draftId, target.environmentId, target.projectId);
+      });
       return true;
     });
   };
@@ -378,6 +399,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       loadBalancedEnvironmentId: target.environmentId,
       ...(base === null ? {} : { branch: base }),
     });
+    remapBalancedModelSelectionStable(draftId, target.environmentId, target.projectId);
     if (changesProject(draft, projectRef)) {
       const current = { envMode: draft.envMode, startFromOrigin: draft.startFromOrigin };
       const workspace = readDestinationWorkspace(draft, projectRef);
@@ -424,6 +446,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     getDraftSession,
     setDraftThreadContext,
     readWorktreeBaseStable,
+    remapBalancedModelSelectionStable,
   ]);
   // A change in flight belongs to the draft and project it started on.
   const environmentChangeRef = useRef<{

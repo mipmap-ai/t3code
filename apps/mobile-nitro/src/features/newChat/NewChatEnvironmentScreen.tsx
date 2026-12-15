@@ -4,7 +4,11 @@ import {
   setComposerDraftText,
 } from "../../state/composerDrafts.ts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { hasSharedRepository, pickBalancedProject } from "@t3tools/client-runtime/load-balancing";
+import {
+  hasSharedRepository,
+  pickBalancedProject,
+  resolveBalancedModelSelection,
+} from "@t3tools/client-runtime/load-balancing";
 import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 import { projectEnvironment } from "../../state/projects.ts";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -295,9 +299,16 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
       }
       setComposerDraftText(destination, draft.text);
       clearComposerDraft(source);
+      const resolvedSelection = resolveBalancedModelSelection({
+        selection,
+        sourceProviders: config(environmentId)?.providers ?? [],
+        targetProviders: config(target.environmentId)?.providers ?? [],
+        targetSettings: config(target.environmentId)?.settings,
+        targetProjectId: target.id,
+      });
       appAtomRegistry.set(composerSettingsAtom({ ...ref, environmentId: target.environmentId }), {
         ...appAtomRegistry.get(composerSettingsAtom(ref)),
-        modelSelection: selection,
+        modelSelection: resolvedSelection,
       });
     }
     select(target.environmentId, target);
