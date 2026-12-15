@@ -391,6 +391,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
+    runningOnly: supernovaFilter === "running",
     threads: filteredLaunchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,

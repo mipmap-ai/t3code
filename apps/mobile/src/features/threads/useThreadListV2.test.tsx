@@ -245,6 +245,18 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   expect(loaded.layout.items).toHaveLength(160);
   expect(loaded.olderSettledShelf.isListed(threads[150]!)).toBe(true);
   expect(loaded.items).not.toBe(loading.items);
+
+  const running = {
+    ...input,
+    runningOnly: true,
+    threads: threads.slice(0, 2),
+    activeShelfExpanded: false,
+  };
+  await act(async () => root.render(<Probe input={running} tab="chats" />));
+  expect(seen.at(-1)!.items.map((item) => item.type)).toEqual(["v2-thread", "v2-thread"]);
+  expect(seen.at(-1)!.layout.hiddenSettledCount).toBe(0);
+  await act(async () => root.render(<Probe input={input} tab="chats" />));
+  expect(seen.at(-1)!.layout.settledCount).toBe(loaded.layout.settledCount);
 });
 
 it("keeps list layout, resolvers, and unaffected rows stable across 12 hosts becoming ready while updating real changes", async () => {

@@ -543,6 +543,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
+    runningOnly: supernovaFilter === "running",
     threads: filteredThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,

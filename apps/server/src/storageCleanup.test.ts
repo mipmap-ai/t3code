@@ -279,6 +279,21 @@ describe("merged pull request cleanup", () => {
     expect(storageCleanupPullRequestMerged(pullRequest(), squashed)).toBe(true);
   });
 
+  it("accepts only the exact merged Ultra head on the fork's integration branch", () => {
+    const pr = pullRequest({ repositoryKey: "github.com/mipmap-ai/t3code", baseRef: "ultra" });
+    expect(storageCleanupPullRequestMerged(pr, squashed)).toBe(true);
+    expect(
+      storageCleanupPullRequestMerged(
+        { ...pr, repositoryKey: "github.com/other/t3code" },
+        squashed,
+      ),
+    ).toBe(false);
+    expect(storageCleanupPullRequestMerged({ ...pr, headSha: "b".repeat(40) }, squashed)).toBe(
+      false,
+    );
+    expect(storageCleanupPullRequestMerged({ ...pr, state: "open" }, squashed)).toBe(false);
+  });
+
   it("removes a squash-merged fork pull request T3 checked out under its own branch name", () => {
     expect(
       storageCleanupPullRequestMerged(pullRequest({ headRef: "contributor/fix" }), {

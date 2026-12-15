@@ -884,8 +884,13 @@ const make = Effect.gen(function* () {
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
+        let diskWarning: string | undefined;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
+          onLowDiskSpace: (detail) => {
+            diskWarning = detail;
+            return setupTracker.stage(threadId, "checkout", { detail });
+          },
           onWorktreeClaimed: (path) =>
             Effect.sync(() => {
               createdWorktreePath = path;
@@ -999,9 +1004,10 @@ const make = Effect.gen(function* () {
               : stage,
           ),
         }));
-        yield* leftOutDetail === undefined
+        const checkoutWarning = [diskWarning, leftOutDetail].filter(Boolean).join(" ");
+        yield* checkoutWarning === ""
           ? setupTracker.stageStatus(threadId, "checkout", "done")
-          : setupTracker.stageStatus(threadId, "checkout", "warning", leftOutDetail);
+          : setupTracker.stageStatus(threadId, "checkout", "warning", checkoutWarning);
       }
 
       // Do not rewrite reused worktrees; that could undo the original branch rename.
