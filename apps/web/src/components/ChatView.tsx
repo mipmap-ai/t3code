@@ -1628,9 +1628,11 @@ export default function ChatView(props: ChatViewProps) {
   const excludedEnvironmentIds = logicalProjectEnvironments.flatMap(({ environmentId }) =>
     isExcludedFromAuto(newThreadSettings, environmentId) ? [environmentId] : [],
   );
+  // Scratch drafts open a folder only on the machine chosen at send time, so they use Auto instead.
   const rememberedEnvironmentId =
     clientSettingsHydrated &&
     canAutoBalanceEnvironments &&
+    !activeProjectIsScratch &&
     newThreadStart.kind === "environment" &&
     environmentById.get(newThreadStart.environmentId as EnvironmentId)?.connection.phase ===
       "connected" &&
@@ -1639,7 +1641,7 @@ export default function ChatView(props: ChatViewProps) {
     )
       ? (newThreadStart.environmentId as EnvironmentId)
       : null;
-  // A remembered machine that is offline or lacks this project falls back to Auto balance.
+  // A remembered machine that is offline or lacks this project also falls back to Auto balance.
   const startsOnAuto =
     newThreadStart.kind === "auto" ||
     (newThreadStart.kind === "environment" && rememberedEnvironmentId === null);
