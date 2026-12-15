@@ -22,6 +22,7 @@ const NotificationCategorySchema = Schema.Literals([
   "guide-ready",
   "guide-failed",
   "picks",
+  "usage-reset",
 ]);
 export type NotificationCategory = typeof NotificationCategorySchema.Type;
 
@@ -356,6 +357,10 @@ export function recordNotificationCenterItem(item: NotificationCenterItem): void
     EMPTY_NOTIFICATION_CENTER_ITEMS,
     NotificationCenterItemsSchema,
   );
+}
+
+export function markStoredNotificationRead(id: string, readAt: string): void {
+  updateStoredNotifications((current) => markNotificationReadById(current, id, readAt));
 }
 
 export function markStoredThreadNotificationsRead(

@@ -229,6 +229,10 @@
       "types": "./src/backgroundActivitySettings.ts",
       "import": "./src/backgroundActivitySettings.ts"
     },
+    "./usageResetAlerts": {
+      "types": "./src/usageResetAlerts.ts",
+      "import": "./src/usageResetAlerts.ts"
+    },
     "./String": {
       "types": "./src/String.ts",
       "import": "./src/String.ts"

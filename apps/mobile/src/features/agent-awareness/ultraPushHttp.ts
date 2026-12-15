@@ -40,27 +40,32 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
   const register = enabled && device !== null;
   const url = base + "/api/ultra/push/" + (register ? "register" : "unregister");
   const basic = { approval, question, completion, failure };
-  const payload = register
-    ? {
-        ...device,
-        rich: true,
-        preferences: {
-          ...basic,
-          progress: preferences.progress === true,
-          previews: preferences.previews === true,
-        },
-      }
-    : {};
+  const rich = {
+    ...basic,
+    progress: preferences.progress === true,
+    previews: preferences.previews === true,
+  };
+  const payload = register ? { ...device, rich: true, preferences: rich } : {};
+  const usageReset = register && preferences.usageReset === true;
   const post = yield* makePost(prepared, url);
-  if (register && watch) {
-    const status = yield* post({ ...payload, tagWatch: true, ...watch });
-    if (status !== 400) return status === 204;
-  }
-  const status = yield* post(payload);
+  const send = Effect.fnUntraced(function* (body: object) {
+    if (register && watch) {
+      const status = yield* post({ ...body, tagWatch: true, ...watch });
+      if (status !== 400) return status;
+    }
+    return yield* post(body);
+  });
+  const status = yield* send(
+    usageReset ? { ...payload, preferences: { ...rich, usageReset: true } } : payload,
+  );
   // Older paired hosts reject unknown registration fields before saving anything.
+  if (usageReset && status === 400) {
+    const older = yield* send(payload);
+    if (older !== 400) return false;
+  }
   if (register && status === 400) {
     const fallback = yield* post({ ...device, preferences: basic });
-    return fallback === 204 && !preferences.progress && !preferences.previews;
+    return fallback === 204 && !preferences.progress && !preferences.previews && !usageReset;
   }
   return status === 204;
 });

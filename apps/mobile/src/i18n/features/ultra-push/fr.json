@@ -1,17 +1,30 @@
 {
   "0ee1afbb50bee8a1": "Les serveurs hors ligne recevront vos modifications à la reconnexion.",
+  "213a59a459dffa25": "Choisissez dans Réglages, Fournisseurs les fournisseurs que chaque serveur surveille pour détecter les réinitialisations anticipées des limites d’utilisation.",
   "21684bb9088132de": "Demandes d’approbation",
   "27019536ed38cff6": "Cette demande n’est plus en attente.",
-  "3144c730121c44da": "Les aperçus envoient les noms de projets, le texte et les miniatures via Cloudflare et Apple ou Google. Les réglages de votre appareil déterminent ce qui apparaît sur l’écran verrouillé.",
   "3238b35bfb90805e": "Relancer",
+  "35efc83729c3cae4": "L’hôte continue de vérifier même si aucune app n’est ouverte, et se met en pause pendant sa veille ou lorsque l’activité en arrière-plan le limite.",
+  "3d81a7f4aebb8364": "Les aperçus envoient les noms de projets, les noms de comptes, le texte et les miniatures via Cloudflare et Apple ou Google. Les réglages de votre appareil déterminent ce qui apparaît sur l’écran verrouillé.",
   "3ec252e98dec584c": "Aperçus du contenu",
   "5066d11ccd6049d1": "Les alertes sont activées pour les serveurs connectés.",
   "60349195ed338906": "Impossible d’enregistrer les paramètres de notification.",
   "76f8ed0f90a3dc40": "Certains serveurs n’ont pas pu actualiser les alertes. Vérifiez leur configuration push et reconnectez-vous.",
+  "78430708f500ba2e": ["Alertes de réinitialisation anticipée · ", ["environment"]],
   "8398f1aacb6fa13c": "En attente de ce fil",
   "86278338501a7970": "Me prévenir en cas de",
+  "8d3ed709e2a7274d": "L’hôte continue de vérifier même si aucune app n’est ouverte, et se met en pause lorsqu’il est verrouillé, en veille ou limité par l’activité en arrière-plan.",
   "8f8f343c71bbf387": "Examiner la demande",
   "9700c9049eca60f7": "Fils associés",
+  "a9d65ada28d2fff2": "Ajoutez un hub CLI Proxy pour choisir les fournisseurs.",
+  "ad990fc051d64daf": "Les vérifications sont désactivées tant que l’actualisation des fournisseurs est désactivée dans les réglages d’activité en arrière-plan de l’hôte.",
+  "af54f985dddc3d77": "Réinitialisations anticipées des limites",
+  "b5914f69d7910f3a": "Chaque compte connecté est surveillé séparément.",
+  "b592a080065b5d7a": [
+    "Cette session ne peut pas choisir les fournisseurs que surveille ",
+    ["environment"],
+    "."
+  ],
   "b87ec67a0086bd70": "Impossible de lancer la vérification. Ouvrez le fil pour en savoir plus.",
   "ca226a928b691f82": "En attente d’un serveur associé via Tailscale ou HTTPS.",
   "cf89c8609f7d9be1": "Questions",
@@ -23,5 +36,6 @@
   "dd2388800809f0b1": "Recevoir les alertes des serveurs associés directement via Tailscale ou HTTPS.",
   "e828fb873e478382": "Tours terminés",
   "f385abbe0838de5b": "Tours en échec",
+  "f835e4b8e4459ecc": "Votre hub CLI Proxy ne liste aucun compte pour le moment.",
   "ff674551cb3f96d7": "Autorisez les notifications dans les réglages système."
 }

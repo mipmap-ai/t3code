@@ -127,6 +127,12 @@ describe("mcpServers patches", () => {
     expect(next.mcpServers).toEqual({ supabase: switched });
   });
 
+  it("needs provider management to choose which providers raise early reset alerts", () => {
+    expect(requiredScopesForServerSettingsPatch({ usageResetAlerts: { codex: true } })).toEqual([
+      AuthProvidersManageScope,
+    ]);
+  });
+
   it("needs provider management to define a server, not to switch one for a project", () => {
     expect(requiredScopesForServerSettingsPatch({ mcpServers: { linear } })).toEqual([
       AuthProvidersManageScope,

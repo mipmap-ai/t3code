@@ -22,6 +22,11 @@ export function readUsagePagePreferences(): UsagePagePreferences {
   }
 }
 
+/** Alerts about limits open Usage on its limits view, whatever was last shown. */
+export function showUsageLimitsNext(): void {
+  saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
+}
+
 export function saveUsagePagePreferences(preferences: UsagePagePreferences): void {
   try {
     setLocalStorageItem(STORAGE_KEY, preferences, UsagePagePreferencesSchema);

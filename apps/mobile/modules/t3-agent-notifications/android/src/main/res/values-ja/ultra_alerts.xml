@@ -18,4 +18,6 @@
     <string name="ultra_passed">検証成功</string>
     <string name="ultra_failed">検証失敗</string>
     <string name="ultra_blocked">検証を続行できません</string>
+    <string name="ultra_usage_reset_title">使用量の上限が早めにリセットされました</string>
+    <string name="ultra_usage_reset_message">使用量の上限が再び利用できるようになりました。</string>
 </resources>

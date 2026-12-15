@@ -74,6 +74,18 @@ export const ProviderUsageLimitsUpdate = Schema.Struct({
 });
 export type ProviderUsageLimitsUpdate = typeof ProviderUsageLimitsUpdate.Type;
 
+/** Ultra: a limit the host saw refill before its scheduled reset, with no reset credit redeemed. */
+export const UsageLimitEarlyReset = Schema.Struct({
+  /** Stable across hubs and hosts for one account, window and missed schedule. */
+  id: TrimmedNonEmptyString,
+  windowId: TrimmedNonEmptyString,
+  windowLabel: TrimmedNonEmptyString,
+  previousUsedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  scheduledResetAt: IsoDateTime,
+  detectedAt: IsoDateTime,
+});
+export type UsageLimitEarlyReset = typeof UsageLimitEarlyReset.Type;
+
 export const UsageLimitSourceAccount = Schema.Struct({
   id: TrimmedNonEmptyString,
   driver: ProviderDriverKind,
@@ -83,6 +95,8 @@ export const UsageLimitSourceAccount = Schema.Struct({
   /** The models the hub routes to this account. */
   models: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usageLimits: ServerProviderUsageLimits,
+  /** Recent early resets, present only for providers the host watches. */
+  earlyResets: Schema.optional(ForwardCompatibleArray(UsageLimitEarlyReset)),
 });
 export type UsageLimitSourceAccount = typeof UsageLimitSourceAccount.Type;
 

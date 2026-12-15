@@ -167,6 +167,10 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   if (typeof environmentId === "string" && typeof threadId === "string") {
     return encodeThreadDeepLink({ environmentId, threadId });
   }
+  // Ultra: an early usage reset names no thread; it opens Usage.
+  if (data?.rich === "1" && data.kind === "usageReset" && validId(environmentId)) {
+    return "/settings/usage";
+  }
   return null;
 }
 

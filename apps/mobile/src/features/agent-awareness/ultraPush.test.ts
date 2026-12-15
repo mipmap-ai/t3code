@@ -170,6 +170,24 @@ describe("direct Ultra notifications", () => {
     expect(bodies[1]).toMatchObject({ rich: true });
     expect(bodies[1]).not.toHaveProperty("startToken");
   });
+  it("asks for usage reset alerts without losing rich delivery on hosts that predate them", async () => {
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const device = { platform: "ios", token: "fixture-device" } as const;
+    const { run } = harness(send);
+    expect(await run(target, { ...preferences, usageReset: true }, device)).toBe(true);
+    expect(await run(target, { ...preferences, usageReset: true }, device)).toBe(false);
+    const bodies = await Promise.all(
+      send.mock.calls.map(([, init]) => new Response(init?.body).json()),
+    );
+    expect(bodies[0].preferences).toMatchObject({ usageReset: true });
+    expect(bodies[1].preferences).toMatchObject({ usageReset: true });
+    expect(bodies[2]).toMatchObject({ rich: true });
+    expect(bodies[2].preferences).not.toHaveProperty("usageReset");
+  });
   it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
     const send = vi
       .fn<typeof fetch>()

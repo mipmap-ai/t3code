@@ -1,0 +1,12 @@
+{
+  "43dd2e67268f667a": ["Alertes de réinitialisation anticipée pour ", ["provider"]],
+  "85d248ba71650201": "Limite d’utilisation réinitialisée en avance",
+  "8cf69baa216ebb8d": "Alerter quand la limite d’un compte du hub se recharge avant sa réinitialisation prévue. L’hôte continue de vérifier même si aucune app n’est ouverte, et se met en pause pendant sa veille ou lorsque l’activité en arrière-plan le limite.",
+  "a9d65ada28d2fff2": "Ajoutez un hub CLI Proxy pour choisir les fournisseurs.",
+  "abe8d54617bb1b26": "limite d’utilisation réinitialisée en avance recharge hebdomadaire quota notification push alerte compte",
+  "b5914f69d7910f3a": "Chaque compte connecté est surveillé séparément.",
+  "ca95b86df27d709e": "Alertes de réinitialisation anticipée",
+  "ea817a09c20d1f91": "Alerter quand la limite d’un compte du hub se recharge avant sa réinitialisation prévue. L’hôte continue de vérifier même si aucune app n’est ouverte, et se met en pause lorsqu’il est verrouillé, en veille ou limité par l’activité en arrière-plan.",
+  "f0fcb62bfbbac99f": "Alerter quand la limite d’un compte du hub se recharge avant sa réinitialisation prévue. Les vérifications sont désactivées tant que l’actualisation des fournisseurs est désactivée dans Activité en arrière-plan.",
+  "f835e4b8e4459ecc": "Votre hub CLI Proxy ne liste aucun compte pour le moment."
+}

@@ -154,6 +154,31 @@ class UltraAlertsTest : AgentNotificationsFixture() {
   }
 
   @Test
+  fun usageResetsNeedNoThreadAndHideTheAccountFromTheLockScreen() {
+    val reset = mapOf(
+      "rich" to "1", "eventId" to "9".repeat(64), "kind" to "usageReset",
+      "environmentId" to "environment", "groupId" to "c".repeat(64),
+      "provider" to "Codex", "window" to "Weekly", "project" to "dev@example.com"
+    )
+    val alert = render(reset)
+    assertEquals(
+      context.getString(R.string.ultra_usage_reset_title),
+      alert.extras.getString(Notification.EXTRA_TITLE)
+    )
+    assertEquals("Codex · Weekly", alert.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertEquals(Notification.VISIBILITY_SECRET, alert.visibility)
+    assertNull(alert.actions)
+    val generic = render(reset - "provider" - "window" - "project" + ("eventId" to "8".repeat(64)))
+    assertEquals(Notification.VISIBILITY_PRIVATE, generic.visibility)
+    assertEquals(
+      context.getString(R.string.ultra_usage_reset_message),
+      generic.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+    )
+    assertNull(UltraAlerts.prepare(context, reset))
+    assertNull(UltraAlerts.prepare(context, payload("approval", "7") - "threadId"))
+  }
+
+  @Test
   fun foregroundSuppressionIsScopedToTheVisibleThreadAndSurvivesRetries() {
     lifecycle.currentState = Lifecycle.State.RESUMED
     val approval = payload("approval", "a")
