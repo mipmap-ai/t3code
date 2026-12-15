@@ -1151,6 +1151,7 @@ export function resolveWindowTitleThreadStatus(
     case "input":
       return resolve(THREAD_STATUS_TEXT.input);
     case "preparing":
+    case "queued":
     case "working":
       return resolve(THREAD_STATUS_TEXT.working);
     case "waiting":

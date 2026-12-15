@@ -413,7 +413,8 @@ export function resolveProjectFolderDot(
       return "attention";
     if (status === "failed") hasFailed = true;
     else if (status === "ready" && hasUnseenCompletion(thread)) hasUnread = true;
-    else if (status === "working" || status === "preparing") hasWorking = true;
+    else if (status === "working" || status === "preparing" || status === "queued")
+      hasWorking = true;
   }
   return hasFailed ? "failed" : hasUnread ? "unread" : hasWorking ? "working" : null;
 }

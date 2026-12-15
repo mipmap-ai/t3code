@@ -250,6 +250,24 @@ describe("resolveThreadListV2Status", () => {
     );
   });
 
+  it("presents starting runs waiting for capacity as Queued while preserving requests and older servers", () => {
+    const raw = makeRawThreadShell({
+      status: "starting",
+      activeRunId: RunId.make("run-capacity"),
+      latestRunId: RunId.make("run-capacity"),
+    });
+    const present = (shell: unknown) => presentThreadShell(environmentId, decodeThreadShell(shell));
+
+    expect(resolveThreadListV2Status(present(raw))).toBe("working");
+    const queued = present({ ...raw, waitingForCapacity: true });
+    expect(resolveThreadListV2Status(queued)).toBe("queued");
+    expect(resolveThreadListV2Status({ ...queued, hasPendingApprovals: true })).toBe("approval");
+    expect(resolveThreadListV2Status({ ...queued, hasPendingUserInput: true })).toBe("input");
+    expect(resolveThreadListV2Status(present({ ...raw, waitingForCapacity: false }))).toBe(
+      "working",
+    );
+  });
+
   it("settles a failure the user opened to ready in the row, keeping the raw status", () => {
     const failed = presentThreadShell(
       environmentId,

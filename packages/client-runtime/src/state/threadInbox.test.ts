@@ -261,4 +261,24 @@ describe("resolveThreadListStatus", () => {
       }),
     ).toBe("waiting");
   });
+
+  it("reports a starting run waiting for capacity as queued while keeping it in Working", () => {
+    const queued = {
+      ...idle,
+      hasActionableProposedPlan: false,
+      interactionMode: "default" as const,
+      latestRun: null,
+      runtime: { ...runtime, status: "starting" as const },
+      waitingForCapacity: true,
+    };
+    expect(resolveThreadListStatus(queued)).toBe("queued");
+    expect(isThreadWorking(queued)).toBe(true);
+    expect(resolveThreadListStatus({ ...queued, waitingForCapacity: false })).toBe("working");
+    expect(
+      resolveThreadListStatus({
+        ...queued,
+        runtime: { ...runtime, status: "running" as const },
+      }),
+    ).toBe("working");
+  });
 });
