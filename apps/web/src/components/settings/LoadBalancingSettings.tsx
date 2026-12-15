@@ -47,16 +47,15 @@ function summarize(
   environments: ReadonlyArray<Pick<EnvironmentPresentation, "environmentId" | "label">>,
   settings: NewThreadEnvironmentSettings,
   resolve: MessageResolver,
-): string {
-  const fallback = newThreadEnvironmentDefault(settings);
-  const parts = [resolve(DEFAULTS.find((entry) => entry.value === fallback)!.label)];
-  for (const environment of environments) {
+): string | null {
+  // The header control already shows the default for all machines.
+  const parts = environments.flatMap((environment) => {
     const rule = newThreadEnvironmentRule(settings, environment.environmentId);
-    if (rule !== undefined) {
-      parts.push(resolve(ruleSummaries[rule]({ environment: environment.label })));
-    }
-  }
-  return parts.join(" · ");
+    return rule === undefined
+      ? []
+      : [resolve(ruleSummaries[rule]({ environment: environment.label }))];
+  });
+  return parts.length === 0 ? null : parts.join(" · ");
 }
 
 function omit<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
