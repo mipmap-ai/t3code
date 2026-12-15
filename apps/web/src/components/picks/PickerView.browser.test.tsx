@@ -455,18 +455,35 @@ it("starts clips together, and Space, S, R and . drive both", async () => {
   const [a, b] = clips(screen);
   if (a === undefined || b === undefined) throw new Error("two clips");
   expect(Math.abs(a.currentTime - b.currentTime)).toBeLessThan(1 / 24);
-  // A few frames shown, so the picker has learned the clips' frame length.
-  await vi.waitFor(() => expect(a.currentTime > 0.25).toBe(true));
+  // Frame length is learned from presented frames. Under load the browser drops frames and the
+  // first estimate runs long, so wait until playback has settled on the clips' 24 fps.
+  await vi.waitFor(
+    () =>
+      expect(screen.getByTestId("picker-playback-status").element().textContent).toMatch(
+        /^Playing · 1× · frame \d+ of 24\b/,
+      ),
+    { timeout: 8_000 },
+  );
 
   await userEvent.keyboard(" ");
-  await vi.waitFor(() => expect([a.paused, b.paused]).toEqual([true, true]));
+  await vi.waitFor(() => expect([a.paused, b.paused]).toEqual([true, true]), { timeout: 5_000 });
   await userEvent.keyboard("s");
   expect([a.playbackRate, b.playbackRate]).toEqual([0.5, 0.5]);
+  // Back to 0 and playing again: both seek to within a frame of the start. Read each seek's
+  // target as it starts, since Replay plays on at once and a later check could run frames behind.
+  const restarted = Promise.all(
+    [a, b].map(
+      (clip) =>
+        new Promise<number>((resolve) =>
+          clip.addEventListener("seeking", () => resolve(clip.currentTime), { once: true }),
+        ),
+    ),
+  );
   await userEvent.keyboard("r");
-  // Back to 0 and playing again: both within a frame of the start.
-  expect([a.currentTime < 1 / 24, b.currentTime < 1 / 24]).toEqual([true, true]);
+  expect((await restarted).map((time) => time < 1 / 24)).toEqual([true, true]);
+  await vi.waitFor(() => expect([a.paused, b.paused]).toEqual([false, false]), { timeout: 5_000 });
   await userEvent.keyboard(" ");
-  await vi.waitFor(() => expect([a.paused, b.paused]).toEqual([true, true]));
+  await vi.waitFor(() => expect([a.paused, b.paused]).toEqual([true, true]), { timeout: 5_000 });
   const readout = screen.getByTestId("picker-playback-status");
   const frameNow = await vi.waitFor(() => {
     const text = readout.element().textContent ?? "";
