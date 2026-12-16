@@ -1172,6 +1172,10 @@ function ThreadDetailBody(
       ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
       : !keyboardStateSuspect;
   const estimatedOverlayHeight = composerOverlapHeight;
+  // Where the feed's last row rests, measured up from the composer host's bottom.
+  const feedEndFloor =
+    estimatedOverlayHeight +
+    (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP);
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const onComposerLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -1741,12 +1745,7 @@ function ThreadDetailBody(
                     keyboardOffset={composerKeyboardOffset}
                     sendingWithKeyboard={sendingWithKeyboard}
                     fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                    contentBottomInset={
-                      questionInFlow
-                        ? 0
-                        : estimatedOverlayHeight +
-                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                    }
+                    contentBottomInset={questionInFlow ? 0 : feedEndFloor}
                     contentMaxWidth={contentMaxWidth}
                     historyControls={props.historyControls}
                     contentSideInsets={deriveContentSideInsets(nativeMetrics)}
@@ -1808,7 +1807,10 @@ function ThreadDetailBody(
             inFlow={questionInFlow}
           >
             {!isKeyboardVisible && !questionInFlow ? (
-              <SupernovaPrismBackdrop placement="composer" />
+              <SupernovaPrismBackdrop
+                placement="composer"
+                maxHeight={controlInsets.bottom + feedEndFloor}
+              />
             ) : null}
             {/* The fixed sticky host gives this bottom-anchored child a stable
               coordinate space. Its top and height can then animate together

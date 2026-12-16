@@ -45,6 +45,8 @@ const COMPOSER_FADE = [
 export const SupernovaPrismBackdrop = memo(function SupernovaPrismBackdrop(props: {
   readonly placement?: SupernovaPrismPlacement;
   readonly showBottom?: boolean;
+  /** Composer placement: the scrim's top is opaque, so it must stop below the feed's last row. */
+  readonly maxHeight?: number;
 }) {
   const { themeId, themeAppearance } = useAppearancePreferences();
   const idPrefix = useId().replaceAll(":", "");
@@ -102,7 +104,7 @@ export const SupernovaPrismBackdrop = memo(function SupernovaPrismBackdrop(props
   }
 
   if (placement === "composer") {
-    const height = isDark ? 96 : 88;
+    const height = Math.min(isDark ? 96 : 88, props.maxHeight ?? Number.POSITIVE_INFINITY);
     const gradientId = `${idPrefix}-prism-composer-scrim`;
     return (
       <View
