@@ -341,3 +341,19 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+it("gives existing profiles quick send phrases and preserves custom order or an empty list", () => {
+  expect(decodeClientSettings({}).quickSendPhrases.map((phrase) => phrase.text)).toContain(
+    "Keep going",
+  );
+  for (const quickSendPhrases of [
+    [
+      { id: "b", text: "Check the diff" },
+      { id: "a", text: "Continue" },
+    ],
+    [],
+  ]) {
+    const saved = encodeClientSettings(decodeClientSettings({ quickSendPhrases }));
+    expect(decodeClientSettings(saved).quickSendPhrases).toEqual(quickSendPhrases);
+  }
+});

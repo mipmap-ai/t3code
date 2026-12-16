@@ -1015,6 +1015,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("enter return command ctrl multiline prompt new line composer")],
   },
   {
+    id: "quick-send",
+    title: msg("Quick send"),
+    to: "/settings/chat",
+    desktopOnly: true,
+    searchTerms: [msg("phrases hold right click send menu")],
+  },
+  {
     id: "follow-up-behavior",
     title: msg("Follow-up behavior"),
     to: "/settings/chat",

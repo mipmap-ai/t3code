@@ -1,3 +1,4 @@
+import { isElectron } from "~/env";
 import { copySnapshot } from "./copySnapshot";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -580,6 +581,7 @@ export interface ChatComposerProps {
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
     submissionIntent?: ComposerSubmissionIntent,
+    quickSend?: { phrase: string },
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
   captureDetachedSend?: () => (
@@ -2929,6 +2931,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       running && alternateModifier ? "alternate" : undefined,
     );
   };
+  const sendPhrase = useStableCallback((phrase: string) => {
+    onSend(
+      undefined,
+      resolveComposerDispatchMode({
+        running: phase === "running" || phase === "connecting",
+        alternateModifier: false,
+        activeTurnDefault: followUpBehavior,
+        canSteer,
+      }),
+      "foreground",
+      { phrase },
+    );
+  });
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
   const submitCitationAndSend = () => {
     return submitComposer(
@@ -5016,6 +5031,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     canResume={showResumeAction}
                     preserveComposerFocusOnPointerDown={isMobileViewport}
                     isEditingQueuedMessage={isEditingQueuedMessage}
+                    quickSend={
+                      isElectron &&
+                      !voiceInputActive &&
+                      multipleModelSelections === null &&
+                      pendingApprovals.length === 0
+                        ? { phrases: settings.quickSendPhrases, send: sendPhrase }
+                        : undefined
+                    }
                     onSubmitMessage={handleSubmitMessageStable}
                     onResume={onResume}
                     onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
