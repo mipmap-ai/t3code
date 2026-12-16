@@ -1696,4 +1696,85 @@ describe("hidden launched threads", () => {
       hiddenSkippedForNotifications: true,
     });
   });
+
+  it("flattens all shelves without headers or project folders when flattenShelves is enabled", () => {
+    const pinned = makeThread({
+      id: ThreadId.make("pinned"),
+      title: "Pinned",
+      pinnedAt: NOW,
+    });
+    const active = makeThread({
+      id: ThreadId.make("active"),
+      title: "Active",
+    });
+    const working = makeThread({
+      id: ThreadId.make("working"),
+      title: "Working",
+    });
+    const snoozed = makeThread({
+      id: ThreadId.make("snoozed"),
+      title: "Snoozed",
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    });
+    const settled = makeThread({
+      id: ThreadId.make("settled"),
+      title: "Settled",
+      settledOverride: "settled",
+      settledAt: NOW,
+    });
+
+    const layout = buildThreadListV2Items({
+      threads: [settled, snoozed, working, active, pinned],
+      environmentId: null,
+      searchQuery: "",
+      flattenShelves: true,
+      workingShelfEnabled: true,
+      isWorking: (thread) => thread.id === "working",
+      activeShelfExpanded: false,
+      workingShelfExpanded: false,
+      snoozedShelfExpanded: false,
+      settledShelfExpanded: false,
+      unloadedSettledCount: 25,
+      now: NOW,
+    });
+
+    expect(layout.items.map((item) => item.thread.id)).toEqual([
+      "pinned",
+      "active",
+      "working",
+      "snoozed",
+      "settled",
+    ]);
+    expect(layout.projectFolders).toBeUndefined();
+    expect(layout.activeCount).toBe(0);
+    expect(layout.workingCount).toBe(0);
+    expect(layout.workingShelfHeaderIndex).toBeNull();
+    expect(layout.snoozedCount).toBe(0);
+    expect(layout.snoozedShelfHeaderIndex).toBeNull();
+    expect(layout.settledCount).toBe(0);
+    expect(layout.settledShelfHeaderIndex).toBeNull();
+    expect(layout.hiddenSettledCount).toBe(0);
+
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      projectFolders: layout.projectFolders,
+      activeCount: layout.activeCount,
+      workingCount: layout.workingCount,
+      workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
+      snoozedCount: layout.snoozedCount,
+      snoozedShelfHeaderIndex: layout.snoozedShelfHeaderIndex,
+      settledCount: layout.settledCount,
+      settledShelfHeaderIndex: layout.settledShelfHeaderIndex,
+      showActiveHeader: false,
+    });
+    expect(listItems.map((entry) => entry.type)).toEqual([
+      "v2-thread",
+      "v2-thread",
+      "v2-thread",
+      "v2-thread",
+      "v2-thread",
+    ]);
+  });
 });

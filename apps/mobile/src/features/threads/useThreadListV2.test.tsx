@@ -246,14 +246,19 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
   expect(loaded.olderSettledShelf.isListed(threads[150]!)).toBe(true);
   expect(loaded.items).not.toBe(loading.items);
 
-  const running = {
+  const flattened = {
     ...input,
-    runningOnly: true,
-    threads: threads.slice(0, 2),
+    flattenShelves: true,
+    threads: [threads[0]!, threads[150]!],
     activeShelfExpanded: false,
+    settledShelfExpanded: false,
   };
-  await act(async () => root.render(<Probe input={running} tab="chats" />));
+  await act(async () => root.render(<Probe input={flattened} tab="chats" />));
   expect(seen.at(-1)!.items.map((item) => item.type)).toEqual(["v2-thread", "v2-thread"]);
+  expect(seen.at(-1)!.layout.items.map((item) => item.thread.id)).toEqual([
+    "thread-0",
+    "thread-150",
+  ]);
   expect(seen.at(-1)!.layout.hiddenSettledCount).toBe(0);
   await act(async () => root.render(<Probe input={input} tab="chats" />));
   expect(seen.at(-1)!.layout.settledCount).toBe(loaded.layout.settledCount);

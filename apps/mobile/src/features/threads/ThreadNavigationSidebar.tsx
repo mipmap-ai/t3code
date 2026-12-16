@@ -46,6 +46,7 @@ import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
 import {
   computeSupernovaFilterCounts,
   filterThreadsBySupernovaFilter,
+  shouldFlattenSupernovaThreadList,
   type SupernovaThreadFilter,
 } from "../supernova/supernovaWorkspace.logic";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
@@ -391,7 +392,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    runningOnly: supernovaFilter === "running",
+    flattenShelves: shouldFlattenSupernovaThreadList(supernovaFilter, selectedTagKey),
     threads: filteredLaunchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,

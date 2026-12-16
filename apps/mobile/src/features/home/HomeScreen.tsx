@@ -131,6 +131,7 @@ import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import {
   computeSupernovaFilterCounts,
   filterThreadsBySupernovaFilter,
+  shouldFlattenSupernovaThreadList,
   type SupernovaThreadFilter,
 } from "../supernova/supernovaWorkspace.logic";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
@@ -543,7 +544,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    runningOnly: supernovaFilter === "running",
+    flattenShelves: shouldFlattenSupernovaThreadList(supernovaFilter, selectedTagKey),
     threads: filteredThreads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
