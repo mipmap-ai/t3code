@@ -9,7 +9,12 @@ import type {
   HostPressureSevereSince,
   HostResourcesSnapshot,
 } from "@t3tools/contracts";
-import { CALM_HOST_PRESSURE, HOST_PRESSURE_KINDS, ThreadId } from "@t3tools/contracts";
+import {
+  diskWarningBytes,
+  CALM_HOST_PRESSURE,
+  HOST_PRESSURE_KINDS,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as AgentScope from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
@@ -225,11 +230,13 @@ function whileCpusBusy(
   return level !== "none" && busy("elevated") ? "elevated" : "none";
 }
 
+const DISK_RECOVERY_FACTOR = 1.25;
+
 function diskLevel(previous: HostPressureLevel, free: number, total: number): HostPressureLevel {
   const below = (level: HostPressureLevel, limit: number) =>
-    free < (RANK[previous] >= RANK[level] ? limit * 1.25 : limit);
+    free < (RANK[previous] >= RANK[level] ? limit * DISK_RECOVERY_FACTOR : limit);
   if (below("severe", Math.min(5 * GiB, total * 0.05))) return "severe";
-  return below("elevated", Math.min(20 * GiB, total * 0.15)) ? "elevated" : "none";
+  return below("elevated", diskWarningBytes(total)) ? "elevated" : "none";
 }
 
 /**
@@ -1107,6 +1114,17 @@ const make = Effect.fn("makeHostResources")(function* () {
           );
     return {
       ...next,
+      ...(next.disk !== "none" &&
+      disk !== null &&
+      disk.free < diskWarningBytes(disk.total) * DISK_RECOVERY_FACTOR
+        ? {
+            diskRecoveryBytes:
+              Math.ceil(
+                (diskWarningBytes(disk.total) * DISK_RECOVERY_FACTOR - disk.free) / (GiB / 4),
+              ) *
+              (GiB / 4),
+          }
+        : {}),
       diskFreeBytes: next.disk === "none" || disk === null ? null : roundCoarsely(disk.free),
       heaviestAgents: rankBy === null ? [] : heaviestAgents(agentUsage, rankBy),
       severeSince: since,

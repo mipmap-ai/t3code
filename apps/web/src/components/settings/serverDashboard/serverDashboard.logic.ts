@@ -3,7 +3,6 @@ import {
   type HostPressure,
   type HostPressureLevel,
   type HostResourcesSnapshot,
-  type UltraHostResourceSample,
 } from "@t3tools/contracts";
 import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
 import { ultraFreshness } from "@t3tools/client-runtime/state/ultra-server-dashboard";
@@ -190,97 +189,6 @@ export function resolveRoutingEligibility(input: {
     return { eligible: false, reason: "memory-low" };
   }
   return { eligible: false, reason: "cpu-saturated" };
-}
-
-export type HistoryMetric = "cpu" | "memory" | "swap" | "diskFree";
-
-function sampleValue(sample: UltraHostResourceSample, metric: HistoryMetric): number | null {
-  switch (metric) {
-    case "cpu":
-      return sample.cpuUtilization === null ? null : sample.cpuUtilization * 100;
-    case "memory":
-      return sample.memoryTotalBytes > 0
-        ? (sample.memoryUsedBytes / sample.memoryTotalBytes) * 100
-        : null;
-    case "swap":
-      return sample.swapUsedBytes;
-    case "diskFree":
-      return sample.diskTotalBytes === null || sample.diskUsedBytes === null
-        ? null
-        : Math.max(0, sample.diskTotalBytes - sample.diskUsedBytes);
-  }
-}
-
-export interface SeriesSummary {
-  readonly latest: number;
-  readonly low: number;
-  readonly high: number;
-}
-
-export function summarizeSeries(
-  samples: ReadonlyArray<UltraHostResourceSample>,
-  metric: HistoryMetric,
-): SeriesSummary | null {
-  let latest: number | null = null;
-  let low = Number.POSITIVE_INFINITY;
-  let high = Number.NEGATIVE_INFINITY;
-  for (const sample of samples) {
-    const value = sampleValue(sample, metric);
-    if (value === null || !Number.isFinite(value)) continue;
-    latest = value;
-    low = Math.min(low, value);
-    high = Math.max(high, value);
-  }
-  return latest === null ? null : { latest, low, high };
-}
-
-/**
- * Polyline segments across the requested window. Missing values and sampling gaps (sleep,
- * restart) split the line, and history that starts late starts late: nothing is padded.
- */
-export function sparklineSegments(input: {
-  readonly samples: ReadonlyArray<UltraHostResourceSample>;
-  readonly metric: HistoryMetric;
-  readonly sampleIntervalMs: number;
-  readonly windowEnd: number;
-  readonly windowMs: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fixedMax?: number;
-}): ReadonlyArray<string> {
-  const summary = summarizeSeries(input.samples, input.metric);
-  if (summary === null) return [];
-  const windowStart = input.windowEnd - input.windowMs;
-  const bottom = input.fixedMax === undefined ? summary.low : 0;
-  const top = input.fixedMax ?? summary.high;
-  const range = top - bottom > 0 ? top - bottom : 1;
-  const gapMs = 2.5 * Math.max(1, input.sampleIntervalMs);
-  const segments: string[] = [];
-  let current: string[] = [];
-  let previousAt: number | null = null;
-  const flush = () => {
-    if (current.length > 0) segments.push(current.join(" "));
-    current = [];
-  };
-  for (const sample of input.samples) {
-    if (sample.sampledAt < windowStart) continue;
-    if (previousAt !== null && sample.sampledAt - previousAt > gapMs) flush();
-    previousAt = sample.sampledAt;
-    const value = sampleValue(sample, input.metric);
-    if (value === null || !Number.isFinite(value)) {
-      flush();
-      continue;
-    }
-    const x = ((sample.sampledAt - windowStart) / input.windowMs) * input.width;
-    const y = input.height - ((value - bottom) / range) * input.height;
-    current.push(`${roundTenth(Math.min(Math.max(x, 0), input.width))},${roundTenth(y)}`);
-  }
-  flush();
-  return segments;
-}
-
-function roundTenth(value: number) {
-  return Math.round(value * 10) / 10;
 }
 
 export function durationParts(ms: number): {

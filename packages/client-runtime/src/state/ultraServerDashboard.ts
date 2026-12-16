@@ -260,3 +260,13 @@ export function ultraFleetRow(input: {
     supervised: snapshot?.management.supervised ?? null,
   };
 }
+
+export {
+  activeCauses,
+  historyTrace,
+  nearestReading,
+  sampleValue,
+  sparklineSegments,
+  summarizeSeries,
+  type HistoryMetric,
+} from "./ultraServerHistory.ts";

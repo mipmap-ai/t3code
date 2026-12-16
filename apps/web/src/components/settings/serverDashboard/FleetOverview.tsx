@@ -1,3 +1,4 @@
+import { PressureDetails } from "./PressureDetails";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { resolveEnvironmentMachineKind, type HostResourcesSnapshot } from "@t3tools/contracts";
@@ -156,13 +157,6 @@ function FleetRow({
       ? gt`Updated ${{ age: duration(now - receivedAt) }} ago`
       : null,
   ].filter((fact): fact is string => fact !== null);
-  const pressureText =
-    pressure === "severe"
-      ? gt({ context: "machine pressure level" })`Severe pressure`
-      : pressure === "elevated"
-        ? gt({ context: "machine pressure level" })`Elevated pressure`
-        : null;
-
   return (
     <EnvironmentRow
       kind={resolveEnvironmentMachineKind(environment.serverConfig)}
@@ -179,15 +173,10 @@ function FleetRow({
       }
       below={
         <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-2xs text-muted-foreground">
-          {pressureText ? (
-            <span
-              className={
-                pressure === "severe" ? "text-destructive-foreground" : "text-warning-foreground"
-              }
-            >
-              {pressureText}
-            </span>
-          ) : null}
+          <PressureDetails
+            pressure={connected ? (configPressure ?? null) : null}
+            level={pressure}
+          />
           <span>{routingLabel(routing.eligible ? null : routing.reason)}</span>
         </span>
       }

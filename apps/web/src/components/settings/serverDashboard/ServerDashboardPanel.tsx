@@ -1,3 +1,4 @@
+import { PressureDetails } from "./PressureDetails";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import { useSearch } from "@tanstack/react-router";
@@ -270,6 +271,15 @@ function ServerDashboard({ environment }: { readonly environment: EnvironmentPre
           description={<EnvironmentTransportLabel environment={environment} />}
           status={<ConnectionPhaseLabel phase={environment.connection.phase} />}
         />
+        {connected && (snapshot?.pressure ?? data.configPressure) && (
+          <div className="px-4 empty:hidden pb-3">
+            <PressureDetails
+              detail
+              pressure={snapshot?.pressure ?? data.configPressure ?? null}
+              level={pressureLevel(snapshot?.pressure ?? data.configPressure, resources)}
+            />
+          </div>
+        )}
         <DashboardNotice
           health={health}
           access={data.access}
