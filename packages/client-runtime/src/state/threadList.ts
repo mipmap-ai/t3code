@@ -213,6 +213,37 @@ export interface ThreadListPartition<T> {
   readonly nextSnoozeWakeAt: string | null;
 }
 
+export function separateFavoriteThreads<
+  T,
+  P extends Pick<
+    ThreadListPartition<T>,
+    | "pinnedThreads"
+    | "activeThreads"
+    | "workingThreads"
+    | "snoozedThreads"
+    | "settledThreads"
+    | "visibleThreads"
+  >,
+>(partition: P, isFavorite: (thread: T) => boolean) {
+  const favorites = new Map<T, ThreadListSection>();
+  const remaining = (threads: readonly T[], section: ThreadListSection) =>
+    threads.filter((thread) => {
+      if (!isFavorite(thread)) return true;
+      favorites.set(thread, section);
+      return false;
+    });
+  const rest = {
+    ...partition,
+    pinnedThreads: remaining(partition.pinnedThreads, "pinned"),
+    activeThreads: remaining(partition.activeThreads, "active"),
+    workingThreads: remaining(partition.workingThreads, "working"),
+    snoozedThreads: remaining(partition.snoozedThreads, "snoozed"),
+    settledThreads: remaining(partition.settledThreads, "settled"),
+    visibleThreads: partition.visibleThreads.filter((thread) => !favorites.has(thread)),
+  };
+  return { favorites, rest: favorites.size ? rest : partition };
+}
+
 export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
 ): ThreadListPartition<T> {

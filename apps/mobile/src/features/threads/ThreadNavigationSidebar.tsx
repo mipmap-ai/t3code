@@ -42,13 +42,9 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
+import { useSupernovaThreadFilter } from "../supernova/useSupernovaThreadFilter";
 import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
-import {
-  computeSupernovaFilterCounts,
-  filterThreadsBySupernovaFilter,
-  shouldFlattenSupernovaThreadList,
-  type SupernovaThreadFilter,
-} from "../supernova/supernovaWorkspace.logic";
+import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -98,6 +94,7 @@ import {
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
   ThreadListV2SnoozedShelfHeader,
+  ThreadListV2FavoritesHeader,
   ThreadListV2ActiveHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
@@ -378,13 +375,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
   const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
   const mobileThreadTags = useMobileThreadTagCatalog();
-  const supernovaFilterCounts = useMemo(
-    () => computeSupernovaFilterCounts(launchingThreads),
-    [launchingThreads],
-  );
-  const filteredLaunchingThreads = useMemo(
-    () => filterThreadsBySupernovaFilter(launchingThreads, supernovaFilter, selectedTagKey),
-    [launchingThreads, supernovaFilter, selectedTagKey],
+  const { counts: supernovaFilterCounts, list: filteredList } = useSupernovaThreadFilter(
+    launchingThreads,
+    supernovaFilter,
+    selectedTagKey,
   );
   const {
     layout: threadListV2Layout,
@@ -392,8 +386,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    flattenShelves: shouldFlattenSupernovaThreadList(supernovaFilter, selectedTagKey),
-    threads: filteredLaunchingThreads,
+    ...filteredList,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
     projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,
@@ -711,6 +704,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
+      case "v2-favorites":
+        return <ThreadListV2FavoritesHeader count={item.count} />;
       case "v2-active-header":
         return (
           <ThreadListV2ActiveHeader
@@ -820,9 +815,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 : threadSearch.failed
                   ? gt`Couldn't search thread messages`
                   : gt`No matching threads`
-              : selectedProjectScope !== null
-                ? gt`No threads in ${{ project: selectedProjectScope.title }}`
-                : gt`No threads yet`}
+              : supernovaFilter === "favorites"
+                ? gt`No favorites yet`
+                : selectedProjectScope !== null
+                  ? gt`No threads in ${{ project: selectedProjectScope.title }}`
+                  : gt`No threads yet`}
       </Text>
       {showAddEnvironment ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>

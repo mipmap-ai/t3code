@@ -402,6 +402,7 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
+    favoriteThreads: favoriteThreadsPatch,
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
@@ -613,6 +614,9 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
+      : {}),
+    ...(favoriteThreadsPatch !== undefined
+      ? { favoriteThreads: mergeSettingsEntries(current.favoriteThreads, favoriteThreadsPatch) }
       : {}),
     ...(usageLimitSourcesPatch !== undefined
       ? {

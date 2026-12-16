@@ -30,6 +30,7 @@ import {
   deriveThreadListShelves,
   filterVisibleThreadListThreads,
   layoutThreadListV2RowMenuActions,
+  separateFavoriteThreads,
   partitionThreadList,
   projectFolderListItemsAreEqual,
   resolveThreadListSection,
@@ -362,6 +363,7 @@ export interface ThreadListV2Item {
 }
 
 export interface ThreadListV2Layout {
+  readonly favoriteItems?: readonly ThreadListV2Item[];
   readonly items: ThreadListV2Item[];
   readonly projectFolders?: ReadonlyArray<ThreadListV2ProjectFolder> | null;
   readonly hiddenSettledCount: number;
@@ -450,6 +452,7 @@ export type ThreadListV2ListItem =
   | ThreadListV2PendingListItem
   | ThreadListV2ProjectFolderListItem
   | ThreadListV2ProjectFolderMoreListItem
+  | { readonly type: "v2-favorites"; readonly key: "v2-favorites"; readonly count: number }
   | ThreadListV2ActiveHeaderListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
@@ -463,6 +466,7 @@ export function isThreadListV2ListItem(value: {
     value.type === "v2-pending" ||
     value.type === "v2-project-folder" ||
     value.type === "v2-project-folder-more" ||
+    value.type === "v2-favorites" ||
     value.type === "v2-active-header" ||
     value.type === "v2-working-shelf" ||
     value.type === "v2-snoozed-shelf" ||
@@ -477,6 +481,7 @@ export function collectThreadListStickyHeaderIndices(
   for (let index = 0; index < items.length; index++) {
     const type = items[index]?.type;
     if (
+      type === "v2-favorites" ||
       type === "v2-active-header" ||
       type === "v2-working-shelf" ||
       type === "v2-snoozed-shelf" ||
@@ -524,6 +529,8 @@ export function threadListV2ListItemsAreEqual(
     case "v2-project-folder":
     case "v2-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "v2-favorites":
+      return previous.type === "v2-favorites" && previous.count === item.count;
     case "v2-active-header":
       return (
         previous.type === "v2-active-header" &&
@@ -579,6 +586,7 @@ function resolveThreadListV2ItemTimeLabel(
 }
 
 export function buildThreadListV2ListItems(input: {
+  readonly favoriteItems?: ThreadListV2Layout["favoriteItems"];
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
@@ -606,7 +614,7 @@ export function buildThreadListV2ListItems(input: {
 }): ThreadListV2ListItem[] {
   const resolve = input.resolve ?? m;
   const queuedThreadKeys = input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined;
-  const threadItems = input.items.map((item): ThreadListV2ListItem => {
+  const toRow = (item: ThreadListV2Item): ThreadListV2ListItem => {
     const snoozeWakeLabelText =
       item.snoozed && item.thread.snoozedUntil != null && input.snoozeLabelNow !== undefined
         ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
@@ -643,7 +651,8 @@ export function buildThreadListV2ListItems(input: {
       canMoveUp: move?.canMoveUp === true,
       canMoveDown: move?.canMoveDown === true,
     };
-  });
+  };
+  const threadItems = input.items.map(toRow);
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListV2ListItem => ({
     type: "v2-pending",
     key: `v2-${pendingTask.key}`,
@@ -668,6 +677,16 @@ export function buildThreadListV2ListItems(input: {
       ? spliceProjectFolderListItems(threadItems, activeEnd, input.projectFolders, shelfDisabled)
       : threadItems.slice(0, activeEnd);
   const result: ThreadListV2ListItem[] = [
+    ...(input.favoriteItems?.length
+      ? [
+          {
+            type: "v2-favorites" as const,
+            key: "v2-favorites" as const,
+            count: input.favoriteItems.length,
+          },
+          ...input.favoriteItems.map(toRow),
+        ]
+      : []),
     ...pendingItems,
     ...(input.showActiveHeader === true && input.projectFolders == null && activeCount > 0
       ? [
@@ -734,6 +753,7 @@ export function buildThreadListV2Items(input: {
     readonly projectId: ProjectId;
   }> | null;
   readonly delegatedUnderParent?: ReadonlySet<string>;
+  readonly isFavorite?: ((thread: EnvironmentThreadShell) => boolean) | undefined;
   readonly flattenShelves?: boolean;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
@@ -775,7 +795,7 @@ export function buildThreadListV2Items(input: {
     : null;
   const projectFolders = input.projectFolders ?? null;
   const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
-  const partition = partitionThreadList({
+  const fullPartition = partitionThreadList({
     threads: input.threads,
     now,
     environmentId: input.environmentId,
@@ -792,6 +812,18 @@ export function buildThreadListV2Items(input: {
   });
 
   const searching = foldSearchQuery(input.searchQuery).length > 0;
+  const { favorites, rest: partition } =
+    !searching && input.isFavorite
+      ? separateFavoriteThreads(fullPartition, input.isFavorite)
+      : { favorites: null, rest: fullPartition };
+  const favoriteItems = Array.from(favorites ?? [], ([thread, section]): ThreadListV2Item => ({
+    thread,
+    variant: section === "settled" || section === "snoozed" ? "slim" : "card",
+    snoozed: section === "snoozed",
+    pinned: thread.pinnedAt != null,
+    wokeAt: null,
+    isLast: false,
+  }));
   if (searching || input.flattenShelves) {
     // Searching lists every match by rank across shelves, as the palette and
     // the web sidebar do, then threads listed for their messages in the
@@ -838,6 +870,7 @@ export function buildThreadListV2Items(input: {
     const pinnedThreads = new Set(partition.pinnedThreads);
     const results = [...titleMatches, ...contentMatches];
     return {
+      favoriteItems,
       items: results.map((thread, index) => ({
         thread,
         variant: slim.has(thread) ? "slim" : "card",
@@ -982,6 +1015,7 @@ export function buildThreadListV2Items(input: {
   }
   return {
     items,
+    favoriteItems,
     projectFolders: builtFolders?.folders ?? null,
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,

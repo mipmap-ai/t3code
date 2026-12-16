@@ -67,8 +67,16 @@ describe("supernovaWorkspace.logic", () => {
       all: 4,
       needsYou: 2,
       running: 1,
+      favorites: 0,
     });
 
+    const starred = (thread: ThreadAttentionCandidate) =>
+      thread === threads[1] || thread === threads[2];
+    expect(computeSupernovaFilterCounts(threads, starred).favorites).toBe(2);
+    expect(filterThreadsBySupernovaFilter(threads, "favorites", "release", starred)).toEqual([
+      threads[1],
+    ]);
+    expect(shouldFlattenSupernovaThreadList("favorites", null)).toBe(true);
     expect(filterThreadsBySupernovaFilter(threads, "needs-you")).toHaveLength(2);
     expect(filterThreadsBySupernovaFilter(threads, "running")).toHaveLength(1);
     expect(filterThreadsBySupernovaFilter(threads, "all", "RELEASE")).toHaveLength(2);

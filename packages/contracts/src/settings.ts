@@ -1606,10 +1606,13 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Tag colors by lowercased tag name, shared by every client of this environment. */
+  favoriteThreads: Schema.Record(Schema.String, Schema.Literal(true)).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   watchedThreadTags: Schema.Record(Schema.String, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** Tag colors by lowercased tag name, shared by every client of this environment. */
   threadTagColors: ThreadTagColors.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -2339,7 +2342,9 @@ export const ServerSettingsPatch = Schema.Struct({
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
-  /** Merged per tag key. */
+  favoriteThreads: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(Schema.Literal(true))),
+  ),
   watchedThreadTags: Schema.optionalKey(
     Schema.Record(Schema.String.check(Schema.isMaxLength(64)), Schema.Boolean),
   ),

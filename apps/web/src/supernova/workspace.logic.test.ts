@@ -36,6 +36,7 @@ describe("countThreadFilters", () => {
       all: 3,
       tags: 2,
       running: 1,
+      favorites: 0,
     });
   });
 });

@@ -79,6 +79,13 @@ export function SupernovaFilterBar(props: {
       count: props.counts.running,
       countColor: props.counts.running > 0 ? runningCountColor : undefined,
     },
+    {
+      id: "favorites",
+      label: gt`Favorites`,
+      accessibilityLabel: gt`Favorites`,
+      count: props.counts.favorites,
+      countColor: props.counts.favorites > 0 ? needsYouCountColor : undefined,
+    },
   ];
 
   const tagMenu = layout.showTagMenu ? (
@@ -141,7 +148,7 @@ export function SupernovaFilterBar(props: {
           style={{ flexGrow: 0, flexShrink: 0 }}
           contentContainerStyle={{
             paddingHorizontal: layout.horizontalPadding,
-            gap: 16,
+            gap: 12,
             alignItems: "center",
           }}
         >
@@ -153,7 +160,7 @@ export function SupernovaFilterBar(props: {
                 accessibilityLabel={tab.accessibilityLabel}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
-                className="relative min-h-[44px] flex-row items-center gap-1.5 py-2.5"
+                className="relative min-h-[44px] flex-row items-center gap-1 py-2.5"
                 onPress={() => props.onFilterChange(tab.id)}
               >
                 <Text
