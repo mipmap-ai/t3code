@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveLayout, deriveWorkspacePaneLayout, nativeInspectorColumnWidth } from "./layout";
+import {
+  CHAT_CONTENT_MAX_WIDTH,
+  deriveCenteredContentHorizontalPadding,
+  deriveLayout,
+  deriveThreadContentMaxWidth,
+  deriveWorkspacePaneLayout,
+  nativeInspectorColumnWidth,
+} from "./layout";
 
 describe("native workspace sizing", () => {
   it.each([
@@ -96,4 +103,30 @@ describe("deriveWorkspacePaneLayout", () => {
       }
     },
   );
+});
+
+describe("deriveThreadContentMaxWidth", () => {
+  it("keeps Android thread views full width across compact and split layouts", () => {
+    expect(deriveThreadContentMaxWidth({ platform: "android", isSplitLayout: false })).toBe(
+      undefined,
+    );
+    expect(deriveThreadContentMaxWidth({ platform: "android", isSplitLayout: true })).toBe(
+      undefined,
+    );
+    expect(
+      deriveCenteredContentHorizontalPadding({
+        viewportWidth: 932,
+        maxContentWidth:
+          deriveThreadContentMaxWidth({ platform: "android", isSplitLayout: true }) ?? null,
+        minimumPadding: 20,
+      }),
+    ).toBe(20);
+  });
+
+  it("caps iOS split thread views to the chat reading width and leaves compact uncapped", () => {
+    expect(deriveThreadContentMaxWidth({ platform: "ios", isSplitLayout: true })).toBe(
+      CHAT_CONTENT_MAX_WIDTH,
+    );
+    expect(deriveThreadContentMaxWidth({ platform: "ios", isSplitLayout: false })).toBe(undefined);
+  });
 });
