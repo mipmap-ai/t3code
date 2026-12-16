@@ -4,6 +4,7 @@ import {
   computeSupernovaFilterCounts,
   deriveSupernovaFilterBarLayout,
   filterThreadsBySupernovaFilter,
+  shouldFlattenSupernovaThreadList,
   SUPERNOVA_STATUS_BANDS,
   threadIsRunning,
   threadNeedsAttention,
@@ -73,6 +74,15 @@ describe("supernovaWorkspace.logic", () => {
     expect(filterThreadsBySupernovaFilter(threads, "all", "RELEASE")).toHaveLength(2);
     expect(filterThreadsBySupernovaFilter(threads, "needs-you", "release")).toHaveLength(1);
     expect(filterThreadsBySupernovaFilter(threads, "running", "desktop")).toHaveLength(0);
+  });
+
+  it("flattens thread list shelves when filtering by running status or any tag", () => {
+    expect(shouldFlattenSupernovaThreadList("all", null)).toBe(false);
+    expect(shouldFlattenSupernovaThreadList("needs-you", null)).toBe(false);
+    expect(shouldFlattenSupernovaThreadList("running", null)).toBe(true);
+    expect(shouldFlattenSupernovaThreadList("all", "devex")).toBe(true);
+    expect(shouldFlattenSupernovaThreadList("needs-you", "devex")).toBe(true);
+    expect(shouldFlattenSupernovaThreadList("running", "devex")).toBe(true);
   });
 
   it("defines distinct status band accents for both light and dark modes", () => {

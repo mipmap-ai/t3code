@@ -150,6 +150,13 @@ export function filterThreadsBySupernovaFilter<T extends ThreadAttentionCandidat
   });
 }
 
+export function shouldFlattenSupernovaThreadList(
+  filter: SupernovaThreadFilter,
+  selectedTagKey: string | null,
+): boolean {
+  return filter === "running" || selectedTagKey !== null;
+}
+
 export interface SupernovaFilterBarLayout {
   readonly horizontalPadding: number;
   readonly row1PaddingTop: number;

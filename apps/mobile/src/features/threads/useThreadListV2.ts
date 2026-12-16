@@ -165,7 +165,7 @@ function observeInbox(
  * its own memo boundary to preserve the list's identity during unrelated navigation renders.
  */
 export function useThreadListV2(input: {
-  readonly runningOnly?: boolean;
+  readonly flattenShelves?: boolean;
   readonly threads: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly environmentId: EnvironmentId | null;
@@ -296,17 +296,17 @@ export function useThreadListV2(input: {
   );
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
-    expanded: !input.runningOnly && input.settledShelfExpanded,
+    expanded: !input.flattenShelves && input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
     visibleCount:
-      !input.runningOnly && input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+      !input.flattenShelves && input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
-        runningOnly: input.runningOnly === true,
+        flattenShelves: input.flattenShelves === true,
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
         projectRefs: input.projectRefs,
@@ -347,7 +347,7 @@ export function useThreadListV2(input: {
       }),
     [
       input.pendingOrder,
-      input.runningOnly,
+      input.flattenShelves,
       threads,
       input.environmentId,
       input.projectRefs,
@@ -377,7 +377,7 @@ export function useThreadListV2(input: {
   useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);
   const contentOnlyThreadKeys = useKeySet([...layout.contentOnlyThreadKeys].sort().join("\n"));
   const pendingTasks = useMemo(() => {
-    if (input.runningOnly) return [];
+    if (input.flattenShelves) return [];
     const scopedProjectKeys =
       input.projectRefs == null
         ? null
@@ -395,7 +395,7 @@ export function useThreadListV2(input: {
         (searchQuery.length === 0 || pendingTask.title.toLocaleLowerCase().includes(searchQuery)),
     );
   }, [
-    input.runningOnly,
+    input.flattenShelves,
     input.projectRefs,
     input.searchQuery,
     input.pendingTasks,
@@ -432,7 +432,7 @@ export function useThreadListV2(input: {
       pinReorderEnvironmentIds: visibleReorderEnvironmentIds.pinReorderEnvironmentIds,
       activeReorderEnvironmentIds: visibleReorderEnvironmentIds.activeReorderEnvironmentIds,
       workingShelfEnabled: activeReorderDisabled,
-      showActiveHeader: !input.runningOnly && input.searchQuery.trim().length === 0,
+      showActiveHeader: !input.flattenShelves && input.searchQuery.trim().length === 0,
       queuedThreadKeys: input.queuedThreadKeys,
       moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
@@ -449,7 +449,7 @@ export function useThreadListV2(input: {
     input.snoozeEnvironmentIds,
     visibleReorderMask,
     activeReorderDisabled,
-    input.runningOnly,
+    input.flattenShelves,
     input.searchQuery,
     input.queuedThreadKeys,
     moveAvailability,

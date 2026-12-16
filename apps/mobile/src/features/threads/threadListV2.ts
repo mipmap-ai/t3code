@@ -734,7 +734,7 @@ export function buildThreadListV2Items(input: {
     readonly projectId: ProjectId;
   }> | null;
   readonly delegatedUnderParent?: ReadonlySet<string>;
-  readonly runningOnly?: boolean;
+  readonly flattenShelves?: boolean;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
   readonly projectTitleByKey?: ReadonlyMap<string, string>;
@@ -792,7 +792,7 @@ export function buildThreadListV2Items(input: {
   });
 
   const searching = foldSearchQuery(input.searchQuery).length > 0;
-  if (searching || input.runningOnly) {
+  if (searching || input.flattenShelves) {
     // Searching lists every match by rank across shelves, as the palette and
     // the web sidebar do, then threads listed for their messages in the
     // server's order. Each row keeps its shelf's look.
