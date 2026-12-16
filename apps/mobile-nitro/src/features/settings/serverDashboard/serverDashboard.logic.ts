@@ -50,68 +50,6 @@ export function sampleFromHostResources(snapshot: HostResourcesSnapshot): Sample
   };
 }
 
-/** The share of capacity in use, 0..1, or null where the host does not report it. */
-export function metricFraction(sample: Sample, metric: ServerDashboardMetric): number | null {
-  const ratio = (used: number | null, total: number | null) =>
-    used === null || total === null || total <= 0 ? null : clamp01(used / total);
-  switch (metric) {
-    case "cpu":
-      return sample.cpuUtilization === null ? null : clamp01(sample.cpuUtilization);
-    case "memory":
-      return ratio(sample.memoryUsedBytes, sample.memoryTotalBytes);
-    case "swap":
-      return ratio(sample.swapUsedBytes, sample.swapTotalBytes);
-    case "disk":
-      return ratio(sample.diskUsedBytes, sample.diskTotalBytes);
-  }
-}
-
-export interface ChartSeries {
-  /** One value per bar, 0..1. Null where no sample landed: a gap, never zero. */
-  readonly bars: readonly (number | null)[];
-  readonly latest: number | null;
-  readonly low: number | null;
-  readonly high: number | null;
-  /** When the earliest sample in the window was taken; later than the window start after a restart. */
-  readonly since: number | null;
-}
-
-/** Buckets the window's samples into `barCount` equal time slots, keeping each slot's peak. */
-export function chartSeries(input: {
-  readonly samples: readonly Sample[];
-  readonly metric: ServerDashboardMetric;
-  readonly barCount: number;
-  readonly windowMs: number;
-  readonly end: number;
-}): ChartSeries {
-  const start = input.end - input.windowMs;
-  const bars: (number | null)[] = Array.from({ length: Math.max(0, input.barCount) }, () => null);
-  let latest: { at: number; value: number } | null = null;
-  let low: number | null = null;
-  let high: number | null = null;
-  let since: number | null = null;
-  for (const sample of input.samples) {
-    if (sample.sampledAt < start || sample.sampledAt > input.end) continue;
-    const value = metricFraction(sample, input.metric);
-    if (value === null) continue;
-    const slot = Math.min(
-      bars.length - 1,
-      Math.floor(((sample.sampledAt - start) / Math.max(1, input.windowMs)) * bars.length),
-    );
-    if (slot >= 0) bars[slot] = Math.max(bars[slot] ?? 0, value);
-    if (latest === null || sample.sampledAt >= latest.at) latest = { at: sample.sampledAt, value };
-    low = low === null ? value : Math.min(low, value);
-    high = high === null ? value : Math.max(high, value);
-    since = since === null ? sample.sampledAt : Math.min(since, sample.sampledAt);
-  }
-  return { bars, latest: latest?.value ?? null, low, high, since };
-}
-
-export function formatPercent(fraction: number | null): string | null {
-  return fraction === null ? null : `${Math.round(fraction * 100)}%`;
-}
-
-/** Compact duration such as `3d 4h`, `2h 5m`, or `45s`; units stay as symbols in every language. */
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const days = Math.floor(seconds / 86_400);
@@ -151,8 +89,4 @@ export function redactDiagnostics(text: string): string {
 
 export function diagnosticsFileName(generatedAt: number): string {
   return `ultra-diagnostics-${new Date(generatedAt).toISOString().slice(0, 10)}.json`;
-}
-
-function clamp01(value: number) {
-  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
 }

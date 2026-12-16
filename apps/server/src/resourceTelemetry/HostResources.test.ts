@@ -329,7 +329,11 @@ describe("HostResources.layer", () => {
       yield* Deferred.await(rootStarted);
       // Even while discovery is actively probing `/`, primary slots stay reserved for `readPressure`.
       const overlappingPressure = yield* hostResources.readPressure;
-      expect(overlappingPressure).toMatchObject({ disk: "severe", diskFreeBytes: 2 * GiB });
+      expect(overlappingPressure).toMatchObject({
+        disk: "severe",
+        diskFreeBytes: 2 * GiB,
+        diskRecoveryBytes: 23 * GiB,
+      });
       host.deferredStatfs.get("/")?.();
       yield* Deferred.await(stalledStarted);
       yield* TestClock.adjust("2 seconds");

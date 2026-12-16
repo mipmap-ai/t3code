@@ -1,7 +1,20 @@
-import type { HostResourcesSnapshot, UltraHostResourceSample } from "@t3tools/contracts";
+import {
+  activeCauses,
+  historyTrace,
+  nearestReading,
+  sparklineSegments,
+  summarizeSeries,
+} from "@t3tools/client-runtime/state/ultra-server-dashboard";
+import {
+  CALM_HOST_PRESSURE,
+  diskWarningBytes,
+  type HostResourcesSnapshot,
+  type UltraHostResourceSample,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  pressureLevel,
   dashboardUnsupported,
   keepLastReading,
   readingFreshness,
@@ -10,8 +23,6 @@ import {
   resolveRoutingEligibility,
   resolveServerHealth,
   routingRefreshDelay,
-  sparklineSegments,
-  summarizeSeries,
   type Loadable,
 } from "./serverDashboard.logic";
 
@@ -277,5 +288,41 @@ describe("routingRefreshDelay", () => {
     expect(routingRefreshDelay({ ...base, now: NOW + 15_000 })).toBeNull();
     expect(routingRefreshDelay({ ...base, eligible: false })).toBeNull();
     expect(routingRefreshDelay({ ...base, polling: false })).toBeNull();
+  });
+});
+
+describe("environment readings", () => {
+  it("lists severe causes first and keeps aggregate-only readings", () => {
+    expect(activeCauses(CALM_HOST_PRESSURE)).toEqual([]);
+    expect(
+      activeCauses({ ...CALM_HOST_PRESSURE, memory: "elevated", disk: "severe", io: "elevated" }),
+    ).toEqual(["disk", "memory", "io"]);
+    expect(pressureLevel(null, null)).toBeNull();
+  });
+  it("uses the volume-specific disk warning line", () => {
+    expect(diskWarningBytes(228 * 1024 ** 3)).toBe(20 * 1024 ** 3);
+    expect(diskWarningBytes(1000)).toBe(150);
+  });
+  it("omits a disk guide when history spans different volume capacities", () => {
+    const reading = { ...sample(1, 0.3), diskTotalBytes: 1000, diskUsedBytes: 910 };
+    const single = historyTrace([reading], "diskFree", 1, 1, 1);
+    expect(single.warning).toBe(150);
+    expect(single.summary?.latest).toBe(90);
+    expect(
+      historyTrace(
+        [reading, { ...reading, sampledAt: 2, diskTotalBytes: 2000 }],
+        "diskFree",
+        1,
+        2,
+        2,
+      ).warning,
+    ).toBeNull();
+  });
+  it("selects real samples by time even across gaps and at the edges", () => {
+    const readings = [sample(100, 0.1), sample(110, null), sample(400, 0.2)];
+    expect(nearestReading([], 0)).toBeUndefined();
+    expect(nearestReading(readings, 0)).toBe(readings[0]);
+    expect(nearestReading(readings, 170)).toBe(readings[1]);
+    expect(nearestReading(readings, 500)).toBe(readings[2]);
   });
 });

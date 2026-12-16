@@ -42,8 +42,14 @@ export const HostPressureSevereSince = Schema.Struct({
 });
 export type HostPressureSevereSince = typeof HostPressureSevereSince.Type;
 
+export function diskWarningBytes(total: number) {
+  return Math.min(20 * 1024 ** 3, total * 0.15);
+}
+
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
+  /** Additional bytes needed on the affected volume to leave elevated pressure. */
+  diskRecoveryBytes: Schema.optionalKey(NonNegativeInt),
   memory: HostPressureLevel,
   /** Runnable work waiting for a CPU. */
   cpu: HostPressureLevel,

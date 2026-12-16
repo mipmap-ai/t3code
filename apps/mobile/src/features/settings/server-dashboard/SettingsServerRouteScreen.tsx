@@ -55,13 +55,16 @@ import { hostPressureAgentUsage } from "../../home/hostPressureAgentUsage";
 import { layer as cryptoLayer } from "../../cloud/dpop";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
-import { ServerHistoryChart } from "./ServerHistoryChart";
+import {
+  historyTrace,
+  nearestReading,
+  sampleValue,
+} from "@t3tools/client-runtime/state/ultra-server-dashboard";
+import { usePressureLabel, ServerHistoryChart } from "./ServerHistoryChart";
 import { useServerDashboardData, useServerHistory } from "./server-dashboard-source";
 import {
-  chartSeries,
   diagnosticsFileName,
   formatDuration,
-  formatPercent,
   rangeWindowMs,
   redactDiagnostics,
   sampleFromHostResources,
@@ -73,19 +76,13 @@ import {
 } from "./server-dashboard.logic";
 import { loadManagementProofKey, useServerRecovery } from "./useServerRecovery";
 
-const BAR_COUNT = 30;
 const AUTOPILOT_MODES: readonly UltraAutopilotMode[] = [
   "balanced",
   "performance",
   "conservative",
   "off",
 ];
-const METRIC_BAR_CLASS: Record<ServerDashboardMetric, string> = {
-  cpu: "bg-adaptive-blue-500-400",
-  memory: "bg-adaptive-sky-600-400",
-  swap: "bg-adaptive-violet-600-400",
-  disk: "bg-adaptive-amber-700-400",
-};
+const METRIC_COLOR = { cpu: "#3888ed", memory: "#12a77c", swap: "#9870da", disk: "#d68b1d" };
 const holdTick = () => () => undefined;
 
 export function SettingsServerRouteScreen({
@@ -333,32 +330,19 @@ function HistorySection(props: {
         : [];
   const end = history.state === "ready" ? history.value.readAt : (samples.at(-1)?.sampledAt ?? 0);
   const hasHistory = history.state === "ready";
+  const [picked, setPicked] = useState<number | null>(null);
+  const cause = usePressureLabel(props.live ? (props.snapshot?.pressure ?? null) : null, true);
+  const visible = samples.filter((s) => s.sampledAt >= end - windowMs && s.sampledAt <= end);
+  const selected = visible.find((s) => s.sampledAt === picked) ?? visible.at(-1);
+  const since = visible[0]?.sampledAt ?? null;
   const titles: Record<ServerDashboardMetric, string> = {
     cpu: gt`CPU`,
     memory: gt`Memory`,
     swap: gt`Swap`,
-    disk: gt`Disk`,
+    disk: gt`Disk free`,
   };
-  const series = SERVER_DASHBOARD_METRICS.map((metric) => ({
-    metric,
-    series: chartSeries({ samples, metric, barCount: BAR_COUNT, windowMs, end }),
-  }));
-  const since = series.reduce<number | null>(
-    (earliest, entry) =>
-      entry.series.since === null
-        ? earliest
-        : earliest === null
-          ? entry.series.since
-          : Math.min(earliest, entry.series.since),
-    null,
-  );
-  const latestOf = (metric: ServerDashboardMetric) => {
-    if (metric === "swap" && props.snapshot?.swap) {
-      const swap = props.snapshot.swap;
-      return swap.totalBytes > 0 ? swap.usedBytes / swap.totalBytes : null;
-    }
-    return series.find((entry) => entry.metric === metric)!.series.latest;
-  };
+  const clock = (at: number) =>
+    new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const unreported = gt({ context: "metric not reported by the host" })`Not reported`;
   return (
     <SettingsSection title={gt`Machine history`}>
@@ -368,7 +352,10 @@ function HistorySection(props: {
             size="compact"
             variant="card"
             selected={range}
-            onSelect={setRange}
+            onSelect={(value) => {
+              setPicked(null);
+              setRange(value);
+            }}
             options={SERVER_DASHBOARD_RANGES.map((entry) => ({
               value: entry.key,
               label: {
@@ -386,38 +373,71 @@ function HistorySection(props: {
             }))}
           />
         ) : null}
-        {[0, 2].map((offset) => (
-          <View key={offset} className="flex-row gap-3">
-            {series.slice(offset, offset + 2).map(({ metric, series: values }) => {
-              const latest = formatPercent(latestOf(metric));
-              const low = formatPercent(values.low);
-              const high = formatPercent(values.high);
-              return (
-                <ServerHistoryChart
-                  key={metric}
-                  label={titles[metric]}
-                  value={latest ?? unreported}
-                  detail={
-                    hasHistory && low !== null && high !== null
-                      ? gt`Low ${{ low }} · High ${{ high }}`
-                      : latest === null
-                        ? null
-                        : gt`Current reading`
-                  }
-                  series={hasHistory ? values : null}
-                  barClassName={METRIC_BAR_CLASS[metric]}
-                  accessibilityLabel={
-                    latest === null
-                      ? gt`${{ metric: titles[metric] }}: not reported`
-                      : hasHistory && low !== null && high !== null
-                        ? gt`${{ metric: titles[metric] }}: ${{ value: latest }} now, low ${{ low }}, high ${{ high }}`
-                        : gt`${{ metric: titles[metric] }}: ${{ value: latest }} now`
-                  }
-                />
-              );
-            })}
+        {cause && <Text className="text-sm text-warning-foreground">{cause}</Text>}
+        {hasHistory && selected && (
+          <View className="gap-1">
+            <Text className="text-xs text-foreground-muted">{gt`Tap or drag to compare readings`}</Text>
+            <View className="flex-row justify-between">
+              <Text className="text-xs text-foreground-muted">{clock(end - windowMs)}</Text>
+              <Text className="text-xs text-foreground">{clock(selected.sampledAt)}</Text>
+              <Text
+                accessibilityRole="button"
+                onPress={() => setPicked(null)}
+                className="text-xs text-foreground"
+              >
+                {gt`Latest`} · {clock(end)}
+              </Text>
+            </View>
           </View>
-        ))}
+        )}
+        {SERVER_DASHBOARD_METRICS.map((metric) => {
+          const key = metric === "disk" ? "diskFree" : metric;
+          const trace = historyTrace(
+            visible,
+            key,
+            hasHistory ? history.value.sampleIntervalMs : 0,
+            end,
+            windowMs,
+          );
+          const format = (v: number) =>
+            metric === "disk" || metric === "swap" ? formatBytes(v) : Math.round(v) + "%";
+          const value =
+            metric === "swap" && !hasHistory && props.snapshot?.swap
+              ? props.snapshot.swap.usedBytes
+              : selected
+                ? sampleValue(selected, key)
+                : null;
+          const latest = value === null ? unreported : format(value);
+          const detail =
+            hasHistory && trace.summary
+              ? gt`Low ${{ low: format(trace.summary.low) }} · High ${{ high: format(trace.summary.high) }}`
+              : null;
+          return (
+            <ServerHistoryChart
+              key={metric}
+              label={titles[metric]}
+              value={latest}
+              detail={detail}
+              trace={hasHistory ? trace : null}
+              color={METRIC_COLOR[metric]}
+              cursor={selected ? (selected.sampledAt - end + windowMs) / windowMs : 1}
+              fraction={value === null || !trace.summary ? null : value / trace.max}
+              onPick={(fraction) =>
+                setPicked(
+                  nearestReading(visible, end - windowMs + fraction * windowMs)?.sampledAt ?? null,
+                )
+              }
+              accessibilityLabel={[
+                titles[metric],
+                latest,
+                detail,
+                selected ? clock(selected.sampledAt) : null,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            />
+          );
+        })}
       </View>
       <Text className="px-2 text-xs text-foreground-muted">
         {!hasHistory

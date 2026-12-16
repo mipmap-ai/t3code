@@ -1,3 +1,4 @@
+import { usePressureLabel } from "./ServerHistoryChart";
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
@@ -84,6 +85,10 @@ function FleetRow(props: {
     now,
   });
   const status = fleetStatus(gt, row);
+  const cause = usePressureLabel(
+    connected && row.freshness.state === "live" ? (snapshot?.value.pressure ?? null) : null,
+  );
+  if (cause) status.label = cause;
   const details = [
     row.running === null || row.parked === null
       ? null
@@ -108,7 +113,7 @@ function FleetRow(props: {
           >
             {row.label}
           </Text>
-          <Text className="text-sm text-foreground-muted">{status.label}</Text>
+          <Text className="max-w-[55%] text-sm text-foreground-muted">{status.label}</Text>
         </View>
         {details.length > 0 ? (
           <Text numberOfLines={1} className="text-sm text-foreground-muted">

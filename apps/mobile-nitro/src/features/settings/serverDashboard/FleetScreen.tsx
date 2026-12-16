@@ -1,3 +1,4 @@
+import { pressureLabel } from "./pressureLabel.ts";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
 import {
@@ -82,6 +83,8 @@ function FleetRow(props: {
     now,
   });
   const status = fleetStatus(m, theme, row);
+  const cause =
+    connected && row.freshness.state === "live" ? pressureLabel(m, snapshot?.value.pressure) : null;
   const details = [
     row.running === null || row.parked === null
       ? null
@@ -114,6 +117,11 @@ function FleetRow(props: {
             {status.label}
           </Text>
         </View>
+        {cause && (
+          <Text fontSize={14} color={theme.warningForeground}>
+            {cause}
+          </Text>
+        )}
         {details.length > 0 ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
             {details.join(" · ")}

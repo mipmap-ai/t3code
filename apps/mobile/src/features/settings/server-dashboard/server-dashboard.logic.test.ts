@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { chartSeries, redactDiagnostics } from "./server-dashboard.logic";
+import { historyTrace } from "@t3tools/client-runtime/state/ultra-server-dashboard";
+import { redactDiagnostics } from "./server-dashboard.logic";
 
 const sample = (sampledAt: number, cpuUtilization: number | null) => ({
   sampledAt,
@@ -13,26 +14,13 @@ const sample = (sampledAt: number, cpuUtilization: number | null) => ({
   diskTotalBytes: null,
 });
 
-describe("server dashboard charts", () => {
-  it("keeps each slot's peak and leaves missing time as a gap, never zero", () => {
-    const series = chartSeries({
-      samples: [sample(0, 0.2), sample(5, 0.9), sample(30, null), sample(35, 0.4)],
-      metric: "cpu",
-      barCount: 4,
-      windowMs: 40,
-      end: 40,
-    });
-    expect(series.bars).toEqual([0.9, null, null, 0.4]);
-    expect(series).toMatchObject({ latest: 0.4, low: 0.2, high: 0.9, since: 0 });
-    expect(
-      chartSeries({
-        samples: [sample(0, 0.5)],
-        metric: "swap",
-        barCount: 2,
-        windowMs: 10,
-        end: 10,
-      }),
-    ).toEqual({ bars: [null, null], latest: null, low: null, high: null, since: null });
+describe("aligned readings", () => {
+  it("preserves gaps, peaks, and unavailable metrics", () => {
+    const samples = [sample(0, 0.2), sample(1, 0.9), sample(10, 0.4)];
+    const trace = historyTrace(samples, "cpu", 1, 10, 10);
+    expect(trace.summary).toEqual({ latest: 40, low: 20, high: 90 });
+    expect(trace.segments).toHaveLength(2);
+    expect(historyTrace(samples, "swap", 1, 10, 10).summary).toBeNull();
   });
 });
 

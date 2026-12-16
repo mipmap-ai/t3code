@@ -1,3 +1,10 @@
+import { pressureLabel } from "./pressureLabel.ts";
+import { Pressable } from "../../../ui/Pressable.tsx";
+import {
+  nearestReading,
+  sampleValue,
+  historyTrace,
+} from "@t3tools/client-runtime/state/ultra-server-dashboard";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionRoutes, routeHttpBaseUrl } from "@t3tools/client-runtime/connection";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -54,17 +61,14 @@ import { relativeTime } from "../../home/threadRowStatus.ts";
 import { hostPressureAgentUsage } from "../../home/hostPressureAgentUsage.ts";
 import { ActionRow, ChoiceRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
 import {
-  chartSeries,
   diagnosticsFileName,
   formatDuration,
-  formatPercent,
   rangeWindowMs,
   redactDiagnostics,
   sampleFromHostResources,
   SERVER_DASHBOARD_METRICS,
   SERVER_DASHBOARD_RANGES,
   shortRevision,
-  type ChartSeries,
   type ServerDashboardMetric,
   type ServerDashboardRange,
 } from "./serverDashboard.logic.ts";
@@ -313,14 +317,15 @@ function HistoryTile(props: {
   readonly label: string;
   readonly value: string;
   readonly detail: string | null;
-  readonly series: ChartSeries | null;
+  readonly bars: readonly (number | null)[];
+  readonly selected: number;
+  readonly onPick: (slot: number) => void;
   readonly color: string;
 }) {
   const theme = useTheme();
   return (
     <View
       layout={{
-        flex: 1,
         gap: 4,
         paddingLeft: 12,
         paddingRight: 12,
@@ -335,16 +340,24 @@ function HistoryTile(props: {
       <Text fontSize={20} fontWeight="semibold" color={theme.foreground} numberOfLines={1}>
         {props.value}
       </Text>
-      <View layout={{ height: 48, flexDirection: "row", alignItems: "flex-end", gap: 1 }}>
-        {(props.series?.bars ?? []).map((bar, slot) => (
-          <View
-            // oxlint-disable-next-line react/no-array-index-key -- each bar is a fixed time slot
-            key={slot}
-            layout={{ flex: 1, height: bar === null ? 0 : Math.max(2, Math.round(bar * 48)) }}
-            style={{ background: bar === null ? "transparent" : props.color, cornerRadius: 2 }}
-          />
-        ))}
-      </View>
+      {props.bars.length > 0 && (
+        <View layout={{ height: 48, flexDirection: "row" }}>
+          {props.bars.map((bar, slot) => (
+            <Pressable
+              // oxlint-disable-next-line react/no-array-index-key -- fixed time slots
+              key={slot}
+              onPress={() => props.onPick(slot)}
+              layout={{ flex: 1, height: 48, justifyContent: "flex-end", paddingRight: 1 }}
+              style={{ background: props.selected === slot ? theme.secondary : "transparent" }}
+            >
+              <View
+                layout={{ height: bar === null ? 0 : Math.max(2, Math.round(bar * 48)) }}
+                style={{ background: props.color, cornerRadius: 2 }}
+              />
+            </Pressable>
+          ))}
+        </View>
+      )}
       {props.detail === null ? null : (
         <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
           {props.detail}
@@ -376,28 +389,19 @@ function HistorySection(props: {
     cpu: m(msg("CPU")),
     memory: m(msg("Memory")),
     swap: m(msg("Swap")),
-    disk: m(msg("Disk")),
+    disk: m(msg("Disk free")),
   };
-  const series = SERVER_DASHBOARD_METRICS.map((metric) => ({
-    metric,
-    series: chartSeries({ samples, metric, barCount: BAR_COUNT, windowMs, end }),
-  }));
-  const since = series.reduce<number | null>(
-    (earliest, entry) =>
-      entry.series.since === null
-        ? earliest
-        : earliest === null
-          ? entry.series.since
-          : Math.min(earliest, entry.series.since),
-    null,
-  );
-  const latestOf = (metric: ServerDashboardMetric) => {
-    if (metric === "swap" && props.snapshot?.swap) {
-      const swap = props.snapshot.swap;
-      return swap.totalBytes > 0 ? swap.usedBytes / swap.totalBytes : null;
-    }
-    return series.find((entry) => entry.metric === metric)!.series.latest;
-  };
+  const [picked, setPicked] = useState<number | null>(null);
+  const theme = useTheme();
+  const cause = props.live ? pressureLabel(m, props.snapshot?.pressure, true) : null;
+  const start = end - windowMs;
+  const visible = samples.filter((s) => s.sampledAt >= start && s.sampledAt <= end);
+  const selected = visible.find((s) => s.sampledAt === picked) ?? visible.at(-1);
+  const since = visible[0]?.sampledAt ?? null;
+  const slot = (at: number) =>
+    Math.min(BAR_COUNT - 1, Math.floor(((at - start) * BAR_COUNT) / windowMs));
+  const clock = (at: number) =>
+    new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   const unreported = m(msg({ context: "metric not reported by the host" })`Not reported`);
   const footer = !hasHistory
     ? props.snapshot === null && props.fallback !== null
@@ -419,7 +423,10 @@ function HistorySection(props: {
           <SegmentedControl
             compact
             selected={range}
-            onSelect={setRange}
+            onSelect={(value) => {
+              setPicked(null);
+              setRange(value);
+            }}
             options={SERVER_DASHBOARD_RANGES.map((entry) => ({
               value: entry.key,
               label: m(
@@ -433,31 +440,66 @@ function HistorySection(props: {
             }))}
           />
         ) : null}
-        {[0, 2].map((offset) => (
-          <View key={offset} layout={{ flexDirection: "row", gap: 12 }}>
-            {series.slice(offset, offset + 2).map(({ metric, series: values }) => {
-              const latest = formatPercent(latestOf(metric));
-              const low = formatPercent(values.low);
-              const high = formatPercent(values.high);
-              return (
-                <HistoryTile
-                  key={metric}
-                  label={titles[metric]}
-                  value={latest ?? unreported}
-                  detail={
-                    hasHistory && low !== null && high !== null
-                      ? m(msg`Low ${{ low }} · High ${{ high }}`)
-                      : latest === null
-                        ? null
-                        : m(msg("Current reading"))
-                  }
-                  series={hasHistory ? values : null}
-                  color={METRIC_COLOR[metric]}
-                />
-              );
-            })}
-          </View>
-        ))}
+        {cause && (
+          <Text fontSize={14} color={theme.warningForeground}>
+            {cause}
+          </Text>
+        )}
+        {hasHistory && selected && (
+          <Pressable onPress={() => setPicked(null)}>
+            <Text fontSize={13} color={theme.secondary}>
+              {clock(start)} · {clock(selected.sampledAt)} · {m(msg("Latest"))} {clock(end)}
+            </Text>
+          </Pressable>
+        )}
+        {SERVER_DASHBOARD_METRICS.map((metric) => {
+          const key = metric === "disk" ? "diskFree" : metric;
+          const trace = historyTrace(
+            visible,
+            key,
+            hasHistory ? history.value.sampleIntervalMs : 0,
+            end,
+            windowMs,
+          );
+          const format = (v: number) =>
+            metric === "disk" || metric === "swap" ? formatBytes(v) : Math.round(v) + "%";
+          const value =
+            metric === "swap" && !hasHistory && props.snapshot?.swap
+              ? props.snapshot.swap.usedBytes
+              : selected
+                ? sampleValue(selected, key)
+                : null;
+          const bars = Array<number | null>(hasHistory ? BAR_COUNT : 0).fill(null);
+          if (hasHistory && trace.summary)
+            for (const reading of visible) {
+              const v = sampleValue(reading, key);
+              const i = slot(reading.sampledAt);
+              if (v !== null) bars[i] = Math.max(bars[i] ?? 0, v / trace.max);
+            }
+          return (
+            <HistoryTile
+              key={metric}
+              label={titles[metric]}
+              value={value === null ? unreported : format(value)}
+              detail={
+                hasHistory && trace.summary
+                  ? m(
+                      msg`Low ${{ low: format(trace.summary.low) }} · High ${{ high: format(trace.summary.high) }}`,
+                    )
+                  : null
+              }
+              bars={bars}
+              color={METRIC_COLOR[metric]}
+              selected={selected ? slot(selected.sampledAt) : -1}
+              onPick={(i) =>
+                setPicked(
+                  nearestReading(visible, start + ((i + 0.5) * windowMs) / BAR_COUNT)?.sampledAt ??
+                    null,
+                )
+              }
+            />
+          );
+        })}
       </View>
     </GroupedSection>
   );
