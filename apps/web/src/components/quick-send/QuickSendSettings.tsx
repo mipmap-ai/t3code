@@ -21,7 +21,7 @@ export function QuickSendSettings({
     onChange(next);
   };
   return (
-    <div className="flex flex-col items-start gap-2 pb-3">
+    <div className="flex flex-col items-start gap-2 pt-2 pb-3">
       {phrases.map((phrase, index) => (
         <div key={phrase.id} className="flex w-full items-center gap-1">
           <Input
