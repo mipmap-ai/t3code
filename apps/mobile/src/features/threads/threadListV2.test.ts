@@ -51,6 +51,7 @@ import {
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
   resolveThreadListV2Status,
+  resolveThreadListV2SwipeActions,
   resolveThreadListV2WokeAt,
   threadListV2ListItemsAreEqual,
   threadHasUnseenCompletion,
@@ -1815,5 +1816,71 @@ describe("hidden launched threads", () => {
       "v2-thread",
       "v2-thread",
     ]);
+  });
+
+  it("expands settled and snoozed rows to cards when expandAllRows is enabled while preserving their actions", () => {
+    const active = makeThread({
+      id: ThreadId.make("active"),
+      title: "Active",
+    });
+    const snoozed = makeThread({
+      id: ThreadId.make("snoozed"),
+      title: "Snoozed",
+      snoozedUntil: "2026-06-03T09:00:00.000Z",
+      snoozedAt: NOW,
+    });
+    const settled = makeThread({
+      id: ThreadId.make("settled"),
+      title: "Settled",
+      settledOverride: "settled",
+      settledAt: NOW,
+    });
+    const settledFavorite = makeThread({
+      id: ThreadId.make("settled-favorite"),
+      title: "Settled Favorite",
+      settledOverride: "settled",
+      settledAt: NOW,
+    });
+
+    const layout = buildThreadListV2Items({
+      threads: [settled, snoozed, active, settledFavorite],
+      environmentId: null,
+      searchQuery: "",
+      flattenShelves: true,
+      expandAllRows: true,
+      isFavorite: (thread) => thread.id === "settled-favorite",
+      now: NOW,
+    });
+
+    expect(
+      layout.favoriteItems?.map((item) => [item.thread.id, item.variant, item.settled]),
+    ).toEqual([["settled-favorite", "card", true]]);
+    expect(
+      layout.items.map((item) => [item.thread.id, item.variant, item.snoozed, item.settled]),
+    ).toEqual([
+      ["active", "card", false, false],
+      ["snoozed", "card", true, false],
+      ["settled", "card", false, true],
+    ]);
+    expect(
+      resolveThreadListV2SwipeActions({
+        variant: "card",
+        settled: true,
+        settlementSupported: true,
+        snoozeSupported: true,
+        snoozable: false,
+        snoozed: false,
+      }),
+    ).toEqual({ primary: "unsettle", secondary: null });
+    expect(
+      resolveThreadListV2SwipeActions({
+        variant: "card",
+        settled: false,
+        settlementSupported: true,
+        snoozeSupported: true,
+        snoozable: false,
+        snoozed: true,
+      }),
+    ).toEqual({ primary: "unsnooze", secondary: null });
   });
 });

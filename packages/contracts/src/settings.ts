@@ -646,7 +646,7 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarThreadSortOrder: SidebarThreadSortOrder.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_SORT_ORDER)),
   ),
-  /** Rows under a tag section: the size their status section gives them, or all one line. */
+  /** Rows under a tag section: full cards, or all one line. */
   sidebarTagSectionRows: SidebarTagSectionRows.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_TAG_SECTION_ROWS)),
   ),

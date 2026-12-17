@@ -158,6 +158,7 @@ export function resolveThreadListV2SnoozeMenuSelection(input: {
 
 export function resolveThreadListV2SwipeActions(input: {
   readonly variant: ThreadListV2Variant;
+  readonly settled?: boolean | undefined;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozable: boolean;
@@ -169,11 +170,8 @@ export function resolveThreadListV2SwipeActions(input: {
   if (input.snoozed === true) {
     return { primary: "unsnooze", secondary: null };
   }
-  const primary = input.settlementSupported
-    ? input.variant === "slim"
-      ? "unsettle"
-      : "settle"
-    : "archive";
+  const isSettled = input.settled ?? input.variant === "slim";
+  const primary = input.settlementSupported ? (isSettled ? "unsettle" : "settle") : "archive";
   return {
     primary,
     secondary: input.snoozeSupported && input.snoozable ? "snooze" : null,
@@ -357,6 +355,7 @@ export interface ThreadListV2Item {
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListV2Variant;
   readonly snoozed: boolean;
+  readonly settled?: boolean;
   readonly pinned: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
@@ -507,6 +506,7 @@ export function threadListV2ListItemsAreEqual(
         groupRowsEqual(previous.item.outline, item.item.outline) &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
+        previous.item.settled === item.item.settled &&
         previous.item.pinned === item.item.pinned &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
@@ -577,7 +577,9 @@ function resolveThreadListV2ItemTimeLabel(
   )
     return "";
   const settledTimestamp =
-    variant === "slim" && !snoozed ? resolveSettledThreadTimestamp(thread) : null;
+    (item.settled === true || variant === "slim") && !snoozed
+      ? resolveSettledThreadTimestamp(thread)
+      : null;
   return relativeTime(
     settledTimestamp ?? resolveThreadActivityTimestamp(thread) ?? thread.createdAt,
     undefined,
@@ -628,7 +630,7 @@ export function buildThreadListV2ListItems(input: {
         ? input.snoozeLabelNow
         : undefined;
     const move =
-      item.variant === "card"
+      item.variant === "card" && !item.settled && !item.snoozed
         ? input.moveAvailability?.get(`${item.thread.environmentId}:${item.thread.id}`)
         : undefined;
     const reorderSupported =
@@ -755,6 +757,7 @@ export function buildThreadListV2Items(input: {
   readonly delegatedUnderParent?: ReadonlySet<string>;
   readonly isFavorite?: ((thread: EnvironmentThreadShell) => boolean) | undefined;
   readonly flattenShelves?: boolean;
+  readonly expandAllRows?: boolean;
   readonly searchQuery: string;
   readonly matchedThreadKeys?: ReadonlySet<string>;
   readonly projectTitleByKey?: ReadonlyMap<string, string>;
@@ -812,14 +815,16 @@ export function buildThreadListV2Items(input: {
   });
 
   const searching = foldSearchQuery(input.searchQuery).length > 0;
+  const expandAllRows = input.expandAllRows === true;
   const { favorites, rest: partition } =
     !searching && input.isFavorite
       ? separateFavoriteThreads(fullPartition, input.isFavorite)
       : { favorites: null, rest: fullPartition };
   const favoriteItems = Array.from(favorites ?? [], ([thread, section]): ThreadListV2Item => ({
     thread,
-    variant: section === "settled" || section === "snoozed" ? "slim" : "card",
+    variant: !expandAllRows && (section === "settled" || section === "snoozed") ? "slim" : "card",
     snoozed: section === "snoozed",
+    settled: section === "settled",
     pinned: thread.pinnedAt != null,
     wokeAt: null,
     isLast: false,
@@ -865,6 +870,7 @@ export function buildThreadListV2Items(input: {
         threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
       ),
     );
+    const settledThreads = new Set(partition.settledThreads);
     const slim = new Set([...partition.snoozedThreads, ...partition.settledThreads]);
     const snoozedThreads = new Set(partition.snoozedThreads);
     const pinnedThreads = new Set(partition.pinnedThreads);
@@ -873,8 +879,9 @@ export function buildThreadListV2Items(input: {
       favoriteItems,
       items: results.map((thread, index) => ({
         thread,
-        variant: slim.has(thread) ? "slim" : "card",
+        variant: !expandAllRows && slim.has(thread) ? "slim" : "card",
         snoozed: snoozedThreads.has(thread),
+        settled: settledThreads.has(thread),
         pinned: pinnedThreads.has(thread),
         wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
         isLast: index === results.length - 1,
@@ -1004,6 +1011,7 @@ export function buildThreadListV2Items(input: {
       outline: renderedSettledThreadsGroups.get(thread),
       variant: "slim",
       snoozed: false,
+      settled: true,
       pinned: false,
       wokeAt: null,
       isLast: false,
