@@ -7,7 +7,8 @@ import {
   type BotResult,
   type BotRun,
   type ScheduledTask,
-  type ThreadId,
+  ThreadId,
+  linkOriginIsFenced,
   type RunId,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -31,6 +32,13 @@ const wrap = (cause: unknown) =>
   isTaskError(cause)
     ? cause
     : new ScheduledTaskError({ message: "Could not process Bot request.", cause });
+
+export const canManageTrigger = (bot: UltraBot, task: ScheduledTask) =>
+  bot.scheduling === "all" ||
+  (bot.scheduling === "self" &&
+    task.creatorBotId === bot.id &&
+    task.botId === bot.id &&
+    task.schedule.type !== "webhook");
 
 export const makeBots = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -61,19 +69,30 @@ export const makeBots = Effect.gen(function* () {
     threadId: ThreadId,
     task?: ScheduledTask,
   ) {
-    const [row] = yield* sql<{
-      bot_id: string;
-    }>`SELECT bot_id FROM ultra_bot_runs WHERE thread_id=${threadId} ORDER BY requested_at DESC LIMIT 1`;
-    if (!row) return undefined;
-    const { bot } = yield* load(row.bot_id);
-    if (
-      bot.scheduling === "disabled" ||
-      (bot.scheduling === "self" &&
-        task &&
-        (task.creatorBotId !== bot.id || task.botId !== bot.id || task.schedule.type === "webhook"))
-    )
-      return yield* error("Bot scheduling permission denied.");
-    return bot;
+    const visited = new Set<ThreadId>();
+    while (!visited.has(threadId)) {
+      visited.add(threadId);
+      const [row] = yield* sql<{
+        bot_id: string;
+      }>`SELECT bot_id FROM ultra_bot_runs WHERE thread_id=${threadId} ORDER BY requested_at DESC LIMIT 1`;
+      if (row) {
+        const { bot } = yield* load(row.bot_id);
+        if (bot.scheduling === "disabled" || (task && !canManageTrigger(bot, task)))
+          return yield* error("Bot scheduling permission denied.");
+        return bot;
+      }
+      const shell = yield* threads.getThreadShell(threadId);
+      if (
+        !shell ||
+        (shell.linkOrigin && linkOriginIsFenced(shell.linkOrigin)) ||
+        (shell.delegatedFrom && !shell.linkOrigin)
+      )
+        break;
+      if (shell.lineage.relationshipToParent !== "subagent") return undefined;
+      if (!shell.lineage.parentThreadId) break;
+      threadId = shell.lineage.parentThreadId;
+    }
+    return yield* error("Cannot verify scheduling authority for this thread.");
   }, Effect.mapError(wrap));
 
   const wake = Effect.fn("UltraBots.wake")(
@@ -110,10 +129,24 @@ export const makeBots = Effect.gen(function* () {
         threadId && bot.threadMode !== "new_thread"
           ? yield* threads.getThreadShell(threadId)
           : null;
-      let target: ThreadId;
+      const reuse = threadId && shell?.projectId === projectId && !shell.deletedAt;
+      const [prior] = yield* sql<{
+        bot_id: string;
+        thread_id: ThreadId;
+        run_id: string;
+      }>`SELECT bot_id,thread_id,run_id FROM ultra_bot_runs WHERE message_id=${messageId}`;
+      if (prior && prior.bot_id !== id) return yield* error("Bot wake ownership changed.");
+      if (prior?.run_id) return prior.thread_id;
+      const target =
+        prior?.thread_id ??
+        (reuse ? threadId : ThreadId.make("thread:" + (yield* random.uuidV4())));
+      // Commit authority before dispatch. Until the receipt arrives, the message identifies
+      // an accepted run even if dispatch or the final write fails.
+      if (!prior)
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes})`;
       let runId: RunId;
-      if (threadId && shell?.projectId === projectId && !shell.deletedAt) {
-        target = threadId;
+      if (reuse && threadId === target) {
         if (shell.runtimeMode !== runtimeMode)
           yield* threads.dispatch({
             type: "thread.runtime-mode.set",
@@ -144,6 +177,7 @@ export const makeBots = Effect.gen(function* () {
           ...actor,
           commandId,
           projectId,
+          threadId: target,
           title: "◇ " + bot.name,
           titleRenamed: true,
           modelSelection,
@@ -152,15 +186,14 @@ export const makeBots = Effect.gen(function* () {
           workspaceStrategy: { type: "root" },
           initialMessage: message,
         });
-        target = result.threadId;
+        if (result.threadId !== target) return yield* error("Bot launch changed thread.");
         const run = result.projection.runs.find((r) => r.userMessageId === messageId);
         if (!run) return yield* error("Bot launch returned no matching run.");
         runId = run.id;
       }
       yield* sql.withTransaction(
         Effect.gen(function* () {
-          yield* sql`INSERT OR IGNORE INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
-     VALUES(${messageId},${id},${target},${runId},${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes})`;
+          yield* sql`UPDATE ultra_bot_runs SET run_id=${runId} WHERE message_id=${messageId}`;
           if (bot.threadMode !== "new_thread")
             yield* sql`UPDATE ultra_bots SET thread_id=${target} WHERE id=${id}`;
         }),
@@ -174,19 +207,19 @@ export const makeBots = Effect.gen(function* () {
   const expire = Effect.fn("UltraBots.expire")(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const rows = yield* sql<{
+      message_id: MessageId;
       thread_id: ThreadId;
       run_id: RunId;
-      status: string | null;
+      status: string;
       limit_minutes: number;
     }>`
-    SELECT b.thread_id,b.run_id,r.status,b.limit_minutes FROM ultra_bot_runs b LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=b.run_id
+    SELECT b.message_id,b.thread_id,r.run_id,r.status,b.limit_minutes FROM ultra_bot_runs b
+    LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+    JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
     WHERE b.limit_minutes IS NOT NULL AND b.timed_out=0`;
     for (const row of rows) {
-      if (
-        !row.status ||
-        ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)
-      ) {
-        yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL WHERE run_id=${row.run_id}`;
+      if (["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)) {
+        yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL WHERE message_id=${row.message_id}`;
         continue;
       }
       const shell = yield* threads.getThreadShell(row.thread_id);
@@ -210,18 +243,21 @@ export const makeBots = Effect.gen(function* () {
         })
         .pipe(Effect.orElseSucceed(() => null));
       if (result?.type === "interrupt_requested")
-        yield* sql`UPDATE ultra_bot_runs SET timed_out=1 WHERE run_id=${row.run_id}`;
+        yield* sql`UPDATE ultra_bot_runs SET timed_out=1 WHERE message_id=${row.message_id}`;
     }
   });
 
-  const command = Effect.fn("UltraBots.command")(function* (
+  const command = Effect.fn("UltraBots.command")(function* <E>(
     input: BotCommand,
+    resume: (bot: UltraBot) => Effect.Effect<void, E>,
   ): Effect.fn.Return<BotResult, unknown> {
     if (input.type === "history") {
       const rows = yield* sql<Omit<BotRun, "timedOut"> & { timedOut: number }>`
-       SELECT b.message_id AS messageId,b.thread_id AS threadId,b.run_id AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut
-       FROM ultra_bot_runs b LEFT JOIN orchestration_v2_projection_runs r ON b.run_id=r.run_id
-       WHERE b.bot_id=${input.id} ORDER BY b.requested_at DESC,b.rowid DESC LIMIT 50 OFFSET ${input.offset}`;
+       SELECT b.message_id AS messageId,b.thread_id AS threadId,COALESCE(NULLIF(b.run_id,''),m.run_id) AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut
+       FROM ultra_bot_runs b
+       LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+       LEFT JOIN orchestration_v2_projection_runs r ON COALESCE(NULLIF(b.run_id,''),m.run_id)=r.run_id AND r.thread_id=b.thread_id
+       WHERE b.bot_id=${input.id} AND (b.run_id<>'' OR m.run_id IS NOT NULL) ORDER BY b.requested_at DESC,b.rowid DESC LIMIT 50 OFFSET ${input.offset}`;
       return { runs: rows.map((row) => ({ ...row, timedOut: row.timedOut === 1 })) };
     }
     if (input.type === "run") {
@@ -248,6 +284,7 @@ export const makeBots = Effect.gen(function* () {
           }
           if (input.type === "setEnabled") {
             const { bot } = yield* load(input.id);
+            if (!bot.enabled && input.enabled) yield* resume(bot);
             const definition = yield* encodeBot({ ...bot, enabled: input.enabled });
             yield* sql`UPDATE ultra_bots SET definition=${definition} WHERE id=${input.id}`;
             return;
@@ -262,6 +299,7 @@ export const makeBots = Effect.gen(function* () {
             yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
           } else {
             const old = yield* load(bot.id);
+            if (!old.bot.enabled && bot.enabled) yield* resume(bot);
             const binding =
               bot.threadMode === "new_thread" || bot.projectId !== old.bot.projectId
                 ? null

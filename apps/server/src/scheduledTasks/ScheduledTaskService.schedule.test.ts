@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -549,7 +550,9 @@ it.effect(
   "shares Bot bindings across manual and timed wakes, preserves ownership and refuses paused triggers",
   () =>
     Effect.gen(function* () {
-      const threadId = ThreadId.make("thread:bot");
+      const launching = yield* Deferred.make<ThreadId>();
+      const release = yield* Deferred.make<void>();
+      const child = ThreadId.make("thread:child");
       const sql = yield* SqlClient.SqlClient;
       const expire = yield* Ref.make<Effect.Effect<void>>(Effect.void);
       const interruptions = yield* Ref.make<
@@ -576,8 +579,10 @@ it.effect(
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
             Ref.update(launches, (previous) => [...previous, input]).pipe(
+              Effect.andThen(Deferred.succeed(launching, input.threadId!)),
+              Effect.andThen(Deferred.await(release)),
               Effect.as({
-                threadId,
+                threadId: input.threadId,
                 projection: {
                   runs: [
                     { id: RunId.make("run:first"), userMessageId: input.initialMessage?.messageId },
@@ -587,12 +592,19 @@ it.effect(
             ),
         }),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: () =>
-            Effect.succeed({
-              projectId: "project:bot",
-              runtimeMode: "approval-required",
-              interactionMode: "default",
-            } as never),
+          getThreadShell: (id) =>
+            Effect.gen(function* () {
+              const parent = yield* Deferred.await(launching);
+              return {
+                lineage:
+                  id === child
+                    ? { relationshipToParent: "subagent", parentThreadId: parent }
+                    : { relationshipToParent: null },
+                projectId: "project:bot",
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+              } as never;
+            }),
           getThreadRecords: () =>
             Effect.succeed({ runs: [{ id: "run:first", startedAt }] } as never),
           interruptThread: (input) =>
@@ -629,7 +641,18 @@ it.effect(
         });
         yield* service.botCommand({ type: "save", bot, create: true });
         expect((yield* service.list()).bots).toEqual([bot]);
-        yield* service.botCommand({ type: "run", id: bot.id, assignment: "First" });
+        const wake = service.botCommand({ type: "run", id: bot.id, assignment: "First" });
+        yield* sql`CREATE TRIGGER reject_wake BEFORE INSERT ON ultra_bot_runs BEGIN SELECT RAISE(ABORT,'blocked'); END`;
+        yield* Effect.flip(wake);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        yield* sql`DROP TRIGGER reject_wake`;
+        const pending = yield* Effect.forkChild(wake);
+        const threadId = yield* Deferred.await(launching);
+        yield* Effect.flip(service.botAuthority(threadId));
+        yield* Effect.flip(service.botAuthority(child));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(pending);
+        yield* Effect.flatten(Ref.get(expire));
         expect((yield* Ref.get(launches))[0]?.initialMessage?.text).toBe(
           "Review the fixture.\n\nFirst",
         );
@@ -668,12 +691,20 @@ it.effect(
           create: false,
         });
         expect((yield* service.botAuthority(threadId, task))?.scheduling).toBe("all");
+        const replay = yield* service.upsert(
+          { ...trigger, createdBy: "agent", creationSource: "mcp" },
+          bot.id,
+        );
+        expect(replay.task.creatorBotId).toBeUndefined();
+        expect(replay.task.createdBy).toBe("user");
+        expect(replay.task.creationSource).toBe("web");
         yield* service.botCommand({ type: "save", bot: edited, create: false });
+        yield* Effect.flip(service.botAuthority(child, replay.task));
         const own = yield* service.upsert(
           { ...trigger, id: undefined, createdBy: "agent" },
           bot.id,
         );
-        expect((yield* service.botAuthority(threadId, own.task))?.id).toBe(bot.id);
+        expect((yield* service.botAuthority(child, own.task))?.id).toBe(bot.id);
         yield* service.runNow({ id: task.id });
         expect(yield* Ref.get(sends)).toMatchObject([
           {
@@ -695,6 +726,25 @@ it.effect(
         });
         yield* Effect.flip(service.runNow({ id: task.id }));
         expect(yield* Ref.get(sends)).toHaveLength(1);
+        yield* TestClock.adjust("2 minutes");
+        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
+        const next = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 }));
+        expect((yield* service.find(task.id))?.nextRunAt).toBe(next);
+        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+        const once = yield* service.upsert({
+          ...trigger,
+          id: undefined,
+          schedule: { type: "once", runAt: next },
+        });
+        yield* TestClock.adjust("2 minutes");
+        yield* Effect.flip(service.botCommand({ type: "save", bot: edited, create: false }));
+        expect((yield* service.list()).bots?.[0]?.enabled).toBe(false);
+        yield* service.setEnabled({ id: once.task.id, enabled: false });
+        yield* service.botCommand({ type: "save", bot: edited, create: false });
+        expect((yield* service.find(task.id))?.nextRunAt).toBe(
+          DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
+        );
+        expect((yield* service.find(once.task.id))?.enabled).toBe(false);
         yield* service.botCommand({ type: "delete", id: bot.id });
         expect((yield* service.list()).tasks).toHaveLength(0);
         yield* Effect.flip(service.botAuthority(threadId));

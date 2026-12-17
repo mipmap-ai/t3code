@@ -1947,12 +1947,11 @@ export const layer = Layer.effect(
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const creator = existingTask ? existingTask.creatorBotId : creatorBotId;
       const task: ScheduledTask = {
         id,
         ...(botId ? { botId } : {}),
-        ...((existingTask?.creatorBotId ?? creatorBotId)
-          ? { creatorBotId: existingTask?.creatorBotId ?? creatorBotId! }
-          : {}),
+        ...(creator ? { creatorBotId: creator } : {}),
         title: input.title,
         prompt: input.prompt,
         enabled: input.enabled,
@@ -1965,7 +1964,7 @@ export const layer = Layer.effect(
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
-        creationSource: input.creationSource ?? "web",
+        creationSource: existingTask?.creationSource ?? input.creationSource ?? "web",
         createdAt: existingTask?.createdAt ?? iso(now),
         updatedAt: iso(now),
         nextRunAt: scheduleUnchanged
@@ -1988,25 +1987,45 @@ export const layer = Layer.effect(
       return { task: (yield* findTask(id)) ?? task };
     });
 
+    const checkEnable = Effect.fn("ScheduledTaskService.checkEnable")(function* (
+      existing: Pick<ScheduledTask, "id" | "schedule" | "runtimeMode" | "threadId">,
+    ) {
+      if (existing.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
+        return yield* taskError(webhookPolicyBlock, { taskId: existing.id });
+      }
+      const modeDenial =
+        existing.threadId === null
+          ? managedRuntimeModeDenial(managedPolicy.summary, existing.runtimeMode)
+          : undefined;
+      if (modeDenial !== undefined) {
+        return yield* taskError(modeDenial, { taskId: existing.id });
+      }
+    });
+
+    const resumeTriggers = Effect.fn("ScheduledTaskService.resumeTriggers")(function* (
+      bot: UltraBot,
+    ) {
+      const now = yield* localNow;
+      const rows = yield* sql<
+        Pick<ScheduledTaskRow, "task_id" | "schedule_json" | "next_run_at">
+      >`SELECT task_id,schedule_json,next_run_at FROM scheduled_tasks WHERE bot_id=${bot.id} AND enabled=1`;
+      for (const row of rows) {
+        const id = ScheduledTaskId.make(row.task_id);
+        const schedule = yield* decodeScheduleJson(row.schedule_json);
+        if (schedule.type === "once" && row.next_run_at === null) continue;
+        yield* checkEnable({ id, schedule, runtimeMode: bot.runtimeMode, threadId: null });
+        const task = { enabled: true, schedule };
+        yield* requireFutureOnce(task, now, id);
+        yield* sql`UPDATE scheduled_tasks SET next_run_at=${nextRunAt(task, now)}, updated_at=${iso(now)} WHERE task_id=${id}`;
+      }
+    });
+
     const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(
       "ScheduledTaskService.setEnabled",
     )(function* (input) {
       const existing = yield* loadTask(input.id);
       if (existing.enabled === input.enabled) return { task: existing };
-      if (
-        input.enabled &&
-        existing.schedule.type === "webhook" &&
-        webhookPolicyBlock !== undefined
-      ) {
-        return yield* taskError(webhookPolicyBlock, { taskId: input.id });
-      }
-      const modeDenial =
-        input.enabled && existing.threadId === null
-          ? managedRuntimeModeDenial(managedPolicy.summary, existing.runtimeMode)
-          : undefined;
-      if (modeDenial !== undefined) {
-        return yield* taskError(modeDenial, { taskId: input.id });
-      }
+      if (input.enabled) yield* checkEnable(existing);
       const now = yield* localNow;
       yield* requireFutureOnce(
         { enabled: input.enabled, schedule: existing.schedule },
@@ -3052,7 +3071,7 @@ export const layer = Layer.effect(
     return ScheduledTaskService.of({
       botCommand: Effect.fn("ScheduledTaskService.botCommand")((input: BotCommand) =>
         bots
-          .command(input)
+          .command(input, resumeTriggers)
           .pipe(Effect.tap(() => (input.type === "history" ? Effect.void : notifyChanged))),
       ),
       botAuthority: bots.authority,

@@ -440,6 +440,10 @@ it.effect("a paused Bot rejects its enabled webhook before accepting a delivery"
       assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "disabled");
       assert.equal(yield* Queue.size(launches), 0);
       assert.isTrue((yield* service.find(task.id))?.enabled);
+      yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
+      const resumed = yield* service.find(task.id);
+      assert.isNull(resumed?.nextRunAt);
+      assert.equal(resumed?.webhook?.path, task.webhook?.path);
     }),
   ),
 );

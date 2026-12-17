@@ -3450,6 +3450,8 @@ describe("OrchestratorMcpService provider resolution", () => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadRecords: (id) =>
+                Effect.succeed({ thread: { ...liveThreadShell(id), projectId } } as never),
               getThreadShell: (threadId) =>
                 Effect.succeed(threadId === boundThreadId ? boundThread : null),
             }),
@@ -3469,6 +3471,21 @@ describe("OrchestratorMcpService provider resolution", () => {
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({}),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+              botAuthority: () =>
+                Effect.succeed({
+                  id: "bot",
+                  name: "Bot",
+                  description: "",
+                  instructions: "Review.",
+                  enabled: true,
+                  projectId,
+                  modelSelection: saved.modelSelection,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                  threadMode: "continue",
+                  scheduling: "self",
+                  limitMinutes: null,
+                } as const),
               list: () =>
                 created === undefined
                   ? Effect.succeed({ tasks })
@@ -3491,6 +3508,49 @@ describe("OrchestratorMcpService provider resolution", () => {
           ),
         ),
       );
+
+    it.effect("hides protected schedules and named prompts from Manage Self and fenced links", () =>
+      Effect.gen(function* () {
+        const own = task({
+          botId: "bot",
+          creatorBotId: "bot",
+          schedule: { type: "interval", everyMs: 60000 },
+          webhook: undefined,
+        });
+        const protectedTask = task({
+          botId: "bot",
+          schedule: own.schedule,
+          webhook: undefined,
+          id: ScheduledTaskId.make("user"),
+          prompt: "Private",
+        });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([own, protectedTask], null, yield* Ref.make(0))),
+        );
+        const scope = {
+          ...supervisedClient,
+          client: undefined,
+          thread: {
+            threadId: boundThreadId,
+            providerSessionId: "session",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        };
+        const list = yield* mcp.listScheduledTasks(scope, {});
+        assert.deepEqual(
+          list.tasks.map((item) => item.scheduledTaskId),
+          [own.id],
+        );
+        const hidden = yield* mcp.listScheduledTasks(scope, { scheduledTaskId: protectedTask.id });
+        assert.deepEqual(hidden.tasks, []);
+        yield* Effect.flip(
+          mcp.listScheduledTasks(
+            { ...supervisedClient, client: { ...supervisedClient.client!, linked: true } },
+            { scheduledTaskId: protectedTask.id },
+          ),
+        );
+      }),
+    );
 
     it.effect("lists a webhook task without its URL to a caller that may run it", () =>
       Effect.gen(function* () {

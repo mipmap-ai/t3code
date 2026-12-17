@@ -44,6 +44,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
@@ -3484,5 +3485,22 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
       actual.messages.find((message) => message.id === runs[0]?.messageId)?.text,
       "Review fixtures.\n\nTwo",
     );
+
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
+      BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
+    yield* tasks.botCommand({
+      type: "save",
+      create: false,
+      bot: { ...bot, threadMode: "new_thread" },
+    });
+    yield* Effect.flip(tasks.botCommand({ type: "run", id: bot.id, assignment: "Three" }));
+    const history = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    const recovered = history.runs.find((run) => run.assignment === "Three");
+    assert.isDefined(recovered);
+    assert.notEqual(recovered.threadId, first.threadId);
+    yield* Effect.flip(tasks.botAuthority(recovered.threadId));
+    const projection = yield* threads.getThreadProjection(recovered.threadId);
+    assert.equal(projection.runs[0]?.id, recovered.runId);
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
 });
