@@ -207,6 +207,15 @@ export function botAssignment(
     .join("\n\n");
 }
 
+// Keep the selection for the original draft while a queued edit or approval owns the input.
+export function activeBotPicker<T extends { owner: string }>(
+  picker: T | null,
+  owner: string,
+  suspended: boolean,
+) {
+  return !suspended && picker?.owner === owner ? picker : null;
+}
+
 export function mobileBotPicker(
   choices: BotChoice[],
   selection: BotChoice | null,

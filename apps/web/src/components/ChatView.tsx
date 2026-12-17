@@ -1,4 +1,4 @@
-import { BotComposerStack, BotLock, useBotComposer } from "./chat/BotComposer";
+import { BotComposerContext, BotComposerStack, BotLock, useBotComposer } from "./chat/BotComposer";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -2190,7 +2190,7 @@ export default function ChatView(props: ChatViewProps) {
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
+      hasActiveProject: (activeProject !== null || isLocalDraftThread) && !showProviderSubagentBar,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
@@ -4709,7 +4709,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
 
             {embedded ? null : (
-              <>
+              <BotComposerContext value={botComposer}>
                 <BranchRestoreConfirmHost
                   threadKey={activeThreadKey}
                   threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
@@ -4794,7 +4794,7 @@ export default function ChatView(props: ChatViewProps) {
                   cwd={activeProject?.workspaceRoot ?? null}
                   onPrepared={handlePreparedPullRequestThreadStable}
                 />
-              </>
+              </BotComposerContext>
             )}
           </ThreadFindCanvas>
         </div>

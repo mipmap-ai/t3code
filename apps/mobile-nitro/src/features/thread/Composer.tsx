@@ -1,4 +1,5 @@
 import {
+  activeBotPicker,
   botAssignment,
   botChoices,
   botSettings,
@@ -858,7 +859,8 @@ export function Composer(props: {
   const botTargets = useAtomValue(settingsTargetsAtom);
   const botProjects = useAtomValue(environmentProjects.projectsAtom);
   const botOwner = composerKey;
-  const botTrigger = queuedEdit || redirectsApproval ? null : trigger;
+  const botSuspended = queuedEdit !== null || redirectsApproval;
+  const botTrigger = botSuspended ? null : trigger;
   const botBlocked =
     attachments.length > 0 ||
     reviewCommentCount > 0 ||
@@ -869,7 +871,7 @@ export function Composer(props: {
     choice: BotChoice | null;
     search: string | null;
   } | null>(null);
-  const botState = picker?.owner === botOwner ? picker : null;
+  const botState = activeBotPicker(picker, botOwner, botSuspended);
   const search = botState?.search ?? null;
   const { selected, available, matches, mention } = mobileBotPicker(
     botChoices(botEntries, botTargets, botProjects),
@@ -920,7 +922,11 @@ export function Composer(props: {
         environmentId: target,
         input: { type: "run", id: bot.id, assignment: botAssignment(text, source) },
       });
-      if (result._tag !== "Success" || !result.value.threadId) {
+      if (result._tag === "Failure") {
+        setError(failureText(result.cause) || m(msg("Bot or project unavailable")));
+        return;
+      }
+      if (!result.value.threadId) {
         setError(m(msg("Bot or project unavailable")));
         return;
       }
@@ -1451,7 +1457,7 @@ export function Composer(props: {
       />
       {levelFloats ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
-      {selected ? botControl : props.draftControls?.(botControl)}
+      {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
       {selected && (
         <>
           <Pressable

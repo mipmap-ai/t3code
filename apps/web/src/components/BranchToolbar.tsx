@@ -784,8 +784,16 @@ export const BranchToolbar = memo(function BranchToolbar({
 
   const bot = useContext(BotComposerContext)?.selected;
   const translate = useGT();
-  if (!activeProject) return null;
-  if (bot && layout !== "panel")
+  if (bot && layout === "panel") {
+    return panelSection === "branch" ? (
+      <BotLock label={translate`Current branch`} />
+    ) : (
+      <BotLock
+        label={bot.environment + " · " + (bot.project ?? translate`Bot or project unavailable`)}
+      />
+    );
+  }
+  if (bot)
     return (
       <ComposerSurface.ContextStrip className="gap-2 text-xs text-muted-foreground">
         <BotLock
@@ -796,6 +804,14 @@ export const BranchToolbar = memo(function BranchToolbar({
         <BotLock label={translate`Current branch`} />
       </ComposerSurface.ContextStrip>
     );
+
+  if (!activeProject) {
+    return !isServerThread && layout !== "panel" ? (
+      <ComposerSurface.ContextStrip className="gap-2 text-xs text-muted-foreground">
+        <BotPicker />
+      </ComposerSurface.ContextStrip>
+    ) : null;
+  }
 
   const startsNewWorktree =
     showGitControls && effectiveEnvMode === "worktree" && activeWorktreePath === null;

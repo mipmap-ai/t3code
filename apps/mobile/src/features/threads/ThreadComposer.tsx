@@ -1,4 +1,5 @@
 import {
+  activeBotPicker,
   botAssignment,
   botChoices,
   botSettings,
@@ -609,7 +610,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const botProjects = projects;
   const botOwner = composerDraftKey;
-  const botTrigger = queuedEdit ? null : composerMenu.trigger;
+  const botSuspended = queuedEdit !== null || props.redirectsApproval;
+  const botTrigger = botSuspended ? null : composerMenu.trigger;
   const botBlocked = draftAttachments.length > 0 || draftContext !== undefined;
   const openBotThread = useOpenLinkedThread();
   const botCommand = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
@@ -619,7 +621,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     choice: BotChoice | null;
     search: string | null;
   } | null>(null);
-  const botState = picker?.owner === botOwner ? picker : null;
+  const botState = activeBotPicker(picker, botOwner, botSuspended);
   const search = botState?.search ?? null;
   const { selected, available, matches, mention } = mobileBotPicker(
     botChoices(botEntries, botTargets, botProjects),
@@ -937,7 +939,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
-        {selected ? botControl : props.draftControls?.(botControl)}
+        {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
         {selected && (
           <>
             <Pressable

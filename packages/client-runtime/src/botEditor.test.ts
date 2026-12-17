@@ -1,6 +1,7 @@
 import { EnvironmentId, ProjectId, ProviderInstanceId, type UltraBot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  activeBotPicker,
   botAssignment,
   botChoices,
   botSettings,
@@ -45,6 +46,12 @@ describe("Bot composer", () => {
     expect(matchingBots(choices, "release")).toHaveLength(2);
     expect(matchingBots(choices, "sc", true)).toEqual([choices[0]]);
     expect(botSettings(bot)).toContain("reasoning high");
+  });
+  it("suspends Bot selection and search while another input owns the composer", () => {
+    const picker = { owner: "draft", choice: choices[0], search: "sc" };
+    expect(activeBotPicker(picker, "draft", true)).toBeNull();
+    expect(activeBotPicker(picker, "other", false)).toBeNull();
+    expect(activeBotPicker(picker, "draft", false)).toBe(picker);
   });
   it("only offers mentions for @ and blocks a paused or disconnected selection", () => {
     const selected = choices[0]!;
