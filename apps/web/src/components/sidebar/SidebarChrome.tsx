@@ -1,5 +1,5 @@
 import { SidebarShortcuts } from "./SidebarShortcuts";
-import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
+import { BotIcon, ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -300,6 +300,21 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           trailing={<SidebarTstackLoopsPill />}
         />
       )}
+      {!isOnUtilityPage ? (
+        <SidebarMenuItem>
+          <SidebarMenuButton
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/settings/scheduled-tasks" });
+            }}
+          >
+            <BotIcon />
+            <span>
+              <T>Bots</T>
+            </span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      ) : null}
       {isOnUtilityPage ? <SidebarTstackLoopsPill /> : null}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />

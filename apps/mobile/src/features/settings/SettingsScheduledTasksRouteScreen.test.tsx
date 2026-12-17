@@ -126,6 +126,8 @@ vi.mock("./settings-environment-filter", () => ({
     projectGroups: [],
   }),
 }));
+vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "bot:fixture" }));
 vi.mock("../../lib/modelOptions", () => ({
   buildModelOptions: () => [],
   resolveDefaultableModelSelection: () => null,
@@ -219,6 +221,31 @@ function button(label: string) {
   return element;
 }
 describe("scheduled task batched edits", () => {
+  it("creates a Bot from the mobile editor without scheduling a task", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() => startScheduledTaskEditor({ ...editor, draft: { ...editor.draft, task: null } }));
+    act(() => button("Select New Bot").click());
+    act(() => button("Select Manage Self").click());
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: {
+        type: "save",
+        create: true,
+        bot: expect.objectContaining({
+          name: "Task",
+          instructions: "Prompt",
+          scheduling: "self",
+          limitMinutes: null,
+          runtimeMode: "approval-required",
+        }),
+      },
+    });
+  });
+
   it("submits the selected interval when saved before React commits", async () => {
     await act(async () => {
       button("Interval").click();

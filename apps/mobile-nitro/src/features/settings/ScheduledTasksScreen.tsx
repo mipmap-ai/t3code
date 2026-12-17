@@ -1,3 +1,14 @@
+import { projectEnvironment } from "../../state/projects.ts";
+import { openAppLink } from "../../navigation/rootNavigation.ts";
+import {
+  botRunLabels,
+  botOptions,
+  botPreset,
+  saveBot,
+  schedulingLabels,
+} from "@t3tools/client-runtime/bot-editor";
+import type { UltraBot, BotCommand, BotRun } from "@t3tools/contracts";
+import { randomUUID } from "../../platform/native.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -147,6 +158,133 @@ function taskSummary(
     : schedule;
 }
 
+function MobileBot({
+  environmentId,
+  bot,
+  allowed,
+}: {
+  environmentId: EnvironmentId;
+  bot: UltraBot;
+  allowed: boolean;
+}) {
+  const m = useMessages();
+  const [assignment, setAssignment] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [runs, setRuns] = useState<readonly BotRun[]>([]);
+
+  const act = async (input: BotCommand) => {
+    setBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+      environmentId,
+      input,
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      alertFailure(m(msg("Bots")), result);
+      return;
+    }
+    if (input.type === "history")
+      setRuns(input.offset ? [...runs, ...result.value.runs] : result.value.runs);
+    if (input.type === "run") {
+      setAssignment("");
+      await act({ type: "history", id: bot.id, offset: 0 });
+    }
+  };
+  return (
+    <View layout={{ gap: 4 }}>
+      <ActionRow
+        icon="bolt"
+        title={bot.name + " · " + (bot.enabled ? m(msg("Enabled")) : m(msg("Paused")))}
+        disabled={!allowed || busy}
+        onPress={() => setExpanded(!expanded)}
+      />
+      {expanded ? (
+        <>
+          <FormField
+            label={m(msg("Optional assignment and context"))}
+            defaultValue={assignment}
+            disabled={busy}
+            onChange={setAssignment}
+          />
+          <ActionRow
+            icon="bolt"
+            title={m(msg("Run now"))}
+            disabled={!allowed || busy}
+            onPress={() => void act({ type: "run", id: bot.id, assignment })}
+          />
+          <ActionRow
+            icon="bolt"
+            title={bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}
+            disabled={!allowed || busy}
+            onPress={() => void act({ type: "setEnabled", id: bot.id, enabled: !bot.enabled })}
+          />
+          <ActionRow
+            icon="bolt"
+            title={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
+            disabled={!allowed || busy}
+            onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
+          />
+          {confirm ? (
+            <ActionRow
+              icon="bolt"
+              title={m(msg("Cancel"))}
+              disabled={!allowed || busy}
+              onPress={() => setConfirm(false)}
+            />
+          ) : null}
+          <ActionRow
+            icon="bolt"
+            title={m(msg("Run history"))}
+            disabled={!allowed || busy}
+            onPress={() => void act({ type: "history", id: bot.id, offset: 0 })}
+          />
+          {runs.map((run) => (
+            <View key={run.messageId}>
+              <ActionRow
+                icon="bolt"
+                title={
+                  new Date(run.requestedAt).toLocaleString() +
+                  " · " +
+                  (run.timedOut
+                    ? m(msg("Timed out"))
+                    : run.status
+                      ? m(botRunLabels[run.status])
+                      : m(msg("Unavailable"))) +
+                  " · " +
+                  (run.triggerName ?? m(msg("Manual"))) +
+                  " · " +
+                  run.assignment +
+                  (run.mode === "fresh_session"
+                    ? " · " + m(msg("Replies go to the current session."))
+                    : "")
+                }
+                disabled={!allowed || busy}
+                onPress={() =>
+                  openAppLink({
+                    kind: "thread",
+                    environmentId,
+                    threadId: run.threadId,
+                    botMessageId: run.messageId,
+                  })
+                }
+              />
+            </View>
+          ))}
+          {runs.length > 0 && runs.length % 50 === 0 ? (
+            <ActionRow
+              icon="bolt"
+              title={m(msg("Load more"))}
+              disabled={!allowed || busy}
+              onPress={() => void act({ type: "history", id: bot.id, offset: runs.length })}
+            />
+          ) : null}
+        </>
+      ) : null}
+    </View>
+  );
+}
 function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
   const m = useMessages();
   const locale = useLocale();
@@ -206,6 +344,9 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
         />
       )}
+      {data?.bots?.map((bot) => (
+        <MobileBot key={bot.id} bot={bot} environmentId={environmentId} allowed={canOperate} />
+      ))}
       {tasks.map((task) => (
         <View
           key={task.id}
@@ -221,6 +362,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
         >
           <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
             <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
+              {task.botId ? "◇ " : ""}
               {task.title}
             </Text>
             <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
@@ -556,6 +698,29 @@ function ScheduledTaskEditor(props: {
     setCheckoutPathRevision((revision) => revision + 1);
   };
 
+  const bots =
+    AsyncResult.getOrElse(useAtomValue(tasksAtom(environmentId)), () => null)?.bots ?? [];
+  const isBot = draft.bot !== undefined;
+  const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
+  const choices = botOptions(bots, m);
+
+  const chooseScratch = async () => {
+    const result = await runAtomCommand(appAtomRegistry, projectEnvironment.openScratch, {
+      environmentId,
+      input: {},
+    });
+    if (result._tag === "Success")
+      updateDraft((current) => ({
+        ...changeDraftProject(current, result.value.id),
+        modelSelection: current.modelSelection ?? scheduledTaskDefaultModel(config, result.value),
+      }));
+  };
+  const offerScratch = isBot && !projects.some((p) => p.isScratch);
+
+  const selectKind = (id: string) => {
+    setPromptRevision((r) => r + 1);
+    updateDraft((current) => ({ ...current, ...botPreset(id, bots) }));
+  };
   const save = async () => {
     const currentSession = readScheduledTaskEditorSession();
     const currentDraft = currentSession?.key === sessionKey ? currentSession.draft : draft;
@@ -614,7 +779,7 @@ function ScheduledTaskEditor(props: {
     }
     if (
       !currentDraft.title.trim() ||
-      !currentDraft.prompt.trim() ||
+      (!triggerBotId && !currentDraft.prompt.trim()) ||
       currentDraft.projectId === null ||
       !currentDraft.modelSelection ||
       !planned ||
@@ -634,6 +799,7 @@ function ScheduledTaskEditor(props: {
       return;
     }
     const input: ScheduledTaskUpsertInput = {
+      ...(triggerBotId ? { botId: triggerBotId } : {}),
       ...(task === null ? {} : { id: task.id, requireExisting: true }),
       title: currentDraft.title.trim(),
       prompt: currentDraft.prompt.trim(),
@@ -664,6 +830,30 @@ function ScheduledTaskEditor(props: {
       ...(offersGateScripts ? { gateScript: currentDraft.gateScript.trim() || null } : {}),
       creationSource: task?.creationSource ?? "mobile",
     };
+    if (isBot) {
+      const request = saveBot(currentDraft, input, randomUUID);
+      if (!request) {
+        void showAlert(
+          m(msg("Maximum run time (minutes)")),
+          m(msg("Enter a positive whole number.")),
+        );
+        return;
+      }
+      submissionPending.current = true;
+      setSaving(true);
+      const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+        environmentId,
+        input: request,
+      });
+      submissionPending.current = false;
+      setSaving(false);
+      if (result._tag === "Failure") {
+        alertFailure(m(msg("Bots")), result);
+        return;
+      }
+      navigation.goBack();
+      return;
+    }
     submissionPending.current = true;
     setSaving(true);
     const result = await runAtomCommand(
@@ -732,7 +922,7 @@ function ScheduledTaskEditor(props: {
           {m(msg("This environment is disconnected. Reconnect before saving."))}
         </Note>
       ) : null}
-      {targets.length > 1 || task !== null ? (
+      {!draft.bot && !triggerBotId && (targets.length > 1 || task !== null) ? (
         <GroupedSection>
           <ValueRow
             label={m(msg("Runs on"))}
@@ -758,7 +948,87 @@ function ScheduledTaskEditor(props: {
           />
         </GroupedSection>
       ) : null}
-      <GroupedSection title={m(msg({ context: "section heading for a scheduled task" })`Task`)}>
+      {!draft.task ? (
+        <GroupedSection key={draft.bot?.id ?? draft.triggerBotId ?? "new"}>
+          <ValueRow
+            label={m(msg("Bots"))}
+            value={
+              draft.bot?.name ??
+              (isBot
+                ? m(msg("New Bot"))
+                : (bots.find((b) => b.id === triggerBotId)?.name ?? m(msg("Scheduled task"))))
+            }
+            chevron="down"
+            disabled={disabled}
+            menu={
+              <MenuOverlay
+                items={choices.map((choice) => ({
+                  ...choice,
+                  group: "kind",
+                  on:
+                    choice.id ===
+                    (isBot
+                      ? draft.bot
+                        ? "edit:" + draft.bot.id
+                        : "bot"
+                      : triggerBotId
+                        ? "trigger:" + triggerBotId
+                        : "task"),
+                }))}
+                onSelect={selectKind}
+              />
+            }
+          />
+          {isBot ? (
+            <>
+              <FormField
+                label={m(msg("Description"))}
+                placeholder={m(msg("Description"))}
+                defaultValue={draft.description ?? ""}
+                disabled={saving}
+                onChange={(description) => updateDraft((current) => ({ ...current, description }))}
+              />
+              <FormField
+                label={m(msg("Maximum run time (minutes)"))}
+                placeholder={m(msg("No limit"))}
+                defaultValue={draft.limit ?? ""}
+                disabled={saving}
+                onChange={(limit) => updateDraft((current) => ({ ...current, limit }))}
+              />
+              <ValueRow
+                label={m(msg("Scheduling permission"))}
+                value={m(schedulingLabels[draft.scheduling ?? "disabled"])}
+                chevron="down"
+                disabled={disabled}
+                menu={
+                  <MenuOverlay
+                    items={Object.entries(schedulingLabels).map(([id, label]) => ({
+                      group: "scheduling",
+                      on: id === (draft.scheduling ?? "disabled"),
+                      id,
+                      title: m(label),
+                    }))}
+                    onSelect={(id) =>
+                      updateDraft((current) => ({
+                        ...current,
+                        scheduling: id as UltraBot["scheduling"],
+                      }))
+                    }
+                  />
+                }
+              />
+            </>
+          ) : null}
+        </GroupedSection>
+      ) : null}
+      <GroupedSection
+        key={draft.bot?.id ?? draft.triggerBotId ?? "new-task"}
+        title={
+          isBot
+            ? m(msg("Standing instructions"))
+            : m(msg({ context: "section heading for a scheduled task" })`Task`)
+        }
+      >
         <FormField
           label={m(msg("Name"))}
           placeholder={m(msg("Check for issues"))}
@@ -776,467 +1046,516 @@ function ScheduledTaskEditor(props: {
           onChange={(prompt) => updateDraft((current) => ({ ...current, prompt }))}
         />
       </GroupedSection>
-      <GroupedSection title={m(msg({ context: "section heading: project and model" })`Context`)}>
-        <ValueRow
-          label={m(msg("Project"))}
-          value={
-            selectedProject?.title ??
-            (projects.length > 0 ? m(msg("Choose project")) : m(msg("No projects available")))
-          }
-          chevron="down"
-          disabled={disabled || projects.length === 0}
-          menu={
-            projects.length === 0 ? undefined : (
-              <MenuOverlay
-                items={projects.map((project) => ({
-                  id: project.id,
-                  title: project.title,
-                  group: "project",
-                  on: project.id === draft.projectId,
-                }))}
-                onSelect={(id) => {
-                  const project = projects.find((item) => item.id === id);
-                  if (!project) return;
-                  updateDraft((current) => {
-                    const keepsExplicitModel =
-                      current.modelSelectionIsExplicit &&
-                      (current.modelSelection === null ||
-                        !config?.settings ||
-                        resolveProjectProviderInstanceEnabled(
-                          config.settings,
-                          project.id,
-                          current.modelSelection.instanceId,
-                        ));
-                    return {
-                      ...changeDraftProject(current, project.id),
-                      modelSelection: keepsExplicitModel
-                        ? current.modelSelection
-                        : scheduledTaskDefaultModel(config, project),
-                      modelSelectionIsExplicit: keepsExplicitModel,
-                    };
-                  });
-                  setCheckoutPathRevision((revision) => revision + 1);
-                }}
-              />
-            )
-          }
-        />
-        <ValueRow
-          label={m(msg("Model"))}
-          value={modelLabel}
-          chevron="right"
-          // The saved selection only seeds new threads; bound runs use the thread's own model.
-          disabled={disabled || draft.threadId !== null}
-          onPress={() =>
-            openModelPickerForDraft({
-              environmentId,
-              projectId: draft.projectId,
-              selection: draft.modelSelection,
-              runtimeMode: effectiveRuntimeMode,
-              onSelectModel: (modelSelection) =>
-                updateDraft((current) => ({
-                  ...current,
-                  modelSelection,
-                  modelSelectionIsExplicit: true,
-                })),
-              onUpdateRuntimeMode: (runtimeMode) =>
-                updateDraft((current) => ({ ...current, runtimeMode })),
-            })
-          }
-        />
-        <ValueRow
-          label={m(msg("Permissions"))}
-          value={m(runtimeModeLabel)}
-          chevron="down"
-          disabled={disabled || allowedRuntimeModes.length <= 1}
-          menu={
-            <MenuOverlay
-              items={allowedRuntimeModes.map((choice) => ({
-                id: choice.mode,
-                title: m(choice.label),
-                group: "runtime",
-                on: choice.mode === effectiveRuntimeMode,
-              }))}
-              onSelect={(id) => {
-                const match = allowedRuntimeModes.find((choice) => choice.mode === id);
-                if (match) updateDraft((current) => ({ ...current, runtimeMode: match.mode }));
-              }}
-            />
-          }
-        />
-      </GroupedSection>
-      <GroupedSection title={m(msg("Destination"))} footer={destinationFooter}>
-        {offersThreadModes ? (
-          <ValueRow
-            key="thread-mode"
-            label={m(msg("Runs go to"))}
-            value={m(THREAD_MODE_LABELS[draft.threadMode])}
-            chevron="down"
-            disabled={disabled}
-            menu={
-              <MenuOverlay
-                items={(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map(
-                  (mode) => ({
-                    id: mode,
-                    title: m(THREAD_MODE_LABELS[mode]),
-                    group: "thread-mode",
-                    on: draft.threadMode === mode,
-                  }),
-                )}
-                onSelect={(id) => {
-                  if (id === "new_thread") {
-                    updateDraft((current) => ({
-                      ...unbindDraftFromThread(current),
-                      threadMode: id,
-                    }));
-                  } else if (id === "continue" || id === "fresh_session") {
-                    updateDraft((current) => ({ ...current, threadMode: id }));
-                  }
-                }}
-              />
-            }
-          />
-        ) : null}
-        {!offersThreadModes || draft.threadMode !== "new_thread" ? (
-          <ValueRow
-            key="thread"
-            label={m(msg("Thread"))}
-            value={
-              draft.threadId === null && draft.threadMode !== "new_thread"
-                ? m(msg("Started by the first run"))
-                : destinationLabel
-            }
-            chevron="right"
-            disabled={disabled || draft.projectId === null}
-            onPress={() => navigation.push("ScheduledTaskThread")}
-          />
-        ) : null}
-      </GroupedSection>
-      <GroupedSection title={m(msg("Workspace"))}>
-        <ValueRow
-          label={m(msg("Run in"))}
-          value={
-            draft.workspace === "worktree"
-              ? m(msg("New worktree"))
-              : draft.workspace === "root"
-                ? m(msg("Project checkout"))
-                : m(msg("Specific checkout"))
-          }
-          chevron="down"
-          disabled={disabled}
-          menu={
-            <MenuOverlay
-              items={[
-                {
-                  id: "worktree",
-                  title: m(msg("New worktree")),
-                  group: "workspace",
-                  on: draft.workspace === "worktree",
-                },
-                {
-                  id: "root",
-                  title: m(msg("Project checkout")),
-                  group: "workspace",
-                  on: draft.workspace === "root",
-                },
-                {
-                  id: "existing_worktree",
-                  title: m(msg("Specific checkout")),
-                  group: "workspace",
-                  on: draft.workspace === "existing_worktree",
-                },
-              ]}
-              onSelect={(id) => {
-                if (id === "worktree" || id === "root" || id === "existing_worktree") {
-                  updateDraft((current) => ({ ...current, workspace: id }));
-                }
-              }}
-            />
-          }
-        />
-        {draft.workspace === "worktree" ? (
-          <ValueRow
-            key="base-branch"
-            label={m(msg("Base branch"))}
-            value={resolveWorktreeBranchLabel(
-              {
-                branchName: automaticBaseRefLoading ? null : worktreeBaseRef,
-                startFromOrigin: draft.startFromOrigin,
-              },
-              m,
-            )}
-            chevron="right"
-            disabled={disabled || draft.projectId === null}
-            onPress={() => navigation.push("ScheduledTaskBranch")}
-          />
-        ) : null}
-        {draft.workspace === "existing_worktree" ? (
-          <FormField
-            key={`checkout:${checkoutPathRevision}`}
-            label={m(msg("Checkout path"))}
-            placeholder="/path/to/worktree"
-            defaultValue={draft.checkoutPath}
-            disabled={disabled}
-            onChange={(checkoutPath) =>
-              updateDraft((current) => ({
-                ...current,
-                checkoutPath: resolvePastedPath(current.checkoutPath, checkoutPath),
-              }))
-            }
-          />
-        ) : null}
-      </GroupedSection>
-      <GroupedSection
-        title={m(msg({ context: "noun, section heading" })`Schedule`)}
-        {...(draft.schedule.mode === "fixed_time"
-          ? {
-              footer: m(
-                msg("Time uses the environment's time zone, which may differ from your phone's."),
-              ),
-            }
-          : {})}
-      >
-        <View
-          key="mode"
-          layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12 }}
-        >
-          <SegmentedControl
-            compact
-            options={scheduleOptions}
-            selected={draft.schedule.mode}
-            onSelect={(mode) => {
-              if (disabled) return;
-              if (mode === "webhook" && !draft.prompt.trim()) {
-                updateDraft((current) => ({ ...current, prompt: DEFAULT_WEBHOOK_PROMPT }));
-                setPromptRevision((revision) => revision + 1);
+      {!triggerBotId ? (
+        <>
+          <GroupedSection
+            title={m(msg({ context: "section heading: project and model" })`Context`)}
+          >
+            <ValueRow
+              label={m(msg("Project"))}
+              value={
+                selectedProject?.isScratch
+                  ? m(msg("No project"))
+                  : (selectedProject?.title ??
+                    (projects.length > 0
+                      ? m(msg("Choose project"))
+                      : m(msg("No projects available"))))
               }
-              updateDraft((current) => ({
-                ...current,
-                schedule: {
-                  ...current.schedule,
-                  mode,
-                  runAt:
-                    mode === "once" && !current.schedule.runAt
-                      ? nextLocalHour(Date.now()).toISOString()
-                      : current.schedule.runAt,
-                },
-              }));
-            }}
-          />
-        </View>
-        {draft.schedule.mode === "fixed_time" ? (
-          <>
-            <FormField
-              key="time"
-              label={m(msg({ context: "time of day" })`Time`)}
-              placeholder="09:00"
-              defaultValue={draft.schedule.timeOfDay}
-              disabled={disabled}
-              onChange={(timeOfDay) => updateSchedule({ timeOfDay: timeOfDay.trim() })}
+              chevron="down"
+              disabled={disabled || (!offerScratch && projects.length === 0)}
+              menu={
+                !offerScratch && projects.length === 0 ? undefined : (
+                  <MenuOverlay
+                    items={[
+                      ...(offerScratch
+                        ? [
+                            {
+                              id: "__scratch__",
+                              title: m(msg("No project")),
+                              group: "project",
+                              on: false,
+                            },
+                          ]
+                        : []),
+                      ...projects.map((project) => ({
+                        id: project.id,
+                        title: project.isScratch ? m(msg("No project")) : project.title,
+                        group: "project",
+                        on: project.id === draft.projectId,
+                      })),
+                    ]}
+                    onSelect={(id) => {
+                      if (id === "__scratch__") {
+                        void chooseScratch();
+                        return;
+                      }
+                      const project = projects.find((item) => item.id === id);
+                      if (!project) return;
+                      updateDraft((current) => {
+                        const keepsExplicitModel =
+                          current.modelSelectionIsExplicit &&
+                          (current.modelSelection === null ||
+                            !config?.settings ||
+                            resolveProjectProviderInstanceEnabled(
+                              config.settings,
+                              project.id,
+                              current.modelSelection.instanceId,
+                            ));
+                        return {
+                          ...changeDraftProject(current, project.id),
+                          modelSelection: keepsExplicitModel
+                            ? current.modelSelection
+                            : scheduledTaskDefaultModel(config, project),
+                          modelSelectionIsExplicit: keepsExplicitModel,
+                        };
+                      });
+                      setCheckoutPathRevision((revision) => revision + 1);
+                    }}
+                  />
+                )
+              }
             />
+            <ValueRow
+              label={m(msg("Model"))}
+              value={modelLabel}
+              chevron="right"
+              // The saved selection only seeds new threads; bound runs use the thread's own model.
+              disabled={disabled || draft.threadId !== null}
+              onPress={() =>
+                openModelPickerForDraft({
+                  environmentId,
+                  projectId: draft.projectId,
+                  selection: draft.modelSelection,
+                  runtimeMode: effectiveRuntimeMode,
+                  onSelectModel: (modelSelection) =>
+                    updateDraft((current) => ({
+                      ...current,
+                      modelSelection,
+                      modelSelectionIsExplicit: true,
+                    })),
+                  onUpdateRuntimeMode: (runtimeMode) =>
+                    updateDraft((current) => ({ ...current, runtimeMode })),
+                })
+              }
+            />
+            <ValueRow
+              label={m(msg("Permissions"))}
+              value={m(runtimeModeLabel)}
+              chevron="down"
+              disabled={disabled || allowedRuntimeModes.length <= 1}
+              menu={
+                <MenuOverlay
+                  items={allowedRuntimeModes.map((choice) => ({
+                    id: choice.mode,
+                    title: m(choice.label),
+                    group: "runtime",
+                    on: choice.mode === effectiveRuntimeMode,
+                  }))}
+                  onSelect={(id) => {
+                    const match = allowedRuntimeModes.find((choice) => choice.mode === id);
+                    if (match) updateDraft((current) => ({ ...current, runtimeMode: match.mode }));
+                  }}
+                />
+              }
+            />
+          </GroupedSection>
+          <GroupedSection
+            title={m(msg("Destination"))}
+            footer={isBot ? m(msg("Standing instructions apply to every run.")) : destinationFooter}
+          >
+            {offersThreadModes ? (
+              <ValueRow
+                key="thread-mode"
+                label={m(msg("Runs go to"))}
+                value={m(THREAD_MODE_LABELS[draft.threadMode])}
+                chevron="down"
+                disabled={disabled}
+                menu={
+                  <MenuOverlay
+                    items={(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map(
+                      (mode) => ({
+                        id: mode,
+                        title: m(THREAD_MODE_LABELS[mode]),
+                        group: "thread-mode",
+                        on: draft.threadMode === mode,
+                      }),
+                    )}
+                    onSelect={(id) => {
+                      if (id === "new_thread") {
+                        updateDraft((current) => ({
+                          ...unbindDraftFromThread(current),
+                          threadMode: id,
+                        }));
+                      } else if (id === "continue" || id === "fresh_session") {
+                        updateDraft((current) => ({ ...current, threadMode: id }));
+                      }
+                    }}
+                  />
+                }
+              />
+            ) : null}
+            {!isBot && (!offersThreadModes || draft.threadMode !== "new_thread") ? (
+              <ValueRow
+                key="thread"
+                label={m(msg("Thread"))}
+                value={
+                  draft.threadId === null && draft.threadMode !== "new_thread"
+                    ? m(msg("Started by the first run"))
+                    : destinationLabel
+                }
+                chevron="right"
+                disabled={disabled || draft.projectId === null}
+                onPress={() => navigation.push("ScheduledTaskThread")}
+              />
+            ) : null}
+          </GroupedSection>
+        </>
+      ) : null}
+      {!isBot ? (
+        <>
+          {!triggerBotId ? (
+            <GroupedSection title={m(msg("Workspace"))}>
+              <ValueRow
+                label={m(msg("Run in"))}
+                value={
+                  draft.workspace === "worktree"
+                    ? m(msg("New worktree"))
+                    : draft.workspace === "root"
+                      ? m(msg("Project checkout"))
+                      : m(msg("Specific checkout"))
+                }
+                chevron="down"
+                disabled={disabled}
+                menu={
+                  <MenuOverlay
+                    items={[
+                      {
+                        id: "worktree",
+                        title: m(msg("New worktree")),
+                        group: "workspace",
+                        on: draft.workspace === "worktree",
+                      },
+                      {
+                        id: "root",
+                        title: m(msg("Project checkout")),
+                        group: "workspace",
+                        on: draft.workspace === "root",
+                      },
+                      {
+                        id: "existing_worktree",
+                        title: m(msg("Specific checkout")),
+                        group: "workspace",
+                        on: draft.workspace === "existing_worktree",
+                      },
+                    ]}
+                    onSelect={(id) => {
+                      if (id === "worktree" || id === "root" || id === "existing_worktree") {
+                        updateDraft((current) => ({ ...current, workspace: id }));
+                      }
+                    }}
+                  />
+                }
+              />
+              {draft.workspace === "worktree" ? (
+                <ValueRow
+                  key="base-branch"
+                  label={m(msg("Base branch"))}
+                  value={resolveWorktreeBranchLabel(
+                    {
+                      branchName: automaticBaseRefLoading ? null : worktreeBaseRef,
+                      startFromOrigin: draft.startFromOrigin,
+                    },
+                    m,
+                  )}
+                  chevron="right"
+                  disabled={disabled || draft.projectId === null}
+                  onPress={() => navigation.push("ScheduledTaskBranch")}
+                />
+              ) : null}
+              {draft.workspace === "existing_worktree" ? (
+                <FormField
+                  key={`checkout:${checkoutPathRevision}`}
+                  label={m(msg("Checkout path"))}
+                  placeholder="/path/to/worktree"
+                  defaultValue={draft.checkoutPath}
+                  disabled={disabled}
+                  onChange={(checkoutPath) =>
+                    updateDraft((current) => ({
+                      ...current,
+                      checkoutPath: resolvePastedPath(current.checkoutPath, checkoutPath),
+                    }))
+                  }
+                />
+              ) : null}
+            </GroupedSection>
+          ) : null}
+          <GroupedSection
+            title={m(msg({ context: "noun, section heading" })`Schedule`)}
+            {...(draft.schedule.mode === "fixed_time"
+              ? {
+                  footer: m(
+                    msg(
+                      "Time uses the environment's time zone, which may differ from your phone's.",
+                    ),
+                  ),
+                }
+              : {})}
+          >
             <View
-              key="days"
+              key="mode"
+              layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12 }}
+            >
+              <SegmentedControl
+                compact
+                options={scheduleOptions}
+                selected={draft.schedule.mode}
+                onSelect={(mode) => {
+                  if (disabled) return;
+                  if (mode === "webhook" && !draft.prompt.trim()) {
+                    updateDraft((current) => ({ ...current, prompt: DEFAULT_WEBHOOK_PROMPT }));
+                    setPromptRevision((revision) => revision + 1);
+                  }
+                  updateDraft((current) => ({
+                    ...current,
+                    schedule: {
+                      ...current.schedule,
+                      mode,
+                      runAt:
+                        mode === "once" && !current.schedule.runAt
+                          ? nextLocalHour(Date.now()).toISOString()
+                          : current.schedule.runAt,
+                    },
+                  }));
+                }}
+              />
+            </View>
+            {draft.schedule.mode === "fixed_time" ? (
+              <>
+                <FormField
+                  key="time"
+                  label={m(msg({ context: "time of day" })`Time`)}
+                  placeholder="09:00"
+                  defaultValue={draft.schedule.timeOfDay}
+                  disabled={disabled}
+                  onChange={(timeOfDay) => updateSchedule({ timeOfDay: timeOfDay.trim() })}
+                />
+                <View
+                  key="days"
+                  layout={{
+                    flexDirection: "row",
+                    justifyContent: "space-between",
+                    paddingLeft: 14,
+                    paddingRight: 14,
+                    paddingTop: 8,
+                    paddingBottom: 12,
+                  }}
+                >
+                  {DAYS.map((day) => {
+                    const on = draft.schedule.weekdays.includes(day);
+                    return (
+                      <Pressable
+                        key={day}
+                        onPress={() => {
+                          if (disabled) return;
+                          updateDraft((current) => ({
+                            ...current,
+                            schedule: {
+                              ...current.schedule,
+                              weekdays: toggleWeekday(current.schedule.weekdays, day),
+                            },
+                          }));
+                        }}
+                        layout={{
+                          width: 40,
+                          height: 32,
+                          justifyContent: "center",
+                          alignItems: "center",
+                        }}
+                        style={{ background: on ? theme.primary : theme.screen, cornerRadius: 16 }}
+                      >
+                        <Text fontSize={13} color={on ? theme.primaryForeground : theme.secondary}>
+                          {weekdayLabel(day, locale)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </>
+            ) : draft.schedule.mode === "once" ? (
+              <ValueRow
+                key="runAt"
+                label={m(msg("Date"))}
+                value={
+                  Number.isNaN(runAt.getTime())
+                    ? ""
+                    : `${formatRunAtDate(runAt)}, ${formatRunAtTime(runAt)}`
+                }
+                chevron="right"
+                disabled={disabled}
+                onPress={() => {
+                  const now = new Date();
+                  void pickDate({
+                    title: m(msg("Date")),
+                    confirmText: m(msg("Done")),
+                    initial: Number.isNaN(runAt.getTime()) || runAt < now ? now : runAt,
+                    minimum: now,
+                  }).then((picked) => {
+                    if (picked !== undefined) updateSchedule({ runAt: picked });
+                  });
+                }}
+              />
+            ) : draft.schedule.mode === "interval" ? (
+              <>
+                <FormField
+                  key="interval"
+                  label={m(msg("Minutes between runs"))}
+                  defaultValue={draft.schedule.intervalMinutes}
+                  disabled={disabled}
+                  onChange={(intervalMinutes) => updateSchedule({ intervalMinutes })}
+                />
+                {!intervalValid ? (
+                  <Caption key="interval-error" tone="danger">
+                    {m(
+                      msg(
+                        "Intervals must be at least 1 minute. Update this interval before saving.",
+                      ),
+                    )}
+                  </Caption>
+                ) : task?.schedule.type === "interval" && task.schedule.everyMs < 60_000 ? (
+                  <Caption key="interval-legacy">
+                    {m(
+                      msg(
+                        "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
+                      ),
+                    )}
+                  </Caption>
+                ) : null}
+              </>
+            ) : webhookDenial !== undefined && draft.enabled ? (
+              <Caption key="webhook-denied">
+                {m(
+                  msg`${{ reason: webhookDenial }} Switch the task to a timer, or turn it off, to save it.`,
+                )}
+              </Caption>
+            ) : (
+              <>
+                <WebhookScheduleDetails
+                  key="webhook"
+                  environmentId={environmentId}
+                  task={task}
+                  signatureConfigured={draft.schedule.signature !== null}
+                  disabled={disabled}
+                />
+                <Hairline key="max-age-separator" />
+                <FormField
+                  key="max-age"
+                  label={m(msg("Skip requests older than (minutes)"))}
+                  placeholder={m(msg("Run every request"))}
+                  defaultValue={draft.schedule.maxDeliveryAgeMinutes}
+                  disabled={disabled}
+                  onChange={(maxDeliveryAgeMinutes) => updateSchedule({ maxDeliveryAgeMinutes })}
+                />
+                <WebhookFilterRows
+                  key="filters"
+                  filters={draft.schedule.filters}
+                  disabled={disabled}
+                  onChange={(update) =>
+                    updateDraft((current) => ({
+                      ...current,
+                      schedule: { ...current.schedule, filters: update(current.schedule.filters) },
+                    }))
+                  }
+                />
+                <Hairline key="replay-separator" />
+                <View key="replay">
+                  <FormField
+                    label={m(msg("Duplicate request key"))}
+                    placeholder="{{headers.delivery-id}}"
+                    defaultValue={draft.schedule.replayKey}
+                    disabled={disabled}
+                    onChange={(replayKey) => updateSchedule({ replayKey })}
+                  />
+                  <Caption>
+                    {m(msg("Requests with the same key run only once within 7 days."))}
+                  </Caption>
+                </View>
+                <Hairline key="coalesce-key-separator" />
+                <FormField
+                  key="coalesce-key"
+                  label={m(msg("Coalesce key template"))}
+                  placeholder="{{body.id}}"
+                  defaultValue={draft.schedule.coalesceKey}
+                  disabled={disabled}
+                  onChange={(coalesceKey) => updateSchedule({ coalesceKey })}
+                />
+                <Hairline key="coalesce-window-separator" />
+                <View key="coalesce-window">
+                  <FormField
+                    label={m(msg("Coalesce window (seconds, 10–3600)"))}
+                    placeholder="120"
+                    defaultValue={draft.schedule.coalesceWindowSeconds}
+                    disabled={disabled}
+                    onChange={(coalesceWindowSeconds) => updateSchedule({ coalesceWindowSeconds })}
+                  />
+                  <Caption>
+                    {m(
+                      msg(
+                        "Coalescing runs the latest payload when the window from the first delivery closes. Empty keys run normally.",
+                      ),
+                    )}
+                  </Caption>
+                </View>
+              </>
+            )}
+            {!triggerBotId && offersGateScripts && draft.schedule.mode !== "webhook" ? (
+              <View key="gate">
+                <Hairline />
+                <FormField
+                  label={m(msg("Gate script (optional)"))}
+                  // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
+                  placeholder='test -n "$(git status --porcelain)"'
+                  defaultValue={draft.gateScript}
+                  disabled={disabled}
+                  onChange={(gateScript) => updateDraft((current) => ({ ...current, gateScript }))}
+                />
+                <Caption>
+                  {m(msg("Runs before each scheduled run. The agent starts only if it exits 0."))}
+                </Caption>
+              </View>
+            ) : null}
+            <View
+              key="enabled"
               layout={{
                 flexDirection: "row",
-                justifyContent: "space-between",
-                paddingLeft: 14,
-                paddingRight: 14,
-                paddingTop: 8,
-                paddingBottom: 12,
+                alignItems: "center",
+                gap: 12,
+                minHeight: 52,
+                paddingLeft: 18,
+                paddingRight: 18,
               }}
             >
-              {DAYS.map((day) => {
-                const on = draft.schedule.weekdays.includes(day);
-                return (
-                  <Pressable
-                    key={day}
-                    onPress={() => {
-                      if (disabled) return;
-                      updateDraft((current) => ({
-                        ...current,
-                        schedule: {
-                          ...current.schedule,
-                          weekdays: toggleWeekday(current.schedule.weekdays, day),
-                        },
-                      }));
-                    }}
-                    layout={{
-                      width: 40,
-                      height: 32,
-                      justifyContent: "center",
-                      alignItems: "center",
-                    }}
-                    style={{ background: on ? theme.primary : theme.screen, cornerRadius: 16 }}
-                  >
-                    <Text fontSize={13} color={on ? theme.primaryForeground : theme.secondary}>
-                      {weekdayLabel(day, locale)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </>
-        ) : draft.schedule.mode === "once" ? (
-          <ValueRow
-            key="runAt"
-            label={m(msg("Date"))}
-            value={
-              Number.isNaN(runAt.getTime())
-                ? ""
-                : `${formatRunAtDate(runAt)}, ${formatRunAtTime(runAt)}`
-            }
-            chevron="right"
-            disabled={disabled}
-            onPress={() => {
-              const now = new Date();
-              void pickDate({
-                title: m(msg("Date")),
-                confirmText: m(msg("Done")),
-                initial: Number.isNaN(runAt.getTime()) || runAt < now ? now : runAt,
-                minimum: now,
-              }).then((picked) => {
-                if (picked !== undefined) updateSchedule({ runAt: picked });
-              });
-            }}
-          />
-        ) : draft.schedule.mode === "interval" ? (
-          <>
-            <FormField
-              key="interval"
-              label={m(msg("Minutes between runs"))}
-              defaultValue={draft.schedule.intervalMinutes}
-              disabled={disabled}
-              onChange={(intervalMinutes) => updateSchedule({ intervalMinutes })}
-            />
-            {!intervalValid ? (
-              <Caption key="interval-error" tone="danger">
-                {m(msg("Intervals must be at least 1 minute. Update this interval before saving."))}
-              </Caption>
-            ) : task?.schedule.type === "interval" && task.schedule.everyMs < 60_000 ? (
-              <Caption key="interval-legacy">
-                {m(
-                  msg(
-                    "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
-                  ),
-                )}
-              </Caption>
-            ) : null}
-          </>
-        ) : webhookDenial !== undefined && draft.enabled ? (
-          <Caption key="webhook-denied">
-            {m(
-              msg`${{ reason: webhookDenial }} Switch the task to a timer, or turn it off, to save it.`,
-            )}
-          </Caption>
-        ) : (
-          <>
-            <WebhookScheduleDetails
-              key="webhook"
-              environmentId={environmentId}
-              task={task}
-              signatureConfigured={draft.schedule.signature !== null}
-              disabled={disabled}
-            />
-            <Hairline key="max-age-separator" />
-            <FormField
-              key="max-age"
-              label={m(msg("Skip requests older than (minutes)"))}
-              placeholder={m(msg("Run every request"))}
-              defaultValue={draft.schedule.maxDeliveryAgeMinutes}
-              disabled={disabled}
-              onChange={(maxDeliveryAgeMinutes) => updateSchedule({ maxDeliveryAgeMinutes })}
-            />
-            <WebhookFilterRows
-              key="filters"
-              filters={draft.schedule.filters}
-              disabled={disabled}
-              onChange={(update) =>
-                updateDraft((current) => ({
-                  ...current,
-                  schedule: { ...current.schedule, filters: update(current.schedule.filters) },
-                }))
-              }
-            />
-            <Hairline key="replay-separator" />
-            <View key="replay">
-              <FormField
-                label={m(msg("Duplicate request key"))}
-                placeholder="{{headers.delivery-id}}"
-                defaultValue={draft.schedule.replayKey}
+              <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+                {m(msg({ context: "switch label, whether the task runs" })`Enabled`)}
+              </Text>
+              <Switch
+                value={draft.enabled}
                 disabled={disabled}
-                onChange={(replayKey) => updateSchedule({ replayKey })}
+                onChange={(enabled) => updateDraft((current) => ({ ...current, enabled }))}
               />
-              <Caption>{m(msg("Requests with the same key run only once within 7 days."))}</Caption>
             </View>
-            <Hairline key="coalesce-key-separator" />
-            <FormField
-              key="coalesce-key"
-              label={m(msg("Coalesce key template"))}
-              placeholder="{{body.id}}"
-              defaultValue={draft.schedule.coalesceKey}
-              disabled={disabled}
-              onChange={(coalesceKey) => updateSchedule({ coalesceKey })}
-            />
-            <Hairline key="coalesce-window-separator" />
-            <View key="coalesce-window">
-              <FormField
-                label={m(msg("Coalesce window (seconds, 10–3600)"))}
-                placeholder="120"
-                defaultValue={draft.schedule.coalesceWindowSeconds}
-                disabled={disabled}
-                onChange={(coalesceWindowSeconds) => updateSchedule({ coalesceWindowSeconds })}
-              />
-              <Caption>
-                {m(
-                  msg(
-                    "Coalescing runs the latest payload when the window from the first delivery closes. Empty keys run normally.",
-                  ),
-                )}
-              </Caption>
-            </View>
-          </>
-        )}
-        {offersGateScripts && draft.schedule.mode !== "webhook" ? (
-          <View key="gate">
-            <Hairline />
-            <FormField
-              label={m(msg("Gate script (optional)"))}
-              // oxlint-disable-next-line t3code/no-untranslated-copy -- example shell command
-              placeholder='test -n "$(git status --porcelain)"'
-              defaultValue={draft.gateScript}
-              disabled={disabled}
-              onChange={(gateScript) => updateDraft((current) => ({ ...current, gateScript }))}
-            />
-            <Caption>
-              {m(msg("Runs before each scheduled run. The agent starts only if it exits 0."))}
-            </Caption>
-          </View>
-        ) : null}
-        <View
-          key="enabled"
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 12,
-            minHeight: 52,
-            paddingLeft: 18,
-            paddingRight: 18,
-          }}
-        >
-          <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
-            {m(msg({ context: "switch label, whether the task runs" })`Enabled`)}
-          </Text>
-          <Switch
-            value={draft.enabled}
-            disabled={disabled}
-            onChange={(enabled) => updateDraft((current) => ({ ...current, enabled }))}
-          />
-        </View>
-      </GroupedSection>
+          </GroupedSection>
+        </>
+      ) : null}
       <GroupedSection>
         <ActionRow
           icon="checkmark.circle"
-          title={task === null ? m(msg("Create task")) : m(msg("Save changes"))}
+          title={
+            isBot
+              ? m(msg("Save Bot"))
+              : task === null
+                ? m(msg("Create task"))
+                : m(msg("Save changes"))
+          }
           busyTitle={m(msg("Saving…"))}
           busy={saving}
           disabled={

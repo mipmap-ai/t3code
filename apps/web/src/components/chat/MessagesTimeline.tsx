@@ -894,7 +894,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const targetIndex = rows.findIndex(
       (row) =>
         row.kind === "message" &&
-        row.message.role === "assistant" &&
+        (pending.source === "bot" || row.message.role === "assistant") &&
         row.message.id === pending.messageId,
     );
     if (targetIndex >= 0) {
@@ -933,7 +933,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     return "settled";
   });
   const bookmarkRevealAttemptKey =
-    turnBookmarksEnabled && pendingBookmarkReveal
+    (turnBookmarksEnabled || pendingBookmarkReveal?.source === "bot") && pendingBookmarkReveal
       ? [
           pendingBookmarkReveal.requestId,
           rows.length,

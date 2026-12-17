@@ -63,6 +63,7 @@ export type DetailRoutes = AddProjectRoutes & {
   NewChatProject: undefined;
   NewChatEnvironment: undefined;
   Thread: {
+    readonly botMessageId?: string;
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly title: string;

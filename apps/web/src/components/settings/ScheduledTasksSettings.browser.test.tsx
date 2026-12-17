@@ -67,6 +67,7 @@ const state = vi.hoisted(() => ({
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
+  bot: vi.fn(),
   upsert: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
@@ -90,6 +91,7 @@ function setup() {
   state.secondary = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
+  state.bot.mockReset().mockReturnValue(Effect.succeed({ runs: [] }));
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   permissions.clear();
   taskLists.clear();
@@ -154,6 +156,11 @@ vi.mock(import("../../state/server"), async (original) => {
       providersValueAtom: (() => state.providers) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
         taskList(environmentId)) as never,
+      botCommand: {
+        ...actual.serverEnvironment.botCommand,
+        run: state.bot,
+        permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
+      },
       upsertScheduledTask: {
         ...actual.serverEnvironment.upsertScheduledTask,
         run: state.upsert,
@@ -250,6 +257,36 @@ async function fillTitleAndPrompt() {
 }
 
 describe("ScheduledTasksSettings", () => {
+  it("creates a manual Bot with the selected reasoning and no implicit trigger", async () => {
+    const selection = setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Fixture");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Review fixtures",
+    );
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: {
+          type: "save",
+          create: true,
+          bot: expect.objectContaining({
+            instructions: "Review fixtures",
+            name: "Fixture",
+            modelSelection: selection,
+            limitMinutes: null,
+            scheduling: "disabled",
+            runtimeMode: "approval-required",
+          }),
+        },
+      }),
+    );
+    expect(state.upsert).not.toHaveBeenCalled();
+  });
+
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
     setup();
     await using screen = await render(

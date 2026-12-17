@@ -5,6 +5,8 @@ import {
   ForwardCompatibleArray,
   IsoDateTime,
   ProjectId,
+  MessageId,
+  RunId,
   ScheduledTaskId,
   SecretRef,
   ThreadId,
@@ -13,6 +15,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import {
   OrchestrationV2Actor,
+  OrchestrationV2RunStatus,
   OrchestrationV2CreationSource,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "./orchestrationV2.ts";
@@ -251,10 +254,66 @@ export function scheduledTaskThreadMode(
   return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
 }
 
+export const UltraBot = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  description: Schema.String,
+  instructions: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+  projectId: ProjectId,
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+  threadMode: ScheduledTaskThreadMode,
+  scheduling: Schema.Literals(["disabled", "self", "all"]),
+  limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+export type UltraBot = typeof UltraBot.Type;
+export const BotCommand = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("save"), bot: UltraBot, create: Schema.Boolean }),
+  Schema.Struct({
+    type: Schema.Literal("setEnabled"),
+    id: TrimmedNonEmptyString,
+    enabled: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("delete"), id: TrimmedNonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("run"),
+    id: TrimmedNonEmptyString,
+    assignment: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("history"),
+    id: TrimmedNonEmptyString,
+    offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+]);
+export type BotCommand = typeof BotCommand.Type;
+export const BotRun = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  messageId: MessageId,
+  assignment: Schema.String,
+  triggerName: Schema.NullOr(Schema.String),
+  taskId: Schema.NullOr(ScheduledTaskId),
+  requestedAt: IsoDateTime,
+  mode: ScheduledTaskThreadMode,
+  status: Schema.NullOr(OrchestrationV2RunStatus),
+  timedOut: Schema.Boolean,
+});
+export type BotRun = typeof BotRun.Type;
+export const BotResult = Schema.Struct({
+  runs: Schema.Array(BotRun),
+  threadId: Schema.optionalKey(ThreadId),
+});
+export type BotResult = typeof BotResult.Type;
+
 export const ScheduledTask = Schema.Struct({
+  botId: Schema.optionalKey(TrimmedNonEmptyString),
+  creatorBotId: Schema.optionalKey(TrimmedNonEmptyString),
   id: ScheduledTaskId,
   title: TrimmedNonEmptyString,
-  prompt: TrimmedNonEmptyString,
+  prompt: Schema.String,
   enabled: Schema.Boolean,
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
@@ -285,6 +344,7 @@ export const ScheduledTaskListInput = Schema.Struct({});
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
 
 export const ScheduledTaskListResult = Schema.Struct({
+  bots: Schema.optionalKey(ForwardCompatibleArray(UltraBot)),
   tasks: ForwardCompatibleArray(ScheduledTask),
   /** The server's IANA zone for fixed-time schedules. Absent from older servers. */
   timeZone: Schema.optional(TrimmedNonEmptyString),
@@ -292,6 +352,7 @@ export const ScheduledTaskListResult = Schema.Struct({
 export type ScheduledTaskListResult = typeof ScheduledTaskListResult.Type;
 
 export const ScheduledTaskUpsertInput = Schema.Struct({
+  botId: Schema.optionalKey(TrimmedNonEmptyString),
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -299,7 +360,7 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   }),
   commandId: Schema.optional(CommandId),
   title: TrimmedNonEmptyString,
-  prompt: TrimmedNonEmptyString,
+  prompt: Schema.String,
   enabled: Schema.Boolean,
   schedule: ScheduledTaskUpsertSchedule,
   projectId: ProjectId,

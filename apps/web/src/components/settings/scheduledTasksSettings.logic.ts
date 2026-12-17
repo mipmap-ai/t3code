@@ -127,6 +127,11 @@ export type ScheduleMode = "fixed" | "once" | "interval" | "webhook";
 export type WorkspaceMode = "root" | "worktree" | "existing_worktree";
 
 export interface DraftState {
+  readonly bot?: import("@t3tools/contracts").UltraBot | null;
+  readonly triggerBotId?: string;
+  readonly description?: string;
+  readonly limit?: string;
+  readonly scheduling?: import("@t3tools/contracts").UltraBot["scheduling"];
   readonly editingId: string | null;
   readonly title: string;
   readonly prompt: string;

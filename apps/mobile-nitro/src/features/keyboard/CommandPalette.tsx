@@ -433,7 +433,7 @@ function CommandPaletteContent() {
       {
         key: "scheduledTasks",
         kind: "action",
-        title: m(msg("Scheduled tasks")),
+        title: m(msg("Bots and scheduled tasks")),
         searchTerms: ["schedule", "automations", "recurring"],
         run: () => openAppLink({ kind: "settings", screen: { name: "ScheduledTasks" } }),
       },

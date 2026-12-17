@@ -198,7 +198,7 @@ export function scheduleFromDraft(draft: ScheduleDraft): ScheduledTaskUpsertSche
 }
 
 type Workspace = "worktree" | "root" | "existing_worktree";
-export type ScheduledTaskDraft = {
+export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").BotEditorFields & {
   readonly task: ScheduledTask | null;
   readonly title: string;
   readonly prompt: string;
@@ -246,6 +246,12 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.startFromOrigin,
     draft.runtimeMode,
     draft.gateScript,
+    draft.bot?.id,
+    draft.bot === null,
+    draft.triggerBotId,
+    draft.scheduling,
+    draft.limit,
+    draft.description,
   ]);
 }
 

@@ -1362,6 +1362,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "scheduled-tasks",
+    searchTerms: [msg("Bots")],
     title: msg("Scheduled tasks"),
     to: "/settings/scheduled-tasks",
   },

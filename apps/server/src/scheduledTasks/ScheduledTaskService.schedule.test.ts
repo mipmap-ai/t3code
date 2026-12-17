@@ -5,6 +5,8 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   MessageId,
+  ThreadId,
+  UltraBot,
   RunId,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
@@ -25,6 +27,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
+const decodeBot = Schema.decodeEffect(UltraBot);
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
 it.effect("keeps one queued occurrence of a recurring task while its bound thread is busy", () =>
@@ -540,4 +543,161 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
       expect(yield* Ref.get(launched)).toContain("Healthy");
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "shares Bot bindings across manual and timed wakes, preserves ownership and refuses paused triggers",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:bot");
+      const sql = yield* SqlClient.SqlClient;
+      const expire = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      const interruptions = yield* Ref.make<
+        readonly ThreadManagementService.ThreadManagementInterruptInput[]
+      >([]);
+      const startedAt = yield* DateTime.now;
+      const sends = yield* Ref.make<readonly ThreadManagementService.ThreadManagementSendInput[]>(
+        [],
+      );
+      const launches = yield* Ref.make<readonly ThreadLaunchService.ThreadLaunchInput[]>([]);
+      const deps = Layer.mergeAll(
+        NodeCrypto.layer,
+        ManagedPolicy.layerTest(),
+        Layer.mock(Scheduler.Scheduler)({
+          register: (name, work) =>
+            name === "bot-timeouts"
+              ? Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(expire, work.pipe(Effect.provideContext(context), Effect.orDie)),
+                  ),
+                )
+              : Effect.void,
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Ref.update(launches, (previous) => [...previous, input]).pipe(
+              Effect.as({
+                threadId,
+                projection: {
+                  runs: [
+                    { id: RunId.make("run:first"), userMessageId: input.initialMessage?.messageId },
+                  ],
+                },
+              } as never),
+            ),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed({
+              projectId: "project:bot",
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+            } as never),
+          getThreadRecords: () =>
+            Effect.succeed({ runs: [{ id: "run:first", startedAt }] } as never),
+          interruptThread: (input) =>
+            Ref.update(interruptions, (previous) => [...previous, input]).pipe(
+              Effect.as({ type: "interrupt_requested" } as never),
+            ),
+          sendToThread: (input) =>
+            Ref.update(sends, (previous) => [...previous, input]).pipe(
+              Effect.as({ run: { id: RunId.make("run:next") } } as never),
+            ),
+          getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bot = yield* decodeBot({
+          id: "bot:fixture",
+          name: "Fixture",
+          description: "",
+          instructions: "Review the fixture.",
+          enabled: true,
+          projectId: "project:bot",
+          modelSelection: { instanceId: "codex", model: "initial" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "continue",
+          scheduling: "disabled",
+          limitMinutes: 1,
+        });
+        yield* service.botCommand({ type: "save", bot, create: true });
+        expect((yield* service.list()).bots).toEqual([bot]);
+        yield* service.botCommand({ type: "run", id: bot.id, assignment: "First" });
+        expect((yield* Ref.get(launches))[0]?.initialMessage?.text).toBe(
+          "Review the fixture.\n\nFirst",
+        );
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+         VALUES('run:first',${threadId},1,'fixture','running',${DateTime.formatIso(startedAt)},'{}')`;
+        yield* Effect.flatten(Ref.get(expire));
+        expect(yield* Ref.get(interruptions)).toHaveLength(0);
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(expire));
+        yield* Effect.flatten(Ref.get(expire));
+        expect(yield* Ref.get(interruptions)).toMatchObject([
+          { threadId, runId: "run:first", reason: "Bot maximum run time exceeded." },
+        ]);
+        yield* Effect.flip(service.botAuthority(threadId));
+        const trigger = yield* decodeUpsertInput({
+          ...bot,
+          botId: bot.id,
+          id: "task:fixture",
+          title: "Timer",
+          prompt: "Next",
+          schedule: { type: "interval", everyMs: 60000 },
+          workspaceStrategy: { type: "root" },
+        });
+        const { task } = yield* service.upsert(trigger);
+        const edited = {
+          ...bot,
+          threadMode: "fresh_session" as const,
+          scheduling: "self" as const,
+          modelSelection: { ...bot.modelSelection, model: "updated" },
+        };
+        yield* service.botCommand({ type: "save", bot: edited, create: false });
+        yield* Effect.flip(service.botAuthority(threadId, task));
+        yield* service.botCommand({
+          type: "save",
+          bot: { ...edited, scheduling: "all" },
+          create: false,
+        });
+        expect((yield* service.botAuthority(threadId, task))?.scheduling).toBe("all");
+        yield* service.botCommand({ type: "save", bot: edited, create: false });
+        const own = yield* service.upsert(
+          { ...trigger, id: undefined, createdBy: "agent" },
+          bot.id,
+        );
+        expect((yield* service.botAuthority(threadId, own.task))?.id).toBe(bot.id);
+        yield* service.runNow({ id: task.id });
+        expect(yield* Ref.get(sends)).toMatchObject([
+          {
+            threadId,
+            freshContext: true,
+            modelSelection: edited.modelSelection,
+            text: "Review the fixture.\n\nNext",
+          },
+        ]);
+        const history = yield* service.botCommand({ type: "history", id: bot.id, offset: 0 });
+        expect(history.runs).toMatchObject([
+          { threadId, runId: "run:next", triggerName: "Timer", status: null },
+          { threadId, runId: "run:first", assignment: "First", timedOut: true },
+        ]);
+        yield* service.botCommand({
+          type: "save",
+          bot: { ...edited, enabled: false },
+          create: false,
+        });
+        yield* Effect.flip(service.runNow({ id: task.id }));
+        expect(yield* Ref.get(sends)).toHaveLength(1);
+        yield* service.botCommand({ type: "delete", id: bot.id });
+        expect((yield* service.list()).tasks).toHaveLength(0);
+        yield* Effect.flip(service.botAuthority(threadId));
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

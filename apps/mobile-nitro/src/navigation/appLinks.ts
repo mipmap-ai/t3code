@@ -13,6 +13,7 @@ export type AppLink =
   | { readonly kind: "new-chat"; readonly promptSearch?: string }
   | {
       readonly kind: "thread";
+      readonly botMessageId?: string;
       readonly environmentId: string;
       readonly threadId: string;
       readonly promptSearch?: string;

@@ -440,7 +440,11 @@ export function openAppLink(link: AppLink): void {
     case "thread-git-commit":
     case "thread-git-branches":
     case "thread-mcp-app": {
-      const thread = threadParams(link.environmentId, link.threadId);
+      const botMessageId = link.kind === "thread" ? link.botMessageId : undefined;
+      const thread = {
+        ...threadParams(link.environmentId, link.threadId),
+        ...(botMessageId ? { botMessageId } : {}),
+      };
       const ref = { environmentId: thread.environmentId, threadId: thread.threadId };
       if (link.kind === "thread" && link.promptSearch) {
         takeThreadPromptLink(ref, link.promptSearch);
@@ -504,6 +508,7 @@ export function openAppLink(link: AppLink): void {
         (route) =>
           route.name === (detail === null ? "Thread" : detail.name) &&
           isThread(route) &&
+          (!botMessageId || routeParams(route).botMessageId === botMessageId) &&
           (link.kind !== "thread-file" || routeParams(route).path === link.path) &&
           (link.kind !== "thread-mcp-app" || routeParams(route).itemId === link.itemId),
       );
