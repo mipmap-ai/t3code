@@ -933,7 +933,7 @@ export function NewTaskDraftScreen(props: {
   const startsNewWorktree = flow.workspaceMode === "worktree";
   const offersRepositoryChoice =
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
-  const workspaceControls = (
+  const workspaceControls = (bot: React.ReactNode) => (
     <View className="flex-row flex-wrap items-center gap-x-1 px-2">
       <ComposerInlineControl
         accessibilityHint={
@@ -956,6 +956,7 @@ export function NewTaskDraftScreen(props: {
         showChevron={false}
       />
 
+      {bot}
       {offersRepositoryChoice ? (
         <View className="min-w-0 shrink">
           <ComposerInlineControl
@@ -1000,7 +1001,7 @@ export function NewTaskDraftScreen(props: {
     </View>
   );
 
-  const draftControls = (viewportHeight: number) => (
+  const draftControls = (viewportHeight: number, bot: React.ReactNode) => (
     <View className="pb-1">
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
@@ -1027,7 +1028,7 @@ export function NewTaskDraftScreen(props: {
         </View>
       ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}
-      {flow.canChooseWorkspace ? workspaceControls : null}
+      {flow.canChooseWorkspace ? workspaceControls(bot) : bot}
     </View>
   );
 

@@ -16,6 +16,7 @@ import {
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import {
+  BotIcon,
   BlocksIcon,
   FolderIcon,
   MessagesSquareIcon,
@@ -40,6 +41,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
+  | { id: string; type: "bot"; label: string; description: string; key: string }
   | {
       id: string;
       type: "path";
@@ -340,6 +342,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         props.onSelect(props.item);
       }}
     >
+      {props.item.type === "bot" && <BotIcon className="size-4 text-info-foreground" />}
       {props.item.type === "path" ? (
         <PierreEntryIcon
           pathValue={props.item.path}

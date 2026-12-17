@@ -1,3 +1,14 @@
+import {
+  botAssignment,
+  botChoices,
+  botSettings,
+  composerBots,
+  mobileBotPicker,
+  type BotChoice,
+} from "@t3tools/client-runtime/bot-editor";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
+import { ScrollView, ScrollViewContent, TextInput } from "nitro-ui-renderer";
 import { useAtomValue } from "@effect/atom-react";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import {
@@ -188,6 +199,8 @@ function sameTrigger(a: ComposerTrigger | null, b: ComposerTrigger | null): bool
       a.rangeEnd === b.rangeEnd)
   );
 }
+
+const botsAtom = composerBots(serverEnvironment);
 
 function RoundButton(props: {
   readonly icon: string;
@@ -559,6 +572,7 @@ export function Composer(props: {
   readonly workspaceMissing?: boolean;
   /** Shown above the draft, like apps/mobile's new-task context controls. */
   readonly accessory?: React.ReactNode;
+  readonly draftControls?: (bot: React.ReactNode) => React.ReactNode;
   readonly onFocusChange?: (focused: boolean) => void;
   /** An existing thread's run: Stop, Resume, the send-mode menu and approvals a send declines. */
   readonly run?: {
@@ -841,8 +855,96 @@ export function Composer(props: {
   });
   const failureText = (cause: Cause.Cause<unknown>) => Cause.pretty(cause).split("\n")[0] ?? null;
 
+  const botTargets = useAtomValue(settingsTargetsAtom);
+  const botProjects = useAtomValue(environmentProjects.projectsAtom);
+  const botOwner = composerKey;
+  const botTrigger = queuedEdit || redirectsApproval ? null : trigger;
+  const botBlocked =
+    attachments.length > 0 ||
+    reviewCommentCount > 0 ||
+    composerDraftContext(composerKey, draft).length > 0;
+  const botEntries = useAtomValue(botsAtom(JSON.stringify(botTargets.map((e) => e.environmentId))));
+  const [picker, setPicker] = useState<{
+    owner: string;
+    choice: BotChoice | null;
+    search: string | null;
+  } | null>(null);
+  const botState = picker?.owner === botOwner ? picker : null;
+  const search = botState?.search ?? null;
+  const { selected, available, matches, mention } = mobileBotPicker(
+    botChoices(botEntries, botTargets, botProjects),
+    botState?.choice ?? null,
+    search,
+    botTrigger,
+  );
+  const [busyBot, setBusyBot] = useState(false);
+  const runningBot = useRef(false);
+  const [explainLock, setExplainLock] = useState(false);
+  const searchBots = (value: string | null) =>
+    setPicker({ owner: botOwner, choice: selected, search: value });
+  const chooseBot = (choice: BotChoice | null) => {
+    if (busyBot) return;
+    setPicker({ owner: botOwner, choice, search: null });
+    setExplainLock(false);
+    if (choice && mention && botTrigger) {
+      menuEdit(botTrigger, "");
+    }
+  };
+  const botDisabled =
+    !available ||
+    botBlocked ||
+    busyBot ||
+    dictating ||
+    savingEdit ||
+    uploading ||
+    handingOff ||
+    redirectsApproval ||
+    queuedEdit !== null;
+  const runBot = async () => {
+    if (!selected || botDisabled || runningBot.current) return;
+    runningBot.current = true;
+    setBusyBot(true);
+    const dispatch = async () => {
+      const { environmentId: target, bot } = selected;
+      const text = draftRef.current;
+      const source = props.run
+        ? {
+            environmentId,
+            id: props.threadRef.threadId,
+            title:
+              appAtomRegistry.get(environmentThreadShells.threadShellAtom(props.threadRef))
+                ?.title ?? "",
+          }
+        : undefined;
+      const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+        environmentId: target,
+        input: { type: "run", id: bot.id, assignment: botAssignment(text, source) },
+      });
+      if (result._tag !== "Success" || !result.value.threadId) {
+        setError(m(msg("Bot or project unavailable")));
+        return;
+      }
+      if (draftRef.current === text) replaceDraft("");
+      navigation.push("Thread", {
+        environmentId: target,
+        threadId: result.value.threadId,
+        title: bot.name,
+        subtitle: selected.environment,
+      });
+      setPicker(null);
+    };
+    await dispatch()
+      .catch((error: unknown) => {
+        setError(String(error));
+      })
+      .finally(() => {
+        runningBot.current = false;
+        setBusyBot(false);
+      });
+  };
   // Attachments upload with their progress in the strip, then leave the draft with the text.
   const send = async (followUp?: ActiveTurnComposerAction) => {
+    if (selected) return;
     if (!canSend) return;
     setError(null);
     const sending = attachments;
@@ -1231,6 +1333,18 @@ export function Composer(props: {
     }
   };
 
+  const botControl = (
+    <Pressable
+      layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}
+      onPress={() => {
+        searchBots(search === null ? "" : null);
+      }}
+    >
+      <Text fontSize={14} color={theme.primaryText}>
+        {selected?.bot.name ?? m(msg("No Bot"))}
+      </Text>
+    </Pressable>
+  );
   const attachButton = (
     <AttachButton
       size={BUTTON}
@@ -1248,7 +1362,16 @@ export function Composer(props: {
         enabled={canOperate}
       />
     );
-  const trailingControls = (
+  const trailingControls = selected ? (
+    <RoundButton
+      icon="arrow.up"
+      onPress={() => void runBot()}
+      filled
+      large={usesLargeControls}
+      enabled={!botDisabled}
+      busy={busyBot}
+    />
+  ) : (
     <>
       {compactControl}
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
@@ -1328,6 +1451,93 @@ export function Composer(props: {
       />
       {levelFloats ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
+      {selected ? botControl : props.draftControls?.(botControl)}
+      {selected && (
+        <>
+          <Pressable
+            layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}
+            onPress={() => {
+              setExplainLock(!explainLock);
+            }}
+          >
+            <Text fontSize={14} color={theme.primaryText}>
+              {"🤖🔒 " +
+                selected.environment +
+                " · " +
+                (selected.project ?? "") +
+                " · " +
+                m(msg("Current checkout")) +
+                " · " +
+                botSettings(selected.bot)}
+            </Text>
+          </Pressable>
+          {explainLock && (
+            <Text fontSize={13} color={theme.secondary}>
+              {m(msg("This setting is fixed by the Bot. Select No Bot to change it."))}
+            </Text>
+          )}
+          {(!available || botBlocked) && (
+            <Text fontSize={13} color={theme.secondary}>
+              {botBlocked
+                ? m(msg("Remove attachments to run a Bot"))
+                : m(msg("Bot or project unavailable"))}
+            </Text>
+          )}
+        </>
+      )}
+      {(search !== null || matches.length > 0) && (
+        <View layout={{ gap: 2 }}>
+          {search !== null && (
+            <>
+              <TextInput
+                placeholder={m(msg("Search Bots"))}
+                onTextChanged={(change) => searchBots(change.text)}
+                layout={{ minHeight: 38 }}
+              />
+              <Pressable
+                layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}
+                onPress={() => {
+                  chooseBot(null);
+                }}
+              >
+                <Text fontSize={14} color={theme.primaryText}>
+                  {m(msg("No Bot"))}
+                </Text>
+              </Pressable>
+            </>
+          )}
+          <ScrollView layout={{ flex: undefined, maxHeight: 176 }}>
+            <ScrollViewContent>
+              {matches.map((c) => (
+                <Pressable
+                  key={c.key}
+                  layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 12 }}
+                  onPress={() => {
+                    if (c.bot.enabled && c.project) chooseBot(c);
+                  }}
+                >
+                  <Text
+                    fontSize={14}
+                    color={!c.bot.enabled || !c.project ? theme.secondary : theme.primaryText}
+                  >
+                    {c.bot.name +
+                      " · " +
+                      c.environment +
+                      " · " +
+                      (c.project ?? m(msg("Bot or project unavailable"))) +
+                      (!c.bot.enabled ? " · " + m(msg("Paused")) : "")}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollViewContent>
+          </ScrollView>
+          {!matches.length && (
+            <Text fontSize={13} color={theme.secondary}>
+              {m(msg("No Bots found"))}
+            </Text>
+          )}
+        </View>
+      )}
       {queuedEdit === null ? null : (
         <View
           layout={{
@@ -1376,7 +1586,7 @@ export function Composer(props: {
           {advisory.message}
         </Text>
       ) : null}
-      {modelUnavailable ? (
+      {!selected && modelUnavailable ? (
         <Pressable
           onPress={() => openModelPicker(props.threadRef)}
           layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 4 }}
@@ -1519,11 +1729,13 @@ export function Composer(props: {
                   track(state.text, { start: state.selectionStart, end: state.selectionEnd })
                 }
                 onSubmit={(alternate) =>
-                  void send(
-                    alternate && presentation.alternate !== null
-                      ? presentation.alternate
-                      : undefined,
-                  )
+                  selected
+                    ? void runBot()
+                    : void send(
+                        alternate && presentation.alternate !== null
+                          ? presentation.alternate
+                          : undefined,
+                      )
                 }
                 onPasteImages={(fileURLs) => {
                   if (editable) void addPastedImages({ key: composerKey, environmentId, fileURLs });

@@ -366,7 +366,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       />
     </View>
   );
-  const workspaceControls = (
+  const workspaceControls = (bot: React.ReactNode) => (
     <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 2 }}>
       <InlineControl
         icon={<WorkspaceIcon worktree={worktree} />}
@@ -377,6 +377,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
             }
           : {})}
       />
+      {bot}
       {worktree && (context.repositoryChoices?.length ?? 0) > 0 ? (
         <InlineControl
           icon="folder.badge.plus"
@@ -410,12 +411,14 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       )}
     </View>
   );
-  const accessory =
-    project === null ? null : (
+  const draftControls = (bot: React.ReactNode) =>
+    project === null ? (
+      bot
+    ) : (
       // The composer stacks this 6pt above the bar; apps/mobile leaves 4.
       <View layout={{ paddingLeft: 7, paddingRight: 7, marginBottom: -2 }}>
         {editing ? contextControls : null}
-        {isScratchDraft ? null : workspaceControls}
+        {isScratchDraft ? bot : workspaceControls(bot)}
       </View>
     );
   const headingText = { fontSize: 24, fontWeight: "medium", color: theme.foreground } as const;
@@ -558,7 +561,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
           threadRef={threadRef}
           bottomInset={insets.bottom}
           placeholder={m(msg("Ask anything"))}
-          accessory={accessory}
+          draftControls={draftControls}
           onFocusChange={setFocused}
           onSend={send}
         />

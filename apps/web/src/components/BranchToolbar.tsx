@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { BotComposerContext, BotPicker, BotLock } from "./chat/BotComposer";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
@@ -780,7 +782,20 @@ export const BranchToolbar = memo(function BranchToolbar({
   const [attachStrip, labelsOverflow] = useLabelsOverflow();
   const plainProjectBaseBranch = useWorktreeBaseBranch(activeProject ?? null);
 
+  const bot = useContext(BotComposerContext)?.selected;
+  const translate = useGT();
   if (!activeProject) return null;
+  if (bot && layout !== "panel")
+    return (
+      <ComposerSurface.ContextStrip className="gap-2 text-xs text-muted-foreground">
+        <BotLock
+          label={bot.environment + " · " + (bot.project ?? translate`Bot or project unavailable`)}
+        />
+        <BotLock label={translate`Local`} />
+        <BotPicker />
+        <BotLock label={translate`Current branch`} />
+      </ComposerSurface.ContextStrip>
+    );
 
   const startsNewWorktree =
     showGitControls && effectiveEnvMode === "worktree" && activeWorktreePath === null;
@@ -914,6 +929,7 @@ export const BranchToolbar = memo(function BranchToolbar({
         </div>
       ) : null}
 
+      {!isServerThread && <BotPicker />}
       {offersRepositoryChoice ? (
         <WorktreeRepositoriesControl
           project={activeProject}
