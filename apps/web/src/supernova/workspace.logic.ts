@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 export const WorkspaceMode = Schema.Literals(["studio", "focus"]);
 export type WorkspaceMode = typeof WorkspaceMode.Type;
 
-export const ThreadFilter = Schema.Literals(["all", "tags", "running"]);
+export const ThreadFilter = Schema.Literals(["all", "tags", "running", "favorites"]);
 export type ThreadFilter = typeof ThreadFilter.Type;
 
 type FilterInput = Pick<
@@ -24,17 +24,19 @@ export interface ThreadFilterCounts {
   readonly all: number;
   readonly tags: number;
   readonly running: number;
+  readonly favorites: number;
 }
 
 export function countThreadFilters(
   threads: ReadonlyArray<FilterInput>,
   taggedCount = 0,
+  favorites = 0,
 ): ThreadFilterCounts {
   let running = 0;
   for (const thread of threads) {
     if (isThreadWorking(thread)) running += 1;
   }
-  return { all: threads.length, tags: taggedCount, running };
+  return { all: threads.length, tags: taggedCount, running, favorites };
 }
 
 interface SidebarPartition<T> {
@@ -50,14 +52,14 @@ interface SidebarPartition<T> {
  * Narrows the sidebar status sections to the chosen filter.
  * - "all": leaves every section whole.
  * - "running": keeps only running threads (and drops snoozed/settled).
- * - "tags": leaves status sections empty so only tag sections render.
+ * - "tags" and "favorites": each renders its own rows outside the status sections.
  */
 export function filterSidebarPartition<T extends FilterInput, P extends SidebarPartition<T>>(
   partition: P,
   filter: ThreadFilter,
 ): P {
   if (filter === "all") return partition;
-  if (filter === "tags") {
+  if (filter === "tags" || filter === "favorites") {
     return {
       ...partition,
       pinnedThreads: [],

@@ -5,7 +5,6 @@ import { cn } from "../lib/utils";
 import type { ThreadFilter, ThreadFilterCounts } from "./workspace.logic";
 import { useThreadFilter } from "./workspaceState";
 
-/** All, Tags and Running views of the sidebar threads, each with its count. */
 export function SidebarThreadFilters({
   counts,
   onSelectFilter,
@@ -21,13 +20,14 @@ export function SidebarThreadFilters({
     { value: "all", label: <T>All</T>, count: counts.all },
     { value: "tags", label: <T>Tags</T>, count: counts.tags },
     { value: "running", label: <T>Running</T>, count: counts.running },
+    { value: "favorites", label: <T>Favorites</T>, count: counts.favorites },
   ];
   return (
     // Below the header in its group, so the header buttons' wider touch targets reach over this row.
     <div
       role="group"
       aria-label={gt`Show threads`}
-      className="relative -z-1 mx-1 mt-1 flex items-center justify-between gap-px border-b border-sidebar-border"
+      className="relative -z-1 mx-1 mt-1 flex items-center justify-between gap-px overflow-x-auto [scrollbar-width:none] border-b border-sidebar-border"
       data-testid="supernova-thread-filters"
     >
       {options
@@ -44,7 +44,7 @@ export function SidebarThreadFilters({
               onSelectFilter?.(option.value);
             }}
             className={cn(
-              "relative inline-flex h-8 items-center gap-1 rounded-sm px-1.5 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+              "relative inline-flex h-8 items-center gap-1 rounded-sm px-1 text-xs text-sidebar-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
               filter === option.value &&
                 "font-semibold text-sidebar-foreground after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary",
             )}
@@ -54,6 +54,7 @@ export function SidebarThreadFilters({
               className={cn(
                 "font-mono text-3xs font-medium tabular-nums",
                 option.value === "tags" && option.count > 0 && "text-primary",
+                option.value === "favorites" && option.count > 0 && "text-warning",
                 option.value === "running" && option.count > 0 && "text-info",
               )}
             >

@@ -1697,6 +1697,45 @@ describe("hidden launched threads", () => {
     });
   });
 
+  it("moves favorites above the shelves without changing pins or losing collapsed threads", () => {
+    const pinned = makeThread({ title: "pinned", id: ThreadId.make("pinned"), pinnedAt: NOW });
+    const active = makeThread({ title: "active", id: ThreadId.make("active") });
+    const settled = makeThread({
+      title: "settled",
+      id: ThreadId.make("settled"),
+      settledOverride: "settled",
+      settledAt: NOW,
+    });
+    const input = {
+      threads: [active, settled, pinned],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      settledShelfExpanded: false,
+    };
+    const layout = buildThreadListV2Items({ ...input, isFavorite: (thread) => thread !== active });
+    expect(layout.favoriteItems?.map((item) => [item.thread.id, item.pinned])).toEqual([
+      ["pinned", true],
+      ["settled", false],
+    ]);
+    expect(layout.items.map((item) => item.thread.id)).toEqual(["active"]);
+    const rows = buildThreadListV2ListItems({
+      ...layout,
+      pendingTasks: [],
+      showActiveHeader: true,
+    });
+    expect(rows.map((row) => row.type)).toEqual([
+      "v2-favorites",
+      "v2-thread",
+      "v2-thread",
+      "v2-active-header",
+      "v2-thread",
+    ]);
+    const restored = buildThreadListV2Items({ ...input, isFavorite: () => false });
+    expect(restored.items.map((item) => item.thread.id)).toEqual(["pinned", "active"]);
+    expect(restored.settledCount).toBe(1);
+  });
+
   it("flattens all shelves without headers or project folders when flattenShelves is enabled", () => {
     const pinned = makeThread({
       id: ThreadId.make("pinned"),

@@ -28,10 +28,27 @@ import {
   resolveSpeechPostProcessingModelSelection,
 } from "./serverSettings.ts";
 
+const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 const FOLDED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true };
+
+it("merges stars across clients and removes only the unstarred thread", () => {
+  const add = applyServerSettingsPatch(
+    DEFAULT_SERVER_SETTINGS,
+    decodeServerSettingsPatch({ favoriteThreads: { web: true } }),
+  );
+  const both = applyServerSettingsPatch(add, { favoriteThreads: { mobile: true } });
+  expect(decodeServerSettings(encodeServerSettings(both)).favoriteThreads).toEqual({
+    web: true,
+    mobile: true,
+  });
+  expect(
+    applyServerSettingsPatch(both, decodeServerSettingsPatch({ favoriteThreads: { web: null } }))
+      .favoriteThreads,
+  ).toEqual({ mobile: true });
+});
 
 describe("fallbackTextGenerationModelSelection", () => {
   it("uses Big Pickle when only OpenCode is enabled", () => {

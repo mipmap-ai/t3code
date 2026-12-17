@@ -165,6 +165,7 @@ function observeInbox(
  * its own memo boundary to preserve the list's identity during unrelated navigation renders.
  */
 export function useThreadListV2(input: {
+  readonly isFavorite?: LayoutInput["isFavorite"];
   readonly flattenShelves?: boolean;
   readonly threads: LayoutInput["threads"];
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
@@ -306,6 +307,7 @@ export function useThreadListV2(input: {
     () =>
       buildThreadListV2Items({
         pendingOrder: input.pendingOrder,
+        isFavorite: input.isFavorite,
         flattenShelves: input.flattenShelves === true,
         threads: threads.filter((thread) => thread.archivedAt === null),
         environmentId: input.environmentId,
@@ -347,6 +349,7 @@ export function useThreadListV2(input: {
       }),
     [
       input.pendingOrder,
+      input.isFavorite,
       input.flattenShelves,
       threads,
       input.environmentId,
@@ -413,6 +416,7 @@ export function useThreadListV2(input: {
       visibleReorderMask,
     );
     return buildThreadListV2ListItems({
+      favoriteItems: layout.favoriteItems,
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,

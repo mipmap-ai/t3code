@@ -83,6 +83,7 @@ import {
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
   ThreadListV2Row,
+  ThreadListV2FavoritesHeader,
   ThreadListV2ActiveHeader,
   ThreadListV2SettledShelfHeader,
   ThreadListV2ShowMoreRow,
@@ -126,14 +127,10 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
+import { useSupernovaThreadFilter } from "../supernova/useSupernovaThreadFilter";
 import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
 import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
-import {
-  computeSupernovaFilterCounts,
-  filterThreadsBySupernovaFilter,
-  shouldFlattenSupernovaThreadList,
-  type SupernovaThreadFilter,
-} from "../supernova/supernovaWorkspace.logic";
+import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { deriveHomeEmptyState } from "./home-empty-state";
 import type { OpenThread } from "./HostPressurePill";
@@ -530,13 +527,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const [supernovaFilter, setSupernovaFilter] = useState<SupernovaThreadFilter>("all");
   const [selectedTagKey, setSelectedTagKey] = useState<string | null>(null);
   const mobileThreadTags = useMobileThreadTagCatalog();
-  const supernovaFilterCounts = useMemo(
-    () => computeSupernovaFilterCounts(props.threads),
-    [props.threads],
-  );
-  const filteredThreads = useMemo(
-    () => filterThreadsBySupernovaFilter(props.threads, supernovaFilter, selectedTagKey),
-    [props.threads, supernovaFilter, selectedTagKey],
+  const { counts: supernovaFilterCounts, list: filteredList } = useSupernovaThreadFilter(
+    props.threads,
+    supernovaFilter,
+    selectedTagKey,
   );
   const {
     layout: threadListV2Layout,
@@ -544,8 +538,7 @@ export function HomeScreen(props: HomeScreenProps) {
     contentOnlyThreadKeys,
     olderSettledShelf,
   } = useThreadListV2({
-    flattenShelves: shouldFlattenSupernovaThreadList(supernovaFilter, selectedTagKey),
-    threads: filteredThreads,
+    ...filteredList,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
     projectRefs: v2ScopedProjectGroup === null ? null : v2ScopedProjectGroup.projectRefs,
@@ -738,6 +731,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pane: sidebarSurface ? "sidebar" : "screen",
       });
     }
+    if (item.type === "v2-favorites") return <ThreadListV2FavoritesHeader count={item.count} />;
     if (item.type === "v2-active-header") {
       return (
         <ThreadListV2ActiveHeader
@@ -1037,6 +1031,8 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt`No threads matching "${{ query: props.searchQuery }}".`}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : supernovaFilter === "favorites" ? (
+      <EmptyState title={gt`No favorites yet`} detail={gt`Star a thread to keep it here.`} />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
         title={gt`No threads in ${{ name: v2ScopedProjectGroup.title }}`}

@@ -1695,6 +1695,14 @@ export function createServerEnvironmentAtoms<R, E>(
       Atom.withLabel(`environment-data:server:settings:${environmentId}`),
     ),
   );
+  const threadFavoritesAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const config = get(configValueAtom(environmentId));
+      return config?.environment.capabilities.threadFavorites
+        ? config.settings.favoriteThreads
+        : null;
+    }),
+  );
   const hiddenThreadTagsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const settings = get(settingsValueAtom(environmentId));
@@ -2006,6 +2014,7 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     updateStateAtom,
     settingsValueAtom,
+    threadFavoritesAtom,
     hiddenThreadTagsAtom,
     threadGroupsEnabledAtom,
     usageModelFilterAtom,

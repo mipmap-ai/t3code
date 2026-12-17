@@ -55,6 +55,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
     },
   },
   {
+    feature: "thread-favorites",
+    load: {
+      de: () => require("./features/thread-favorites/de.json"),
+      es: () => require("./features/thread-favorites/es.json"),
+      fr: () => require("./features/thread-favorites/fr.json"),
+      ja: () => require("./features/thread-favorites/ja.json"),
+      ko: () => require("./features/thread-favorites/ko.json"),
+      pl: () => require("./features/thread-favorites/pl.json"),
+      "pt-BR": () => require("./features/thread-favorites/pt-BR.json"),
+      ru: () => require("./features/thread-favorites/ru.json"),
+      sv: () => require("./features/thread-favorites/sv.json"),
+      zh: () => require("./features/thread-favorites/zh.json"),
+    },
+  },
+  {
     feature: "supernova-mobile",
     load: {
       de: () => require("./features/supernova-mobile/de.json"),

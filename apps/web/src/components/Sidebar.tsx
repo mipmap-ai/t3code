@@ -40,6 +40,7 @@ import {
   isThreadWorking,
 } from "@t3tools/client-runtime/state/thread-inbox";
 import {
+  separateFavoriteThreads,
   deriveThreadListShelves,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
@@ -79,7 +80,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon, StarIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -591,8 +592,18 @@ function useSidebarThreads(input: {
   const taggedThreadCount = allPartitionThreads.filter(
     (thread) => (thread.tags?.length ?? 0) > 0,
   ).length;
-  const filterCounts = countThreadFilters(openThreads, taggedThreadCount);
-  const partition = filterSidebarPartition(fullPartition, threadFilter);
+  const { favorites, rest } = separateFavoriteThreads(
+    fullPartition,
+    (thread: EnvironmentThreadShell) =>
+      supernovaWorkspaceEnabled &&
+      serverConfigs.get(thread.environmentId)?.settings?.favoriteThreads?.[thread.id] === true,
+  );
+  const favoriteRows = threadFilter === "all" || threadFilter === "favorites" ? [...favorites] : [];
+  const filterCounts = countThreadFilters(openThreads, taggedThreadCount, favorites.size);
+  const partition = filterSidebarPartition(
+    threadFilter === "all" ? rest : fullPartition,
+    threadFilter,
+  );
 
   const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
     partition;
@@ -657,6 +668,7 @@ function useSidebarThreads(input: {
           };
         });
   const orderedThreads = [
+    ...favoriteRows.map(([thread]) => thread),
     ...pinnedThreads,
     ...(projectFolders === null
       ? visibleActiveThreads
@@ -665,7 +677,9 @@ function useSidebarThreads(input: {
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
   ];
-  const sectionByThreadKey = new Map<string, SidebarSection>();
+  const sectionByThreadKey = new Map<string, SidebarSection>(
+    favoriteRows.map(([thread, section]) => [threadShellKey(thread), section]),
+  );
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
     [activeThreads, "active"],
@@ -677,7 +691,8 @@ function useSidebarThreads(input: {
   }
   return {
     threadFilter,
-    fullPartition,
+    favoriteRows,
+    tagPartition: threadFilter === "all" ? rest : fullPartition,
     filterCounts,
     ...partition,
     threads,
@@ -724,8 +739,8 @@ function useSidebarThreads(input: {
     visibleActiveThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
-    settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
-    snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
+    settledThreadKeys: new Set(fullPartition.settledThreads.map(threadShellKey)),
+    snoozedThreadKeys: new Set(fullPartition.snoozedThreads.map(threadShellKey)),
     sectionByThreadKey,
     pinnedKeys: pinnedThreads.map(threadShellKey),
     activeKeys: activeThreads.map(threadShellKey),
@@ -1404,7 +1419,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const {
     threadFilter,
-    fullPartition,
+    favoriteRows,
+    tagPartition,
     filterCounts,
     pinnedThreads,
     draggableThreadKeys,
@@ -1480,11 +1496,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const tagLayout = buildSidebarTagLayout({
     statusGroups: (
       [
-        ["pinned", fullPartition.pinnedThreads],
-        ["active", fullPartition.activeThreads],
-        ["working", fullPartition.workingThreads],
-        ["snoozed", fullPartition.snoozedThreads],
-        ["settled", fullPartition.settledThreads],
+        ["pinned", tagPartition.pinnedThreads],
+        ["active", tagPartition.activeThreads],
+        ["working", tagPartition.workingThreads],
+        ["snoozed", tagPartition.snoozedThreads],
+        ["settled", tagPartition.settledThreads],
       ] as const
     ).map(([section, threads]) => ({
       section,
@@ -1632,11 +1648,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeDraftIdForRows,
     draftTerminalLabels,
   );
-  // Draft rows sit above the threads, so jumps and traversal reach them first.
-  // Search hides them, so they drop out while it is open.
-  const listedDraftIds = isSearchingThreads ? EMPTY_DRAFT_IDS : draftIds;
+  const listedDraftIds =
+    isSearchingThreads || threadFilter === "favorites" ? EMPTY_DRAFT_IDS : draftIds;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
-  const orderedRowKeys = [...draftIdByRowKey.keys(), ...orderedThreadKeys];
+  const orderedRowKeys = [
+    ...orderedThreadKeys.slice(0, favoriteRows.length),
+    ...draftIdByRowKey.keys(),
+    ...orderedThreadKeys.slice(favoriteRows.length),
+  ];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
 
@@ -2359,6 +2378,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const canShowEmptyState =
     !isSearchingThreads &&
     threadFilter === "all" &&
+    favoriteRows.length === 0 &&
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
@@ -2407,7 +2427,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           },
         ];
       });
-    if (threadFilter === "tags") {
+    if (threadFilter === "tags" || threadFilter === "favorites") {
       return [];
     }
     if (threadFilter === "running") {
@@ -3956,6 +3976,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
+                      favorite = false,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -3978,6 +3999,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           sortableId={threadKey}
                           contextDrag={isContextDrag}
                           sortableDisabled={
+                            favorite ||
                             renamingThreadKey === threadKey ||
                             !draggableThreadKeys.has(threadKey) ||
                             optimisticDrop !== null
@@ -4085,20 +4107,49 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
                     const items: ReactNode[] = [
-                      <SidebarDraftBlock
-                        key="draft-sessions"
-                        draftIds={draftIds}
-                        routeDraftComposer={routeDraftComposer}
-                        terminalLabels={draftTerminalLabels}
-                        jumpLabelByDraftId={draftJumpLabelById}
-                        projectByKey={projectByKey}
-                        projectIconFallbacksByKey={projectIconFallbacksByKey}
-                        projectDisplayNameByKey={projectDisplayNameByKey}
-                        routeDraftId={routeDraftIdForRows}
-                        layout={rowLayout}
-                        onNavigateToDraft={navigateToDraft}
-                        onDraftContextMenu={handleDraftContextMenu}
-                      />,
+                      ...(favoriteRows.length > 0
+                        ? [
+                            <li
+                              key="favorites"
+                              className="mt-2 flex items-center gap-2 rounded-t-lg border-l-2 border-warning bg-warning/10 px-2 py-1.5 text-xs font-semibold"
+                            >
+                              <StarIcon
+                                className="size-3.5 fill-current text-warning"
+                                aria-hidden
+                              />
+                              <T>Favorites</T>
+                              <span className="text-warning">{favoriteRows.length}</span>
+                            </li>,
+                            ...favoriteRows.map(([thread, section]) =>
+                              renderThreadRow(thread, section, undefined, true),
+                            ),
+                          ]
+                        : threadFilter === "favorites"
+                          ? [
+                              <li
+                                key="empty-favorites"
+                                className="p-4 text-center text-xs text-muted-foreground"
+                              >
+                                <T>No favorites yet</T>
+                              </li>,
+                            ]
+                          : []),
+                      threadFilter !== "favorites" && (
+                        <SidebarDraftBlock
+                          key="draft-sessions"
+                          draftIds={draftIds}
+                          routeDraftComposer={routeDraftComposer}
+                          terminalLabels={draftTerminalLabels}
+                          jumpLabelByDraftId={draftJumpLabelById}
+                          projectByKey={projectByKey}
+                          projectIconFallbacksByKey={projectIconFallbacksByKey}
+                          projectDisplayNameByKey={projectDisplayNameByKey}
+                          routeDraftId={routeDraftIdForRows}
+                          layout={rowLayout}
+                          onNavigateToDraft={navigateToDraft}
+                          onDraftContextMenu={handleDraftContextMenu}
+                        />
+                      ),
                     ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
@@ -4402,7 +4453,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </SidebarSortableContext>
             </DndContext>
           ) : null}
-          {!isSearchingThreads && threadTagsEnabled && threadFilter !== "running" ? (
+          {!isSearchingThreads &&
+          threadTagsEnabled &&
+          (threadFilter === "tags" || threadFilter === "all") ? (
             <SidebarTagSections
               sections={tagLayout.tags.map((section) => ({
                 key: section.key,

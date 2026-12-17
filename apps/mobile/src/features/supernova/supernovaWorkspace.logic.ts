@@ -1,12 +1,13 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadTagKey } from "@t3tools/contracts";
 
-export type SupernovaThreadFilter = "all" | "needs-you" | "running";
+export type SupernovaThreadFilter = "all" | "needs-you" | "running" | "favorites";
 
 export interface SupernovaFilterCounts {
   readonly all: number;
   readonly needsYou: number;
   readonly running: number;
+  readonly favorites: number;
 }
 
 export type SupernovaStatusBandKind = "active" | "working" | "snoozed" | "settled";
@@ -111,17 +112,21 @@ export function threadIsRunning(thread: ThreadAttentionCandidate): boolean {
   );
 }
 
-export function computeSupernovaFilterCounts(
-  threads: ReadonlyArray<ThreadAttentionCandidate>,
+export function computeSupernovaFilterCounts<T extends ThreadAttentionCandidate>(
+  threads: ReadonlyArray<T>,
+  isFavorite?: (thread: T) => boolean,
 ): SupernovaFilterCounts {
   let needsYou = 0;
   let running = 0;
+  let favorites = 0;
   for (const thread of threads) {
+    if (isFavorite?.(thread)) favorites += 1;
     if (threadNeedsAttention(thread)) needsYou += 1;
     if (threadIsRunning(thread)) running += 1;
   }
   return {
     all: threads.length,
+    favorites,
     needsYou,
     running,
   };
@@ -141,9 +146,11 @@ export function filterThreadsBySupernovaFilter<T extends ThreadAttentionCandidat
   threads: ReadonlyArray<T>,
   filter: SupernovaThreadFilter,
   selectedTagKey: string | null = null,
+  isFavorite?: (thread: T) => boolean,
 ): ReadonlyArray<T> {
   return threads.filter((thread) => {
     if (!threadMatchesTagKey(thread, selectedTagKey)) return false;
+    if (filter === "favorites") return isFavorite?.(thread) === true;
     if (filter === "needs-you") return threadNeedsAttention(thread);
     if (filter === "running") return threadIsRunning(thread);
     return true;
@@ -154,7 +161,7 @@ export function shouldFlattenSupernovaThreadList(
   filter: SupernovaThreadFilter,
   selectedTagKey: string | null,
 ): boolean {
-  return filter === "running" || selectedTagKey !== null;
+  return filter === "favorites" || filter === "running" || selectedTagKey !== null;
 }
 
 export interface SupernovaFilterBarLayout {
