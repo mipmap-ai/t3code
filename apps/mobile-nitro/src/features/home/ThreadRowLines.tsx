@@ -1,3 +1,7 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { serverEnvironment } from "../../state/server.ts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadRowProviderInstance } from "@t3tools/client-runtime/state/thread-provider-instance";
 import {
@@ -195,8 +199,9 @@ export function renderThreadRowToken(
   const tertiary = content.tone?.tertiary ?? theme.tertiary;
 
   switch (token.id) {
-    case "title":
-      return (
+    case "title": {
+      const marked = content.title.startsWith("◇ ");
+      const text = (
         <Text
           fontSize={16}
           lineHeight={TITLE_LINE_HEIGHT}
@@ -207,9 +212,18 @@ export function renderThreadRowToken(
           {...(TITLE_TEXT_LAYOUT === undefined ? {} : { layout: TITLE_TEXT_LAYOUT })}
           style={content.titleDimmed || fade ? FADE_STYLE : undefined}
         >
-          {content.title}
+          {marked ? content.title.slice(2) : content.title}
         </Text>
       );
+      return marked ? (
+        <View layout={INLINE_ROW_LAYOUT}>
+          <BotThreadMark title={content.title} environmentId={content.environmentId} />
+          <View layout={FLEX_SHRINK_LAYOUT}>{text}</View>
+        </View>
+      ) : (
+        text
+      );
+    }
     case "projectIcon": {
       if (content.project === null) return null;
       const favicon = (
@@ -536,5 +550,26 @@ export function ThreadRowLines(props: {
         );
       })}
     </>
+  );
+}
+
+export function BotThreadMark({
+  title,
+  environmentId,
+}: {
+  title: string;
+  environmentId: EnvironmentId;
+}) {
+  const result = useAtomValue(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+  const bot = threadBot(title, AsyncResult.getOrElse(result, () => null)?.bots);
+  return bot ? (
+    <View
+      layout={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}
+      style={{ background: botColor(bot.id), cornerRadius: 6 }}
+    >
+      <Icon name="robot" size={14} color="#ffffff" />
+    </View>
+  ) : (
+    <Text fontSize={16}>◇</Text>
   );
 }

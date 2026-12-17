@@ -149,6 +149,10 @@
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"
     },
+    "./bot-editor": {
+      "types": "./src/botEditor.ts",
+      "default": "./src/botEditor.ts"
+    },
     "./scheduled-task-destination": {
       "types": "./src/scheduledTaskDestination.ts",
       "default": "./src/scheduledTaskDestination.ts"

@@ -1,3 +1,4 @@
+import { botPreset } from "@t3tools/client-runtime/bot-editor";
 import { describe, expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -26,6 +27,37 @@ const thread1 = ThreadId.make("thread-1");
 const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
 
 describe("scheduledTaskDraft", () => {
+  it("keeps Bot instructions out of trigger assignments and preserves saved model options", () => {
+    const draft = createDraft(projectA, selection);
+    const bot = {
+      id: "sample",
+      name: "Fixture",
+      instructions: "Review",
+      description: "",
+      enabled: true,
+      projectId: projectB,
+      modelSelection: { ...selection, options: [{ id: "effort", value: "low" }] },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      threadMode: "fresh_session",
+      scheduling: "self",
+      limitMinutes: 3,
+    } as const;
+    const edit = { ...draft, ...botPreset({ kind: "edit", bot }) };
+    expect(edit).toMatchObject({
+      prompt: bot.instructions,
+      limit: "3",
+      modelSelection: bot.modelSelection,
+    });
+    expect(hasScheduledTaskDraftChanges(edit, { ...edit, limit: "" })).toBe(true);
+    expect({ ...draft, ...botPreset({ kind: "trigger", bot }) }).toMatchObject({
+      triggerBotId: bot.id,
+      projectId: projectB,
+      prompt: "",
+      threadId: null,
+    });
+  });
+
   it("defaults new drafts to a new worktree starting from origin in full-access mode", () => {
     const draft = createDraft(projectA, selection);
     expect(draft.workspace).toBe("worktree");

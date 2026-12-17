@@ -32,7 +32,8 @@ vi.mock("react-native", () => ({
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
-  useNavigation: () => ({ isFocused: () => false }),
+  useFocusEffect: () => {},
+  useNavigation: () => ({ isFocused: () => false, navigate: vi.fn() }),
   usePreventRemove: () => {},
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
@@ -64,12 +65,21 @@ vi.mock("../../components/ui/Menu", () => ({
     )),
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
-vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
+vi.mock("./components/SettingsScreen", () => ({
+  SettingsScreen: ({ title, children }: { title: string; children: ReactNode }) => (
+    <>
+      <h1>{title}</h1>
+      {children}
+    </>
+  ),
+}));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsEnvironmentFilterHeader", () => ({
   useSettingsEnvironmentMenu: () => null,
 }));
-vi.mock("./components/ScheduledTaskPromptField", () => ({ ScheduledTaskPromptField: () => null }));
+vi.mock("./components/ScheduledTaskPromptField", () => ({
+  ScheduledTaskPromptField: ({ label }: { label: string }) => <span>{label}</span>,
+}));
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => vi.fn(),
 }));
@@ -126,6 +136,8 @@ vi.mock("./settings-environment-filter", () => ({
     projectGroups: [],
   }),
 }));
+vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "bot:fixture" }));
 vi.mock("../../lib/modelOptions", () => ({
   buildModelOptions: () => [],
   resolveDefaultableModelSelection: () => null,
@@ -155,7 +167,11 @@ import {
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
-import { SettingsScheduledTaskEditRouteScreen } from "./SettingsScheduledTasksRouteScreen";
+import {
+  SettingsScheduledTasksRouteScreen,
+  SettingsScheduledTaskEditRouteScreen,
+  SettingsScheduledTaskNewRouteScreen,
+} from "./SettingsScheduledTasksRouteScreen";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -219,6 +235,60 @@ function button(label: string) {
   return element;
 }
 describe("scheduled task batched edits", () => {
+  it("creates a Bot from the mobile editor without scheduling a task", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    act(() => button("New Bot").click());
+    const created = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!created) throw new Error("Missing new Bot draft");
+    expect(created.draft).toMatchObject({ bot: null, task: null, prompt: "", title: "" });
+    act(() =>
+      startScheduledTaskEditor({
+        ...created,
+        draft: {
+          ...created.draft,
+          title: "Task",
+          prompt: "Prompt",
+          modelSelection: editor.draft.modelSelection,
+        },
+      }),
+    );
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+    expect(container.textContent).toContain("Standing instructions");
+    act(() => button("Select Manage Self").click());
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: {
+        type: "save",
+        create: true,
+        bot: expect.objectContaining({
+          name: "Task",
+          instructions: "Prompt",
+          scheduling: "self",
+          limitMinutes: null,
+          runtimeMode: "approval-required",
+        }),
+      },
+    });
+  });
+
   it("submits the selected interval when saved before React commits", async () => {
     await act(async () => {
       button("Interval").click();

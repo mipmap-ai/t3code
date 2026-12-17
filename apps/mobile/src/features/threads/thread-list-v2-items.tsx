@@ -1,3 +1,5 @@
+import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { useEnvironmentQuery } from "../../state/query";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import type { ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
 import { useAtomValue } from "@effect/atom-react";
@@ -2465,7 +2467,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               )}
               numberOfLines={1}
             >
-              {thread.title}
+              {thread.title.startsWith("◇ ") ? (
+                <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
+              ) : (
+                thread.title
+              )}
             </Text>
             {!inFolder && providerNameLabel ? (
               <Text
@@ -2722,7 +2728,11 @@ export function threadRowItemNode(
           numberOfLines={token.form === "truncate" ? 1 : 2}
           onTextLayout={metrics.onTitleTextLayout}
         >
-          {content.title}
+          {content.title.startsWith("◇ ") ? (
+            <BotThreadTitle title={content.title} environmentId={content.environmentId} />
+          ) : (
+            content.title
+          )}
         </Text>
       );
     case "projectIcon": {
@@ -3059,6 +3069,19 @@ export function ThreadRowLines(props: {
           </View>
         );
       })}
+    </>
+  );
+}
+
+function BotThreadTitle({ title, environmentId }: { title: string; environmentId: EnvironmentId }) {
+  const query = useEnvironmentQuery(
+    serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+  );
+  const bot = threadBot(title, query.data?.bots);
+  if (!bot) return title;
+  return (
+    <>
+      <SymbolView name="robot" size={16} tintColor={botColor(bot.id)} /> {bot.name}
     </>
   );
 }

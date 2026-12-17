@@ -110,7 +110,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   appearance: "paintbrush",
   threadRows: "text.alignleft",
   environments: "desktopcomputer",
-  scheduledTasks: "clock",
+  scheduledTasks: "robot",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   triage: "stethoscope",
@@ -433,8 +433,15 @@ function CommandPaletteContent() {
       {
         key: "scheduledTasks",
         kind: "action",
-        title: m(msg("Scheduled tasks")),
-        searchTerms: ["schedule", "automations", "recurring"],
+        title: m(msg("Bots and scheduled tasks")),
+        searchTerms: [
+          m(msg("Scheduled tasks")),
+          m(msg("New Bot")),
+          m(msg("Add trigger")),
+          "schedule",
+          "automations",
+          "recurring",
+        ],
         run: () => openAppLink({ kind: "settings", screen: { name: "ScheduledTasks" } }),
       },
       {

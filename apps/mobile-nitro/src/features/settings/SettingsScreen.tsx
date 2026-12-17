@@ -387,8 +387,8 @@ function settingsSections(input: {
         },
         {
           id: "scheduled-tasks",
-          icon: "clock",
-          title: m(msg("Scheduled tasks")),
+          icon: "robot",
+          title: m(msg("Bots and scheduled tasks")),
           terms: [
             msg({ context: "settings search keyword" })`automations`,
             msg({ context: "settings search keyword" })`schedule`,

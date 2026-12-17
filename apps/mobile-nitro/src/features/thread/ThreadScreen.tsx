@@ -1147,6 +1147,20 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       ),
     [items],
   );
+  const botMessageId = inspectorPreview ? undefined : routeParams.botMessageId;
+  const needsBotHistory =
+    !!botMessageId &&
+    hasMoreHistory &&
+    !historyLoading &&
+    !historyError &&
+    !userMessages.some((message) => message.id === botMessageId);
+  useEffect(() => {
+    if (!needsBotHistory || !botMessageId) return;
+    void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
+      environmentId,
+      input: { threadId, throughEntryId: botMessageId },
+    });
+  }, [environmentId, threadId, botMessageId, needsBotHistory]);
   // The outbox retires its stand-in once the thread list counts the message, which lands before
   // this thread's own detail does; keep showing it until the detail lists a message too.
   const listsMessage = userMessages.length > 0;
@@ -1471,6 +1485,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     () => (
       <List
         dataSource={rows}
+        {...(botMessageId
+          ? { anchorItem: { type: "user-message" as const, key: botMessageId, alignment: 0.2 } }
+          : {})}
         renderers={renderers}
         estimatedItemSize={140}
         // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
@@ -1483,7 +1500,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         layout={{ flex: 1 }}
       />
     ),
-    [rows, contentSides.left, contentSides.right],
+    [rows, contentSides.left, contentSides.right, botMessageId],
   );
 
   const providerSubagentProvider =

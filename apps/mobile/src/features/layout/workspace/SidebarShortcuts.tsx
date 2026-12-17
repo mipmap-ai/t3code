@@ -73,6 +73,14 @@ export function ShortcutSheet({
           />
         ))}
         <ListRow
+          icon="robot"
+          label={gt`Bots`}
+          onPress={() => {
+            close();
+            openSettings(navigation, "SettingsScheduledTasks");
+          }}
+        />
+        <ListRow
           icon="slider.horizontal.3"
           label={gt`Customize sidebar`}
           onPress={() => {

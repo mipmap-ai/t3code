@@ -130,6 +130,8 @@ import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { assertNotLinked } from "./linkOrigin.ts";
+import { canManageTrigger } from "../scheduledTasks/UltraBots.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -2663,6 +2665,17 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const botAuthority = Effect.fn("OrchestratorMcpService.botAuthority")(function* (
+    scope: McpInvocationScope,
+    task?: ScheduledTask,
+  ) {
+    yield* assertNotLinked({ scope, caller: undefined }, "access scheduled tasks");
+    if (!scope.thread) return undefined;
+    const threadId = scope.thread.threadId;
+    return yield* scheduledTasks
+      .botAuthority(threadId, task)
+      .pipe(Effect.mapError((e) => failure("invalid_request", e.message)));
+  });
   /**
    * A scheduled task the caller may change: one whose runs execute at modes no
    * broader than the caller's own, so editing its prompt cannot run work above
@@ -2722,7 +2735,18 @@ const make = Effect.gen(function* () {
               requestKey: input.clientRequestId,
               operation: "schedule-task",
             });
+      const bot = yield* botAuthority(scope);
+      if (bot && projectId === bot.projectId) {
+        yield* resolveRuntimeMode(limits.runtimeMode, bot.runtimeMode);
+        yield* resolveInteractionMode(limits.interactionMode, bot.interactionMode);
+      }
+      if (
+        bot?.scheduling === "self" &&
+        (projectId !== bot.projectId || input.schedule.type === "webhook")
+      )
+        return yield* failure("invalid_request", "Only personal time schedules are allowed.");
       const upsertInput: ScheduledTaskUpsertInput = {
+        ...(bot && projectId === bot.projectId ? { botId: bot.id } : {}),
         title,
         prompt: input.prompt,
         enabled: input.enabled ?? true,
@@ -2754,10 +2778,13 @@ const make = Effect.gen(function* () {
             ),
           );
         const replayed = tasks.find((candidate) => candidate.id === replayedId);
-        if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
+        if (replayed !== undefined) {
+          yield* botAuthority(scope, replayed);
+          yield* requireScheduledTaskWithinLimits(replayed, limits);
+        }
       }
       const { task } = yield* scheduledTasks
-        .upsert(upsertInput)
+        .upsert(upsertInput, bot?.id)
         .pipe(
           Effect.mapError((error) =>
             failure("orchestration_error", `Could not schedule task: ${error.message}`),
@@ -2768,6 +2795,7 @@ const make = Effect.gen(function* () {
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
+        const bot = yield* botAuthority(scope);
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -2780,6 +2808,7 @@ const make = Effect.gen(function* () {
           tasks: tasks
             .filter(
               (task) =>
+                (!bot || canManageTrigger(bot, task)) &&
                 (projectId === undefined || task.projectId === projectId) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
@@ -2797,6 +2826,9 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        const bot = yield* botAuthority(scope, existing);
+        if (bot?.scheduling === "self" && input.schedule?.type === "webhook")
+          return yield* failure("invalid_request", "Only personal time schedules are allowed.");
         if (
           input.bindToCurrentThread === true &&
           (parent === undefined || parent.thread.projectId !== existing.projectId)
@@ -2874,6 +2906,7 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        yield* botAuthority(scope, existing);
         yield* scheduledTasks
           .delete({ id: existing.id })
           .pipe(

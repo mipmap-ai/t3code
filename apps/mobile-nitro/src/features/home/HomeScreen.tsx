@@ -1537,7 +1537,15 @@ function ChatsContent() {
     changeQuery(text);
   };
   // Android keeps Environment and Project in this menu; iOS shows them as chips above the list.
-  const headerFilterGroups = [
+  const headerFilterGroups: FilterGroup[] = [
+    {
+      items: [{ id: "bots", title: m(msg("Bots")), group: m(msg("Bots")), on: false }],
+      select: (id) => {
+        if (id !== "bots") return false;
+        openAppLink({ kind: "settings", screen: { name: "ScheduledTasks" } });
+        return true;
+      },
+    },
     ...(Platform.OS === "android" && environmentCount > 0 ? chipGroups : []),
     ...(searchHistoryGroup === null ? [] : [searchHistoryGroup]),
   ];

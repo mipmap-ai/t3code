@@ -44,6 +44,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
@@ -3427,3 +3428,79 @@ it.effect.each([{ requested: "werkstatt/baseline", blocking: "werkstatt" }])(
       }).pipe(Effect.provide(harness.layer));
     }),
 );
+
+it.effect("a shared Bot thread uses the edited provider and approval mode on its next wake", () => {
+  const harness = makeHarness({ adapters: [adapter, claudeAdapter] });
+  const scheduler = ScheduledTasks.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        harness.layer,
+        NodeCrypto.layer,
+        Scheduler.layer,
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        ManagedPolicy.layerTest(),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const tasks = yield* ScheduledTasks.ScheduledTaskService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const bot = {
+      id: "fixture",
+      name: "Fixture",
+      description: "",
+      instructions: "Review fixtures.",
+      enabled: true,
+      projectId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      threadMode: "continue",
+      scheduling: "disabled",
+      limitMinutes: null,
+    } as const;
+    yield* tasks.botCommand({ type: "save", create: true, bot });
+    const first = yield* tasks.botCommand({ type: "run", id: bot.id, assignment: "One" });
+    assert.isDefined(first.threadId);
+    yield* tasks.botCommand({
+      type: "save",
+      create: false,
+      bot: {
+        ...bot,
+        runtimeMode: "approval-required",
+        modelSelection: claudeModelSelection,
+        threadMode: "fresh_session",
+      },
+    });
+    const second = yield* tasks.botCommand({ type: "run", id: bot.id, assignment: "Two" });
+    assert.equal(first.threadId, second.threadId);
+    const { runs } = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    assert.lengthOf(runs, 2);
+    const actual = yield* threads.getThreadProjection(runs[0]!.threadId);
+    assert.equal(actual.thread.runtimeMode, "approval-required");
+    const latest = actual.runs.find((run) => run.id === runs[0]?.runId);
+    assert.deepEqual(latest?.modelSelection, claudeModelSelection);
+    assert.equal(latest?.status, runs[0]?.status);
+    assert.equal(
+      actual.messages.find((message) => message.id === runs[0]?.messageId)?.text,
+      "Review fixtures.\n\nTwo",
+    );
+
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
+      BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
+    yield* tasks.botCommand({
+      type: "save",
+      create: false,
+      bot: { ...bot, threadMode: "new_thread" },
+    });
+    yield* Effect.flip(tasks.botCommand({ type: "run", id: bot.id, assignment: "Three" }));
+    const history = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    const recovered = history.runs.find((run) => run.assignment === "Three");
+    assert.isDefined(recovered);
+    assert.notEqual(recovered.threadId, first.threadId);
+    yield* Effect.flip(tasks.botAuthority(recovered.threadId));
+    const projection = yield* threads.getThreadProjection(recovered.threadId);
+    assert.equal(projection.runs[0]?.id, recovered.runId);
+  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
+});

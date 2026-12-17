@@ -191,6 +191,8 @@ const layerMemorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, (
 const layerUnusedScheduledTaskStub = Layer.succeed(
   ScheduledTaskService.ScheduledTaskService,
   ScheduledTaskService.ScheduledTaskService.of({
+    botAuthority: () => Effect.undefined,
+    botCommand: () => Effect.die("unused in this test"),
     list: () => Effect.succeed({ tasks: [] }),
     find: () => Effect.succeed(null),
     findSettled: () => Effect.succeed(null),

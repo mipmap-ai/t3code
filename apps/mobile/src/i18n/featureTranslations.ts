@@ -25,6 +25,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
     },
   },
   {
+    feature: "ultra-bots",
+    load: {
+      de: () => require("./features/ultra-bots/de.json"),
+      es: () => require("./features/ultra-bots/es.json"),
+      fr: () => require("./features/ultra-bots/fr.json"),
+      ja: () => require("./features/ultra-bots/ja.json"),
+      ko: () => require("./features/ultra-bots/ko.json"),
+      pl: () => require("./features/ultra-bots/pl.json"),
+      "pt-BR": () => require("./features/ultra-bots/pt-BR.json"),
+      ru: () => require("./features/ultra-bots/ru.json"),
+      sv: () => require("./features/ultra-bots/sv.json"),
+      zh: () => require("./features/ultra-bots/zh.json"),
+    },
+  },
+  {
     feature: "ultra-push",
     load: {
       de: () => require("./features/ultra-push/de.json"),

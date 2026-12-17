@@ -368,6 +368,7 @@ export function migratePersistedTurnBookmarkState(persisted: unknown): Persisted
 }
 
 export interface TurnBookmarkRevealRequest {
+  readonly source?: "bot";
   readonly requestId: number;
   readonly threadKey: string;
   readonly messageId: MessageId;
@@ -953,12 +954,14 @@ export function isTurnMessageBookmarked(
 }
 
 export function requestTurnBookmarkReveal(input: {
+  readonly source?: "bot";
   readonly threadKey: string;
   readonly messageId: MessageId;
 }): TurnBookmarkRevealRequest {
   nextBookmarkRevealId += 1;
   const request: TurnBookmarkRevealRequest = {
     requestId: nextBookmarkRevealId,
+    ...(input.source ? { source: input.source } : {}),
     threadKey: input.threadKey,
     messageId: input.messageId,
   };

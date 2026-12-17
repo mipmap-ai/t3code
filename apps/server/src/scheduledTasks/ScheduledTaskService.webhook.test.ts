@@ -416,6 +416,37 @@ it.effect("logs but does not run deliveries to a disabled task, and refuses run 
   ),
 );
 
+it.effect("a paused Bot rejects its enabled webhook before accepting a delivery", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const input = yield* webhookTaskInput();
+      const bot = {
+        id: "hook-bot",
+        name: "Review",
+        instructions: "Review fixtures.",
+        description: "",
+        enabled: true,
+        projectId: input.projectId,
+        modelSelection: input.modelSelection,
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+      } as const;
+      yield* service.botCommand({ type: "save", bot, create: true });
+      const { task } = yield* service.upsert({ ...input, botId: bot.id });
+      yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+      assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "disabled");
+      assert.equal(yield* Queue.size(launches), 0);
+      assert.isTrue((yield* service.find(task.id))?.enabled);
+      yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
+      const resumed = yield* service.find(task.id);
+      assert.isNull(resumed?.nextRunAt);
+      assert.equal(resumed?.webhook?.path, task.webhook?.path);
+    }),
+  ),
+);
 it.effect("keeps credential headers and query values out of the delivery log", () =>
   withService(({ service }) =>
     Effect.gen(function* () {

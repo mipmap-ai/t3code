@@ -1,4 +1,7 @@
 import {
+  type BotCommand,
+  type BotResult,
+  type UltraBot,
   CommandId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -28,6 +31,7 @@ import {
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
+import { makeBots } from "./UltraBots.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -262,6 +266,8 @@ interface ScheduledTaskRow {
   readonly last_run_status: string;
   readonly last_run_error: string | null;
   readonly run_count: number;
+  readonly bot_id: string | null;
+  readonly creator_bot_id: string | null;
   readonly gate_script: string | null;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
@@ -288,6 +294,11 @@ interface WebhookDeliveryRow {
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
+    readonly botCommand: (input: BotCommand) => Effect.Effect<BotResult, ScheduledTaskError>;
+    readonly botAuthority: (
+      threadId: ThreadId,
+      task?: ScheduledTask,
+    ) => Effect.Effect<UltraBot | undefined, ScheduledTaskError>;
     readonly list: () => Effect.Effect<ScheduledTaskListResult, ScheduledTaskError>;
     readonly find: (id: ScheduledTaskId) => Effect.Effect<ScheduledTask | null, ScheduledTaskError>;
     /** Like `find`, but waits out a run in progress so `nextRunAt` reflects its completion. */
@@ -297,6 +308,7 @@ export class ScheduledTaskService extends Context.Service<
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      creatorBotId?: string,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
@@ -455,6 +467,8 @@ const decodeRow = Effect.fnUntraced(
     const modelSelection = yield* decodeModelSelectionJson(row.model_selection_json);
     return yield* decodeTask({
       id: row.task_id,
+      ...(row.bot_id == null ? {} : { botId: row.bot_id }),
+      ...(row.creator_bot_id == null ? {} : { creatorBotId: row.creator_bot_id }),
       title: row.title,
       prompt: row.prompt,
       enabled: row.enabled === 1,
@@ -497,7 +511,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
-    WHERE enabled = 1 AND next_run_at IS NOT NULL
+    WHERE enabled = 1 AND (bot_id IS NULL OR bot_id IN (SELECT id FROM ultra_bots WHERE json_extract(definition,'$.enabled')=1)) AND next_run_at IS NOT NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
@@ -531,6 +545,7 @@ export const layer = Layer.effect(
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
+    const bots = yield* makeBots;
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serviceScope = yield* Effect.scope;
@@ -615,7 +630,7 @@ export const layer = Layer.effect(
         last_run_status,
         last_run_error,
         run_count,
-        gate_script,
+        bot_id,creator_bot_id,gate_script,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -658,7 +673,7 @@ export const layer = Layer.effect(
         last_run_status,
         last_run_error,
         run_count,
-        gate_script,
+        bot_id,creator_bot_id,gate_script,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -752,7 +767,7 @@ export const layer = Layer.effect(
           last_run_status,
           last_run_error,
           run_count,
-          gate_script,
+          bot_id,creator_bot_id,gate_script,
           webhook_token,
           webhook_secret
         )
@@ -778,7 +793,7 @@ export const layer = Layer.effect(
           ${task.lastRunStatus},
           ${task.lastRunError},
           ${task.runCount},
-          ${task.gateScript ?? null},
+          ${task.botId ?? null},${task.creatorBotId ?? null},${task.gateScript ?? null},
           ${webhook.token},
           ${webhook.secret}
         WHERE ${requireExisting ? 0 : 1} = 1
@@ -1233,15 +1248,22 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        const binding = active.botId ? yield* bots.load(active.botId) : undefined;
+        if (binding && !binding.bot.enabled) {
+          if (webhook) return yield* new WebhookDeliverySkipped({ reason: "Bot is paused." });
+          if (trigger === "manual") return yield* taskError("Bot is paused.");
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const boundId = binding?.threadId ?? active.threadId;
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         const checksQueuedRun =
-          trigger === "scheduled" && active.schedule.type !== "once" && active.threadId !== null;
-        if (checksQueuedRun && active.threadId !== null) {
+          trigger === "scheduled" && active.schedule.type !== "once" && boundId !== null;
+        if (checksQueuedRun && boundId !== null) {
           const occurrence = yield* unfinishedOccurrence(
             active.id,
-            ThreadId.make(active.threadId),
-            scheduledTaskThreadMode(active) === "fresh_session",
+            ThreadId.make(boundId),
+            (binding?.bot.threadMode ?? scheduledTaskThreadMode(active)) === "fresh_session",
           ).pipe(Effect.orElseSucceed(() => null));
           if (occurrence !== null) {
             yield* rescheduleMissedRun(
@@ -1355,8 +1377,9 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          active.threadId === null
+        const result = active.botId
+          ? yield* Effect.exit(bots.wake(active.botId, commandId, messageId, prompt, active))
+          : active.threadId === null
             ? yield* Effect.exit(
                 resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
                   Effect.flatMap((workspaceStrategy) =>
@@ -1551,7 +1574,7 @@ export const layer = Layer.effect(
         const readVersion = yield* dueTasks.version;
         const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+        WHERE enabled = 1 AND (bot_id IS NULL OR bot_id IN (SELECT id FROM ultra_bots WHERE json_extract(definition,'$.enabled')=1)) AND next_run_at IS NOT NULL AND last_run_status <> 'running'
       `.pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1726,12 +1749,14 @@ export const layer = Layer.effect(
       ),
     );
 
+    yield* scheduler.register("bot-timeouts", bots.expire());
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
       listRows().pipe(
-        Effect.map((tasks) => ({
+        Effect.zipWith(bots.list(), (tasks, definitions) => ({
           tasks,
+          ...(definitions.length ? { bots: definitions } : {}),
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1775,7 +1800,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (input, creatorBotId) {
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -1803,6 +1828,24 @@ export const layer = Layer.effect(
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const botId = existingTask?.botId ?? input.botId;
+      if (existingTask && input.botId && existingTask.botId !== input.botId)
+        return yield* taskError("Cannot change a trigger's Bot.");
+      const bot = botId ? (yield* bots.load(botId)).bot : undefined;
+      if (!bot && !input.prompt.trim()) return yield* taskError("A scheduled task needs a prompt.");
+      if (bot) {
+        if (input.gateScript) return yield* taskError("Bot triggers cannot run gate scripts.");
+        input = {
+          ...input,
+          projectId: bot.projectId,
+          modelSelection: bot.modelSelection,
+          runtimeMode: bot.runtimeMode,
+          interactionMode: bot.interactionMode,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+        };
+      }
       const threadMode = resolveThreadMode(input, existingTask);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
@@ -1904,8 +1947,11 @@ export const layer = Layer.effect(
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const creator = existingTask ? existingTask.creatorBotId : creatorBotId;
       const task: ScheduledTask = {
         id,
+        ...(botId ? { botId } : {}),
+        ...(creator ? { creatorBotId: creator } : {}),
         title: input.title,
         prompt: input.prompt,
         enabled: input.enabled,
@@ -1918,7 +1964,7 @@ export const layer = Layer.effect(
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
-        creationSource: input.creationSource ?? "web",
+        creationSource: existingTask?.creationSource ?? input.creationSource ?? "web",
         createdAt: existingTask?.createdAt ?? iso(now),
         updatedAt: iso(now),
         nextRunAt: scheduleUnchanged
@@ -1941,25 +1987,45 @@ export const layer = Layer.effect(
       return { task: (yield* findTask(id)) ?? task };
     });
 
+    const checkEnable = Effect.fn("ScheduledTaskService.checkEnable")(function* (
+      existing: Pick<ScheduledTask, "id" | "schedule" | "runtimeMode" | "threadId">,
+    ) {
+      if (existing.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
+        return yield* taskError(webhookPolicyBlock, { taskId: existing.id });
+      }
+      const modeDenial =
+        existing.threadId === null
+          ? managedRuntimeModeDenial(managedPolicy.summary, existing.runtimeMode)
+          : undefined;
+      if (modeDenial !== undefined) {
+        return yield* taskError(modeDenial, { taskId: existing.id });
+      }
+    });
+
+    const resumeTriggers = Effect.fn("ScheduledTaskService.resumeTriggers")(function* (
+      bot: UltraBot,
+    ) {
+      const now = yield* localNow;
+      const rows = yield* sql<
+        Pick<ScheduledTaskRow, "task_id" | "schedule_json" | "next_run_at">
+      >`SELECT task_id,schedule_json,next_run_at FROM scheduled_tasks WHERE bot_id=${bot.id} AND enabled=1`;
+      for (const row of rows) {
+        const id = ScheduledTaskId.make(row.task_id);
+        const schedule = yield* decodeScheduleJson(row.schedule_json);
+        if (schedule.type === "once" && row.next_run_at === null) continue;
+        yield* checkEnable({ id, schedule, runtimeMode: bot.runtimeMode, threadId: null });
+        const task = { enabled: true, schedule };
+        yield* requireFutureOnce(task, now, id);
+        yield* sql`UPDATE scheduled_tasks SET next_run_at=${nextRunAt(task, now)}, updated_at=${iso(now)} WHERE task_id=${id}`;
+      }
+    });
+
     const setEnabled: ScheduledTaskService["Service"]["setEnabled"] = Effect.fn(
       "ScheduledTaskService.setEnabled",
     )(function* (input) {
       const existing = yield* loadTask(input.id);
       if (existing.enabled === input.enabled) return { task: existing };
-      if (
-        input.enabled &&
-        existing.schedule.type === "webhook" &&
-        webhookPolicyBlock !== undefined
-      ) {
-        return yield* taskError(webhookPolicyBlock, { taskId: input.id });
-      }
-      const modeDenial =
-        input.enabled && existing.threadId === null
-          ? managedRuntimeModeDenial(managedPolicy.summary, existing.runtimeMode)
-          : undefined;
-      if (modeDenial !== undefined) {
-        return yield* taskError(modeDenial, { taskId: input.id });
-      }
+      if (input.enabled) yield* checkEnable(existing);
       const now = yield* localNow;
       yield* requireFutureOnce(
         { enabled: input.enabled, schedule: existing.schedule },
@@ -2624,7 +2690,7 @@ export const layer = Layer.effect(
             yield* observe("rate_limited");
             return yield* releaseClaim({ _tag: "rate_limited", outcome: "rate_limited" } as const);
           }
-          if (!task.enabled) {
+          if (!task.enabled || (task.botId && !(yield* bots.load(task.botId)).bot.enabled)) {
             yield* log("disabled");
             yield* observe("disabled");
             return { _tag: "disabled" as const };
@@ -3003,6 +3069,12 @@ export const layer = Layer.effect(
     yield* scheduler.register("webhook-coalescing", dispatchPending());
 
     return ScheduledTaskService.of({
+      botCommand: Effect.fn("ScheduledTaskService.botCommand")((input: BotCommand) =>
+        bots
+          .command(input, resumeTriggers)
+          .pipe(Effect.tap(() => (input.type === "history" ? Effect.void : notifyChanged))),
+      ),
+      botAuthority: bots.authority,
       list,
       find: findTask,
       findSettled,

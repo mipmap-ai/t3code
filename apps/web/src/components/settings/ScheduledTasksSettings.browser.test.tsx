@@ -12,6 +12,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
+  type UltraBot,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -64,9 +65,11 @@ const state = vi.hoisted(() => ({
   tasksLoaded: true,
   remove: vi.fn(),
   tasks: [] as ScheduledTask[],
+  bots: [] as UltraBot[],
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
+  bot: vi.fn(),
   upsert: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
@@ -87,9 +90,11 @@ function setup() {
   state.tasksLoaded = true;
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.tasks = [task];
+  state.bots = [];
   state.secondary = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
+  state.bot.mockReset().mockReturnValue(Effect.succeed({ runs: [] }));
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   permissions.clear();
   taskLists.clear();
@@ -154,6 +159,11 @@ vi.mock(import("../../state/server"), async (original) => {
       providersValueAtom: (() => state.providers) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
         taskList(environmentId)) as never,
+      botCommand: {
+        ...actual.serverEnvironment.botCommand,
+        run: state.bot,
+        permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
+      },
       upsertScheduledTask: {
         ...actual.serverEnvironment.upsertScheduledTask,
         run: state.upsert,
@@ -176,7 +186,7 @@ vi.mock(import("../../state/query"), async (original) => ({
     data:
       request === null || request === threadFamilyRead
         ? request
-        : { tasks: state.tasksLoaded ? state.tasks : [] },
+        : { tasks: state.tasksLoaded ? state.tasks : [], bots: state.bots },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -250,6 +260,89 @@ async function fillTitleAndPrompt() {
 }
 
 describe("ScheduledTasksSettings", () => {
+  it("creates a manual Bot with the selected reasoning and no implicit trigger", async () => {
+    const selection = setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await expect.element(page.getByRole("heading", { name: "New Bot" })).toBeVisible();
+    for (const label of ["Disabled", "Approval required", "New thread each run"]) {
+      await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+    }
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Fixture");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Review fixtures",
+    );
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: {
+          type: "save",
+          create: true,
+          bot: expect.objectContaining({
+            instructions: "Review fixtures",
+            name: "Fixture",
+            modelSelection: selection,
+            limitMinutes: null,
+            scheduling: "disabled",
+            runtimeMode: "approval-required",
+          }),
+        },
+      }),
+    );
+    expect(state.upsert).not.toHaveBeenCalled();
+  });
+
+  it("opens an owned trigger from the directory without copying instructions or exposing model overrides", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "fixture",
+        name: "Reviewer",
+        description: "",
+        instructions: "Check issues",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.tasks = [
+      ...state.tasks,
+      {
+        ...task,
+        id: ScheduledTaskId.make("trigger"),
+        title: "Morning",
+        botId: "fixture",
+        threadId: null,
+      },
+    ];
+    await using screen = await render(<ScheduledTasksSettings />);
+    await expect.element(screen.getByText("Trigger · Morning")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Edit", exact: true }).first())
+      .toBeVisible();
+    await screen.getByRole("button", { name: "Add trigger" }).click();
+    await expect.element(page.getByRole("heading", { name: "Add trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Optional assignment and context" }))
+      .toHaveValue("");
+    expect(page.getByRole("dialog").getByText("Model", { exact: true }).query()).toBeNull();
+    await page.getByRole("button", { name: "Save trigger" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({ botId: "fixture", prompt: "", modelSelection: selection }),
+      }),
+    );
+    expect(state.bot).not.toHaveBeenCalled();
+  });
+
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
     setup();
     await using screen = await render(
