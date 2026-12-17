@@ -154,6 +154,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadPinReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
+  threadFavorites: Schema.optionalKey(Schema.Boolean),
   /** Matches tag names ignoring case and keeps tag colors in server settings; edit tags only where present. */
   tagWatch: Schema.optionalKey(Schema.Boolean),
   threadTags: Schema.optionalKey(Schema.Boolean),

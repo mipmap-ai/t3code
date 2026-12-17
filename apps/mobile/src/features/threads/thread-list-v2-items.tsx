@@ -17,6 +17,7 @@ import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
 import { staleThreadRowEnvironmentIdsAtom, threadEnvironment } from "../../state/threads";
+import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 import type { ThreadMoveDestination } from "./threadOrder";
@@ -435,6 +436,27 @@ const ACTIVE_HEADER_COPY = {
   collapse: msg("Collapses the active threads."),
   expand: msg("Expands the active threads."),
 } as const;
+
+export function ThreadListV2FavoritesHeader({ count }: { readonly count: number }) {
+  const { themeAppearance } = useAppearancePreferences();
+  const band = SUPERNOVA_STATUS_BANDS[themeAppearance].working;
+  return (
+    <View className="bg-screen px-2 pt-2">
+      <View
+        className="flex-row items-center gap-2 rounded-t-lg border-l-2 px-3 py-2"
+        style={{ backgroundColor: band.wash, borderLeftColor: band.accent }}
+      >
+        <SymbolView name="star.fill" size={15} tintColorClassName="accent-warning-foreground" />
+        <Text className="font-t3-semibold text-foreground">
+          <T>Favorites</T>
+        </Text>
+        <Text className="text-xs font-t3-semibold" style={{ color: band.badgeText }}>
+          {count}
+        </Text>
+      </View>
+    </View>
+  );
+}
 
 export const ThreadListV2ActiveHeader = memo(function ThreadListV2ActiveHeader(props: {
   readonly count: number;
@@ -2084,7 +2106,41 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow || hostPressure);
+  const favorite = useAtomValue(
+    serverEnvironment.threadFavoritesAtom(thread.environmentId),
+    (entries) => (entries === null ? null : entries[thread.id] === true),
+  );
+  const canFavorite = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(thread.environmentId),
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  const star =
+    favorite !== null && (canFavorite || favorite) && !props.selectionMode ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: favorite, disabled: !canFavorite }}
+        accessibilityLabel={favorite ? gt`Remove from favorites` : gt`Add to favorites`}
+        hitSlop={8}
+        disabled={!canFavorite}
+        className="size-7 items-center justify-center"
+        onPress={(event) => {
+          event.stopPropagation();
+          void updateSettings({
+            environmentId: thread.environmentId,
+            input: { patch: { favoriteThreads: { [thread.id]: favorite ? null : true } } },
+          });
+        }}
+      >
+        <SymbolView
+          name={favorite ? "star.fill" : "star"}
+          size={16}
+          tintColorClassName={
+            favorite ? "accent-warning-foreground" : rowAppearance.mutedIconTintClassName
+          }
+        />
+      </Pressable>
+    ) : null;
+  const hasTopTrailing = Boolean(star || props.hasQueuedMessages || pinnedRow || hostPressure);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2129,6 +2185,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         hasTopTrailing ? (
           <>
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
+            {star}
             {pinnedRow ? (
               <SymbolView
                 name="pin"
@@ -2433,6 +2490,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
+          {star}
           {pinnedRow ? (
             <SymbolView
               name="pin"

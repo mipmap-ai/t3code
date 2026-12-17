@@ -1,5 +1,8 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
+import { useFeatureEnabled } from "../../featureControls";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
@@ -56,6 +59,7 @@ import {
   GitBranchIcon,
   HourglassIcon,
   MessageCircleQuestionIcon,
+  StarIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
@@ -1444,6 +1448,38 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SquarePenIcon aria-hidden className={draftPenClassName} />
     </SharedTooltipTrigger>
   ) : null;
+  const favoritesEnabled = useFeatureEnabled("supernovaWorkspace");
+  const favorite = useAtomValue(
+    serverEnvironment.threadFavoritesAtom(thread.environmentId),
+    (entries) => (entries === null ? null : entries[thread.id] === true),
+  );
+  const canFavorite = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(thread.environmentId),
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  const star =
+    favoritesEnabled && favorite !== null && (canFavorite || favorite) ? (
+      <button
+        type="button"
+        aria-pressed={favorite}
+        disabled={!canFavorite}
+        aria-label={favorite ? gt`Remove from favorites` : gt`Add to favorites`}
+        className={cn(
+          "inline-flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-accent focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring",
+          favorite ? "text-warning" : "text-sidebar-muted-foreground hover:text-warning",
+        )}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          void updateSettings({
+            environmentId: thread.environmentId,
+            input: { patch: { favoriteThreads: { [thread.id]: favorite ? null : true } } },
+          });
+        }}
+      >
+        <StarIcon aria-hidden className={cn("size-3.5", favorite && "fill-current")} />
+      </button>
+    ) : null;
   const showPin =
     props.isPinned && (!sortable?.isDragging || (props.dragOverPinned && props.dropVerb === null));
   const pinIndicator = showPin ? (
@@ -1951,6 +1987,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : multiline ? (
               titleLineItems
             ) : null}
+            {star}
             {pinIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2205,6 +2242,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {renderLine("top", topTokens.slice(0, leadingTopTokens))}
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
+              {star}
               {pinIndicator}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}

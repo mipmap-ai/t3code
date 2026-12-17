@@ -649,6 +649,49 @@ describe("sidebar settle sweep", () => {
   });
 });
 
+describe("sidebar favorites", () => {
+  it("shows the starred row once above projects and filters out other threads", async () => {
+    using stack = new DisposableStack();
+    const activeProject = project("active");
+    const threads = [threadShell(activeProject.id, 0), threadShell(activeProject.id, 1)];
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          activeProject.environmentId,
+          {
+            environment: { capabilities: { threadFavorites: true } },
+            settings: { favoriteThreads: { "thread-1": true } },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    stack.defer(() => {
+      vi.mocked(useProjects).mockReset();
+      vi.mocked(useQuietThreadShells).mockReset();
+      vi.mocked(useServerConfigs).mockReset();
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/local/thread-0" },
+    );
+    const favorite = screen.getByText("Thread 1");
+    await expect.element(favorite).toBeVisible();
+    expect(
+      favorite.element().compareDocumentPosition(screen.getByText("Thread 0").element()) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(screen.getByTestId("supernova-thread-filter-favorites"));
+    await expect.element(screen.getByText("Thread 0")).not.toBeInTheDocument();
+    await expect.element(favorite).toBeVisible();
+    await userEvent.click(screen.getByTestId("supernova-thread-filter-all"));
+    await expect.element(screen.getByText("Thread 0")).toBeVisible();
+  });
+});
+
 describe("sidebar thread click", () => {
   // regression: #40715 macOS counts quick clicks on different rows, so the next row got detail 2 and was ignored
   it("opens another thread when the click arrives with a double-click count", async () => {
