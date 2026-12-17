@@ -9,10 +9,12 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/in
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { act, render } from "../../test/render";
 import { RightPanelTabs, type RightPanelTabsProps } from "./RightPanelTabs";
+import { WorkspaceTitlebarControls } from "./chat/PanelLayoutControls";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 
 const navigateHistory = vi.hoisted(() => vi.fn());
 const showContextMenu = vi.hoisted(() => vi.fn());
+vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
 vi.mock("../navigationHistory", () => ({ canNavigateHistory: () => true, navigateHistory }));
 vi.mock(import("../localApi"), async (original) => ({
   ...(await original()),
@@ -267,5 +269,61 @@ describe("duplicate view surface", () => {
     );
 
     await expect.element(screen.getByRole("button", { name: "Duplicate view" })).toBeVisible();
+  });
+});
+
+describe("desktop titlebar controls no-drag cutout", () => {
+  it("expands the no-drag cutout and tabbar inset to cover the maximize toggle beside wide controls", async () => {
+    const onToggleMaximized = vi.fn();
+    await using screen = await render(
+      <div className="relative flex h-96 w-[900px]">
+        <WorkspaceTitlebarControls
+          showMaximizeControl
+          rightPanelOpen
+          animationsActive={false}
+          maximized={false}
+          onToggleMaximized={onToggleMaximized}
+          maximizeShortcutLabel={null}
+        >
+          <div className="flex items-center gap-1">
+            <div className="w-[120px] shrink-0">Studio / Focus</div>
+            <button type="button" className="size-7 shrink-0">
+              Terminal
+            </button>
+            <button type="button" className="size-7 shrink-0">
+              Panel
+            </button>
+          </div>
+        </WorkspaceTitlebarControls>
+        <RightPanelTabs
+          {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+          surfaces={[DIFF_SURFACE]}
+          activeSurfaceId={DIFF_SURFACE.id}
+        >
+          <div data-testid="surface-content" />
+        </RightPanelTabs>
+      </div>,
+    );
+
+    const maximizeButton = screen.getByRole("button", { name: "Maximize panel" });
+    await expect.element(maximizeButton).toBeVisible();
+
+    const tabbar = screen.container.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+    const cutout = tabbar.querySelector<HTMLElement>("[data-titlebar-controls-no-drag-cutout]")!;
+    expect(cutout).not.toBeNull();
+
+    await vi.waitFor(() => {
+      const maximizeRect = maximizeButton.element().getBoundingClientRect();
+      const cutoutRect = cutout.getBoundingClientRect();
+      expect(cutoutRect.left).toBeLessThanOrEqual(maximizeRect.left);
+      expect(cutoutRect.right).toBeGreaterThanOrEqual(maximizeRect.right);
+
+      const tabbarRect = tabbar.getBoundingClientRect();
+      const paddingRight = Number.parseFloat(getComputedStyle(tabbar).paddingRight);
+      expect(tabbarRect.right - paddingRight).toBeLessThanOrEqual(maximizeRect.left);
+    });
+
+    await userEvent.click(maximizeButton);
+    expect(onToggleMaximized).toHaveBeenCalledTimes(1);
   });
 });

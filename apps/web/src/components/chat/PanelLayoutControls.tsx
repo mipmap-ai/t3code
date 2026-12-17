@@ -11,6 +11,7 @@ import { useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
@@ -277,6 +278,9 @@ export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
   );
 }
 
+/** Extra width past the controls box so its `mr-px` margin and subpixel edge stay inside no-drag cutouts. */
+const TITLEBAR_CONTROLS_CUTOUT_SLOP_PX = 2;
+
 /** The window's top-right panel controls, with the maximize toggle while the panel is open. */
 export function WorkspaceTitlebarControls(props: {
   readonly showMaximizeControl: boolean;
@@ -290,6 +294,30 @@ export function WorkspaceTitlebarControls(props: {
   const { rightPanelOpen, maximized } = props;
   const controlsRef = useRef<HTMLDivElement | null>(null);
   const previous = useRef({ rightPanelOpen, maximized });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the floating control strip's actual width into a CSS variable so sibling desktop drag-region headers cut out the full strip (including Studio/Focus and Maximize).
+  useLayoutEffect(() => {
+    const controls = controlsRef.current;
+    const host = controls?.parentElement;
+    if (!controls || !host) return;
+    const syncWidth = () => {
+      const width = Math.ceil(controls.getBoundingClientRect().width);
+      if (width > 0) {
+        const cutoutWidth = width + TITLEBAR_CONTROLS_CUTOUT_SLOP_PX;
+        host.style.setProperty("--workspace-titlebar-controls-width", `${cutoutWidth}px`);
+        host.style.setProperty(
+          "--workspace-right-panel-tabbar-end",
+          `calc(var(--workspace-controls-right) + ${cutoutWidth}px + 0.5rem)`,
+        );
+      }
+    };
+    syncWidth();
+    const stopObserving = observeResize(controls, syncWidth);
+    return () => {
+      stopObserving();
+      host.style.removeProperty("--workspace-titlebar-controls-width");
+      host.style.removeProperty("--workspace-right-panel-tabbar-end");
+    };
+  }, []);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the toggle's slide before the commit that swapped it in paints; the animation is cancelled on change or unmount.
   useLayoutEffect(() => {
     const { rightPanelOpen: wasOpen, maximized: wasMaximized } = previous.current;
