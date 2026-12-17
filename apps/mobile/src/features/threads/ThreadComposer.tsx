@@ -1,3 +1,15 @@
+import {
+  activeBotPicker,
+  botAssignment,
+  botChoices,
+  botSettings,
+  composerBots,
+  mobileBotPicker,
+  type BotChoice,
+} from "@t3tools/client-runtime/bot-editor";
+import { useOpenLinkedThread } from "./useOpenLinkedThread";
+import { useEnvironments } from "../../state/environments";
+import { Pressable, TextInput, ScrollView } from "react-native";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
@@ -138,7 +150,7 @@ export interface ThreadComposerProps {
   /** The provider's predicted next prompt; a space typed into the empty composer inserts it. */
   readonly promptSuggestion?: string | null;
   readonly contentMaxWidth?: number;
-  readonly draftControls?: ReactNode;
+  readonly draftControls?: (bot: ReactNode) => ReactNode;
   readonly bottomInset?: number;
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
@@ -255,6 +267,18 @@ function SendActionButton(props: {
     </Menu>
   );
 }
+
+function currentUsageLimits(selection: ModelSelection, config: T3ServerConfig | null) {
+  return collectProviderUsageLimits(
+    selection.instanceId,
+    config?.providers ?? [],
+    config?.usageLimitSources ?? [],
+    Date.now(),
+    selection.model,
+  );
+}
+
+const botsAtom = composerBots(serverEnvironment);
 
 export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps) {
   const gt = useGT();
@@ -405,13 +429,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   );
   const sendLabel = sendPresentation.label;
   const openUsageLimits = () => {
-    const report = collectProviderUsageLimits(
-      currentModelSelection.instanceId,
-      props.serverConfig?.providers ?? [],
-      props.serverConfig?.usageLimitSources ?? [],
-      Date.now(),
-      currentModelSelection.model,
-    );
+    const report = currentUsageLimits(currentModelSelection, props.serverConfig);
     onShowUsageLimits(report);
     if (!report) {
       Dialog.alert(
@@ -587,6 +605,98 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
+  const botTargets = useEnvironments().environments.filter(
+    (e) => e.connection.phase === "connected" && e.serverConfig,
+  );
+  const botProjects = projects;
+  const botOwner = composerDraftKey;
+  const botSuspended = queuedEdit !== null || props.redirectsApproval;
+  const botTrigger = botSuspended ? null : composerMenu.trigger;
+  const botBlocked = draftAttachments.length > 0 || draftContext !== undefined;
+  const openBotThread = useOpenLinkedThread();
+  const botCommand = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
+  const botEntries = useAtomValue(botsAtom(JSON.stringify(botTargets.map((e) => e.environmentId))));
+  const [picker, setPicker] = useState<{
+    owner: string;
+    choice: BotChoice | null;
+    search: string | null;
+  } | null>(null);
+  const botState = activeBotPicker(picker, botOwner, botSuspended);
+  const search = botState?.search ?? null;
+  const { selected, available, matches, mention } = mobileBotPicker(
+    botChoices(botEntries, botTargets, botProjects),
+    botState?.choice ?? null,
+    search,
+    botTrigger,
+  );
+  const [busyBot, setBusyBot] = useState(false);
+  const runningBot = useRef(false);
+  const [explainLock, setExplainLock] = useState(false);
+  const searchBots = (value: string | null) =>
+    setPicker({ owner: botOwner, choice: selected, search: value });
+  const chooseBot = (choice: BotChoice | null) => {
+    if (busyBot) return;
+    setPicker({ owner: botOwner, choice, search: null });
+    setExplainLock(false);
+    if (choice && mention && botTrigger) {
+      props.onChangeDraftMessage(
+        draftMessage.slice(0, botTrigger.rangeStart) + draftMessage.slice(botTrigger.rangeEnd),
+      );
+      composerMenu.onSelectionChange({ start: botTrigger.rangeStart, end: botTrigger.rangeStart });
+    }
+  };
+  const botDisabled =
+    !available ||
+    botBlocked ||
+    busyBot ||
+    isSubmissionLocked ||
+    queuedEdit !== null ||
+    pendingNativeImageCount > 0 ||
+    pendingPastedTextAttachmentCount > 0;
+  const runBot = async () => {
+    if (!selected || botDisabled || runningBot.current) return;
+    runningBot.current = true;
+    setBusyBot(true);
+    const dispatch = async () => {
+      const { environmentId: target, bot } = selected;
+      await inputRef.current?.flushPendingInput();
+      const draft = getComposerDraftSnapshot(composerDraftKey);
+      if (draft.attachments.length || draft.context !== undefined) return;
+      const source = props.isDraft
+        ? undefined
+        : {
+            environmentId: props.environmentId,
+            id: props.selectedThread.id,
+            title: props.selectedThread.title,
+          };
+      const result = await botCommand({
+        environmentId: target,
+        input: { type: "run", id: bot.id, assignment: botAssignment(draft.text, source) },
+      });
+      if (result._tag !== "Success" || !result.value.threadId) return;
+      if (getComposerDraftSnapshot(composerDraftKey).text === draft.text)
+        setComposerDraftText(composerDraftKey, "");
+      openBotThread({ environmentId: target, threadId: result.value.threadId });
+      setPicker(null);
+    };
+    await dispatch()
+      .catch((error: unknown) => {
+        Dialog.alert(gt`Bots`, String(error));
+      })
+      .finally(() => {
+        runningBot.current = false;
+        setBusyBot(false);
+      });
+  };
+  const botControl = (
+    <Pressable
+      accessibilityRole="button"
+      className="min-h-11 justify-center px-3"
+      onPress={() => searchBots(search === null ? "" : null)}
+    >
+      <Text className="text-sm text-foreground">{selected?.bot.name ?? gt`No Bot`}</Text>
+    </Pressable>
+  );
   const handleSend = async (followUp?: ActiveTurnComposerAction) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
     // Sending now would leave a still-converting pasted image out of the turn, so wait for it.
@@ -643,7 +753,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     readResetGeneration,
     blocked: isSubmissionLocked || sendBlockedReason !== null,
     onPasteImages: props.onNativePasteImages,
-    onSubmit: (followUp) => void handleSend(followUp),
+    onSubmit: (followUp) => {
+      if (!selected) void handleSend(followUp);
+    },
   });
 
   const [releasedDictationSend, setReleasedDictationSend] = useState<{
@@ -652,7 +764,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   } | null>(null);
   const consumedDictationSend = useRef<object | null>(null);
   const sendAfterDictation = useEffectEvent((followUp?: ActiveTurnComposerAction) => {
-    if (canSend) void handleSend(followUp);
+    if (canSend && !selected) void handleSend(followUp);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends from the render where the voice session has committed the transcript to the draft and released its lock
   useEffect(() => {
@@ -827,7 +939,78 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
-        {props.draftControls}
+        {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
+        {selected && (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              className="min-h-11 justify-center px-3"
+              onPress={() => setExplainLock(!explainLock)}
+            >
+              <Text className="text-sm text-foreground">
+                {"🤖🔒 " +
+                  selected.environment +
+                  " · " +
+                  (selected.project ?? "") +
+                  " · " +
+                  gt`Current checkout` +
+                  " · " +
+                  botSettings(selected.bot)}
+              </Text>
+            </Pressable>
+            {explainLock && (
+              <Text className="px-3 text-xs text-foreground-muted">{gt`This setting is fixed by the Bot. Select No Bot to change it.`}</Text>
+            )}
+            {(!available || botBlocked) && (
+              <Text className="px-3 text-xs text-foreground-muted">
+                {botBlocked ? gt`Remove attachments to run a Bot` : gt`Bot or project unavailable`}
+              </Text>
+            )}
+          </>
+        )}
+        {(search !== null || matches.length > 0) && (
+          <ScrollView keyboardShouldPersistTaps="handled" className="max-h-48 bg-screen">
+            {search !== null && (
+              <>
+                <TextInput
+                  placeholder={gt`Search Bots`}
+                  autoFocus
+                  value={search}
+                  onChangeText={searchBots}
+                  className="min-h-11 px-3 text-foreground"
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-11 justify-center px-3"
+                  onPress={() => chooseBot(null)}
+                >
+                  <Text className="text-sm text-foreground">{gt`No Bot`}</Text>
+                </Pressable>
+              </>
+            )}
+            {matches.map((c) => (
+              <Pressable
+                key={c.key}
+                accessibilityRole="button"
+                disabled={!c.bot.enabled || !c.project}
+                className="min-h-11 justify-center px-3"
+                onPress={() => chooseBot(c)}
+              >
+                <Text className="text-sm text-foreground">
+                  {c.bot.name +
+                    " · " +
+                    c.environment +
+                    " · " +
+                    (c.project ?? gt`Bot or project unavailable`) +
+                    (!c.bot.enabled ? " · " + gt`Paused` : "")}
+                </Text>
+              </Pressable>
+            ))}
+            {!matches.length && (
+              <Text className="px-3 text-xs text-foreground-muted">{gt`No Bots found`}</Text>
+            )}
+          </ScrollView>
+        )}
         {showsCommandMenu && composerMenu.trigger ? (
           <ComposerPopoverAnchor>
             <ComposerCommandPopover
@@ -1084,11 +1267,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onFocus={handleFocus}
                     onBlur={handleBlur}
                     onSubmit={(alternate) =>
-                      void handleSend(
-                        alternate && sendPresentation.alternate !== null
-                          ? sendPresentation.alternate
-                          : undefined,
-                      )
+                      selected
+                        ? void runBot()
+                        : void handleSend(
+                            alternate && sendPresentation.alternate !== null
+                              ? sendPresentation.alternate
+                              : undefined,
+                          )
                     }
                     submitTitle={sendPresentation.label}
                     alternateSubmitTitle={
@@ -1156,8 +1341,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   className="min-w-0 shrink flex-row items-center"
                   entering={compactEditor.toolbarControlsEntering}
                 >
-                  {compactControl}
-                  {modelControl}
+                  {!selected && compactControl}
+                  {!selected && modelControl}
                 </Animated.View>
                 <ComposerDictationButton
                   size={usesLargeControls ? "large" : "regular"}
@@ -1169,7 +1354,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   onStop={voiceInput.stop}
                   onCancel={voiceInput.cancel}
                 />
-                {showStopAction && !dictationOwnsSend ? (
+                {selected ? (
+                  <ComposerActionButton
+                    size={usesLargeControls ? "large" : "regular"}
+                    accessibilityLabel={gt`Run Bot`}
+                    icon="arrow.up"
+                    disabled={botDisabled}
+                    onPress={() => void runBot()}
+                  />
+                ) : showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
                     accessibilityLabel={gt`Stop agent`}

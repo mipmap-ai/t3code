@@ -1,3 +1,6 @@
+import { Atom } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts";
+import type { createServerEnvironmentAtoms } from "./state/server.ts";
 import type { UltraBot, BotRun, ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 
@@ -115,4 +118,116 @@ export function saveBot(
     interactionMode: fields.bot?.interactionMode ?? input.interactionMode,
   };
   return { type: "save" as const, create: !fields.bot, bot };
+}
+
+export function composerBots(
+  server: Pick<
+    ReturnType<typeof createServerEnvironmentAtoms>,
+    "botCommand" | "scheduledTasksLive"
+  >,
+) {
+  return Atom.family((ids: string) =>
+    Atom.make((get) => {
+      if (!ids) return [];
+      return (JSON.parse(ids) as EnvironmentId[]).flatMap((environmentId) => {
+        if (!get(server.botCommand.permissionAtom(environmentId))) return [];
+        const result = get(server.scheduledTasksLive({ environmentId, input: {} }));
+        if (result._tag !== "Success") return [];
+        return (result.value.bots ?? []).map((bot) => ({
+          key: JSON.stringify([environmentId, bot.id]),
+          environmentId,
+          bot,
+        }));
+      });
+    }),
+  );
+}
+
+export type BotChoice = {
+  key: string;
+  environmentId: EnvironmentId;
+  bot: UltraBot;
+  environment: string;
+  project: string | undefined;
+};
+
+export function botChoices(
+  entries: readonly Pick<BotChoice, "key" | "environmentId" | "bot">[],
+  environments: readonly { environmentId: EnvironmentId; label: string }[],
+  projects: readonly {
+    environmentId: EnvironmentId;
+    id: string;
+    title: string;
+    archivedAt?: string | null | undefined;
+  }[],
+): BotChoice[] {
+  return entries.map((entry) => ({
+    ...entry,
+    environment:
+      environments.find((e) => e.environmentId === entry.environmentId)?.label ??
+      entry.environmentId,
+    project: projects.find(
+      (p) =>
+        p.environmentId === entry.environmentId &&
+        p.id === entry.bot.projectId &&
+        p.archivedAt == null,
+    )?.title,
+  }));
+}
+
+export function matchingBots(choices: readonly BotChoice[], query: string, mention = false) {
+  const term = query.trim().toLowerCase();
+  return choices.filter(({ bot, project, environment }) =>
+    mention
+      ? bot.enabled && project && bot.name.toLowerCase().startsWith(term)
+      : [bot.name, bot.description, project, environment].some((value) =>
+          value?.toLowerCase().includes(term),
+        ),
+  );
+}
+
+export function botSettings(bot: UltraBot) {
+  const { instanceId, model, options } = bot.modelSelection;
+  return [
+    instanceId,
+    model,
+    ...(options ?? []).map((o) => o.id + " " + String(o.value)),
+    bot.runtimeMode,
+    bot.interactionMode,
+  ].join(" · ");
+}
+
+export function botAssignment(
+  text: string,
+  source?: { title: string; id: string; environmentId: EnvironmentId },
+) {
+  if (!source) return text;
+  return [text.trim(), `Source thread: ${source.title} (${source.environmentId} / ${source.id})`]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+// Keep the selection for the original draft while a queued edit or approval owns the input.
+export function activeBotPicker<T extends { owner: string }>(
+  picker: T | null,
+  owner: string,
+  suspended: boolean,
+) {
+  return !suspended && picker?.owner === owner ? picker : null;
+}
+
+export function mobileBotPicker(
+  choices: BotChoice[],
+  selection: BotChoice | null,
+  search: string | null,
+  trigger: { kind: string; query: string } | null | undefined,
+) {
+  const current = choices.find((c) => c.key === selection?.key);
+  const selected = current ?? selection;
+  const mention = search === null && trigger?.kind === "path";
+  const matches =
+    search !== null || mention
+      ? matchingBots(choices, search ?? trigger?.query ?? "", mention)
+      : [];
+  return { selected, available: !!current?.project && current.bot.enabled, matches, mention };
 }
