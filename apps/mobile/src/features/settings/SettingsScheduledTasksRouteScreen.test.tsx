@@ -1,4 +1,4 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId,
   ProjectId,
@@ -116,13 +116,20 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
     onValueChange: (value: boolean) => void;
   }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
 }));
+const migrationAtom = Atom.make(136);
 vi.mock("../../state/entities", () => ({
   useProjects: () => [
     { environmentId: "environment", id: "project", title: "Project" },
     { environmentId: "target", id: "target-project", title: "Target project" },
   ],
   useServerConfigs: () => new Map(),
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: () => ({
+    environment: {
+      databaseMigration: useAtomValue(migrationAtom),
+      capabilities: {},
+      platform: { machine: "desktop" },
+    },
+  }),
   useThreadShell: () => null,
 }));
 vi.mock("./settings-environment-filter", () => ({
@@ -179,6 +186,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   root = createRoot(container);
+  appAtomRegistry.set(migrationAtom, 136);
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
   mocks.timePicker = null;
@@ -235,6 +243,49 @@ function button(label: string) {
   return element;
 }
 describe("scheduled task batched edits", () => {
+  it("keeps the draft and refuses Bot submission until the host updates", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    const renderEditor = () =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    act(() => {
+      appAtomRegistry.set(migrationAtom, 135);
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: null,
+          title: "Joker",
+          prompt: "Tell a new joke.",
+        },
+      });
+      renderEditor();
+    });
+    expect(container.textContent).toContain("Update the host or choose another environment");
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    act(() => appAtomRegistry.set(migrationAtom, 136));
+    expect(container.textContent).not.toContain("Update the host");
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          type: "save",
+          bot: expect.objectContaining({ name: "Joker", instructions: "Tell a new joke." }),
+        }),
+      }),
+    );
+  });
+
   it("creates a Bot from the mobile editor without scheduling a task", async () => {
     const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!editor) throw new Error("Missing editor");

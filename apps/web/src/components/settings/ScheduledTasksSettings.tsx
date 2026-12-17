@@ -1,4 +1,6 @@
 import {
+  botHostWarning,
+  needsBotHostUpdate,
   incompleteBot,
   incompleteTrigger,
   schedulingLabels,
@@ -1676,6 +1678,9 @@ function ScheduledTaskEditorForm({
   const isBot = draft.bot !== undefined;
   const botCommand = useAtomCommand(serverEnvironment.botCommand);
   const triggerBotId = task?.botId ?? draft.triggerBotId;
+  const botBlocked =
+    (isBot || !!triggerBotId) &&
+    needsBotHostUpdate(environment?.serverConfig?.environment.databaseMigration);
   // Pinned first. The chosen project stays listed after it is archived.
   const owner = tasksQuery.data?.bots?.find((bot) => bot.id === triggerBotId);
   const projects = (
@@ -1768,6 +1773,7 @@ function ScheduledTaskEditorForm({
       editingTaskMissing ||
       !connected ||
       tasksQuery.data === null ||
+      botBlocked ||
       automaticBaseRefLoading
     )
       return;
@@ -2006,6 +2012,11 @@ function ScheduledTaskEditorForm({
               </SelectPopup>
             </Select>
           </Field>
+          {botBlocked ? (
+            <p role="status" className="text-sm text-destructive">
+              {messages(botHostWarning)}
+            </p>
+          ) : null}
           {tasksQuery.error ? (
             <p className="text-sm text-destructive" role="status">
               {tasksQuery.error}
@@ -2727,6 +2738,7 @@ function ScheduledTaskEditorForm({
             editingTaskMissing ||
             !connected ||
             !tasksQuery.data ||
+            botBlocked ||
             automaticBaseRefLoading ||
             (draft.enabled && draft.scheduleMode === "webhook" && webhookDenial !== undefined)
           }

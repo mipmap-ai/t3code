@@ -1,4 +1,10 @@
-import { botRunLabels, botColor, groupBotTasks } from "@t3tools/client-runtime/bot-editor";
+import {
+  botHostWarning,
+  needsBotHostUpdate,
+  botRunLabels,
+  botColor,
+  groupBotTasks,
+} from "@t3tools/client-runtime/bot-editor";
 import { type ReactNode, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
@@ -42,6 +48,8 @@ export function BotDirectory({
 }) {
   const { environmentId } = environment;
   const gt = useGT();
+  const messages = useMessages();
+  const outdated = needsBotHostUpdate(environment.serverConfig?.environment.databaseMigration);
   const { scope } = useSettingsScope();
   const data = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
@@ -57,7 +65,7 @@ export function BotDirectory({
         <Button
           size="xs"
           variant="default"
-          disabled={!allowed}
+          disabled={!allowed || outdated}
           onClick={() =>
             edit({ bot: null, workspaceMode: "root", runtimeMode: "approval-required" })
           }
@@ -67,6 +75,11 @@ export function BotDirectory({
         </Button>
       }
     >
+      {outdated ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {messages(botHostWarning)}
+        </p>
+      ) : null}
       {data.bots
         ?.filter((bot) => matchesScheduledTaskScope(scope, environmentId, bot.projectId))
         .map((bot) => (

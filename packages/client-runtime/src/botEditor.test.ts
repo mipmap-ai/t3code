@@ -1,6 +1,7 @@
 import { EnvironmentId, ProjectId, ProviderInstanceId, type UltraBot } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  needsBotHostUpdate,
   activeBotPicker,
   botAssignment,
   botChoices,
@@ -74,4 +75,11 @@ describe("Bot composer", () => {
       "Review @file\n\nSource thread: Release (first / t)",
     );
   });
+});
+
+it("distinguishes pre-Bot hosts from supported and unreported migrations", () => {
+  expect(needsBotHostUpdate(135)).toBe(true);
+  expect(needsBotHostUpdate(136)).toBe(false);
+  expect(needsBotHostUpdate(137)).toBe(false);
+  expect(needsBotHostUpdate(undefined)).toBe(false);
 });
