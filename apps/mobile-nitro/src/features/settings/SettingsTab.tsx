@@ -238,14 +238,24 @@ export function SettingsTab() {
         name="ScheduledTasks"
         component={StandardScheduledTasksScreen}
         getId={() => "ScheduledTasks"}
-        options={{ title: m(msg("Scheduled tasks")) }}
+        options={{ title: m(msg("Bots and scheduled tasks")) }}
       />
       <SettingsStack.Screen
         name="ScheduledTask"
         component={StandardScheduledTaskScreen}
         options={({ route }) => ({
           title:
-            route.params.taskId === null ? m(msg("New scheduled task")) : m(msg("Scheduled task")),
+            route.params.botAction === "new"
+              ? m(msg("New Bot"))
+              : route.params.botAction === "edit"
+                ? m(msg("Edit Bot"))
+                : route.params.botId
+                  ? route.params.taskId
+                    ? m(msg("Edit trigger"))
+                    : m(msg("Add trigger"))
+                  : route.params.taskId === null
+                    ? m(msg("New scheduled task"))
+                    : m(msg("Edit scheduled task")),
         })}
       />
       <SettingsStack.Screen

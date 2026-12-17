@@ -342,7 +342,12 @@ export type SettingsRoutes = {
     readonly accountId?: string;
   };
   ScheduledTasks: undefined;
-  ScheduledTask: { readonly environmentId: EnvironmentId; readonly taskId: string | null };
+  ScheduledTask: {
+    readonly environmentId: EnvironmentId;
+    readonly taskId: string | null;
+    readonly botAction?: "new" | "edit" | "trigger";
+    readonly botId?: string;
+  };
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
   Projects: undefined;

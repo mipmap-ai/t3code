@@ -376,7 +376,14 @@ export function CommandPalette(props: {
         key: "scheduledTasks",
         kind: "action",
         title: gt`Bots and scheduled tasks`,
-        searchTerms: ["schedule", "automations", "recurring"],
+        searchTerms: [
+          gt`Scheduled tasks`,
+          gt`New Bot`,
+          gt`Add trigger`,
+          "schedule",
+          "automations",
+          "recurring",
+        ],
         run: () => openSettings(navigation, "SettingsScheduledTasks"),
       },
       {

@@ -84,6 +84,7 @@ import * as Actions from "./threadListActions.ts";
 import { threadPrBadge } from "./threadPrBadge.ts";
 import { rememberActiveThreadSearch } from "./threadSearchHistory.ts";
 import {
+  BotThreadMark,
   renderThreadRowToken,
   ThreadRowLines,
   type ThreadRowItemContent,
@@ -976,6 +977,9 @@ function defaultThreadCard(
             />
           </View>
         )}
+        {thread.title.startsWith("◇ ") ? (
+          <BotThreadMark title={thread.title} environmentId={thread.environmentId} />
+        ) : null}
         <Text
           fontSize={16}
           lineHeight={TITLE_LINE_HEIGHT}
@@ -987,7 +991,7 @@ function defaultThreadCard(
             card.fade || thread.titleRegeneration != null ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE
           }
         >
-          {thread.title}
+          {thread.title.startsWith("◇ ") ? thread.title.slice(2) : thread.title}
         </Text>
         <View layout={STATUS_CLUSTER_LAYOUT}>
           {props.hasQueuedMessages ? (
@@ -1537,6 +1541,9 @@ function ThreadListRowView(props: ThreadRowData) {
               : { fallbackProjects: context.projectIconFallbacks })}
           />
         )}
+        {thread.title.startsWith("◇ ") ? (
+          <BotThreadMark title={thread.title} environmentId={thread.environmentId} />
+        ) : null}
         <View layout={FLEX_ONE_LAYOUT}>
           <Text
             fontSize={16}
@@ -1547,7 +1554,7 @@ function ThreadListRowView(props: ThreadRowData) {
             iosRenderer="core-text"
             style={regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE}
           >
-            {thread.title}
+            {thread.title.startsWith("◇ ") ? thread.title.slice(2) : thread.title}
           </Text>
           {context.searchMatch === undefined ? null : (
             <SearchMatchExcerpt

@@ -4,7 +4,11 @@ import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   botRunLabels,
-  botOptions,
+  incompleteBot,
+  incompleteTrigger,
+  botColor,
+  groupBotTasks,
+  type BotAction,
   botPreset,
   saveBot,
   schedulingLabels,
@@ -477,29 +481,12 @@ export function SettingsScheduledTasksRouteScreen() {
     selectedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
-  const { startEditor, resetEditor } = useScheduledTaskEditor();
+  const { startEditor, draftForEnvironment } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
-  const newTask = () => {
-    if (visibleEnvironments.length === 0) return;
-    resetEditor();
-    navigation.navigate("SettingsScheduledTaskNew");
-  };
-
   return (
-    <SettingsScreen
-      title={gt`Scheduled tasks`}
-      actions={[
-        {
-          accessibilityLabel: gt`New task`,
-          icon: "plus",
-          disabled: visibleEnvironments.length === 0,
-          onPress: newTask,
-        },
-      ]}
-      menus={[environmentMenu]}
-    >
+    <SettingsScreen title={gt`Bots and scheduled tasks`} menus={[environmentMenu]}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -524,6 +511,21 @@ export function SettingsScheduledTasksRouteScreen() {
                       )
                       .map((member) => member.project.id) ?? [])
               }
+              onCreate={(action) => {
+                startEditor({
+                  environmentId: environment.environmentId,
+                  environmentLabel: environment.label,
+                  draft: {
+                    ...draftForEnvironment(environment.environmentId),
+                    ...(action ? botPreset(action) : {}),
+                  },
+                });
+                navigation.navigate(
+                  action?.kind === "edit"
+                    ? "SettingsScheduledTaskEdit"
+                    : "SettingsScheduledTaskNew",
+                );
+              }}
               onEdit={(task) => {
                 startEditor({
                   environmentId: environment.environmentId,
@@ -546,8 +548,6 @@ export function SettingsScheduledTasksRouteScreen() {
   );
 }
 
-// The "New task" action and takeScheduledTaskNewLink clear the editor before
-// this screen opens, so it starts from the default target.
 export function SettingsScheduledTaskNewRouteScreen() {
   const gt = useGT();
   return <SettingsScheduledTaskEditorScreen title={gt`New scheduled task`} />;
@@ -558,7 +558,7 @@ export function SettingsScheduledTaskEditRouteScreen() {
   return <SettingsScheduledTaskEditorScreen title={gt`Edit scheduled task`} />;
 }
 
-function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }) {
+function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly title: string }) {
   const gt = useGT();
   const {
     editor,
@@ -570,6 +570,17 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
     setSaving,
     draftForEnvironment,
   } = useScheduledTaskEditor();
+  const draft = editor?.draft;
+  const title =
+    draft?.bot !== undefined
+      ? draft.bot
+        ? gt`Edit Bot`
+        : gt`New Bot`
+      : draft?.task?.botId
+        ? gt`Edit trigger`
+        : draft?.triggerBotId
+          ? gt`Add trigger`
+          : taskTitle;
   const { availableTargets } = useSettingsEnvironmentFilter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -667,6 +678,13 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
             dictationPending={voiceInput.blocksSubmission}
             promptField={
               <ScheduledTaskPromptField
+                label={
+                  editor.draft.bot !== undefined
+                    ? gt`Standing instructions`
+                    : editor.draft.task?.botId || editor.draft.triggerBotId
+                      ? gt`Optional assignment and context`
+                      : undefined
+                }
                 value={prompt}
                 onChange={setPrompt}
                 selection={selection}
@@ -838,7 +856,7 @@ function TaskForm({
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
-  const choices = botOptions(bots, m);
+  const owner = bots.find((bot) => bot.id === triggerBotId);
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
   const chooseScratch = async () => {
     const result = await openScratch({ environmentId, input: {} });
@@ -850,9 +868,6 @@ function TaskForm({
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
 
-  const selectKind = (id: string) => {
-    setDraft((current) => ({ ...current, ...botPreset(id, bots) }));
-  };
   const save = async () => {
     const current = readEditor();
     if (!current || current.environmentId !== environmentId) return;
@@ -911,10 +926,13 @@ function TaskForm({
       !schedule ||
       (draft.workspace === "existing_worktree" && !draft.checkoutPath.trim())
     ) {
-      Dialog.alert(
-        gt`Incomplete task`,
-        gt`Add a name, prompt, project, model, valid schedule, and checkout path if needed.`,
-      );
+      if (isBot) Dialog.alert(m(msg("Bots")), m(incompleteBot));
+      else if (triggerBotId) Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
+      else
+        Dialog.alert(
+          gt`Incomplete task`,
+          gt`Add a name, prompt, project, model, valid schedule, and checkout path if needed.`,
+        );
       return;
     }
     if (!projects.some((project) => project.id === draft.projectId)) {
@@ -927,7 +945,9 @@ function TaskForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
-      modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
+      modelSelection:
+        owner?.modelSelection ??
+        withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
       threadId: draft.threadId,
@@ -1032,87 +1052,74 @@ function TaskForm({
             }}
           />
         </SettingsSection>
-        {!draft.task ? (
-          <SettingsSection key={draft.bot?.id ?? draft.triggerBotId ?? "new"}>
-            <SelectRow
-              label={m(msg("Bots"))}
-              value={
-                draft.bot?.name ??
-                (isBot
-                  ? m(msg("New Bot"))
-                  : (bots.find((b) => b.id === triggerBotId)?.name ?? m(msg("Scheduled task"))))
-              }
-              actions={choices}
-              onSelect={selectKind}
-            />
-            {isBot ? (
-              <>
-                <FormField
-                  label={m(msg("Description"))}
-                  placeholder={m(msg("Description"))}
-                  value={draft.description ?? ""}
-                  disabled={saving}
-                  onChange={(description) => setDraft((current) => ({ ...current, description }))}
-                />
-                <FormField
-                  label={m(msg("Maximum run time (minutes)"))}
-                  placeholder={m(msg("No limit"))}
-                  value={draft.limit ?? ""}
-                  disabled={saving}
-                  onChange={(limit) => setDraft((current) => ({ ...current, limit }))}
-                />
-                <SelectRow
-                  label={m(msg("Scheduling permission"))}
-                  value={m(schedulingLabels[draft.scheduling ?? "disabled"])}
-                  actions={Object.entries(schedulingLabels).map(([id, label]) => ({
-                    id,
-                    title: m(label),
-                  }))}
-                  onSelect={(id) =>
-                    setDraft((current) => ({
-                      ...current,
-                      scheduling: id as UltraBot["scheduling"],
-                    }))
-                  }
-                />
-                <SelectRow
-                  label={m(msg("Approval mode"))}
-                  value={m(
-                    RUNTIME_MODE_CHOICES.find((choice) => choice.mode === draft.runtimeMode)
-                      ?.label ?? draft.runtimeMode,
-                  )}
-                  actions={RUNTIME_MODE_CHOICES.map((choice) => ({
-                    id: choice.mode,
-                    title: m(choice.label),
-                  }))}
-                  onSelect={(id) =>
-                    setDraft((current) => ({
-                      ...current,
-                      runtimeMode: id as UltraBot["runtimeMode"],
-                    }))
-                  }
-                />
-              </>
-            ) : null}
-          </SettingsSection>
-        ) : null}
         <SettingsSection
           key={draft.bot?.id ?? draft.triggerBotId ?? "new-task"}
           title={
             isBot
-              ? m(msg("Standing instructions"))
-              : gt({ context: "section heading for a scheduled task" })`Task`
+              ? m(msg("Bots"))
+              : triggerBotId
+                ? (owner?.name ?? m(msg("Trigger")))
+                : gt({ context: "section heading for a scheduled task" })`Task`
           }
         >
           <FormField
             label={gt`Name`}
             disabled={saving}
             value={draft.title}
-            placeholder={gt`Check for issues`}
+            placeholder={isBot ? gt`New Bot` : triggerBotId ? gt`Trigger` : gt`Check for issues`}
             onChange={(title) => setDraft((current) => ({ ...current, title }))}
           />
           {promptField}
         </SettingsSection>
+        {isBot ? (
+          <SettingsSection>
+            <FormField
+              label={m(msg("Description"))}
+              placeholder={m(msg("Description"))}
+              value={draft.description ?? ""}
+              disabled={saving}
+              onChange={(description) => setDraft((current) => ({ ...current, description }))}
+            />
+            <FormField
+              label={m(msg("Maximum run time (minutes)"))}
+              placeholder={m(msg("No limit"))}
+              value={draft.limit ?? ""}
+              disabled={saving}
+              onChange={(limit) => setDraft((current) => ({ ...current, limit }))}
+            />
+            <SelectRow
+              label={m(msg("Scheduling permission"))}
+              value={m(schedulingLabels[draft.scheduling ?? "disabled"])}
+              actions={Object.entries(schedulingLabels).map(([id, label]) => ({
+                id,
+                title: m(label),
+              }))}
+              onSelect={(id) =>
+                setDraft((current) => ({
+                  ...current,
+                  scheduling: id as UltraBot["scheduling"],
+                }))
+              }
+            />
+            <SelectRow
+              label={m(msg("Approval mode"))}
+              value={m(
+                RUNTIME_MODE_CHOICES.find((choice) => choice.mode === draft.runtimeMode)?.label ??
+                  draft.runtimeMode,
+              )}
+              actions={RUNTIME_MODE_CHOICES.map((choice) => ({
+                id: choice.mode,
+                title: m(choice.label),
+              }))}
+              onSelect={(id) =>
+                setDraft((current) => ({
+                  ...current,
+                  runtimeMode: id as UltraBot["runtimeMode"],
+                }))
+              }
+            />
+          </SettingsSection>
+        ) : null}
 
         {!triggerBotId ? (
           <>
@@ -1337,7 +1344,7 @@ function TaskForm({
                     setDraft((current) => ({
                       ...current,
                       prompt:
-                        mode === "webhook" && !current.prompt.trim()
+                        !triggerBotId && mode === "webhook" && !current.prompt.trim()
                           ? DEFAULT_WEBHOOK_PROMPT
                           : current.prompt,
                       schedule: {
@@ -1675,9 +1682,11 @@ function TaskForm({
             ? gt`Saving…`
             : isBot
               ? gt`Save Bot`
-              : draft.task
-                ? gt`Save changes`
-                : gt`Create task`
+              : triggerBotId
+                ? gt`Save trigger`
+                : draft.task
+                  ? gt`Save changes`
+                  : gt`Create task`
         }
       />
     </View>
@@ -1778,10 +1787,14 @@ function MobileBot({
   environmentId,
   bot,
   allowed,
+  onEdit,
+  onTrigger,
 }: {
   environmentId: EnvironmentId;
   bot: UltraBot;
   allowed: boolean;
+  onEdit: () => void;
+  onTrigger: () => void;
 }) {
   const m = useMessages();
   const [assignment, setAssignment] = useState("");
@@ -1809,11 +1822,52 @@ function MobileBot({
   };
   return (
     <View className="gap-2 p-3">
-      <Button
-        label={bot.name + " · " + (bot.enabled ? m(msg("Enabled")) : m(msg("Paused")))}
-        disabled={!allowed || busy}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
         onPress={() => setExpanded(!expanded)}
-      />
+        className="flex-row items-center gap-3"
+      >
+        <View
+          className="size-10 items-center justify-center rounded-xl"
+          style={{ backgroundColor: botColor(bot.id) }}
+        >
+          <SymbolView name="robot" size={24} tintColor="#ffffff" />
+        </View>
+        <View className="min-w-0 flex-1 gap-1">
+          <Text className="font-t3-medium text-base text-foreground" numberOfLines={2}>
+            {bot.name}
+          </Text>
+          <Text className="text-sm text-foreground-muted" numberOfLines={1}>
+            {bot.enabled ? m(msg("Enabled")) : m(msg("Paused"))} · {bot.modelSelection.model}
+          </Text>
+        </View>
+        <SymbolView
+          name={expanded ? "chevron.up" : "chevron.down"}
+          size={15}
+          tintColorClassName="accent-chevron"
+          type="monochrome"
+        />
+      </Pressable>
+      {bot.description ? (
+        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+          {bot.description}
+        </Text>
+      ) : null}
+      <View className="flex-row flex-wrap gap-2">
+        <Button
+          size="compact"
+          label={m(msg("Edit"))}
+          disabled={!allowed || busy}
+          onPress={onEdit}
+        />
+        <Button
+          size="compact"
+          label={m(msg("Add trigger"))}
+          disabled={!allowed || busy}
+          onPress={onTrigger}
+        />
+      </View>
       {expanded ? (
         <>
           <FormField
@@ -1901,11 +1955,13 @@ function EnvironmentTasks({
   environment,
   now,
   projectIds,
+  onCreate,
   onEdit,
 }: {
   readonly environment: SettingsTarget;
   readonly now: number;
   readonly projectIds: readonly ProjectId[] | null;
+  readonly onCreate: (action?: BotAction) => void;
   readonly onEdit: (task: ScheduledTask) => void;
 }) {
   const gt = useGT();
@@ -1915,8 +1971,9 @@ function EnvironmentTasks({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const visibleTasks = tasks.data?.tasks.filter(
-    (task) => projectIds === null || projectIds.includes(task.projectId),
+  const { standalone, triggers } = groupBotTasks(tasks.data?.tasks ?? []);
+  const visibleTasks = standalone.filter(
+    (task) => !projectIds || projectIds.includes(task.projectId),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -1958,9 +2015,111 @@ function EnvironmentTasks({
     );
   };
 
+  const renderTask = (task: ScheduledTask, index: number) => (
+    <View
+      key={task.id}
+      className={
+        index === 0
+          ? "flex-row items-start gap-1 px-4 py-3"
+          : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
+      }
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Edit ${{ title: task.title }}`}
+        onPress={() => {
+          onEdit(task);
+        }}
+        className="min-w-0 flex-1 gap-1 active:opacity-70"
+      >
+        <Text textRole="body" className="text-foreground" numberOfLines={1}>
+          {task.botId ? m(msg("Trigger")) + " · " : ""}
+          {task.title}
+        </Text>
+        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+          {!task.enabled
+            ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
+            : task.nextRunAt
+              ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
+              : describeSchedule(task, tasks.data?.timeZone, m, locale)}
+        </Text>
+        {task.blockedByPolicy ? (
+          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+            {task.blockedByPolicy}
+          </Text>
+        ) : null}
+        {task.lastRunError ? (
+          <Text className="text-sm text-danger-foreground" numberOfLines={2}>
+            <T>
+              Last run failed: <Var>{task.lastRunError}</Var>
+            </T>
+          </Text>
+        ) : null}
+      </Pressable>
+      <Menu
+        actions={[
+          { id: "edit", title: gt`Edit` },
+          ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
+            ? [{ id: "thread", title: gt`Open thread` }]
+            : []),
+          {
+            id: "toggle",
+            title: task.enabled ? gt`Pause` : gt`Resume`,
+            attributes: { disabled: !canOperate },
+          },
+          ...(task.schedule.type === "webhook"
+            ? []
+            : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
+          {
+            id: "delete",
+            title: gt`Delete`,
+            attributes: { destructive: true, disabled: !canOperate },
+          },
+        ]}
+        onPressAction={({ nativeEvent }) => {
+          const action = nativeEvent.event;
+          if (action === "edit") {
+            onEdit(task);
+          } else if (action === "thread" && task.threadId !== null) {
+            selectDetail({
+              name: "Thread",
+              params: {
+                environmentId: String(environmentId),
+                threadId: String(task.threadId),
+              },
+            });
+          } else if (action === "delete") {
+            Dialog.alert(gt`Delete task?`, task.title, [
+              { text: gt`Cancel`, style: "cancel" },
+              {
+                text: gt`Delete`,
+                style: "destructive",
+                onPress: () => void act(task, "delete"),
+              },
+            ]);
+          } else if (action === "toggle" || action === "run") {
+            void act(task, action);
+          }
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
+          className="h-11 w-11 items-center justify-center"
+        >
+          <SymbolView
+            name="ellipsis"
+            size={18}
+            tintColorClassName="accent-icon"
+            type="monochrome"
+          />
+        </Pressable>
+      </Menu>
+    </View>
+  );
   return (
     <SettingsSection
-      title={environment.label}
+      title={m(msg("Bots")) + " · " + environment.label}
       titleIcon={
         <EnvironmentMachineSymbol
           kind={resolveEnvironmentMachineKind(environment.serverConfig)}
@@ -1971,124 +2130,51 @@ function EnvironmentTasks({
         />
       }
     >
+      <View className="p-3">
+        <Button
+          label={gt`New Bot`}
+          icon="plus"
+          tone="primary"
+          disabled={!canOperate}
+          onPress={() => onCreate({ kind: "new" })}
+        />
+      </View>
       {tasks.data?.bots
         ?.filter((bot) => !projectIds || projectIds.includes(bot.projectId))
-        ?.map((bot) => (
-          <MobileBot key={bot.id} bot={bot} environmentId={environmentId} allowed={canOperate} />
+        .map((bot) => (
+          <View key={bot.id} className="border-t border-border-subtle">
+            <MobileBot
+              bot={bot}
+              environmentId={environmentId}
+              allowed={canOperate}
+              onEdit={() => onCreate({ kind: "edit", bot })}
+              onTrigger={() => onCreate({ kind: "trigger", bot })}
+            />
+            <View className="pl-4">{triggers.get(bot.id)?.map(renderTask)}</View>
+          </View>
         ))}
+      <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle p-3">
+        <Text className="shrink font-t3-medium text-foreground">{m(msg("Standalone tasks"))}</Text>
+        <Button
+          label={gt`New task`}
+          size="compact"
+          icon="plus"
+          disabled={!canOperate}
+          onPress={() => onCreate()}
+        />
+      </View>
       {tasks.error ? (
         <Text className="p-4 text-base text-danger-foreground">{tasks.error}</Text>
       ) : !tasks.data ? (
         <Text className="p-4 text-base text-foreground-muted">
           <T>Loading tasks…</T>
         </Text>
-      ) : visibleTasks?.length === 0 ? (
+      ) : visibleTasks.length === 0 ? (
         <Text className="p-4 text-base text-foreground-muted">
           {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
         </Text>
       ) : (
-        visibleTasks?.map((task, index) => (
-          <View
-            key={task.id}
-            className={
-              index === 0
-                ? "flex-row items-start gap-1 px-4 py-3"
-                : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
-            }
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Edit ${{ title: task.title }}`}
-              onPress={() => {
-                onEdit(task);
-              }}
-              className="min-w-0 flex-1 gap-1 active:opacity-70"
-            >
-              <Text textRole="body" className="text-foreground" numberOfLines={1}>
-                {task.botId ? "◇ " : ""}
-                {task.title}
-              </Text>
-              <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                {!task.enabled
-                  ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
-                  : task.nextRunAt
-                    ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
-                    : describeSchedule(task, tasks.data?.timeZone, m, locale)}
-              </Text>
-              {task.blockedByPolicy ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {task.blockedByPolicy}
-                </Text>
-              ) : null}
-              {task.lastRunError ? (
-                <Text className="text-sm text-danger-foreground" numberOfLines={2}>
-                  <T>
-                    Last run failed: <Var>{task.lastRunError}</Var>
-                  </T>
-                </Text>
-              ) : null}
-            </Pressable>
-            <Menu
-              actions={[
-                { id: "edit", title: gt`Edit` },
-                ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
-                  ? [{ id: "thread", title: gt`Open thread` }]
-                  : []),
-                {
-                  id: "toggle",
-                  title: task.enabled ? gt`Pause` : gt`Resume`,
-                  attributes: { disabled: !canOperate },
-                },
-                ...(task.schedule.type === "webhook"
-                  ? []
-                  : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
-                {
-                  id: "delete",
-                  title: gt`Delete`,
-                  attributes: { destructive: true, disabled: !canOperate },
-                },
-              ]}
-              onPressAction={({ nativeEvent }) => {
-                const action = nativeEvent.event;
-                if (action === "edit") {
-                  onEdit(task);
-                } else if (action === "thread" && task.threadId !== null) {
-                  selectDetail({
-                    name: "Thread",
-                    params: {
-                      environmentId: String(environmentId),
-                      threadId: String(task.threadId),
-                    },
-                  });
-                } else if (action === "delete") {
-                  Dialog.alert(gt`Delete task?`, task.title, [
-                    { text: gt`Cancel`, style: "cancel" },
-                    {
-                      text: gt`Delete`,
-                      style: "destructive",
-                      onPress: () => void act(task, "delete"),
-                    },
-                  ]);
-                } else if (action === "toggle" || action === "run") {
-                  void act(task, action);
-                }
-              }}
-            >
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
-                className="h-11 w-11 items-center justify-center"
-              >
-                <SymbolView
-                  name="ellipsis"
-                  size={18}
-                  tintColorClassName="accent-icon"
-                  type="monochrome"
-                />
-              </Pressable>
-            </Menu>
-          </View>
-        ))
+        visibleTasks.map(renderTask)
       )}
     </SettingsSection>
   );

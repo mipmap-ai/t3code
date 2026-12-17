@@ -1,3 +1,8 @@
+import {
+  incompleteBot,
+  incompleteTrigger,
+  schedulingLabels,
+} from "@t3tools/client-runtime/bot-editor";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -487,73 +492,84 @@ export function ScheduledTasksSettings(target: {
     : undefined;
   return (
     <SettingsPageContainer>
-      <SettingsSection
-        {...setting("scheduled-tasks")}
-        variant="plain"
-        headerAction={
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            disabled={!creationEnvironment}
-            onClick={() =>
-              creationEnvironment &&
-              setEditor({ environmentId: creationEnvironment.environmentId, task: null })
-            }
-          >
-            <PlusIcon className="size-3" />
-            <T>New task</T>
-          </Button>
-        }
-      >
+      <SettingsSection {...setting("scheduled-tasks")} variant="plain">
         {connectedEnvironments.map((entry) => (
           <BotDirectory
             key={entry.environmentId}
             environment={entry}
+            renderTrigger={(task, timeZone) => (
+              <ScheduledTaskRow
+                key={task.id}
+                task={task}
+                timeZone={timeZone}
+                environmentId={entry.environmentId}
+                onEdit={() => openForEdit(entry.environmentId, task)}
+              />
+            )}
             edit={(template) =>
               setEditor({ environmentId: entry.environmentId, task: null, template })
             }
           />
         ))}
-        {scope.kind === "unavailable" ? (
-          <SettingsSection title={gt`Unavailable selection`}>
-            <SettingsRow title={scope.message} />
-          </SettingsSection>
-        ) : environments.length === 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Clock3Icon />
-              </EmptyMedia>
-              <EmptyTitle>
-                <T>No environments available</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                <T>Connect an environment to manage scheduled tasks.</T>
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : environments.length > 1 ? (
-          <div className="space-y-8">
-            <ScheduledTaskEnvironmentList
-              environmentId={linkedEnvironmentId}
-              taskId={target.taskId}
-              onEdit={openForEdit}
-              onUseTemplate={openCreationTemplate}
-            />
-          </div>
-        ) : (
-          <div className="space-y-8">
-            {environments.map((entry) => (
-              <ScheduledTaskEnvironmentSection
-                key={entry.environmentId}
-                environment={entry}
-                taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
+        <SettingsSection
+          title={gt`Standalone tasks`}
+          variant="plain"
+          headerAction={
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              disabled={!creationEnvironment}
+              onClick={() =>
+                creationEnvironment &&
+                setEditor({ environmentId: creationEnvironment.environmentId, task: null })
+              }
+            >
+              <PlusIcon className="size-3" />
+              <T>New task</T>
+            </Button>
+          }
+        >
+          {scope.kind === "unavailable" ? (
+            <SettingsSection title={gt`Unavailable selection`}>
+              <SettingsRow title={scope.message} />
+            </SettingsSection>
+          ) : environments.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Clock3Icon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>No environments available</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>Connect an environment to manage scheduled tasks.</T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : environments.length > 1 ? (
+            <div className="space-y-8">
+              <ScheduledTaskEnvironmentList
+                environmentId={linkedEnvironmentId}
+                taskId={target.taskId}
                 onEdit={openForEdit}
                 onUseTemplate={openCreationTemplate}
               />
-            ))}
-          </div>
-        )}
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {environments.map((entry) => (
+                <ScheduledTaskEnvironmentSection
+                  key={entry.environmentId}
+                  environment={entry}
+                  taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
+                  onEdit={openForEdit}
+                  onUseTemplate={openCreationTemplate}
+                />
+              ))}
+            </div>
+          )}
+        </SettingsSection>
       </SettingsSection>
       {editor ? (
         <ScheduledTaskEditorDialog
@@ -601,19 +617,21 @@ function ScheduledTaskEnvironmentList({
     const index = connectedIds.indexOf(environment.environmentId);
     const query = index < 0 ? null : queries[index]!;
     const data = query === null ? null : AsyncResult.getOrElse(query, () => null);
+    const scopedTasks = data?.tasks.filter((task) =>
+      matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
+    );
     return {
       environment,
       connected: index >= 0,
       timeZone: data?.timeZone,
-      hasAnyTask: (data?.tasks.length ?? 0) > 0,
-      tasks: data?.tasks.filter((task) =>
-        matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
-      ),
+      hasAnyTask: data?.tasks.some((task) => !task.botId) ?? false,
+      scopedTasks,
+      tasks: scopedTasks?.filter((task) => !task.botId),
       error: query?._tag === "Failure" ? formatEnvironmentQueryError(query.cause, messages) : null,
     };
   });
   const linkedState = states.find((state) => state.environment.environmentId === environmentId);
-  const linkedTask = linkedState?.tasks?.find((task) => task.id === taskId);
+  const linkedTask = linkedState?.scopedTasks?.find((task) => task.id === taskId);
 
   const loaded = states.filter((state) => state.connected && state.error === null && state.tasks);
   const populated = loaded.filter((state) => state.tasks && state.tasks.length > 0);
@@ -765,11 +783,12 @@ function ScheduledTaskEnvironmentSection({
       : null,
     useMessages(),
   );
-  const tasks = tasksQuery.data?.tasks.filter((task) =>
+  const scopedTasks = tasksQuery.data?.tasks.filter((task) =>
     matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
   );
-  const hasAnyTask = (tasksQuery.data?.tasks.length ?? 0) > 0;
-  const linkedTask = tasks?.find((task) => task.id === taskId);
+  const tasks = scopedTasks?.filter((task) => !task.botId);
+  const hasAnyTask = tasksQuery.data?.tasks.some((task) => !task.botId) ?? false;
+  const linkedTask = scopedTasks?.find((task) => task.id === taskId);
   return (
     <>
       <SettingsSection
@@ -988,7 +1007,7 @@ function ScheduledTaskRow({
     <SettingsRow
       title={
         <span dir={textDirection(task.title)}>
-          {task.botId ? "◇ " : ""}
+          {task.botId ? gt`Trigger` + " · " : ""}
           {task.title}
         </span>
       }
@@ -1427,6 +1446,12 @@ function ScheduledTaskEditorDialog({
   );
 }
 
+const APPROVAL_LABELS = {
+  "approval-required": msg("Approval required"),
+  "auto-accept-edits": msg("Auto-accept edits"),
+  auto: msg("Auto"),
+  "full-access": msg("Full access"),
+};
 const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
   new_thread: msg("New thread each run"),
   continue: msg("One thread, continuing the conversation"),
@@ -1652,7 +1677,12 @@ function ScheduledTaskEditorForm({
   const botCommand = useAtomCommand(serverEnvironment.botCommand);
   const triggerBotId = task?.botId ?? draft.triggerBotId;
   // Pinned first. The chosen project stays listed after it is archived.
-  const projects = scopedProjects
+  const owner = tasksQuery.data?.bots?.find((bot) => bot.id === triggerBotId);
+  const projects = (
+    isBot || triggerBotId
+      ? allProjects.filter((project) => project.environmentId === environmentId)
+      : scopedProjects
+  )
     .filter(
       (project) =>
         project.archivedAt == null ||
@@ -1741,14 +1771,20 @@ function ScheduledTaskEditorForm({
       automaticBaseRefLoading
     )
       return;
-    const selection = activeSelection;
+    const selection = owner?.modelSelection ?? activeSelection;
     if (
       !draft.title.trim() ||
       (!triggerBotId && !draft.prompt.trim()) ||
       !projects.some((project) => project.id === selectedProjectId) ||
       selection === null
     ) {
-      reportFailure(gt`Scheduled task is incomplete`, gt`Add a title, prompt, project, and model.`);
+      if (isBot) reportFailure(gt`Bots`, messages(incompleteBot));
+      else if (triggerBotId) reportFailure(gt`Trigger`, messages(incompleteTrigger));
+      else
+        reportFailure(
+          gt`Scheduled task is incomplete`,
+          gt`Add a title, prompt, project, and model.`,
+        );
       return;
     }
     if (isBot) {
@@ -1875,11 +1911,23 @@ function ScheduledTaskEditorForm({
     <>
       <DialogHeader>
         <DialogTitle>
-          {isBot ? gt`Bots` : draft.editingId ? gt`Edit task` : gt`New task`}
+          {isBot
+            ? draft.bot
+              ? gt`Edit Bot`
+              : gt`New Bot`
+            : triggerBotId
+              ? draft.editingId
+                ? gt`Edit trigger`
+                : gt`Add trigger`
+              : draft.editingId
+                ? gt`Edit task`
+                : gt`New task`}
         </DialogTitle>
         <DialogDescription>
           {isBot ? (
             <T>Standing instructions apply to every run.</T>
+          ) : triggerBotId ? (
+            owner?.name
           ) : (
             <T>
               Run a prompt automatically on an interval, at a fixed time, once at a set date, or
@@ -1971,7 +2019,9 @@ function ScheduledTaskEditorForm({
           <Field label={gt`Name`} htmlFor="scheduled-task-title">
             <Input
               id="scheduled-task-title"
-              placeholder={gt`e.g. Check for Sentry issues`}
+              placeholder={
+                isBot ? gt`New Bot` : triggerBotId ? gt`Trigger` : gt`e.g. Check for Sentry issues`
+              }
               value={draft.title}
               onChange={(event) =>
                 setDraft((current) => ({ ...current, title: event.target.value }))
@@ -2004,7 +2054,9 @@ function ScheduledTaskEditorForm({
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue>
+                      {messages(schedulingLabels[draft.scheduling ?? "disabled"])}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     <SelectItem value="disabled">
@@ -2028,21 +2080,14 @@ function ScheduledTaskEditorForm({
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue>{messages(APPROVAL_LABELS[draft.runtimeMode])}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value="approval-required">
-                      <T>Approval required</T>
-                    </SelectItem>
-                    <SelectItem value="auto-accept-edits">
-                      <T>Auto-accept edits</T>
-                    </SelectItem>
-                    <SelectItem value="auto">
-                      <T>Auto</T>
-                    </SelectItem>
-                    <SelectItem value="full-access">
-                      <T>Full access</T>
-                    </SelectItem>
+                    {Object.entries(APPROVAL_LABELS).map(([value, label]) => (
+                      <SelectItem value={value} key={value}>
+                        {messages(label)}
+                      </SelectItem>
+                    ))}
                   </SelectPopup>
                 </Select>
               </Field>
@@ -2054,7 +2099,7 @@ function ScheduledTaskEditorForm({
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue />
+                    <SelectValue>{messages(THREAD_MODE_LABELS[draft.threadMode])}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map((mode) => (
@@ -2066,9 +2111,7 @@ function ScheduledTaskEditorForm({
                 </Select>
               </Field>
             </>
-          ) : triggerBotId ? (
-            <p>{tasksQuery.data?.bots?.find((b) => b.id === triggerBotId)?.name}</p>
-          ) : (
+          ) : triggerBotId ? null : (
             <ScheduledTaskDestination
               environmentId={environmentId}
               projectId={selectedProjectId}
@@ -2114,10 +2157,7 @@ function ScheduledTaskEditorForm({
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    {isBot &&
-                    !projects.some((p) => p.isScratch) &&
-                    scope.kind !== "project" &&
-                    scope.kind !== "checkout" ? (
+                    {isBot && !projects.some((p) => p.isScratch) ? (
                       <SelectItem value="__scratch__">
                         <T>No project</T>
                       </SelectItem>
@@ -2324,7 +2364,7 @@ function ScheduledTaskEditorForm({
                                 savedRunAt: suggested.toISOString(),
                               }),
                           prompt:
-                            mode === "webhook" && !current.prompt.trim()
+                            !triggerBotId && mode === "webhook" && !current.prompt.trim()
                               ? DEFAULT_WEBHOOK_PROMPT
                               : current.prompt,
                         };
@@ -2662,7 +2702,7 @@ function ScheduledTaskEditorForm({
                 <T>Enabled</T>
               </Label>
               <p id="scheduled-task-enabled-description" className="text-sm text-muted-foreground">
-                <T>Disabled tasks stay saved but do not run.</T>
+                {!isBot && !triggerBotId ? <T>Disabled tasks stay saved but do not run.</T> : null}
               </p>
             </div>
             <Switch
@@ -2692,7 +2732,13 @@ function ScheduledTaskEditorForm({
           }
           onClick={() => void submit()}
         >
-          {isBot ? gt`Save Bot` : draft.editingId ? gt`Save task` : gt`Create task`}
+          {isBot
+            ? gt`Save Bot`
+            : triggerBotId
+              ? gt`Save trigger`
+              : draft.editingId
+                ? gt`Save task`
+                : gt`Create task`}
         </Button>
       </DialogFooter>
     </>

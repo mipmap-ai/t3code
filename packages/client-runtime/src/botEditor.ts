@@ -1,4 +1,4 @@
-import type { UltraBot, BotRun, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import type { UltraBot, BotRun, ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 
 export type BotEditorFields = {
@@ -28,36 +28,52 @@ export const schedulingLabels = {
   all: msg("Manage All"),
 };
 
-export function botOptions(bots: readonly UltraBot[], resolve: (value: string) => string) {
-  return [
-    { id: "task", title: resolve(msg("Scheduled task")) },
-    { id: "bot", title: resolve(msg("New Bot")) },
-    ...bots.flatMap((bot) => [
-      { id: "edit:" + bot.id, title: resolve(msg("Edit")) + " · " + bot.name },
-      { id: "trigger:" + bot.id, title: resolve(msg("Add trigger")) + " · " + bot.name },
-    ]),
-  ];
+export const incompleteBot = msg("Add a name, standing instructions, a project and a model.");
+export const incompleteTrigger = msg("Add a name and a valid schedule.");
+
+const colors = ["#8674df", "#2689ce", "#bc639e", "#178d86", "#d67a37", "#597dd9"] as const;
+
+export function botColor(id: string) {
+  let hash = 0;
+  for (const char of id) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  return colors[hash % colors.length]!;
 }
 
-export function botPreset(id: string, bots: readonly UltraBot[]) {
-  if (id === "task")
-    return {
-      bot: undefined,
-      triggerBotId: undefined,
-      description: "",
-      limit: "",
-      scheduling: "disabled" as const,
-    };
-  const bot = bots.find((b) => id === "edit:" + b.id || id === "trigger:" + b.id);
+// Thread shells only carry the launch title. Don't guess an owner after a rename or a name collision.
+export function threadBot(title: string, bots: readonly UltraBot[] | undefined) {
+  if (!title.startsWith("◇ ")) return;
+  const name = title.slice(2);
+  const matches = bots?.filter((bot) => bot.name === name);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+export function groupBotTasks(tasks: readonly ScheduledTask[]) {
+  const standalone: ScheduledTask[] = [];
+  const triggers = new Map<string, ScheduledTask[]>();
+  for (const task of tasks) {
+    if (!task.botId) standalone.push(task);
+    else {
+      const group = triggers.get(task.botId);
+      if (group) group.push(task);
+      else triggers.set(task.botId, [task]);
+    }
+  }
+  return { standalone, triggers };
+}
+
+export type BotAction = { kind: "new" } | { kind: "edit" | "trigger"; bot: UltraBot };
+
+export function botPreset(action: BotAction) {
   const common = { threadId: null, workspace: "root" as const, gateScript: "" };
-  if (!bot)
+  if (action.kind === "new")
     return {
       ...common,
       bot: null,
       triggerBotId: undefined,
       runtimeMode: "approval-required" as const,
     };
-  const trigger = id.startsWith("trigger:");
+  const { bot } = action;
+  const trigger = action.kind === "trigger";
   return {
     ...common,
     bot: trigger ? undefined : bot,

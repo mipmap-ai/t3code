@@ -43,14 +43,14 @@ describe("scheduledTaskDraft", () => {
       scheduling: "self",
       limitMinutes: 3,
     } as const;
-    const edit = { ...draft, ...botPreset("edit:sample", [bot]) };
+    const edit = { ...draft, ...botPreset({ kind: "edit", bot }) };
     expect(edit).toMatchObject({
       prompt: bot.instructions,
       limit: "3",
       modelSelection: bot.modelSelection,
     });
     expect(hasScheduledTaskDraftChanges(edit, { ...edit, limit: "" })).toBe(true);
-    expect({ ...draft, ...botPreset("trigger:sample", [bot]) }).toMatchObject({
+    expect({ ...draft, ...botPreset({ kind: "trigger", bot }) }).toMatchObject({
       triggerBotId: bot.id,
       projectId: projectB,
       prompt: "",

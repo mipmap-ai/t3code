@@ -1,3 +1,4 @@
+import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useFeatureEnabled } from "../../featureControls";
@@ -1368,7 +1369,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(thread.title)}
     >
-      {thread.title}
+      {thread.title.startsWith("◇ ") ? (
+        <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
+      ) : (
+        thread.title
+      )}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
       ) : null}
@@ -2565,7 +2570,11 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     : "text-foreground",
               )}
             >
-              {thread.title}
+              {thread.title.startsWith("◇ ") ? (
+                <BotThreadTitle title={thread.title} environmentId={thread.environmentId} />
+              ) : (
+                thread.title
+              )}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
               ) : null}
@@ -2596,3 +2605,21 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     </li>
   );
 });
+
+function BotThreadTitle({ title, environmentId }: { title: string; environmentId: EnvironmentId }) {
+  const query = useEnvironmentQuery(
+    serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+  );
+  const bot = threadBot(title, query.data?.bots);
+  if (!bot) return title;
+  return (
+    <>
+      <BotIcon
+        aria-hidden
+        className="me-1 inline-block size-4 align-text-bottom"
+        style={{ color: botColor(bot.id) }}
+      />
+      {bot.name}
+    </>
+  );
+}

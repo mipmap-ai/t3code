@@ -73,7 +73,7 @@ export function ShortcutSheet({
           />
         ))}
         <ListRow
-          icon="clock"
+          icon="robot"
           label={gt`Bots`}
           onPress={() => {
             close();
