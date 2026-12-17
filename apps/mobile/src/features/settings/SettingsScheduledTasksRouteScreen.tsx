@@ -70,6 +70,8 @@ import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "r
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "../../components/ui/Button";
+// Expose one accessible press target per action, including inside Android settings rows.
+import { Button as BotActionButton } from "../../components/ui/Button.tsx";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
@@ -1826,7 +1828,7 @@ function MobileBot({
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         onPress={() => setExpanded(!expanded)}
-        className="flex-row items-center gap-3"
+        className="min-h-[48px] flex-row items-center gap-3"
       >
         <View
           className="size-10 items-center justify-center rounded-xl"
@@ -1855,14 +1857,8 @@ function MobileBot({
         </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
-        <Button
-          size="compact"
-          label={m(msg("Edit"))}
-          disabled={!allowed || busy}
-          onPress={onEdit}
-        />
-        <Button
-          size="compact"
+        <BotActionButton label={m(msg("Edit"))} disabled={!allowed || busy} onPress={onEdit} />
+        <BotActionButton
           label={m(msg("Add trigger"))}
           disabled={!allowed || busy}
           onPress={onTrigger}
@@ -1876,36 +1872,36 @@ function MobileBot({
             disabled={busy}
             onChange={setAssignment}
           />
-          <Button
+          <BotActionButton
             label={m(msg("Run now"))}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "run", id: bot.id, assignment })}
           />
-          <Button
+          <BotActionButton
             label={bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "setEnabled", id: bot.id, enabled: !bot.enabled })}
           />
-          <Button
+          <BotActionButton
             label={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
             disabled={!allowed || busy}
             onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
           />
           {confirm ? (
-            <Button
+            <BotActionButton
               label={m(msg("Cancel"))}
               disabled={!allowed || busy}
               onPress={() => setConfirm(false)}
             />
           ) : null}
-          <Button
+          <BotActionButton
             label={m(msg("Run history"))}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "history", id: bot.id, offset: 0 })}
           />
           {runs.map((run) => (
             <View key={run.messageId}>
-              <Button
+              <BotActionButton
                 label={
                   new Date(run.requestedAt).toLocaleString() +
                   " · " +
@@ -1940,7 +1936,7 @@ function MobileBot({
             </View>
           ))}
           {runs.length > 0 && runs.length % 50 === 0 ? (
-            <Button
+            <BotActionButton
               label={m(msg("Load more"))}
               disabled={!allowed || busy}
               onPress={() => void act({ type: "history", id: bot.id, offset: runs.length })}
@@ -2131,7 +2127,7 @@ function EnvironmentTasks({
       }
     >
       <View className="p-3">
-        <Button
+        <BotActionButton
           label={gt`New Bot`}
           icon="plus"
           tone="primary"
@@ -2155,9 +2151,8 @@ function EnvironmentTasks({
         ))}
       <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle p-3">
         <Text className="shrink font-t3-medium text-foreground">{m(msg("Standalone tasks"))}</Text>
-        <Button
+        <BotActionButton
           label={gt`New task`}
-          size="compact"
           icon="plus"
           disabled={!canOperate}
           onPress={() => onCreate()}
