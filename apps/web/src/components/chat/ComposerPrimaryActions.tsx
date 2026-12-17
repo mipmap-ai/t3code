@@ -1,3 +1,4 @@
+import { QuickSendMenu, type QuickSend } from "../quick-send/QuickSendMenu";
 import {
   memo,
   useEffect,
@@ -64,6 +65,7 @@ interface ComposerPrimaryActionsProps {
   canResume?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
+  quickSend?: QuickSend | undefined;
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
@@ -270,6 +272,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   canResume = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
+  quickSend,
   onSubmitMessage,
   onResume,
   onPreviousPendingQuestion,
@@ -315,11 +318,23 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     />
   );
 
+  const availableQuickSend =
+    !isSendBusy &&
+    !isSendHeld &&
+    !isSendDisabled &&
+    !isEnvironmentUnavailable &&
+    !isEditingQueuedMessage &&
+    stopPhase === null &&
+    !(canResume && !hasSendableContent)
+      ? quickSend
+      : undefined;
+  const showQuickSendBesideStop = availableQuickSend && canInterrupt && !hasSendableContent;
+
   // Keep the clicked target at the right edge even if typing changes the primary action.
   const withStopButton = (action: ReactNode) => (
     <>
       {action}
-      {stopPhase === "pending" || stopPhase === "timedOut"
+      {showQuickSendBesideStop || stopPhase === "pending" || stopPhase === "timedOut"
         ? renderStopGenerationButton(false)
         : null}
     </>
@@ -392,7 +407,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     (canInterrupt || stopPhase === "pending" || stopPhase === "timedOut") &&
     !hasSendableContent &&
     !isEditingQueuedMessage &&
-    !isSendHeld
+    !isSendHeld &&
+    !showQuickSendBesideStop
   ) {
     return (
       <>
@@ -507,11 +523,19 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     </button>
   );
 
-  const submit = (
+  const trigger = (
     <Tooltip key="submit">
       <TooltipTrigger render={<span className="inline-flex" />}>{sendButton}</TooltipTrigger>
-      <TooltipPopup>{submitTooltip}</TooltipPopup>
+      <TooltipPopup>
+        {hasSendableContent || !availableQuickSend ? submitTooltip : null}
+        {availableQuickSend && <div>{gt`Hold or right-click for quick send`}</div>}
+      </TooltipPopup>
     </Tooltip>
+  );
+  const submit = availableQuickSend ? (
+    <QuickSendMenu quickSend={availableQuickSend}>{trigger}</QuickSendMenu>
+  ) : (
+    trigger
   );
   if (compactTokens === null || hideCompactToggle) {
     return withStopButton(

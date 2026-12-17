@@ -68,6 +68,7 @@ import {
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import { QuickSendSettings } from "../quick-send/QuickSendSettings";
 import { isElectron } from "../../env";
 import { buildHostedChannelSelectionUrl, type HostedAppChannel } from "../../hostedPairing";
 import {
@@ -662,6 +663,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.composerRichTextEnabled !== DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled
       ? [gt`Rich text composer`]
       : []),
+    ...(isElectron &&
+    !Equal.equals(settings.quickSendPhrases, DEFAULT_UNIFIED_SETTINGS.quickSendPhrases)
+      ? [gt`Quick send`]
+      : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? [gt`Send shortcut`] : []),
     ...(settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior
       ? [gt`Follow-up behavior`]
@@ -800,6 +805,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
       showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
       composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
+      ...(isElectron ? { quickSendPhrases: DEFAULT_UNIFIED_SETTINGS.quickSendPhrases } : {}),
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
@@ -1494,6 +1500,30 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
+        {isElectron && (
+          <SettingsRow
+            {...setting("quick-send")}
+            description={gt`Hold or right-click Send, then choose a phrase to send immediately. Your draft stays in place.`}
+            resetAction={
+              !Equal.equals(
+                settings.quickSendPhrases,
+                DEFAULT_UNIFIED_SETTINGS.quickSendPhrases,
+              ) ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset quick send phrases to default`}
+                  onClick={() =>
+                    updateSettings({ quickSendPhrases: DEFAULT_UNIFIED_SETTINGS.quickSendPhrases })
+                  }
+                />
+              ) : null
+            }
+          >
+            <QuickSendSettings
+              phrases={settings.quickSendPhrases}
+              onChange={(quickSendPhrases) => updateSettings({ quickSendPhrases })}
+            />
+          </SettingsRow>
+        )}
         <AdvancedSettings targetIds={[setting("skills-in-slash-menu").id]}>
           <SettingsRow
             {...setting("skills-in-slash-menu")}

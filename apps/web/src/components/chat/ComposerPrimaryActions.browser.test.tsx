@@ -2,6 +2,7 @@ import "~/index.css";
 
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 
 vi.mock("~/hooks/useSettings", () => ({
@@ -185,4 +186,60 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
   await act(() => send.click());
   expect(onSend).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("button", { name: "Send message" }).element()).toBe(send);
+});
+
+it("a hold opens quick send without submitting the draft on release", async () => {
+  const props = setup();
+  const send = vi.fn();
+  await using screen = await render(
+    <ComposerPrimaryActions
+      {...props}
+      hasSendableContent
+      isRunning={false}
+      canInterrupt={false}
+      quickSend={{ phrases: [{ id: "review", text: "Review this" }], send }}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Submit message" }).element();
+  {
+    using _timers = fakeTimers();
+    await act(() => {
+      button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, isPrimary: true }));
+      vi.advanceTimersByTime(400);
+    });
+    await act(() => {
+      button.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, isPrimary: true }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+  }
+  expect(props.onSubmitMessage).not.toHaveBeenCalled();
+  await page.getByRole("menuitem", { name: "Review this" }).click();
+  expect(send).toHaveBeenCalledExactlyOnceWith("Review this");
+  await screen.getByRole("button", { name: "Submit message" }).click();
+  expect(props.onSubmitMessage).toHaveBeenCalledTimes(1);
+});
+
+it("right-clicking empty Send while running keeps Stop separate", async () => {
+  const props = setup();
+  const send = vi.fn();
+  await using screen = await render(
+    <ComposerPrimaryActions
+      {...props}
+      quickSend={{ phrases: [{ id: "continue", text: "Keep going" }], send }}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Steer message" }).element();
+  const rect = button.getBoundingClientRect();
+  await act(() => {
+    document
+      .elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      ?.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+      );
+  });
+  await page.getByRole("menuitem", { name: "Keep going" }).click();
+  expect(send).toHaveBeenCalledExactlyOnceWith("Keep going");
+  expect(props.onInterrupt).not.toHaveBeenCalled();
+  await screen.getByRole("button", { name: "Stop generation" }).click();
+  expect(props.onInterrupt).toHaveBeenCalledTimes(1);
 });
