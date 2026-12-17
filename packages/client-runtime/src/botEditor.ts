@@ -31,6 +31,16 @@ export const schedulingLabels = {
   all: msg("Manage All"),
 };
 
+// Ultra first shipped bots.command with migration 136. A supported host with no
+// saved Bots omits the bots array, just like an older host.
+export function needsBotHostUpdate(migration: number | undefined) {
+  return migration !== undefined && migration < 136;
+}
+
+export const botHostWarning = msg(
+  "This environment needs an update to support Bots. Update the host or choose another environment.",
+);
+
 export const incompleteBot = msg("Add a name, standing instructions, a project and a model.");
 export const incompleteTrigger = msg("Add a name and a valid schedule.");
 

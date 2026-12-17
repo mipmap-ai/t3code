@@ -4,6 +4,8 @@ import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
   botRunLabels,
+  botHostWarning,
+  needsBotHostUpdate,
   incompleteBot,
   incompleteTrigger,
   botColor,
@@ -858,6 +860,8 @@ function TaskForm({
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
+  const botBlocked =
+    (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
   const chooseScratch = async () => {
@@ -881,6 +885,7 @@ function TaskForm({
       dictationPending ||
       taskMissing ||
       environmentUnavailable ||
+      botBlocked ||
       automaticBaseRefLoading
     )
       return;
@@ -1019,6 +1024,9 @@ function TaskForm({
           </Text>
         ) : null}
 
+        {botBlocked ? (
+          <Text className="px-1 text-base text-danger-foreground">{m(botHostWarning)}</Text>
+        ) : null}
         {environmentUnavailable ? (
           <Text className="px-1 text-base text-danger-foreground">
             <T>This environment is disconnected. Reconnect before saving.</T>
@@ -1674,6 +1682,7 @@ function TaskForm({
           dictationPending ||
           taskMissing ||
           environmentUnavailable ||
+          botBlocked ||
           automaticBaseRefLoading ||
           // The server refuses an enabled webhook task under this policy.
           (draft.enabled && draft.schedule.mode === "webhook" && webhookDenial !== undefined)
@@ -1964,6 +1973,7 @@ function EnvironmentTasks({
   const m = useMessages();
   const locale = useLocale();
   const environmentId = environment.environmentId;
+  const outdated = needsBotHostUpdate(environment.serverConfig?.environment.databaseMigration);
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
@@ -2127,11 +2137,14 @@ function EnvironmentTasks({
       }
     >
       <View className="p-3">
+        {outdated ? (
+          <Text className="text-base text-danger-foreground">{m(botHostWarning)}</Text>
+        ) : null}
         <BotActionButton
           label={gt`New Bot`}
           icon="plus"
           tone="primary"
-          disabled={!canOperate}
+          disabled={!canOperate || outdated}
           onPress={() => onCreate({ kind: "new" })}
         />
       </View>

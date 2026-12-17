@@ -2,6 +2,8 @@ import { projectEnvironment } from "../../state/projects.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import {
   botRunLabels,
+  botHostWarning,
+  needsBotHostUpdate,
   incompleteBot,
   incompleteTrigger,
   botColor,
@@ -344,6 +346,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
   const theme = useTheme();
   const navigation = useNavigation<Navigation>();
   const environmentId = props.target.environmentId;
+  const outdated = needsBotHostUpdate(props.target.serverConfig?.environment.databaseMigration);
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const data = AsyncResult.getOrElse(result, () => null);
@@ -455,10 +458,11 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
   return (
     <>
       <GroupedSection title={m(msg("Bots")) + " · " + props.target.label}>
+        {outdated ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
         <ActionRow
           icon="plus"
           title={m(msg("New Bot"))}
-          disabled={!canOperate}
+          disabled={!canOperate || outdated}
           onPress={() =>
             navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" })
           }
@@ -794,6 +798,8 @@ function ScheduledTaskEditor(props: {
     AsyncResult.getOrElse(useAtomValue(tasksAtom(environmentId)), () => null)?.bots ?? [];
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
+  const botBlocked =
+    (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
 
   const chooseScratch = async () => {
@@ -819,6 +825,7 @@ function ScheduledTaskEditor(props: {
       submissionPending.current ||
       saving ||
       environmentUnavailable ||
+      botBlocked ||
       automaticBaseRefLoading
     )
       return;
@@ -1009,6 +1016,7 @@ function ScheduledTaskEditor(props: {
       {canOperate ? null : (
         <Note>{m(msg("This connection can view scheduled tasks but can't change them."))}</Note>
       )}
+      {botBlocked ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
       {environmentUnavailable ? (
         <Note tone="danger">
           {m(msg("This environment is disconnected. Reconnect before saving."))}
@@ -1638,6 +1646,7 @@ function ScheduledTaskEditor(props: {
           busy={saving}
           disabled={
             disabled ||
+            botBlocked ||
             automaticBaseRefLoading ||
             // The server refuses an enabled webhook task under this policy.
             (draft.enabled && draft.schedule.mode === "webhook" && webhookDenial !== undefined)
