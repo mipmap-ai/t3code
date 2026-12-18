@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
+import { formatBotWakeText, isBotRunRequest } from "../bots/BotConversation.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
@@ -35,20 +36,6 @@ const wrap = (cause: unknown) =>
   isTaskError(cause)
     ? cause
     : new ScheduledTaskError({ message: "Could not process Bot request.", cause });
-
-export function formatBotWakeText(
-  bot: Pick<UltraBot, "instructions" | "skills">,
-  assignment: string,
-): string {
-  const uniqueSkills = [
-    ...new Set((bot.skills ?? []).map((skill) => skill.trim()).filter(Boolean)),
-  ];
-  const skillContext =
-    uniqueSkills.length > 0
-      ? `Assigned skills (apply when relevant if available in this environment; no extra permissions granted): ${uniqueSkills.join(", ")}`
-      : "";
-  return [bot.instructions, skillContext, assignment.trim()].filter(Boolean).join("\n\n");
-}
 
 function normalizeBot(bot: UltraBot): UltraBot {
   if (bot.skills === undefined) return bot;
@@ -296,6 +283,7 @@ export const makeBots = Effect.gen(function* () {
       assignment: string,
       task?: ScheduledTask,
       grant?: BotCallerGrant,
+      composer?: Extract<BotCommand, { type: "message" }>,
     ) {
       const { bot, threadId } = yield* load(id);
       if (task) {
@@ -303,16 +291,21 @@ export const makeBots = Effect.gen(function* () {
           yield* sql`SELECT 1 FROM scheduled_tasks WHERE task_id=${task.id} AND bot_id=${id} AND created_at=${task.createdAt}`;
         if (!current) return yield* error("Bot trigger no longer exists.");
       }
-      if ((task || grant?.requireEnabled) && !bot.enabled) return yield* error("Bot is paused.");
+      if ((task || composer || grant?.requireEnabled) && !bot.enabled)
+        return yield* error("Bot is paused.");
       if (grant) yield* assertGrant(bot, grant, { checkEnabled: true });
       const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
       if (denial) return yield* error(denial);
       const requestedAt = DateTime.formatIso(yield* DateTime.now);
-      const text = formatBotWakeText(bot, assignment);
+      const source = composer?.source;
+      const sourceContext = source
+        ? `Source thread: ${source.title} (${source.environmentId} / ${source.id})`
+        : "";
+      const chat = composer !== undefined && !isBotRunRequest(assignment, bot.name);
       const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
       const message = {
         messageId,
-        text,
+        text: assignment.trim() ? assignment : (task?.title ?? `Run ${bot.name}`),
         attachments: [],
         ...(task ? { scheduledTaskId: task.id } : {}),
       };
@@ -321,7 +314,7 @@ export const makeBots = Effect.gen(function* () {
         creationSource: task?.creationSource ?? "web",
       } as const;
       const shell =
-        threadId && bot.threadMode !== "new_thread"
+        !chat && threadId && bot.threadMode !== "new_thread"
           ? yield* threads.getThreadShell(threadId)
           : null;
       const reuse = threadId && shell?.projectId === projectId && !shell.deletedAt;
@@ -334,12 +327,21 @@ export const makeBots = Effect.gen(function* () {
       if (prior?.run_id) return prior.thread_id;
       const target =
         prior?.thread_id ??
-        (reuse ? threadId : ThreadId.make("thread:" + (yield* random.uuidV4())));
+        (reuse
+          ? threadId
+          : ThreadId.make((chat ? "thread:bot-chat:" : "thread:") + (yield* random.uuidV4())));
       // Commit authority before dispatch. Until the receipt arrives, the message identifies
       // an accepted run even if dispatch or the final write fails.
-      if (!prior)
-        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
-          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes})`;
+      // Remember the owner even when the first message is a job. A question sent
+      // afterwards must never inherit the job's execution permissions.
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source)
+        VALUES(${target},${id},${sourceContext || null})
+        ON CONFLICT(thread_id) DO UPDATE SET source=excluded.source
+        WHERE ultra_bot_chats.bot_id=excluded.bot_id`;
+      if (!chat && !prior) {
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context)
+          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${formatBotWakeText(bot, sourceContext)})`;
+      }
       let runId: RunId;
       if (reuse && threadId === target) {
         if (shell.runtimeMode !== runtimeMode)
@@ -382,6 +384,7 @@ export const makeBots = Effect.gen(function* () {
           initialMessage: message,
         });
         if (result.threadId !== target) return yield* error("Bot launch changed thread.");
+        if (chat) return target;
         const run = result.projection.runs.find((r) => r.userMessageId === messageId);
         if (!run) return yield* error("Bot launch returned no matching run.");
         runId = run.id;
@@ -456,7 +459,10 @@ export const makeBots = Effect.gen(function* () {
        WHERE b.bot_id=${input.id} AND (b.run_id<>'' OR m.run_id IS NOT NULL) ORDER BY b.requested_at DESC,b.rowid DESC LIMIT 50 OFFSET ${input.offset}`;
       return { runs: rows.map((row) => ({ ...row, timedOut: row.timedOut === 1 })) };
     }
-    if (input.type === "run") {
+    if (input.type === "run" || input.type === "message") {
+      if (input.type === "message" && !input.text.trim()) {
+        return yield* error("Enter a message or say “run now” to start this Bot.");
+      }
       const key = yield* random.uuidV4();
       return {
         runs: [],
@@ -464,9 +470,10 @@ export const makeBots = Effect.gen(function* () {
           input.id,
           CommandId.make("bot:" + key),
           MessageId.make("bot-message:" + key),
-          input.assignment,
+          input.type === "message" ? input.text : input.assignment,
           undefined,
           options?.grant,
+          input.type === "message" ? input : undefined,
         ),
       };
     }

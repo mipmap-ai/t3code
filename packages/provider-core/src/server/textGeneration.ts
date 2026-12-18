@@ -124,6 +124,14 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  /** Available only on runners that can answer without granting write or job execution tools. */
+  readonly generateBotReply?: (input: {
+    readonly cwd: string;
+    readonly prompt: string;
+    readonly modelSelection: ModelSelection;
+    readonly projectId: ProjectId;
+  }) => Effect.Effect<{ readonly answer: string }, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

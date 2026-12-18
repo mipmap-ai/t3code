@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import {
   CommandId,
+  EnvironmentId,
   ForwardCompatibleArray,
   IsoDateTime,
   ProjectId,
@@ -290,6 +291,19 @@ export const BotCommand = Schema.Union([
     enabled: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literal("delete"), id: TrimmedNonEmptyString }),
+  // A distinct operation prevents an older host from running a conversational request.
+  Schema.Struct({
+    type: Schema.Literal("message"),
+    id: TrimmedNonEmptyString,
+    text: Schema.String,
+    source: Schema.optionalKey(
+      Schema.Struct({
+        id: TrimmedNonEmptyString,
+        environmentId: EnvironmentId,
+        title: Schema.String,
+      }),
+    ),
+  }),
   Schema.Struct({
     type: Schema.Literal("run"),
     id: TrimmedNonEmptyString,

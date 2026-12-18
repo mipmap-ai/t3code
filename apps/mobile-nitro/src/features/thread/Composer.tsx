@@ -1,6 +1,6 @@
 import {
   activeBotPicker,
-  botAssignment,
+  botMessage,
   botChoices,
   botSettings,
   composerBots,
@@ -893,6 +893,7 @@ export function Composer(props: {
     }
   };
   const botDisabled =
+    !draft.trim() ||
     !available ||
     botBlocked ||
     busyBot ||
@@ -902,13 +903,14 @@ export function Composer(props: {
     handingOff ||
     redirectsApproval ||
     queuedEdit !== null;
-  const runBot = async () => {
+  const sendBotMessage = async () => {
     if (!selected || botDisabled || runningBot.current) return;
     runningBot.current = true;
     setBusyBot(true);
     const dispatch = async () => {
       const { environmentId: target, bot } = selected;
       const text = draftRef.current;
+      if (!text.trim()) return;
       const source = props.run
         ? {
             environmentId,
@@ -920,7 +922,7 @@ export function Composer(props: {
         : undefined;
       const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
         environmentId: target,
-        input: { type: "run", id: bot.id, assignment: botAssignment(text, source) },
+        input: botMessage(bot.id, text, source),
       });
       if (result._tag === "Failure") {
         setError(failureText(result.cause) || m(msg("Bot or project unavailable")));
@@ -1371,7 +1373,7 @@ export function Composer(props: {
   const trailingControls = selected ? (
     <RoundButton
       icon="arrow.up"
-      onPress={() => void runBot()}
+      onPress={() => void sendBotMessage()}
       filled
       large={usesLargeControls}
       enabled={!botDisabled}
@@ -1485,7 +1487,7 @@ export function Composer(props: {
           {(!available || botBlocked) && (
             <Text fontSize={13} color={theme.secondary}>
               {botBlocked
-                ? m(msg("Remove attachments to run a Bot"))
+                ? m(msg("Remove attachments to message a Bot"))
                 : m(msg("Bot or project unavailable"))}
             </Text>
           )}
@@ -1736,7 +1738,7 @@ export function Composer(props: {
                 }
                 onSubmit={(alternate) =>
                   selected
-                    ? void runBot()
+                    ? void sendBotMessage()
                     : void send(
                         alternate && presentation.alternate !== null
                           ? presentation.alternate

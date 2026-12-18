@@ -2765,11 +2765,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerEnvironmentContexts,
       composerPreviewAnnotations,
     ].some((list) => list.length)
-      ? gt`Remove attachments to run a Bot`
+      ? gt`Remove attachments to message a Bot`
       : null);
   const sendBot = () => {
     if (!bots || botReason || voiceInputActive || isSendBusy) return;
     const text = promptRef.current;
+    if (!text.trim()) return;
     void bots.send(
       text,
       () => {
@@ -5077,7 +5078,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {composerControls}
                   </div>
                   {botActive ? (
-                    <BotSend reason={botReason} send={sendBot} />
+                    <BotSend
+                      reason={botReason}
+                      disabled={!prompt.trim() || voiceInputActive || isSendBusy}
+                      send={sendBot}
+                    />
                   ) : (
                     <ComposerFooterPrimaryActions
                       // Stop state belongs to one thread; the composer stays mounted across threads.

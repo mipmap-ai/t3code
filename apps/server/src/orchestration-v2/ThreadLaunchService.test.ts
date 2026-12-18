@@ -78,6 +78,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { type CapturedTurn, makeCapturingCodexAdapter } from "./testkit/CapturingCodexAdapter.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -150,6 +151,7 @@ interface HarnessOptions {
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly renameBranch?: GitWorkflow.GitWorkflowService["Service"]["renameBranch"];
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
+  readonly generateBotReply?: TextGeneration.TextGeneration["Service"]["generateBotReply"];
   readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -169,7 +171,13 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: options.generateBotReply !== undefined,
+      ...(options.generateBotReply
+        ? { textGeneration: { generateBotReply: options.generateBotReply } }
+        : {}),
+    },
   );
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
@@ -3481,12 +3489,49 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
     const latest = actual.runs.find((run) => run.id === runs[0]?.runId);
     assert.deepEqual(latest?.modelSelection, claudeModelSelection);
     assert.equal(latest?.status, runs[0]?.status);
-    assert.equal(
-      actual.messages.find((message) => message.id === runs[0]?.messageId)?.text,
-      "Review fixtures.\n\nTwo",
-    );
+    assert.equal(actual.messages.find((message) => message.id === runs[0]?.messageId)?.text, "Two");
 
     const sql = yield* SqlClient.SqlClient;
+    const [snapshot] = yield* sql<{ private_context: string }>`
+      SELECT private_context FROM ultra_bot_runs WHERE message_id=${runs[0]!.messageId}
+    `;
+    assert.equal(snapshot?.private_context, "Review fixtures.");
+    const question = "Give me a report from your last run.\n\nWhat did you skip?";
+    const { threadId: chat } = yield* tasks.botCommand({
+      type: "message",
+      id: bot.id,
+      text: question,
+      source: {
+        title: "Source thread",
+        id: "source",
+        environmentId: EnvironmentId.make("source-host"),
+      },
+    });
+    assert.isDefined(chat);
+    assert.notEqual(chat, first.threadId);
+    const chatProjection = yield* threads.getThreadProjection(chat);
+    assert.deepEqual(
+      chatProjection.messages.map((message) => message.text),
+      [question],
+    );
+    assert.notInclude(JSON.stringify(chatProjection), bot.instructions);
+    assert.notInclude(JSON.stringify(chatProjection), "source-host");
+    const afterChat = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    assert.deepEqual(
+      afterChat.runs.map((entry) => entry.runId),
+      runs.map((entry) => entry.runId),
+    );
+    const direct = yield* tasks.botCommand({
+      type: "message",
+      id: bot.id,
+      text: "Run Fixture now",
+    });
+    assert.equal(direct.threadId, first.threadId);
+    const afterRun = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    assert.deepEqual(
+      afterRun.runs.map((entry) => entry.assignment),
+      ["Run Fixture now", "Two", "One"],
+    );
     yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
       BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
     yield* tasks.botCommand({
@@ -3504,3 +3549,185 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
     assert.equal(projection.runs[0]?.id, recovered.runId);
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
 });
+
+it.live("keeps Bot chat read-only and private across a question, a direct job and its report", () =>
+  Effect.gen(function* () {
+    const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const finishJob = yield* Deferred.make<void>();
+    const prompts: string[] = [];
+    const report = "Recovered 4 GiB. Deferred the active build.";
+    const harness = makeHarness({
+      adapters: [
+        makeCapturingCodexAdapter(jobs, {
+          modelSelection,
+          response: report,
+          holdTurn: Deferred.await(finishJob),
+        }),
+      ],
+      generateBotReply: ({ prompt }) => {
+        prompts.push(prompt);
+        if (prompt.includes("Simulate a provider failure")) {
+          return Effect.fail(
+            new TextGenerationError({
+              operation: "generateBotReply",
+              detail: "Private fixture error",
+            }),
+          );
+        }
+        return Effect.succeed({
+          answer:
+            prompts.length === 1 ? "There are no recorded runs." : "The last job freed 4 GiB.",
+        });
+      },
+    });
+    const scheduler = ScheduledTasks.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          harness.layer,
+          NodeCrypto.layer,
+          Scheduler.layer,
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          ManagedPolicy.layerTest(),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const tasks = yield* ScheduledTasks.ScheduledTaskService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const bot = {
+        id: "cleanup",
+        name: "Disk Cleanup Bot",
+        description: "",
+        instructions: "Check free space before cleaning.",
+        skills: ["disk-check"],
+        enabled: true,
+        projectId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: 3,
+      } as const;
+      yield* tasks.botCommand({ type: "save", create: true, bot });
+      const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+      const question = "Would saying “run cleanup now” start a job?";
+      const { threadId } = yield* tasks.botCommand({
+        type: "message",
+        id: bot.id,
+        text: question,
+        source: {
+          id: "other-thread",
+          environmentId: EnvironmentId.make("source-host"),
+          title: "Source thread",
+        },
+      });
+      assert.isDefined(threadId);
+      const settled = (ordinal: number, target = threadId) =>
+        Effect.gen(function* () {
+          yield* threads.streamStoredEventsFrom({ threadId: target }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                ["completed", "failed"].includes(event.payload.status),
+            ),
+            Stream.runHead,
+          );
+          return yield* threads.getThreadProjection(target);
+        });
+      const send = (id: string, text: string, mode: "steer" | "queue" = "queue") =>
+        threads.sendToThread({
+          threadId,
+          projectId,
+          commandId: CommandId.make("command:" + id),
+          messageId: MessageId.make("message:" + id),
+          text,
+          attachments: [],
+          mode,
+          createdBy: "user",
+          creationSource: "mobile",
+        });
+      const initial = yield* settled(1);
+      assert.deepEqual(
+        initial.messages.map((m) => m.text),
+        [question, "There are no recorded runs."],
+      );
+      assert.deepEqual(yield* Ref.get(jobs), []);
+      assert.deepEqual((yield* history).runs, []);
+      assert.include(prompts[0]!, bot.instructions);
+      assert.include(prompts[0]!, "disk-check");
+      assert.include(prompts[0]!, "source-host");
+      const command = "run cleanup now";
+      const active = yield* send("job", command);
+      yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "provider-turn.updated" &&
+            event.runId === active.run.id &&
+            event.payload.status === "running",
+        ),
+        Stream.runHead,
+      );
+      const ask = "Give me a report from your last run.";
+      const waiting = yield* send("report", ask, "steer");
+      assert.equal(waiting.delivery, "queued");
+      const promotion = yield* threads
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote:bot-question"),
+          threadId,
+          queuedRunId: waiting.run.id,
+          targetRunId: active.run.id,
+        })
+        .pipe(Effect.result);
+      assert.equal(promotion._tag, "Failure");
+      yield* Deferred.succeed(finishJob, undefined);
+      const job = yield* settled(2);
+      const captured = yield* Ref.get(jobs);
+      assert.lengthOf(captured, 1);
+      assert.include(captured[0]!.text, bot.instructions);
+      assert.include(captured[0]!.text, "disk-check");
+      assert.include(captured[0]!.text, "source-host");
+      assert.isTrue(captured[0]!.text.endsWith(command));
+      assert.equal(job.runs[1]?.status, "completed");
+      const final = yield* settled(3);
+      assert.lengthOf(prompts, 2);
+      assert.include(prompts[1]!, report);
+      assert.equal(final.messages.at(-1)?.text, "The last job freed 4 GiB.");
+      assert.deepEqual(
+        final.messages.filter((m) => m.role === "user").map((m) => m.text),
+        [question, command, ask],
+      );
+      const serialized = JSON.stringify(yield* encodeThreadProjection(final));
+      for (const privateText of [bot.instructions, "disk-check", "source-host"])
+        assert.notInclude(serialized, privateText);
+      assert.deepEqual(
+        (yield* history).runs.map((r) => [r.assignment, r.status]),
+        [[command, "completed"]],
+      );
+      const fresh = yield* tasks.botCommand({ type: "message", id: bot.id, text: ask });
+      assert.isDefined(fresh.threadId);
+      assert.notEqual(fresh.threadId, threadId);
+      const separate = yield* settled(1, fresh.threadId);
+      assert.deepEqual(
+        separate.messages.map((m) => m.text),
+        [ask, "The last job freed 4 GiB."],
+      );
+      assert.include(prompts[2]!, report);
+      assert.notInclude(prompts[2]!, "source-host");
+      yield* send("provider-failure", "Simulate a provider failure");
+      const failed = yield* settled(4);
+      assert.equal(failed.runs.at(-1)?.status, "failed");
+      assert.notInclude(
+        JSON.stringify(yield* encodeThreadProjection(failed)),
+        "Private fixture error",
+      );
+      yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+      yield* send("paused", command);
+      assert.equal((yield* settled(5)).runs.at(-1)?.status, "failed");
+      assert.lengthOf((yield* history).runs, 1);
+      assert.deepEqual(yield* Ref.get(jobs), captured);
+    }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
+  }),
+);

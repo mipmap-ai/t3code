@@ -123,6 +123,7 @@ export function fromRunner(
   runner: Runner,
   options?: {
     readonly timesResponse?: boolean;
+    readonly readOnlyBotChat?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
   },
@@ -130,6 +131,22 @@ export function fromRunner(
   const run: Runner = options?.timesResponse
     ? runner
     : (request) => runner(request).pipe(timeoutResponse(request));
+
+  const generateBotReply: NonNullable<ProviderTextGeneration["generateBotReply"]> = Effect.fn(
+    `${name}.generateBotReply`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateBotReply",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      prompt: options?.enforcesOutputSchema
+        ? input.prompt
+        : input.prompt +
+          '\n\nReturn only a JSON object with a single "answer" string for the user.',
+      outputSchema: Schema.Struct({ answer: Schema.String }),
+      responseTimeout: "90 seconds",
+    });
+  });
 
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
@@ -245,6 +262,7 @@ export function fromRunner(
   });
 
   return {
+    ...(options?.readOnlyBotChat ? { generateBotReply } : {}),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

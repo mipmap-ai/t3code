@@ -20,6 +20,7 @@ import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
 const GENERATION_TIMEOUT = "3 minutes";
 
 const OpenCodeTextGenerationOperation = Schema.Literals([
+  "generateBotReply",
   "generateCommitMessage",
   "generatePrContent",
   "generateBranchName",
@@ -416,5 +417,6 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
   return TextGenerationOperations.fromRunner(
     "OpenCodeTextGeneration",
     TextGenerationOperations.withoutInvestigation("OpenCode", runOpenCodeJson),
+    { readOnlyBotChat: true },
   );
 });

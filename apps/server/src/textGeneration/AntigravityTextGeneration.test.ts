@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  ProjectId,
   ProviderInstanceId,
   ProviderSetupError,
 } from "@t3tools/contracts";
@@ -326,6 +327,39 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
 });
 
 it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
+  it.effect("answers Bot questions away from the checkout and stops any tool work", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture({
+        outputs: ['{"answer":"The last job freed 4 GiB."}'],
+      });
+      const input = {
+        cwd: fixture.projectDirectory,
+        modelSelection,
+        projectId: ProjectId.make("bot-question"),
+        prompt: "Give me a report from your last run.",
+      };
+      expect(yield* fixture.textGeneration.generateBotReply!(input)).toEqual({
+        answer: "The last job freed 4 GiB.",
+      });
+      expect(fixture.state.workspaces).toHaveLength(1);
+      expect(fixture.state.workspaces).not.toContain(fixture.projectDirectory);
+      yield* fixture.assertCleaned;
+
+      const attempted = yield* makeFixture({
+        prompt: ({ emit }) =>
+          emit({
+            sessionUpdate: "tool_call",
+            toolCallId: "not-permitted",
+            title: "Run a job",
+          }).pipe(Effect.andThen(Effect.never)),
+      });
+      const refusal = yield* attempted.textGeneration.generateBotReply!(input).pipe(Effect.flip);
+      expect(refusal.detail).toContain("tool work");
+      expect(attempted.state.cancellations).toBe(1);
+      yield* attempted.assertCleaned;
+    }),
+  );
+
   it.effect.each([true])(
     "generates all helper types and cleans up with startupSkills=%s",
     (startupSkills) =>

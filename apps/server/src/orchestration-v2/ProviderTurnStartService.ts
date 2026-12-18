@@ -40,6 +40,9 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
+import type * as SqlClient from "effect/sql/SqlClient";
+import * as BotConversation from "../bots/BotConversation.ts";
+import type { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as ServerConfig from "../config.ts";
 import {
   CLAUDE_PROVIDER,
@@ -450,6 +453,8 @@ export const layer: Layer.Layer<
   | FileSystem.FileSystem
   | Path.Path
   | ServerConfig.ServerConfig
+  | SqlClient.SqlClient
+  | TextGeneration
   | ServerSettings.ServerSettingsService
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
@@ -465,6 +470,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
+    const botConversation = yield* BotConversation.make;
     const eventSink = yield* EventSink.EventSinkV2;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
@@ -651,6 +657,10 @@ export const layer: Layer.Layer<
         readonly providerInstanceId: OrchestrationV2Run["providerInstanceId"];
         readonly itemProviderThreadId: OrchestrationV2ProviderThread["id"] | null;
         readonly item:
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>,
+              "type" | "title" | "messageId" | "text" | "streaming" | "phase"
+            >
           | Pick<Extract<OrchestrationV2TurnItem, { type: "error" }>, "type" | "title" | "failure">
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "compaction" }>,
@@ -689,6 +699,27 @@ export const layer: Layer.Layer<
           ...input.item,
         };
         const eventPayloads = [
+          ...(item.type === "assistant_message"
+            ? ([
+                {
+                  type: "message.updated",
+                  payload: {
+                    id: item.messageId,
+                    threadId: run.threadId,
+                    runId,
+                    nodeId: rootNode.id,
+                    role: "assistant",
+                    text: item.text,
+                    attachments: [],
+                    streaming: false,
+                    createdBy: "agent",
+                    creationSource: "provider",
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ] as const)
+            : []),
           { type: "turn-item.updated", payload: item },
           ...(status === "starting"
             ? []
@@ -1175,9 +1206,22 @@ export const layer: Layer.Layer<
           });
         },
       );
+      const botResult = yield* botConversation
+        .resolveBotTurn(projection.thread, run, providerMessage)
+        .pipe(Effect.result);
+      if (botResult._tag === "Failure") {
+        yield* settleStartFailure({
+          signal: "bot-unavailable",
+          title: "Bot unavailable",
+          error: new Error(botResult.failure.message),
+        });
+        return;
+      }
+      const botTurn = botResult.success;
+      const botContext = botTurn?.kind === "job" ? botTurn.instructions : "";
       if (
-        expandAssistantCitationsForProvider(providerMessage.text).length >
-        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        expandAssistantCitationsForProvider(withInlineContext(botContext, providerMessage.text))
+          .length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         yield* writeBeforeStart({
           run,
@@ -1200,7 +1244,51 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      if (botTurn?.kind === "chat") {
+        // Settle the exchange before any slash command, workspace setup or agent
+        // session can consume the question. Never retry it as an execution.
+        const startedAt = yield* DateTime.now;
+        const reply = yield* runtimePolicy
+          .resolve({ thread: projection.thread, modelSelection: run.modelSelection })
+          .pipe(
+            Effect.andThen(botConversation.answerBotQuestion(botTurn, providerMessage)),
+            Effect.result,
+          );
+        if (reply._tag === "Failure") {
+          yield* settleStartFailure({
+            signal: "bot-reply-unavailable",
+            title: "Bot reply unavailable",
+            error: new Error("Could not answer in read-only mode. No job was started."),
+          });
+          return;
+        }
+        yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal: "bot-reply",
+          status: "completed",
+          startedAt,
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "assistant_message",
+            title: null,
+            phase: "final_answer",
+            messageId: yield* idAllocator.allocate.message({
+              threadId,
+              ordinal: projection.messages.length + 1,
+            }),
+            text: reply.success,
+            streaming: false,
+          },
+        });
+        return;
+      }
       if (
+        botContext === "" &&
         providerMessage.attachments.length === 0 &&
         providerMessage.text.trimStart().startsWith("/")
       ) {
@@ -1558,6 +1646,7 @@ export const layer: Layer.Layer<
       // session holds none of the conversation: compacting it would summarize nothing.
       if (
         session.injectHistory === undefined &&
+        botContext === "" &&
         providerMessage.attachments.length === 0 &&
         providerMessage.text.trim().toLowerCase() === "/compact" &&
         handoffs.some(
@@ -1759,7 +1848,7 @@ export const layer: Layer.Layer<
           records: providerMessage.context?.records ?? [],
         }),
       );
-      const slashCommand = isSlashCommandMessage(providerMessage);
+      const slashCommand = botContext === "" && isSlashCommandMessage(providerMessage);
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -1971,7 +2060,10 @@ export const layer: Layer.Layer<
             return handoffBudget({
               tokenCap,
               modelContextWindow,
-              userText: restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              userText: withInlineContext(
+                botContext,
+                restartNote === "" ? userText : `${restartNote}\n\n${userText}`,
+              ),
               attachments: providerMessage.attachments,
               providerThread: budgetProviderThread,
               nativeContextEstimate:
@@ -2748,6 +2840,7 @@ export const layer: Layer.Layer<
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       const carriesPendingContext =
+        botContext !== "" ||
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
@@ -3036,7 +3129,7 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const context = [delivery.context, sideChatContext, restartNote, botContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

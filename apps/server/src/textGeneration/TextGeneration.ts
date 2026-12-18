@@ -72,6 +72,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ServerTextGe
 ) {}
 
 type TextGenerationOp =
+  | "generateBotReply"
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
@@ -321,6 +322,23 @@ export const make = Effect.gen(function* () {
       : dispatch;
   });
   return TextGeneration.of({
+    generateBotReply: Effect.fn("TextGeneration.generateBotReply")(function (input) {
+      return generate(
+        "generateBotReply",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) =>
+          service.generateBotReply
+            ? service.generateBotReply({ ...input, modelSelection })
+            : Effect.fail(
+                new TextGenerationError({
+                  operation: "generateBotReply",
+                  detail: "This provider cannot answer Bot questions read-only.",
+                }),
+              ),
+        { disableFallback: true },
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

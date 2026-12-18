@@ -18,12 +18,38 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { isBotRunRequest } from "../bots/BotConversation.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { UltraBotCloud } from "./UltraBotCloud.ts";
 import { type BotCallerGrant, makeBots } from "./UltraBots.ts";
+
+it("requires a direct job command addressed to the selected Bot", () => {
+  const bot = "Disk Cleanup Bot";
+  for (const text of [
+    "run cleanup now",
+    "Please run a cleanup now.",
+    "Start the Disk Cleanup Bot!",
+    "Run now",
+    "Do your job",
+  ])
+    expect(isBotRunRequest(text, bot), text).toBe(true);
+  for (const text of [
+    "give me a report from your last run",
+    "run cleanup now?",
+    "‘run cleanup now’",
+    "What happens if I say run cleanup now?",
+    "Don't run cleanup now",
+    "Run cleanup now only if I confirm",
+    "Please explain this command:\nrun cleanup now",
+    "Run a report",
+    "",
+  ])
+    expect(isBotRunRequest(text, bot), text).toBe(false);
+  expect(isBotRunRequest("run cleanup now", "Backup Bot")).toBe(false);
+});
 
 const PROJECT_ID = ProjectId.make("proj-ultrabots-test");
 const MODEL = {
