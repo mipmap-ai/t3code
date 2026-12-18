@@ -1,6 +1,6 @@
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { expect, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -653,9 +653,18 @@ it.effect(
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(pending);
         yield* Effect.flatten(Ref.get(expire));
-        expect((yield* Ref.get(launches))[0]?.initialMessage?.text).toBe(
-          "Review the fixture.\n\nFirst",
-        );
+        const privateContext = (messageId: MessageId) =>
+          sql<{ private_context: string }>`
+            SELECT private_context FROM ultra_bot_runs
+            WHERE thread_id = ${threadId} AND message_id = ${messageId} AND bot_id = ${bot.id}
+          `;
+        const first = (yield* Ref.get(launches))[0]?.initialMessage;
+        assert.isDefined(first);
+        assert.isDefined(first.messageId);
+        expect(first.text).toBe("First");
+        expect(yield* privateContext(first.messageId)).toEqual([
+          { private_context: "Review the fixture." },
+        ]);
         yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
          VALUES('run:first',${threadId},1,'fixture','running',${DateTime.formatIso(startedAt)},'{}')`;
         yield* Effect.flatten(Ref.get(expire));
@@ -706,13 +715,17 @@ it.effect(
         );
         expect((yield* service.botAuthority(child, own.task))?.id).toBe(bot.id);
         yield* service.runNow({ id: task.id });
-        expect(yield* Ref.get(sends)).toMatchObject([
+        const timed = yield* Ref.get(sends);
+        expect(timed).toMatchObject([
           {
             threadId,
             freshContext: true,
             modelSelection: edited.modelSelection,
-            text: "Review the fixture.\n\nNext",
+            text: "Next",
           },
+        ]);
+        expect(yield* privateContext(timed[0]!.messageId)).toEqual([
+          { private_context: "Review the fixture." },
         ]);
         const history = yield* service.botCommand({ type: "history", id: bot.id, offset: 0 });
         expect(history.runs).toMatchObject([
