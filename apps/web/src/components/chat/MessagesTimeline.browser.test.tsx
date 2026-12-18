@@ -444,7 +444,9 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    // Live follow uses native smooth scrolling while working, which can run past vi.waitFor's
+    // 1 s default over ~3,000 px of expanded and streamed content under load.
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), { timeout: 5_000 });
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
