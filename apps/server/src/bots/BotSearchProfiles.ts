@@ -78,7 +78,10 @@ const TRANSIENT_RATE_LIMIT_RE =
   /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|retry[-_ ]?after|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
 
 // A temporary quota window can justify retrying the primary. Changing providers needs a confirmed throttle.
-const CONFIRMED_RATE_LIMIT_FALLBACK_RE = /\b(?:429|is rate-limiting requests)\b/iu;
+const NON_429_HTTP_STATUS_RE = /\b(?:HTTP|status(?:\s+code)?)\s+(?!429\b)[45]\d{2}\b/iu;
+
+const CONFIRMED_RATE_LIMIT_FALLBACK_RE =
+  /(?:\bis rate-limiting requests(?::|\.|$)|\b(?:API Error|Request rejected)\s*\(429\)|\b(?:HTTP|status(?:\s+code)?)\s*429\b|\b429\s+too many requests\b)/iu;
 
 const QUOTA_REFUSAL_RE = /\b(?:quota(?:[-_ ]?(?:exceeded|exhausted|limit))?|usage[-_ ]limit)\b/iu;
 
@@ -771,6 +774,7 @@ function isTransientRateLimitFailure(error: unknown): boolean {
   }
   const detail = error.detail;
   if (
+    NON_429_HTTP_STATUS_RE.test(detail) ||
     PERMANENT_PROVIDER_REFUSAL_RE.test(detail) ||
     PLAN_REFUSAL_RE.test(detail) ||
     QUOTA_REFUSAL_RE.test(detail)
@@ -954,15 +958,18 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
     );
     const resolvedProject = resolveProjectSettings(baseSettings, projectId);
     const projectSettings = resolvedProject.settings;
-    const configuredSelection =
-      resolvedProject.sources.textGenerationModelSelection === "project" &&
-      resolvedProject.overrides.textGenerationModelSelection !== undefined
+    const projectSelection =
+      resolvedProject.sources.textGenerationModelSelection === "project"
         ? resolvedProject.overrides.textGenerationModelSelection
-        : baseSettings.textGenerationModelSelection;
+        : undefined;
+    const configuredSelection = projectSelection ?? baseSettings.textGenerationModelSelection;
     let modelSelection = projectSettings.textGenerationModelSelection;
     const autoChosenByProjectSettings =
       modelSelection.instanceId !== configuredSelection.instanceId ||
       modelSelection.model !== configuredSelection.model;
+    const autoChosenByServerSettings =
+      projectSelection === undefined &&
+      ServerSettings.isTextGenerationProviderAutoFallback(baseSettings);
 
     const isAllowedByPolicy = (
       selection: typeof modelSelection,
@@ -996,6 +1003,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
     const primaryKey = `${primarySelection.instanceId}\0${primarySelection.model}`;
     const isConfiguredPrimary =
       !autoChosenByProjectSettings &&
+      !autoChosenByServerSettings &&
       primarySelection.instanceId === configuredSelection.instanceId &&
       primarySelection.model === configuredSelection.model;
 

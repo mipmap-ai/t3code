@@ -43,25 +43,21 @@ const LIST_MODELS_TIMEOUT = "25 seconds";
 const MAX_MODEL_PAGES = 10;
 const MAX_ERROR_DETAIL_LENGTH = 300;
 
+// Decode fields independently. A numeric code must not hide a billing refusal in type or message.
 const ApiErrorBody = Schema.Struct({
   error: Schema.Struct({
-    message: Schema.optional(Schema.NullOr(Schema.String)),
-    code: Schema.optional(Schema.NullOr(Schema.String)),
-    type: Schema.optional(Schema.NullOr(Schema.String)),
+    message: Schema.optional(Schema.Unknown),
+    code: Schema.optional(Schema.Unknown),
+    type: Schema.optional(Schema.Unknown),
   }),
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
 const classifyPermanentApiErrorReason = (
-  error:
-    | {
-        readonly code?: string | null | undefined;
-        readonly type?: string | null | undefined;
-      }
-    | undefined,
+  error: (typeof ApiErrorBody.Type)["error"] | undefined,
 ): string | undefined => {
-  const code = error?.code?.trim().toLowerCase();
-  const type = error?.type?.trim().toLowerCase();
+  const code = typeof error?.code === "string" ? error.code.trim().toLowerCase() : undefined;
+  const type = typeof error?.type === "string" ? error.type.trim().toLowerCase() : undefined;
   if (code === "insufficient_quota" || type === "insufficient_quota") {
     return "reported insufficient quota";
   }
@@ -138,7 +134,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
     const apiError = decodeApiErrorBody(body).pipe((option) =>
       option._tag === "Some" ? option.value.error : undefined,
     );
-    const message = apiError?.message ?? undefined;
+    const message = typeof apiError?.message === "string" ? apiError.message : undefined;
     return yield* new TextGeneratorRequestError({
       detail: describeStatus(
         label,
