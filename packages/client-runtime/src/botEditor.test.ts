@@ -1,13 +1,25 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, type UltraBot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type ScheduledTaskUpsertInput,
+  type UltraBot,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   needsBotHostUpdate,
   activeBotPicker,
   botAssignment,
   botChoices,
+  botPreset,
   botSettings,
   matchingBots,
   mobileBotPicker,
+  normalizeBotSkills,
+  readBotCloudMode,
+  readBotFeatures,
+  readBotSkills,
+  saveBot,
 } from "./botEditor.ts";
 
 const first = EnvironmentId.make("first");
@@ -82,4 +94,89 @@ it("distinguishes pre-Bot hosts from supported and unreported migrations", () =>
   expect(needsBotHostUpdate(136)).toBe(false);
   expect(needsBotHostUpdate(137)).toBe(false);
   expect(needsBotHostUpdate(undefined)).toBe(false);
+});
+
+describe("Bot skills, cloudMode, and old-host capability handling", () => {
+  const baseUpsert: ScheduledTaskUpsertInput = {
+    title: "Scout",
+    prompt: "Review releases",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 60_000 },
+    projectId: bot.projectId,
+    threadId: null,
+    threadMode: "continue",
+    workspaceStrategy: { type: "root" },
+    modelSelection: bot.modelSelection,
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+  };
+
+  it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
+    expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
+    expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });
+    expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: false } })).toEqual({
+      skills: true,
+      cloud: false,
+    });
+    expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: true } })).toEqual({
+      skills: true,
+      cloud: true,
+    });
+  });
+
+  it("normalizes skill names by trimming, deduplicating, and dropping invalid entries", () => {
+    expect(
+      normalizeBotSkills([
+        "  file-pr  ",
+        "",
+        "FILE-PR",
+        "bad\u0007name",
+        "a".repeat(129),
+        "research",
+      ]),
+    ).toEqual(["file-pr", "research"]);
+  });
+
+  it("round-trips skills and cloudMode in botPreset and saveBot while staying clean for old hosts", () => {
+    const extended = {
+      ...bot,
+      skills: ["file-pr", "research"],
+      cloudMode: "pinned" as const,
+    };
+    const preset = botPreset({ kind: "edit", bot: extended });
+    expect(preset.skills).toEqual(["file-pr", "research"]);
+    expect(preset.cloudMode).toBe("pinned");
+    expect(readBotSkills(extended)).toEqual(["file-pr", "research"]);
+    expect(readBotCloudMode(extended)).toBe("pinned");
+
+    const savedNewHost = saveBot(
+      { bot: null, skills: [" file-pr ", "FILE-PR"], cloudMode: "any" },
+      baseUpsert,
+      () => "bot-uuid",
+      { skills: true, cloud: true },
+    );
+    expect(savedNewHost?.bot).toMatchObject({
+      id: "bot-uuid",
+      skills: ["file-pr"],
+      cloudMode: "any",
+    });
+
+    const savedOldHost = saveBot(
+      { bot: null, skills: ["file-pr"], cloudMode: undefined },
+      baseUpsert,
+      () => "bot-old",
+      { skills: false, cloud: false },
+    );
+    expect(savedOldHost?.bot).not.toHaveProperty("skills");
+    expect(savedOldHost?.bot).not.toHaveProperty("cloudMode");
+
+    const clearedOnNewHost = saveBot(
+      { bot: extended, skills: [], cloudMode: undefined },
+      baseUpsert,
+      () => "unused",
+      { skills: true, cloud: true },
+    );
+    expect(clearedOnNewHost?.bot).not.toHaveProperty("skills");
+    expect(clearedOnNewHost?.bot).not.toHaveProperty("cloudMode");
+  });
 });

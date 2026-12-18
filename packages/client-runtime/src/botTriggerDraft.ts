@@ -1,0 +1,786 @@
+import {
+  isWebhookDedupeTemplate,
+  MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
+  MIN_SCHEDULED_TASK_INTERVAL_MS,
+  ScheduledTaskId,
+  type OrchestrationV2CreationSource,
+  type RuntimeMode,
+  type ScheduledTask,
+  type ScheduledTaskUpsertInput,
+  type ScheduledTaskUpsertSchedule,
+  type UltraBot,
+} from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
+import { mFallback, msg, part, plural, type M } from "gt-i18n";
+
+import { nextLocalHour } from "./scheduledTaskTimeZone.ts";
+import {
+  parseMaxDeliveryAge,
+  parseWebhookFilterDrafts,
+  webhookFilterDrafts,
+  webhookFilterDraftsChanged,
+  type WebhookFilterDraft,
+} from "./scheduledTaskWebhook.ts";
+
+export type BotTriggerMode = "interval" | "fixed" | "once" | "webhook";
+export type BotIntervalUnit = "minutes" | "hours" | "days";
+
+export const BOT_INTERVAL_UNIT_MINUTES: Record<BotIntervalUnit, number> = {
+  minutes: 1,
+  hours: 60,
+  days: 1440,
+};
+
+/** 3,650 days (10 years), matching the Bot prototype upper bound. */
+export const MAX_BOT_INTERVAL_MINUTES = 5_256_000;
+
+export const BOT_INTERVAL_PRESETS: ReadonlyArray<{
+  readonly amount: number;
+  readonly unit: BotIntervalUnit;
+}> = [
+  { amount: 15, unit: "minutes" },
+  { amount: 30, unit: "minutes" },
+  { amount: 1, unit: "hours" },
+  { amount: 6, unit: "hours" },
+  { amount: 1, unit: "days" },
+];
+
+export const BOT_WEBHOOK_SIGNATURE_DEFAULTS = {
+  signatureHeader: "x-hub-signature-256",
+  signatureEncoding: "hex" as const,
+  signaturePrefix: "sha256=",
+} as const;
+
+export interface BotTriggerDraft {
+  /** Stable task ID: existing task.id or UUID minted when the draft trigger is created. */
+  readonly id: ScheduledTaskId;
+  /** True when the server already has a row for `id` (loaded on Edit or succeeded in an earlier attempt). */
+  readonly persisted: boolean;
+  /** True when local edits have not yet been saved to the server. */
+  readonly dirty: boolean;
+  /** Optional user-entered name. Blank falls back to a readable unique generated title. */
+  readonly name: string;
+  /** Optional per-trigger assignment / context (mapped to ScheduledTask.prompt). */
+  readonly assignment: string;
+  readonly enabled: boolean;
+  readonly mode: BotTriggerMode;
+  readonly intervalAmount: string;
+  readonly intervalUnit: BotIntervalUnit;
+  /** True when editing a legacy task whose saved interval was below 1 minute. */
+  readonly legacySubMinuteInterval: boolean;
+  readonly timeOfDay: string;
+  readonly weekdays: ReadonlyArray<number>;
+  /** Local date and time as a `datetime-local` input value, such as 2026-12-18T09:00. */
+  readonly runAt: string;
+  /** Stored ISO run time, preserved across DST fall-back hours when unedited or in the same hour. */
+  readonly savedRunAt: string;
+  readonly signatureEnabled: boolean;
+  readonly signatureHeader: string;
+  readonly signatureEncoding: "hex" | "base64";
+  readonly signaturePrefix: string;
+  /** Write-only; empty keeps the secret already stored on the server. */
+  readonly signatureSecret: string;
+  readonly hasStoredSecret: boolean;
+  readonly maxDeliveryAgeMinutes: string;
+  readonly replayKey: string;
+  readonly coalesceKey: string;
+  readonly coalesceWindowSeconds: string;
+  readonly filters: ReadonlyArray<WebhookFilterDraft>;
+  readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
+}
+
+/** Formats a Date as a local `YYYY-MM-DDTHH:MM` value (browser/device time zone). */
+export function toLocalDateTimeInput(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function intervalFromEveryMs(everyMs: number): {
+  readonly amount: string;
+  readonly unit: BotIntervalUnit;
+  readonly legacySubMinute: boolean;
+} {
+  if (everyMs < MIN_SCHEDULED_TASK_INTERVAL_MS) {
+    return { amount: "1", unit: "minutes", legacySubMinute: true };
+  }
+  const minutes = everyMs / 60_000;
+  if (Number.isInteger(minutes) && minutes % 1440 === 0) {
+    return { amount: String(minutes / 1440), unit: "days", legacySubMinute: false };
+  }
+  if (Number.isInteger(minutes) && minutes % 60 === 0) {
+    return { amount: String(minutes / 60), unit: "hours", legacySubMinute: false };
+  }
+  return {
+    amount: String(Math.max(1, Math.round(minutes))),
+    unit: "minutes",
+    legacySubMinute: false,
+  };
+}
+
+export function intervalMinutesFromDraft(
+  draft: Pick<BotTriggerDraft, "intervalAmount" | "intervalUnit">,
+): number | null {
+  const raw = draft.intervalAmount.trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const amount = Number(raw);
+  if (!Number.isSafeInteger(amount) || amount < 1) return null;
+  const totalMinutes = amount * BOT_INTERVAL_UNIT_MINUTES[draft.intervalUnit];
+  if (!Number.isSafeInteger(totalMinutes) || totalMinutes > MAX_BOT_INTERVAL_MINUTES) return null;
+  return totalMinutes;
+}
+
+export function createEmptyBotTriggerDraft(
+  uuid: () => string,
+  options?: { readonly mode?: BotTriggerMode; readonly nowMs?: number },
+): BotTriggerDraft {
+  const mode = options?.mode ?? "interval";
+  // oxlint-disable-next-line effecttsgo/global-date -- default suggestion when caller omits nowMs
+  const suggested = nextLocalHour(options?.nowMs ?? Date.now());
+  return {
+    id: ScheduledTaskId.make(uuid()),
+    persisted: false,
+    dirty: true,
+    name: "",
+    assignment: "",
+    enabled: true,
+    mode,
+    intervalAmount: "30",
+    intervalUnit: "minutes",
+    legacySubMinuteInterval: false,
+    timeOfDay: "10:00",
+    weekdays: [1, 2, 3, 4, 5],
+    runAt: toLocalDateTimeInput(suggested),
+    savedRunAt: "",
+    signatureEnabled: false,
+    ...BOT_WEBHOOK_SIGNATURE_DEFAULTS,
+    signatureSecret: "",
+    hasStoredSecret: false,
+    maxDeliveryAgeMinutes: "",
+    replayKey: "",
+    coalesceKey: "",
+    coalesceWindowSeconds: "",
+    filters: [],
+    savedFilters: [],
+  };
+}
+
+export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
+  const { schedule } = task;
+  const filters = webhookFilterDrafts(schedule.type === "webhook" ? schedule.filters : undefined);
+  const interval =
+    schedule.type === "interval"
+      ? intervalFromEveryMs(schedule.everyMs)
+      : { amount: "30", unit: "minutes" as const, legacySubMinute: false };
+  const weekdays =
+    schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
+      ? [...new Set(schedule.weekdays)].filter((day) => day >= 0 && day <= 6).sort((a, b) => a - b)
+      : [0, 1, 2, 3, 4, 5, 6];
+  const savedOnce = schedule.type === "once" ? parseIsoDate(schedule.runAt) : null;
+  return {
+    id: task.id,
+    persisted: true,
+    dirty: false,
+    name: task.title,
+    assignment: task.prompt,
+    enabled: task.enabled,
+    mode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
+    intervalAmount: interval.amount,
+    intervalUnit: interval.unit,
+    legacySubMinuteInterval: interval.legacySubMinute,
+    timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay.padStart(5, "0") : "10:00",
+    weekdays,
+    runAt: savedOnce ? toLocalDateTimeInput(savedOnce) : "",
+    savedRunAt: schedule.type === "once" ? schedule.runAt : "",
+    ...(schedule.type === "webhook" && schedule.signature !== null
+      ? {
+          signatureEnabled: true,
+          signatureHeader: schedule.signature.header,
+          signatureEncoding: schedule.signature.encoding,
+          signaturePrefix: schedule.signature.prefix,
+        }
+      : { signatureEnabled: false, ...BOT_WEBHOOK_SIGNATURE_DEFAULTS }),
+    signatureSecret: "",
+    hasStoredSecret: schedule.type === "webhook" && task.webhook?.hasSecret === true,
+    maxDeliveryAgeMinutes:
+      schedule.type === "webhook" && schedule.maxDeliveryAgeMinutes != null
+        ? String(schedule.maxDeliveryAgeMinutes)
+        : "",
+    replayKey: schedule.type === "webhook" ? (schedule.dedupe?.replayKey ?? "") : "",
+    coalesceKey: schedule.type === "webhook" ? (schedule.dedupe?.coalesceKey ?? "") : "",
+    coalesceWindowSeconds:
+      schedule.type === "webhook" && schedule.dedupe?.coalesceWindowSeconds !== undefined
+        ? String(schedule.dedupe.coalesceWindowSeconds)
+        : "",
+    filters,
+    savedFilters: filters,
+  };
+}
+
+export function hasAdvancedWebhookOptions(draft: BotTriggerDraft): boolean {
+  return (
+    draft.signatureEnabled ||
+    draft.maxDeliveryAgeMinutes.trim() !== "" ||
+    draft.replayKey.trim() !== "" ||
+    draft.coalesceKey.trim() !== "" ||
+    draft.coalesceWindowSeconds.trim() !== "" ||
+    draft.filters.length > 0
+  );
+}
+
+function parseTimeOfDay(value: string): { readonly hour: number; readonly minute: number } | null {
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
+  if (!match) return null;
+  return { hour: Number(match[1]), minute: Number(match[2]) };
+}
+
+function dateFromMs(ms: number): Date {
+  return DateTime.toDate(DateTime.makeUnsafe(ms));
+}
+
+function parseIsoDate(iso: string): Date | null {
+  if (!iso) return null;
+  const parsed = DateTime.make(iso);
+  return Option.isSome(parsed) ? DateTime.toDateUtc(parsed.value) : null;
+}
+
+function parseLocalDateTimeInput(value: string): {
+  readonly date: Date | null;
+  readonly skippedByDst: boolean;
+} {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  if (!match) return { date: null, skippedByDst: false };
+  const date = dateFromMs(0);
+  date.setFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  date.setHours(Number(match[4]), Number(match[5]), 0, 0);
+  if (Number.isNaN(date.getTime())) return { date: null, skippedByDst: false };
+  if (toLocalDateTimeInput(date) !== value) return { date: null, skippedByDst: true };
+  return { date, skippedByDst: false };
+}
+
+function resolveOnceInstant(draft: Pick<BotTriggerDraft, "runAt" | "savedRunAt">): Date | null {
+  if (!draft.runAt) return null;
+  const { date: parsed } = parseLocalDateTimeInput(draft.runAt);
+  if (parsed === null) return null;
+  const saved = parseIsoDate(draft.savedRunAt);
+  if (saved !== null && toLocalDateTimeInput(saved) === draft.runAt) {
+    return saved;
+  }
+  if (saved !== null) {
+    const withSavedOffset = dateFromMs(
+      Date.parse(`${draft.runAt}Z`) + saved.getTimezoneOffset() * 60_000,
+    );
+    if (toLocalDateTimeInput(withSavedOffset) === draft.runAt) return withSavedOffset;
+  }
+  return parsed;
+}
+
+export function validateBotTriggerDraft(
+  draft: BotTriggerDraft,
+  options?: {
+    readonly offersOnce?: boolean | undefined;
+    readonly webhookDenial?: string | undefined;
+    readonly nowMs?: number | undefined;
+    readonly resolve?: M | undefined;
+  },
+): string | null {
+  const resolve = options?.resolve ?? mFallback;
+  if (draft.mode === "interval") {
+    if (intervalMinutesFromDraft(draft) === null) {
+      return resolve(msg("Choose a whole interval between 1 minute and 3,650 days."));
+    }
+    return null;
+  }
+  if (draft.mode === "fixed") {
+    if (parseTimeOfDay(draft.timeOfDay) === null || draft.weekdays.length === 0) {
+      return resolve(msg("Choose a time and at least one day."));
+    }
+    return null;
+  }
+  if (draft.mode === "once") {
+    if (options?.offersOnce === false) {
+      return resolve(
+        msg("This environment runs an older version that does not support one-time schedules."),
+      );
+    }
+    if (!draft.runAt) return resolve(msg("Pick a date and time."));
+    const { date: parsed, skippedByDst } = parseLocalDateTimeInput(draft.runAt);
+    if (skippedByDst) {
+      return resolve(msg("That time does not exist in your time zone."));
+    }
+    if (parsed === null) return resolve(msg("Pick a date and time."));
+    const instant = resolveOnceInstant(draft);
+    if (instant === null) return resolve(msg("Pick a date and time."));
+    const saved = parseIsoDate(draft.savedRunAt);
+    const unchangedSaved =
+      draft.persisted && saved !== null && toLocalDateTimeInput(saved) === draft.runAt;
+    if (options?.nowMs !== undefined && !unchangedSaved && instant.getTime() <= options.nowMs) {
+      return resolve(msg("Pick a date and time in the future."));
+    }
+    return null;
+  }
+  if (draft.enabled && options?.webhookDenial !== undefined) {
+    return options.webhookDenial;
+  }
+  if (parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes) === undefined) {
+    return resolve(
+      msg`Enter whole minutes from 1 to ${{ max: MAX_WEBHOOK_DELIVERY_AGE_MINUTES }}, or leave it blank.`,
+    );
+  }
+  const parsedFilters = parseWebhookFilterDrafts(draft.filters, resolve);
+  if ("error" in parsedFilters) return parsedFilters.error;
+  if (draft.replayKey.trim() && !isWebhookDedupeTemplate(draft.replayKey.trim())) {
+    return resolve(msg("Duplicate request key must contain a valid request placeholder."));
+  }
+  if (draft.coalesceKey.trim() && !isWebhookDedupeTemplate(draft.coalesceKey.trim())) {
+    return resolve(msg("Coalesce key must contain a valid request placeholder."));
+  }
+  const windowValue = draft.coalesceWindowSeconds.trim();
+  if (
+    windowValue &&
+    (!Number.isInteger(Number(windowValue)) ||
+      Number(windowValue) < 10 ||
+      Number(windowValue) > 3600)
+  ) {
+    return resolve(msg("Coalesce window must be whole seconds from 10 to 3600."));
+  }
+  if (draft.signatureEnabled) {
+    if (
+      !draft.signatureHeader.trim() ||
+      (!draft.signatureSecret.trim() && !draft.hasStoredSecret)
+    ) {
+      return resolve(msg("Enter the signature header and secret."));
+    }
+  }
+  return null;
+}
+
+export function botTriggerScheduleFromDraft(
+  draft: BotTriggerDraft,
+): ScheduledTaskUpsertSchedule | null {
+  if (validateBotTriggerDraft(draft) !== null) return null;
+  if (draft.mode === "interval") {
+    const minutes = intervalMinutesFromDraft(draft);
+    if (minutes === null) return null;
+    return { type: "interval", everyMs: minutes * 60_000 };
+  }
+  if (draft.mode === "fixed") {
+    const uniqueDays = [...new Set(draft.weekdays)]
+      .filter((day) => day >= 0 && day <= 6)
+      .sort((a, b) => a - b);
+    const everyDay = uniqueDays.length === 0 || uniqueDays.length === 7;
+    return {
+      type: "fixed_time",
+      timeOfDay: draft.timeOfDay.trim(),
+      ...(everyDay ? {} : { weekdays: uniqueDays }),
+    };
+  }
+  if (draft.mode === "once") {
+    const instant = resolveOnceInstant(draft);
+    if (instant === null) return null;
+    const saved = parseIsoDate(draft.savedRunAt);
+    if (saved !== null && toLocalDateTimeInput(saved) === draft.runAt) {
+      return { type: "once", runAt: draft.savedRunAt };
+    }
+    return { type: "once", runAt: instant.toISOString() };
+  }
+  const maxDeliveryAgeMinutes = parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes);
+  if (maxDeliveryAgeMinutes === undefined) return null;
+  const parsedFilters = parseWebhookFilterDrafts(draft.filters);
+  if (!("filters" in parsedFilters)) return null;
+  const replayKey = draft.replayKey.trim();
+  const coalesceKey = draft.coalesceKey.trim();
+  const coalesceWindowSeconds = draft.coalesceWindowSeconds.trim()
+    ? Number(draft.coalesceWindowSeconds)
+    : undefined;
+  const secret = draft.signatureSecret.trim();
+  return {
+    type: "webhook",
+    signature: draft.signatureEnabled
+      ? {
+          header: draft.signatureHeader.trim(),
+          encoding: draft.signatureEncoding,
+          prefix: draft.signaturePrefix,
+          ...(secret ? { secret } : {}),
+        }
+      : null,
+    maxDeliveryAgeMinutes,
+    ...(replayKey || coalesceKey || coalesceWindowSeconds !== undefined
+      ? {
+          dedupe: {
+            ...(replayKey ? { replayKey } : {}),
+            ...(coalesceKey ? { coalesceKey } : {}),
+            ...(coalesceWindowSeconds === undefined ? {} : { coalesceWindowSeconds }),
+          },
+        }
+      : { dedupe: {} }),
+    ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
+      ? { filters: parsedFilters.filters }
+      : {}),
+  };
+}
+
+function nextFixedTimeDate(
+  timeOfDay: string,
+  weekdays: ReadonlySet<number> | null,
+  from: DateTime.DateTime,
+): DateTime.DateTime | null {
+  const time = parseTimeOfDay(timeOfDay);
+  if (time === null) return null;
+  for (let offset = -1; offset <= 7; offset += 1) {
+    const targetDay = DateTime.add(from, { days: offset });
+    if (weekdays !== null && !weekdays.has(DateTime.toParts(targetDay).weekDay)) continue;
+    const candidate = DateTime.mutate(targetDay, (date) =>
+      date.setUTCHours(time.hour, time.minute, 0, 0),
+    );
+    if (DateTime.toEpochMillis(candidate) <= DateTime.toEpochMillis(from)) continue;
+    return candidate;
+  }
+  return null;
+}
+
+function resolveZone(timeZone: string | undefined): DateTime.TimeZone {
+  if (timeZone) {
+    const named = DateTime.zoneMakeNamed(timeZone);
+    if (Option.isSome(named)) return named.value;
+  }
+  return DateTime.zoneMakeLocal();
+}
+
+function formatClockTime(
+  hour: number,
+  minute: number,
+  locale: string,
+  timestampFormat: TimestampFormat,
+): string {
+  const ref = dateFromMs(Date.UTC(2024, 0, 7, hour, minute, 0, 0));
+  return new Intl.DateTimeFormat(locale, {
+    hour: timestampFormat === "24-hour" ? "2-digit" : "numeric",
+    minute: "2-digit",
+    hour12:
+      timestampFormat === "24-hour" ? false : timestampFormat === "12-hour" ? true : undefined,
+    timeZone: "UTC",
+  }).format(ref);
+}
+
+function formatDateWithTime(
+  date: Date,
+  locale: string,
+  timestampFormat: TimestampFormat,
+  timeZone?: string,
+): string {
+  const options: Intl.DateTimeFormatOptions = {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: timestampFormat === "24-hour" ? "2-digit" : "numeric",
+    minute: "2-digit",
+    hour12:
+      timestampFormat === "24-hour" ? false : timestampFormat === "12-hour" ? true : undefined,
+    ...(timeZone ? { timeZone } : {}),
+  };
+  try {
+    return new Intl.DateTimeFormat(locale, options).format(date);
+  } catch {
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: undefined }).format(date);
+  }
+}
+
+function shortWeekday(day: number, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
+    dateFromMs(Date.UTC(2024, 0, 7 + day)),
+  );
+}
+
+export function formatBotIntervalAmount(
+  amount: number,
+  unit: BotIntervalUnit,
+  resolve: M = mFallback,
+): string {
+  if (unit === "minutes") {
+    return resolve(
+      msg`${plural({ count: amount }, { one: part`${{ count: amount }} minute`, other: part`${{ count: amount }} minutes` })}`,
+    );
+  }
+  if (unit === "hours") {
+    return resolve(
+      msg`${plural({ count: amount }, { one: part`${{ count: amount }} hour`, other: part`${{ count: amount }} hours` })}`,
+    );
+  }
+  return resolve(
+    msg`${plural({ count: amount }, { one: part`${{ count: amount }} day`, other: part`${{ count: amount }} days` })}`,
+  );
+}
+
+export interface BotTriggerForecast {
+  readonly runs: ReadonlyArray<Date>;
+  readonly summary: string;
+  readonly cadenceHint: string;
+  readonly error: string | null;
+}
+
+export function computeBotTriggerForecast(
+  draft: BotTriggerDraft,
+  options: {
+    readonly nowMs: number;
+    readonly timeZone?: string | undefined;
+    readonly count?: number;
+    readonly locale?: string;
+    readonly timestampFormat?: TimestampFormat;
+    readonly offersOnce?: boolean;
+    readonly webhookDenial?: string | undefined;
+    readonly resolve?: M;
+  },
+): BotTriggerForecast {
+  const resolve = options.resolve ?? mFallback;
+  const locale = options.locale ?? "en-US";
+  const timestampFormat = options.timestampFormat ?? "locale";
+  const count = options.count ?? 3;
+  const error = validateBotTriggerDraft(draft, {
+    offersOnce: options.offersOnce,
+    webhookDenial: options.webhookDenial,
+    nowMs: options.nowMs,
+    resolve,
+  });
+
+  if (draft.mode === "interval") {
+    const minutes = intervalMinutesFromDraft(draft);
+    if (error !== null || minutes === null) {
+      return { runs: [], summary: resolve(msg("Interval")), cadenceHint: "", error };
+    }
+    const amount = Number(draft.intervalAmount.trim());
+    const every = formatBotIntervalAmount(amount, draft.intervalUnit, resolve);
+    const summary = resolve(msg`Every ${{ every }}`);
+    const runs = Array.from({ length: count }, (_, index) =>
+      dateFromMs(options.nowMs + (index + 1) * minutes * 60_000),
+    );
+    const cadenceHint =
+      1440 % minutes === 0
+        ? resolve(msg`${{ count: 1440 / minutes }} per day`)
+        : minutes > 1440
+          ? summary
+          : resolve(msg`≈ ${{ count: (1440 / minutes).toFixed(1) }} per day`);
+    return { runs, summary, cadenceHint, error: null };
+  }
+
+  if (draft.mode === "fixed") {
+    const time = parseTimeOfDay(draft.timeOfDay);
+    const uniqueDays = [...new Set(draft.weekdays)]
+      .filter((day) => day >= 0 && day <= 6)
+      .sort((a, b) => a - b);
+    if (error !== null || time === null || uniqueDays.length === 0) {
+      return { runs: [], summary: resolve(msg("At a time")), cadenceHint: "", error };
+    }
+    const timeText = formatClockTime(time.hour, time.minute, locale, timestampFormat);
+    const isDaily = uniqueDays.length === 7;
+    const isWeekdays = uniqueDays.length === 5 && uniqueDays.every((day) => day >= 1 && day <= 5);
+    const summary = isDaily
+      ? resolve(msg`Daily at ${{ time: timeText }}`)
+      : isWeekdays
+        ? resolve(msg`Weekdays at ${{ time: timeText }}`)
+        : resolve(
+            msg`${{ days: uniqueDays.map((day) => shortWeekday(day, locale)).join(", ") }} at ${{ time: timeText }}`,
+          );
+    const zone = resolveZone(options.timeZone);
+    const daySet = isDaily ? null : new Set(uniqueDays);
+    const runs: Date[] = [];
+    let cursor: DateTime.DateTime = DateTime.setZone(DateTime.makeUnsafe(options.nowMs), zone);
+    for (let index = 0; index < count; index += 1) {
+      const next = nextFixedTimeDate(draft.timeOfDay, daySet, cursor);
+      if (next === null) break;
+      runs.push(DateTime.toDateUtc(next));
+      cursor = next;
+    }
+    const cadenceHint = resolve(msg`${{ count: uniqueDays.length }} per week`);
+    return { runs, summary, cadenceHint, error: null };
+  }
+
+  if (draft.mode === "once") {
+    const instant = resolveOnceInstant(draft);
+    if (error !== null || instant === null) {
+      return { runs: [], summary: resolve(msg("Once")), cadenceHint: "", error };
+    }
+    const formatted = formatDateWithTime(instant, locale, timestampFormat);
+    return {
+      runs: instant.getTime() > options.nowMs ? [instant] : [],
+      summary: resolve(msg`Once · ${{ when: formatted }}`),
+      cadenceHint: resolve(msg("One run")),
+      error: null,
+    };
+  }
+
+  return {
+    runs: [],
+    summary: resolve(msg("On webhook request")),
+    cadenceHint: resolve(msg("Runs when a request arrives")),
+    error,
+  };
+}
+
+export function resolveBotTriggerTitle(
+  draft: BotTriggerDraft,
+  siblings: ReadonlyArray<BotTriggerDraft>,
+  options: {
+    readonly nowMs: number;
+    readonly timeZone?: string | undefined;
+    readonly locale?: string;
+    readonly timestampFormat?: TimestampFormat;
+    readonly resolve?: M;
+  },
+): string {
+  const custom = draft.name.trim();
+  if (custom.length > 0) return custom;
+  const base =
+    computeBotTriggerForecast(draft, { ...options, count: 1 }).summary.trim() || "Trigger";
+  const used = new Set<string>();
+  for (const sibling of siblings) {
+    if (sibling.id === draft.id) break;
+    const siblingCustom = sibling.name.trim();
+    if (siblingCustom.length > 0) {
+      used.add(siblingCustom.toLowerCase());
+      continue;
+    }
+    const siblingBase =
+      computeBotTriggerForecast(sibling, { ...options, count: 1 }).summary.trim() || "Trigger";
+    let candidate = siblingBase;
+    let suffix = 2;
+    while (used.has(candidate.toLowerCase())) {
+      candidate = `${siblingBase} (${suffix})`;
+      suffix += 1;
+    }
+    used.add(candidate.toLowerCase());
+  }
+  for (const sibling of siblings) {
+    if (sibling.id === draft.id) continue;
+    const siblingCustom = sibling.name.trim();
+    if (siblingCustom.length > 0) used.add(siblingCustom.toLowerCase());
+  }
+  let resolved = base;
+  let suffix = 2;
+  while (used.has(resolved.toLowerCase())) {
+    resolved = `${base} (${suffix})`;
+    suffix += 1;
+  }
+  return resolved;
+}
+
+export function buildBotTriggerUpsertInput(params: {
+  readonly bot: UltraBot;
+  readonly draft: BotTriggerDraft;
+  readonly title: string;
+  readonly creationSource: OrchestrationV2CreationSource;
+  readonly offersThreadModes?: boolean;
+  readonly runtimeMode?: RuntimeMode;
+}): ScheduledTaskUpsertInput | null {
+  const schedule = botTriggerScheduleFromDraft(params.draft);
+  if (schedule === null) return null;
+  const title = params.title.trim();
+  if (title.length === 0) return null;
+  return {
+    id: params.draft.id,
+    ...(params.draft.persisted ? { requireExisting: true } : {}),
+    botId: params.bot.id,
+    title,
+    prompt: params.draft.assignment.trim(),
+    enabled: params.draft.enabled,
+    schedule,
+    projectId: params.bot.projectId,
+    threadId: null,
+    ...(params.offersThreadModes ? { threadMode: params.bot.threadMode } : {}),
+    workspaceStrategy: { type: "root" },
+    modelSelection: params.bot.modelSelection,
+    runtimeMode: params.runtimeMode ?? params.bot.runtimeMode,
+    interactionMode: params.bot.interactionMode,
+    creationSource: params.creationSource,
+  };
+}
+
+export interface BotTriggerSaveFailure {
+  readonly triggerId: ScheduledTaskId;
+  readonly title: string;
+  readonly action: "upsert" | "delete";
+  readonly message: string;
+}
+
+export interface BotSaveExecutionResult {
+  readonly botSaved: boolean;
+  readonly botError: string | null;
+  readonly savedTriggerIds: ReadonlyArray<ScheduledTaskId>;
+  readonly deletedTriggerIds: ReadonlyArray<ScheduledTaskId>;
+  readonly failures: ReadonlyArray<BotTriggerSaveFailure>;
+}
+
+export type BotOperationOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Executes a Bot save followed by only dirty trigger upserts and explicit removals.
+ * Callers update local state with `botSaved`, `savedTriggerIds`, and `deletedTriggerIds` so retries
+ * never duplicate the Bot or re-dispatch triggers that already succeeded.
+ */
+export async function executeBotSave(params: {
+  readonly botPersisted: boolean;
+  readonly botDirty: boolean;
+  readonly saveBot: (create: boolean) => Promise<BotOperationOutcome>;
+  readonly triggers: ReadonlyArray<{
+    readonly draft: BotTriggerDraft;
+    readonly title: string;
+    readonly input: ScheduledTaskUpsertInput;
+  }>;
+  readonly removedTriggers: ReadonlyArray<{
+    readonly id: ScheduledTaskId;
+    readonly title: string;
+  }>;
+  readonly upsertTrigger: (input: ScheduledTaskUpsertInput) => Promise<BotOperationOutcome>;
+  readonly deleteTrigger: (id: ScheduledTaskId) => Promise<BotOperationOutcome>;
+}): Promise<BotSaveExecutionResult> {
+  let botSaved = params.botPersisted;
+  if (!params.botPersisted || params.botDirty) {
+    const botOutcome = await params.saveBot(!params.botPersisted);
+    if (!botOutcome.ok) {
+      return {
+        botSaved,
+        botError: botOutcome.error,
+        savedTriggerIds: [],
+        deletedTriggerIds: [],
+        failures: [],
+      };
+    }
+    botSaved = true;
+  }
+
+  const savedTriggerIds: ScheduledTaskId[] = [];
+  const deletedTriggerIds: ScheduledTaskId[] = [];
+  const failures: BotTriggerSaveFailure[] = [];
+
+  for (const item of params.triggers) {
+    if (!item.draft.dirty) continue;
+    const outcome = await params.upsertTrigger(item.input);
+    if (outcome.ok) savedTriggerIds.push(item.draft.id);
+    else {
+      failures.push({
+        triggerId: item.draft.id,
+        title: item.title,
+        action: "upsert",
+        message: outcome.error,
+      });
+    }
+  }
+
+  for (const removed of params.removedTriggers) {
+    const outcome = await params.deleteTrigger(removed.id);
+    if (outcome.ok) deletedTriggerIds.push(removed.id);
+    else {
+      failures.push({
+        triggerId: removed.id,
+        title: removed.title,
+        action: "delete",
+        message: outcome.error,
+      });
+    }
+  }
+
+  return { botSaved, botError: null, savedTriggerIds, deletedTriggerIds, failures };
+}
