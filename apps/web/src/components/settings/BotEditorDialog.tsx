@@ -404,7 +404,24 @@ function BotEditorForm({
     commitDraftState({ botDirty: true, botSaveError: null });
   };
 
+  const editorFields = useRef<HTMLFieldSetElement>(null);
   const [openingScratch, setOpeningScratch] = useState(false);
+  const chooseScratchProject = async () => {
+    // The choice is pending until the host supplies an ID. Cancel can unmount
+    // this form and reopen the same Bot before the reply arrives.
+    const fields = editorFields.current;
+    if (!fields || openingScratch) return;
+    setOpeningScratch(true);
+    onUnsavedChangesChange?.(true);
+    const result = await openScratch({ environmentId, input: {} });
+    if (editorFields.current !== fields) return;
+    setOpeningScratch(false);
+    if (result._tag === "Success") {
+      updateForm({ projectId: result.value.id });
+    } else {
+      onUnsavedChangesChange?.(hasBotEditorUnsavedChanges(draftState, saving));
+    }
+  };
   const selectedProjectId = form.projectId || projects[0]?.id || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const instanceEntries = providerInstanceEntriesFor(
@@ -911,7 +928,7 @@ function BotEditorForm({
             <Label htmlFor="bot-editor-enabled">{form.enabled ? gt`Enabled` : gt`Paused`}</Label>
             <Switch
               id="bot-editor-enabled"
-              disabled={saving}
+              disabled={saving || openingScratch}
               checked={form.enabled}
               onCheckedChange={(enabled) => updateForm({ enabled })}
             />
@@ -920,7 +937,11 @@ function BotEditorForm({
       </DialogHeader>
 
       <DialogPanel>
-        <fieldset disabled={saving} className="min-w-0 space-y-5">
+        <fieldset
+          ref={editorFields}
+          disabled={saving || openingScratch}
+          className="min-w-0 space-y-5"
+        >
           {!connected ? (
             <Alert variant="error" size="compact">
               <AlertCircleIcon />
@@ -1223,16 +1244,7 @@ function BotEditorForm({
                         disabled={openingScratch}
                         onValueChange={(projectId) => {
                           if (projectId === "__scratch__") {
-                            // Protect the choice now. A late reply belongs only to this form,
-                            // even if the same Bot has since been closed and reopened.
-                            commitDraftState({ botDirty: true, botSaveError: null });
-                            setOpeningScratch(true);
-                            void openScratch({ environmentId, input: {} }).then((result) => {
-                              if (result._tag === "Success") {
-                                setForm((current) => ({ ...current, projectId: result.value.id }));
-                              }
-                              setOpeningScratch(false);
-                            });
+                            void chooseScratchProject();
                             return;
                           }
                           updateForm({ projectId: projectId ?? "" });
