@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as RcMap from "effect/RcMap";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 import { Tool } from "effect/ai";
 import { HttpClient } from "effect/http";
 
@@ -66,9 +67,15 @@ import * as ServerSettings from "../serverSettings.ts";
 import {
   type BotCloudMode,
   type BotDiscoveryCandidate,
+  type BotDiscoveryEvaluation,
+  type BotDiscoveryIndexedCandidate,
+  type BotDiscoveryMatch,
+  type BotDiscoveryPossibleMatch,
   type BotTriggerBrief,
-  discoverBots,
+  evaluateBotDiscovery,
+  mergeBotDiscoveryEvaluations,
 } from "./BotDiscovery.ts";
+import { readCurrentBotSearchProfiles } from "./BotSearchProfiles.ts";
 import {
   BOT_FIND_TOOL_NAME,
   type BotDetailsSchema,
@@ -260,7 +267,6 @@ function toBotSummary(candidate: BotDiscoveryCandidate): BotSummarySchema {
     environmentLabel: candidate.environmentLabel,
     botId: candidate.botId,
     name: candidate.name,
-    description: candidate.description,
     enabled: candidate.enabled,
     projectId: candidate.projectId,
     projectTitle: candidate.projectTitle,
@@ -269,6 +275,36 @@ function toBotSummary(candidate: BotDiscoveryCandidate): BotSummarySchema {
     triggerCount: candidate.triggerCount,
     triggers: candidate.triggers,
   };
+}
+
+function toPeerDiscoveryCandidate(
+  item: BotSummarySchema,
+  fallbackEnvironmentLabel: string,
+): BotDiscoveryCandidate {
+  return {
+    environmentId: item.environmentId,
+    environmentLabel: item.environmentLabel || fallbackEnvironmentLabel,
+    botId: item.botId,
+    name: item.name,
+    enabled: item.enabled,
+    projectId: item.projectId,
+    projectTitle: item.projectTitle,
+    skills: item.skills ?? [],
+    ...(item.cloudMode === undefined ? {} : { cloudMode: item.cloudMode }),
+    triggerCount: item.triggerCount,
+    triggers: item.triggers,
+  };
+}
+
+function combinePeerPageSource(
+  current: BotDiscoveryEvaluation["source"] | undefined,
+  next: BotDiscoveryEvaluation["source"],
+): BotDiscoveryEvaluation["source"] {
+  if (current === undefined || current === next) return next;
+  if (current === "partial" || next === "partial") return "partial";
+  if (current === "jev" || next === "jev") return "partial";
+  if (current === "fallback" || next === "fallback") return "fallback";
+  return "catalog";
 }
 
 function withinLimits(
@@ -286,11 +322,10 @@ function withinLimits(
 
 /**
  * Neutral default for unnamed Bots: never derive a name from standing instructions
- * so private instructions cannot leak into discovery summaries or thread titles.
+ * or legacy descriptions so internal data cannot leak into discovery summaries or thread titles.
  */
 function deriveBotName(
   requestedName: string | undefined,
-  description: string | undefined,
   existingNames: ReadonlySet<string>,
 ): string {
   const firstCleanLine = (value: string | undefined): string => {
@@ -303,7 +338,7 @@ function deriveBotName(
     const compact = line.replace(/\s+/gu, " ");
     return compact.length <= 60 ? compact : `${compact.slice(0, 57).trimEnd()}...`;
   };
-  const base = firstCleanLine(requestedName) || firstCleanLine(description) || "Bot";
+  const base = firstCleanLine(requestedName) || "Bot";
   if (requestedName && requestedName.trim().length > 0) return base;
   if (!existingNames.has(base.toLowerCase())) return base;
   for (let suffix = 2; suffix < 10_000; suffix += 1) {
@@ -352,6 +387,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathService = yield* Effect.serviceOption(Path.Path);
   const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
+  const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
   const hostEnv = yield* HostProcess.Environment;
 
   // Serialize per-Bot and per-trigger mutations so concurrent patches or mirror creates cannot race.
@@ -618,38 +654,54 @@ const make = Effect.gen(function* () {
       else triggersByBot.set(task.botId, [task]);
     }
 
-    const candidates: Array<BotDiscoveryCandidate> = [];
+    const visibleBots: Array<ExtendedUltraBot> = [];
     for (const rawBot of listed.bots ?? []) {
       const bot = rawBot as ExtendedUltraBot;
       if (!assertVisibleForRead(provenance, bot)) continue;
       if (!options.includeDisabled && !bot.enabled) continue;
       if (options.projectId !== undefined && bot.projectId !== options.projectId) continue;
+      visibleBots.push(bot);
+    }
+
+    const searchProfiles: ReadonlyMap<string, string> =
+      visibleBots.length > 0 && Option.isSome(sqlClient)
+        ? yield* readCurrentBotSearchProfiles(visibleBots, listed.tasks).pipe(
+            Effect.provideService(SqlClient.SqlClient, sqlClient.value),
+          )
+        : new Map();
+
+    const candidates: Array<BotDiscoveryIndexedCandidate> = [];
+    for (const bot of visibleBots) {
       const botTriggers = (triggersByBot.get(bot.id) ?? []).filter((task) =>
         provenance.callingBot ? canManageTrigger(provenance.callingBot, task) : true,
       );
       const cloudMode = readBotCloudMode(bot);
+      const searchProfile = searchProfiles.get(bot.id);
       candidates.push({
-        environmentId: scope.environmentId,
-        environmentLabel: envLabel,
-        botId: bot.id,
-        name: bot.name,
-        description: bot.description,
-        enabled: bot.enabled,
-        projectId: bot.projectId,
-        projectTitle: projectTitles.get(bot.projectId) ?? null,
-        skills: readBotSkills(bot),
-        ...(cloudMode === undefined ? {} : { cloudMode }),
-        triggerCount: botTriggers.length,
-        triggers: botTriggers.map(toTriggerBrief),
+        candidate: {
+          environmentId: scope.environmentId,
+          environmentLabel: envLabel,
+          botId: bot.id,
+          name: bot.name,
+          enabled: bot.enabled,
+          projectId: bot.projectId,
+          projectTitle: projectTitles.get(bot.projectId) ?? null,
+          skills: readBotSkills(bot),
+          ...(cloudMode === undefined ? {} : { cloudMode }),
+          triggerCount: botTriggers.length,
+          triggers: botTriggers.map(toTriggerBrief),
+        },
+        ...(searchProfile === undefined ? {} : { searchProfile }),
       });
     }
     return candidates;
   });
 
-  const fetchPeerCandidates = Effect.fn("BotManagementService.fetchPeerCandidates")(function* (
+  const fetchPeerEvaluations = Effect.fn("BotManagementService.fetchPeerEvaluations")(function* (
     scope: McpInvocationContext.McpInvocationScope,
     provenance: CallerProvenance,
     options: {
+      readonly query?: string | undefined;
       readonly projectId?: ProjectId | undefined;
       readonly includeDisabled: boolean;
     },
@@ -663,7 +715,7 @@ const make = Effect.gen(function* () {
       fencingLinkOrigin(provenance.caller) !== undefined
     ) {
       return {
-        candidates: [] as ReadonlyArray<BotDiscoveryCandidate>,
+        evaluations: [] as ReadonlyArray<BotDiscoveryEvaluation>,
         skipped: [] as ReadonlyArray<BotSkippedEnvironmentSchema>,
       };
     }
@@ -674,7 +726,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
     if (linksResult === undefined || linksResult.links.length === 0) {
-      return { candidates: [], skipped: [] };
+      return { evaluations: [], skipped: [] };
     }
 
     const skipped: Array<BotSkippedEnvironmentSchema> = [];
@@ -688,15 +740,22 @@ const make = Effect.gen(function* () {
       return false;
     });
 
+    const trimmedQuery = options.query?.trim() ?? "";
+
     const remoteResults = yield* Effect.forEach(
       reachable,
       (link) =>
         Effect.gen(function* () {
-          const collected: Array<BotDiscoveryCandidate> = [];
+          const matches: Array<BotDiscoveryMatch> = [];
+          const possibleMatches: Array<BotDiscoveryPossibleMatch> = [];
+          const otherBots: Array<BotDiscoveryCandidate> = [];
+          let peerSource: BotDiscoveryEvaluation["source"] | undefined;
+          let totalEvaluated = 0;
           let pageOffset = 0;
           for (let page = 0; page < 20; page += 1) {
             const result = yield* peerForwarding.value
               .call(scope, PeerBotFindTool, link.environmentId, {
+                ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
                 includeLinked: false,
                 includeDisabled: options.includeDisabled,
                 ...(options.projectId === undefined ? {} : { projectId: options.projectId }),
@@ -704,26 +763,35 @@ const make = Effect.gen(function* () {
                 limit: 200,
               })
               .pipe(Effect.timeout(PEER_BOT_FIND_TIMEOUT));
+            peerSource = combinePeerPageSource(peerSource, result.source);
+            totalEvaluated = Math.max(totalEvaluated, result.totalEvaluated);
             for (const match of result.matches) {
-              collected.push({
-                environmentId: match.environmentId,
-                environmentLabel: match.environmentLabel || link.label,
-                botId: match.botId,
-                name: match.name,
-                description: match.description,
-                enabled: match.enabled,
-                projectId: match.projectId,
-                projectTitle: match.projectTitle,
-                skills: match.skills ?? [],
-                ...(match.cloudMode === undefined ? {} : { cloudMode: match.cloudMode }),
-                triggerCount: match.triggerCount,
-                triggers: match.triggers,
+              matches.push({
+                ...toPeerDiscoveryCandidate(match, link.label),
+                ...(match.score === undefined ? {} : { score: match.score }),
+                matchReason: match.matchReason,
               });
+            }
+            for (const possible of result.possibleMatches ?? []) {
+              possibleMatches.push({
+                ...toPeerDiscoveryCandidate(possible, link.label),
+                score: possible.score,
+              });
+            }
+            for (const other of result.otherBots ?? []) {
+              otherBots.push(toPeerDiscoveryCandidate(other, link.label));
             }
             if (result.nextOffset === undefined || result.nextOffset <= pageOffset) break;
             pageOffset = result.nextOffset;
           }
-          return { link, candidates: collected as ReadonlyArray<BotDiscoveryCandidate> };
+          const evaluation: BotDiscoveryEvaluation = {
+            source: peerSource ?? (trimmedQuery.length > 0 ? "fallback" : "catalog"),
+            matches,
+            possibleMatches,
+            otherBots,
+            totalEvaluated,
+          };
+          return { link, evaluation };
         }).pipe(
           Effect.catch((error) => {
             const reason =
@@ -738,14 +806,19 @@ const make = Effect.gen(function* () {
               label: link.label,
               reason,
             });
-            return Effect.succeed({ link, candidates: [] as ReadonlyArray<BotDiscoveryCandidate> });
+            return Effect.succeed({
+              link,
+              evaluation: undefined as BotDiscoveryEvaluation | undefined,
+            });
           }),
         ),
       { concurrency: PEER_BOT_FIND_CONCURRENCY },
     );
 
     return {
-      candidates: remoteResults.flatMap((entry) => entry.candidates),
+      evaluations: remoteResults.flatMap((entry) =>
+        entry.evaluation === undefined ? [] : [entry.evaluation],
+      ),
       skipped,
     };
   });
@@ -772,7 +845,6 @@ const make = Effect.gen(function* () {
       environmentLabel: envLabel,
       botId: bot.id,
       name: bot.name,
-      description: bot.description,
       enabled: bot.enabled,
       projectId: bot.projectId,
       projectTitle: projectTitles.get(bot.projectId) ?? null,
@@ -837,43 +909,60 @@ const make = Effect.gen(function* () {
       const pinnedLocal = yield* McpToolAccess.LocalEnvironmentPinned;
       const includeDisabled = input.includeDisabled ?? true;
       const includeLinked = pinnedLocal ? false : (input.includeLinked ?? true);
-      const localCandidates = yield* buildLocalCandidates(scope, provenance, {
-        projectId: input.projectId,
-        includeDisabled,
-      });
-      const remote = includeLinked
-        ? yield* fetchPeerCandidates(scope, provenance, {
-            projectId: input.projectId,
-            includeDisabled,
-          })
-        : { candidates: [], skipped: [] };
 
-      const allCandidates = [...localCandidates, ...remote.candidates];
-      let discoverEffect = discoverBots({
+      const evaluateLocal = Effect.gen(function* () {
+        const localCandidates = yield* buildLocalCandidates(scope, provenance, {
+          projectId: input.projectId,
+          includeDisabled,
+        });
+        let evalEffect = evaluateBotDiscovery({
+          query: input.query,
+          candidates: localCandidates,
+        }).pipe(Effect.provideService(HostProcess.Environment, hostEnv));
+        if (Option.isSome(serverConfig)) {
+          evalEffect = evalEffect.pipe(
+            Effect.provideService(ServerConfig.ServerConfig, serverConfig.value),
+          );
+        }
+        if (Option.isSome(fileSystem)) {
+          evalEffect = evalEffect.pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem.value),
+          );
+        }
+        if (Option.isSome(pathService)) {
+          evalEffect = evalEffect.pipe(Effect.provideService(Path.Path, pathService.value));
+        }
+        if (Option.isSome(httpClient)) {
+          evalEffect = evalEffect.pipe(
+            Effect.provideService(HttpClient.HttpClient, httpClient.value),
+          );
+        }
+        return yield* evalEffect;
+      });
+
+      const [localEvaluation, remote] = yield* Effect.all(
+        [
+          evaluateLocal,
+          includeLinked
+            ? fetchPeerEvaluations(scope, provenance, {
+                query: input.query,
+                projectId: input.projectId,
+                includeDisabled,
+              })
+            : Effect.succeed({
+                evaluations: [] as ReadonlyArray<BotDiscoveryEvaluation>,
+                skipped: [] as ReadonlyArray<BotSkippedEnvironmentSchema>,
+              }),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const discovery = mergeBotDiscoveryEvaluations({
         query: input.query,
-        candidates: allCandidates,
+        evaluations: [localEvaluation, ...remote.evaluations],
         offset: input.offset,
         limit: input.limit,
-      }).pipe(Effect.provideService(HostProcess.Environment, hostEnv));
-      if (Option.isSome(serverConfig)) {
-        discoverEffect = discoverEffect.pipe(
-          Effect.provideService(ServerConfig.ServerConfig, serverConfig.value),
-        );
-      }
-      if (Option.isSome(fileSystem)) {
-        discoverEffect = discoverEffect.pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem.value),
-        );
-      }
-      if (Option.isSome(pathService)) {
-        discoverEffect = discoverEffect.pipe(Effect.provideService(Path.Path, pathService.value));
-      }
-      if (Option.isSome(httpClient)) {
-        discoverEffect = discoverEffect.pipe(
-          Effect.provideService(HttpClient.HttpClient, httpClient.value),
-        );
-      }
-      const discovery = yield* discoverEffect;
+      });
 
       return {
         source: discovery.source,
@@ -1073,12 +1162,12 @@ const make = Effect.gen(function* () {
             const existingNames = new Set(
               (listed.bots ?? []).map((candidate) => candidate.name.toLowerCase()),
             );
-            const name = deriveBotName(input.name, input.description, existingNames);
+            const name = deriveBotName(input.name, existingNames);
 
             const nextBot: ExtendedUltraBot = {
               id: targetBotId,
               name,
-              description: input.description?.trim() ?? "",
+              description: "",
               instructions,
               enabled: input.enabled ?? true,
               projectId,
@@ -1225,8 +1314,7 @@ const make = Effect.gen(function* () {
             const merged: ExtendedUltraBot = {
               id: existing.id,
               name: input.name ?? existing.name,
-              description:
-                input.description !== undefined ? input.description.trim() : existing.description,
+              description: existing.description,
               instructions: input.instructions ?? existing.instructions,
               enabled: input.enabled ?? existing.enabled,
               projectId: nextProjectId,

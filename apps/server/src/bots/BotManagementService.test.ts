@@ -52,6 +52,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { BotFindResult, BotManageResult } from "./BotSchemas.ts";
+import { computeBotJobFingerprint } from "./BotSearchProfiles.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -138,7 +139,7 @@ function makeBot(id: string, name: string, overrides: Partial<UltraBot> = {}): U
   return {
     id,
     name,
-    description: `${name} description`,
+    description: "",
     instructions: `PRIVATE_INSTRUCTION_${id}`,
     enabled: true,
     projectId: PROJECT_ID,
@@ -153,6 +154,8 @@ function makeBot(id: string, name: string, overrides: Partial<UltraBot> = {}): U
 }
 
 function createHarness(options?: {
+  readonly environmentId?: EnvironmentId;
+  readonly environmentLabel?: string;
   readonly managedPolicy?: {
     readonly summary: ManagedPolicySummary;
     readonly document: ManagedPolicyDocument;
@@ -166,6 +169,8 @@ function createHarness(options?: {
     base: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
 }) {
+  const harnessEnvId = options?.environmentId ?? ENV_LOCAL;
+  const harnessEnvLabel = options?.environmentLabel ?? "Command Center";
   const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
     [USER_THREAD_ID, makeThreadShell(USER_THREAD_ID)],
     [
@@ -233,10 +238,10 @@ function createHarness(options?: {
     ManagedPolicy.layerTest(options?.managedPolicy?.document),
     Layer.succeed(HostProcess.Environment, options?.env ?? {}),
     Layer.succeed(ServerEnvironment.ServerEnvironment, {
-      getEnvironmentId: Effect.succeed(ENV_LOCAL),
+      getEnvironmentId: Effect.succeed(harnessEnvId),
       getDescriptor: Effect.succeed({
-        environmentId: ENV_LOCAL,
-        label: "Command Center",
+        environmentId: harnessEnvId,
+        label: harnessEnvLabel,
       }),
     } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
     Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
@@ -344,12 +349,25 @@ function createHarness(options?: {
   ) =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
-      const result = yield* mcp
+      const outcome = yield* mcp
         .callTool({ name, arguments: args })
         .pipe(
           Effect.provideService(McpSchema.McpServerClient, mcpClient),
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.result,
         );
+      if (outcome._tag === "Failure") {
+        const error = outcome.failure;
+        return {
+          ok: false as const,
+          error: {
+            code:
+              "_tag" in error && typeof error._tag === "string" ? error._tag : "invalid_request",
+            message: error.message ?? String(error),
+          },
+        };
+      }
+      const result = outcome.success;
       if (result.isError === true) {
         const text = result.content[0];
         const parsed =
@@ -413,36 +431,20 @@ it.effect(
 
     return Effect.gen(function* () {
       const schedules = yield* ScheduledTaskService.ScheduledTaskService;
-      yield* schedules.botCommand({
-        type: "save",
-        create: true,
-        bot: makeBot("bot-prism", "Prism", {
-          description: "Controls WLED sunset patio lights.",
-          instructions: "TOP_SECRET_WLED_INSTRUCTION",
-        }),
+      const sql = yield* SqlClient.SqlClient;
+      const prismBot = makeBot("bot-prism", "Prism", {
+        description: "LEGACY_DO_NOT_EXPOSE_OR_SEARCH",
+        instructions: "TOP_SECRET_WLED_INSTRUCTION",
       });
-      yield* schedules.botCommand({
-        type: "save",
-        create: true,
-        bot: makeBot("bot-comfort", "Comfort", {
-          description: "Keeps upstairs thermostat comfortable.",
-          enabled: false,
-        }),
+      const comfortBot = makeBot("bot-comfort", "Comfort", {
+        enabled: false,
       });
-      yield* schedules.botCommand({
-        type: "save",
-        create: true,
-        bot: makeBot("bot-speaker", "Record Shelf", {
-          description: "Streams music to kitchen network speaker.",
-        }),
-      });
-      yield* schedules.botCommand({
-        type: "save",
-        create: true,
-        bot: makeBot("bot-builds", "Queue Medic", {
-          description: "Monitors failing CI mobile builds.",
-        }),
-      });
+      const speakerBot = makeBot("bot-speaker", "Record Shelf");
+      const buildsBot = makeBot("bot-builds", "Queue Medic");
+      yield* schedules.botCommand({ type: "save", create: true, bot: prismBot });
+      yield* schedules.botCommand({ type: "save", create: true, bot: comfortBot });
+      yield* schedules.botCommand({ type: "save", create: true, bot: speakerBot });
+      yield* schedules.botCommand({ type: "save", create: true, bot: buildsBot });
       yield* schedules.upsert({
         botId: "bot-prism",
         title: "Sunset patio webhook",
@@ -457,6 +459,21 @@ it.effect(
         runtimeMode: "full-access",
         interactionMode: "default",
       });
+      const listedSeed = yield* schedules.list();
+      const seedNow = DateTime.formatIso(yield* DateTime.now);
+      for (const [botId, summary] of [
+        ["bot-prism", "Controls outdoor patio accent LED strips around sunset."],
+        ["bot-comfort", "Maintains upstairs home thermostat temperature targets."],
+        ["bot-speaker", "Streams music playlists to kitchen network speakers."],
+        ["bot-builds", "Investigates failing CI mobile compiler builds."],
+      ] as const) {
+        const bot = (listedSeed.bots ?? []).find((candidate) => candidate.id === botId);
+        if (!bot) throw new Error(`Missing seeded bot ${botId}`);
+        const botTasks = listedSeed.tasks.filter((task) => task.botId === botId);
+        const fingerprint = computeBotJobFingerprint(bot, botTasks);
+        yield* sql`INSERT INTO ultra_bot_search_profiles(bot_id, job_fingerprint, summary, updated_at)
+          VALUES(${botId}, ${fingerprint}, ${summary}, ${seedNow})`;
+      }
 
       const scope = makeThreadScope(USER_THREAD_ID);
       const found = yield* callTool<BotFindResult>(scope, "t3_bots_find", {
@@ -474,6 +491,9 @@ it.effect(
       const serialized = JSON.stringify(found.value);
       expect(serialized).not.toContain("TOP_SECRET_WLED_INSTRUCTION");
       expect(serialized).not.toContain("PRIVATE_TRIGGER_PROMPT");
+      expect(serialized).not.toContain("LEGACY_DO_NOT_EXPOSE_OR_SEARCH");
+      expect(serialized).not.toContain("accent LED strips");
+      expect(serialized).not.toContain("description");
       expect(serialized).not.toContain("super-secret-typesafe-key");
       expect(serialized).not.toContain("hooks.example.test");
 
@@ -530,7 +550,6 @@ it.effect(
                 environmentLabel: "Studio Mac",
                 botId: "remote-bot-thermostat",
                 name: "Comfort",
-                description: "Studio garage thermostat control.",
                 enabled: true,
                 projectId: PROJECT_ID,
                 projectTitle: "Studio",
@@ -553,7 +572,6 @@ it.effect(
               environmentLabel: "Studio Mac",
               botId: "remote-bot-lights",
               name: "Studio WLED",
-              description: "Controls desk WLED accent strip.",
               enabled: true,
               projectId: PROJECT_ID,
               projectTitle: "Studio",
@@ -633,11 +651,11 @@ it.effect(
     return Effect.gen(function* () {
       const scope = makeThreadScope(USER_THREAD_ID);
 
-      // 1. Create with auto-generated readable name & zero triggers (on-demand) + skills + cloudMode.
+      // 1. Create with explicit name & zero triggers (on-demand) + skills + cloudMode (no description field).
       const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
         action: "create",
+        name: "Porch lights helper",
         instructions: "Check porch lighting status and adjust brightness.",
-        description: "Porch lights helper",
         skills: ["wled-control", "wled-control"],
         cloudMode: "any",
         runtimeMode: "auto",
@@ -651,6 +669,7 @@ it.effect(
       expect(created.value.bot?.cloudMode).toBe("any");
       expect(created.value.bot?.triggerCount).toBe(0);
       expect(created.value.features).toEqual({ skills: true, cloud: true });
+      expect(JSON.stringify(created.value)).not.toContain('"description"');
 
       // Replaying clientRequestId is idempotent.
       const replayed = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
@@ -661,15 +680,15 @@ it.effect(
       expect(replayed.ok).toBe(true);
       if (replayed.ok) expect(replayed.value.botId).toBe(botId);
 
-      // 2. Patch ONLY description -> preserves instructions, skills, cloudMode, runtimeMode!
+      // 2. Patch ONLY name -> preserves instructions, skills, cloudMode, runtimeMode!
       const patched = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
         action: "update",
         botId,
-        description: "Updated porch lights helper",
+        name: "Updated porch lights helper",
       });
       expect(patched.ok).toBe(true);
       if (patched.ok) {
-        expect(patched.value.bot?.description).toBe("Updated porch lights helper");
+        expect(patched.value.bot?.name).toBe("Updated porch lights helper");
         expect(patched.value.bot?.instructions).toBe(
           "Check porch lighting status and adjust brightness.",
         );
@@ -974,7 +993,7 @@ it.effect(
         (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
           action: "update",
           botId: "bot-auto",
-          description: "escalate",
+          name: "escalate",
         })).ok,
       ).toBe(false);
       expect(
@@ -1083,7 +1102,6 @@ it.effect("serializes concurrent patches to the same Bot without losing either u
     const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
       action: "create",
       name: "Concurrent Bot",
-      description: "Initial",
       instructions: "Original instructions",
     });
     expect(created.ok).toBe(true);
@@ -1095,7 +1113,7 @@ it.effect("serializes concurrent patches to the same Bot without losing either u
         callTool<BotManageResult>(scope, "t3_bots_manage", {
           action: "update",
           botId,
-          description: "Updated description",
+          name: "Renamed Concurrent Bot",
         }),
         callTool<BotManageResult>(scope, "t3_bots_manage", {
           action: "update",
@@ -1114,7 +1132,7 @@ it.effect("serializes concurrent patches to the same Bot without losing either u
     });
     expect(inspected.ok).toBe(true);
     if (inspected.ok) {
-      expect(inspected.value.bot?.description).toBe("Updated description");
+      expect(inspected.value.bot?.name).toBe("Renamed Concurrent Bot");
       expect(inspected.value.bot?.limitMinutes).toBe(15);
       expect(inspected.value.bot?.instructions).toBe("Original instructions");
     }
@@ -1635,11 +1653,11 @@ it.effect(
       const patchWhilePaused = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
         action: "update",
         botId: baseBot.id,
-        description: "Updated while UI paused",
+        name: "Updated while UI paused",
       });
       expect(patchWhilePaused.ok).toBe(true);
       if (patchWhilePaused.ok) {
-        expect(patchWhilePaused.value.bot?.description).toBe("Updated while UI paused");
+        expect(patchWhilePaused.value.bot?.name).toBe("Updated while UI paused");
         expect(patchWhilePaused.value.bot?.enabled).toBe(false);
       }
       const lastSaveCall = observedBotCommands.at(-1);
@@ -2090,6 +2108,561 @@ it.effect(
         filters: [{ path: "body.release", op: "equals", value: "v2" }],
       });
       expect(afterTitleOnly?.webhook?.hasSecret).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "uses current hidden search profiles for local discovery, ignores stale or legacy descriptions, rejects writable description input, and never exposes internal profiles",
+  () => {
+    const seenJevPayloads: Array<string> = [];
+    const hiddenProfile = "Balances backyard hydroponic nutrient dosing pumps for greenhouse beds.";
+    const legacyDescription = "Legacy opaque wire description that must never be searched";
+    const rawInstructions = "Measure EC probe values and adjust pump relay 4 when below target.";
+    const staleProfile = "Outdated hydroponic summary from a previous revision.";
+
+    const jevClient = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const rawText =
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
+        seenJevPayloads.push(rawText);
+        const body = JSON.parse(rawText) as {
+          readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+        };
+        const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+        for (const [key, q] of Object.entries(body.questions)) {
+          answers[key] = {
+            type: "noul",
+            noul: q.instructions.includes("hydroponic nutrient dosing") ? 0.94 : 0.08,
+          };
+        }
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ answers }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    const localJevHarness = createHarness({
+      env: {
+        TYPESAFE_BASE_URL: "https://typesafe.example.test",
+        TYPESAFE_API_KEY: "fixture-key",
+      },
+      httpClient: jevClient,
+    });
+    const localLexicalHarness = createHarness();
+
+    return Effect.gen(function* () {
+      const seedBots = Effect.gen(function* () {
+        const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+        const sql = yield* SqlClient.SqlClient;
+        const now = DateTime.formatIso(yield* DateTime.now);
+
+        const orchid = makeBot("bot-orchid", "Orchid", {
+          description: legacyDescription,
+          instructions: rawInstructions,
+        });
+        const bramble = makeBot("bot-bramble", "Bramble", {
+          description: "Legacy bramble note",
+          instructions: "Check compost bin moisture once a week.",
+        });
+        yield* schedules.botCommand({ type: "save", create: true, bot: orchid });
+        yield* schedules.botCommand({ type: "save", create: true, bot: bramble });
+
+        const listed = yield* schedules.list();
+        const savedOrchid = listed.bots!.find((b) => b.id === "bot-orchid")!;
+        const orchidFingerprint = computeBotJobFingerprint(savedOrchid, []);
+
+        yield* sql`INSERT INTO ultra_bot_search_profiles(bot_id, job_fingerprint, summary, updated_at)
+          VALUES('bot-orchid', ${orchidFingerprint}, ${hiddenProfile}, ${now})`;
+        yield* sql`INSERT INTO ultra_bot_search_profiles(bot_id, job_fingerprint, summary, updated_at)
+          VALUES('bot-bramble', 'stale-fingerprint-mismatch', ${staleProfile}, ${now})`;
+      });
+
+      const userScope = makeThreadScope(USER_THREAD_ID);
+
+      // 1. Local lexical fallback matches "Orchid" by hidden search profile even though name misses,
+      // ignores stale profile on "Bramble", and ignores legacy UltraBot.description.
+      yield* Effect.gen(function* () {
+        yield* seedBots;
+        const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+
+        const lexFound = yield* localLexicalHarness.callTool<BotFindResult>(
+          userScope,
+          "t3_bots_find",
+          { query: "hydroponic nutrient dosing" },
+        );
+        expect(lexFound.ok).toBe(true);
+        if (!lexFound.ok) return;
+        expect(lexFound.value.source).toBe("fallback");
+        expect(lexFound.value.matches.map((m) => m.name)).toEqual(["Orchid"]);
+        expect(JSON.stringify(lexFound.value)).not.toContain("hydroponic");
+        expect(JSON.stringify(lexFound.value)).not.toContain(legacyDescription);
+        expect(JSON.stringify(lexFound.value)).not.toContain(rawInstructions);
+        expect(JSON.stringify(lexFound.value)).not.toContain('"description"');
+
+        // Legacy description text must NEVER match in search.
+        const legacyQuery = yield* localLexicalHarness.callTool<BotFindResult>(
+          userScope,
+          "t3_bots_find",
+          { query: "opaque wire description" },
+        );
+        expect(legacyQuery.ok).toBe(true);
+        if (legacyQuery.ok) {
+          expect(legacyQuery.value.matches).toEqual([]);
+        }
+
+        // Forged flags trying to read private profiles must fail parameter validation.
+        const forgedFlag = yield* localLexicalHarness.callTool<BotFindResult>(
+          userScope,
+          "t3_bots_find",
+          { query: "hydroponic", includeDescriptions: true },
+        );
+        expect(forgedFlag.ok).toBe(false);
+
+        // No writable description input on create or update.
+        const createWithDesc = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          {
+            action: "create",
+            name: "Should Fail",
+            description: "Not allowed",
+            instructions: "Do something.",
+          },
+        );
+        expect(createWithDesc.ok).toBe(false);
+
+        const updateWithDesc = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          {
+            action: "update",
+            botId: "bot-orchid",
+            description: "Not allowed",
+          },
+        );
+        expect(updateWithDesc.ok).toBe(false);
+
+        // Create uses empty legacy UltraBot.description; update preserves opaque legacy wire value.
+        const created = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          {
+            action: "create",
+            name: "Fresh Bot",
+            instructions: "Run fresh checks.",
+          },
+        );
+        expect(created.ok).toBe(true);
+        expect(JSON.stringify(created)).not.toContain('"description"');
+
+        const updated = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          {
+            action: "update",
+            botId: "bot-orchid",
+            limitMinutes: 20,
+          },
+        );
+        expect(updated.ok).toBe(true);
+        expect(JSON.stringify(updated)).not.toContain(hiddenProfile);
+        expect(JSON.stringify(updated)).not.toContain(legacyDescription);
+        expect(JSON.stringify(updated)).not.toContain('"description"');
+
+        const persistedBots = (yield* schedules.list()).bots ?? [];
+        expect(persistedBots.find((b) => b.name === "Fresh Bot")?.description).toBe("");
+        expect(persistedBots.find((b) => b.id === "bot-orchid")?.description).toBe(
+          legacyDescription,
+        );
+
+        // inspect, run, history, and error paths never expose hidden profile or legacy description.
+        const inspected = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          { action: "inspect", botId: "bot-orchid" },
+        );
+        const ran = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          { action: "run", botId: "bot-orchid", assignment: "Run private assignment check" },
+        );
+        const history = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          { action: "history", botId: "bot-orchid" },
+        );
+        yield* localLexicalHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
+          action: "set_enabled",
+          botId: "bot-orchid",
+          enabled: false,
+        });
+        const pausedErr = yield* localLexicalHarness.callTool<BotManageResult>(
+          userScope,
+          "t3_bots_manage",
+          { action: "run", botId: "bot-orchid" },
+        );
+        expect(inspected.ok).toBe(true);
+        expect(ran.ok).toBe(true);
+        expect(history.ok).toBe(true);
+        expect(pausedErr.ok).toBe(false);
+        for (const payload of [inspected, ran, history, pausedErr]) {
+          const text = JSON.stringify(payload);
+          expect(text).not.toContain("hydroponic");
+          expect(text).not.toContain(legacyDescription);
+          expect(text).not.toContain('"description"');
+        }
+      }).pipe(Effect.provide(localLexicalHarness.fullLayer));
+
+      // 2. Local semantic Jev receives hidden searchProfile ONLY (no legacy description, raw instructions, or run assignments).
+      yield* Effect.gen(function* () {
+        yield* seedBots;
+        const ran = yield* localJevHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-orchid",
+          assignment: "SECRET_RUN_ASSIGNMENT_NEVER_TO_JEV",
+        });
+        expect(ran.ok).toBe(true);
+
+        const found = yield* localJevHarness.callTool<BotFindResult>(userScope, "t3_bots_find", {
+          query: "greenhouse plant nutrients",
+        });
+        expect(found.ok).toBe(true);
+        if (!found.ok) return;
+        expect(found.value.source).toBe("jev");
+        expect(found.value.matches.map((m) => m.name)).toEqual(["Orchid"]);
+        expect(seenJevPayloads.join("\n")).toContain(hiddenProfile);
+        expect(seenJevPayloads.join("\n")).not.toContain(legacyDescription);
+        expect(seenJevPayloads.join("\n")).not.toContain(rawInstructions);
+        expect(seenJevPayloads.join("\n")).not.toContain("SECRET_RUN_ASSIGNMENT_NEVER_TO_JEV");
+        expect(seenJevPayloads.join("\n")).not.toContain(staleProfile);
+        expect(JSON.stringify(found.value)).not.toContain("hydroponic");
+        expect(JSON.stringify(found.value)).not.toContain(legacyDescription);
+        expect(JSON.stringify(found.value)).not.toContain('"description"');
+      }).pipe(Effect.provide(localJevHarness.fullLayer));
+    });
+  },
+);
+
+it.effect(
+  "ranks linked peers privately by hidden search profiles, merges cross-host scores and near-misses with paging, and never leaks profiles across peers",
+  () => {
+    const localHidden = "Balances backyard hydroponic nutrient dosing pumps.";
+    const remoteMatchHidden = "Calibrates conservatory hydroponic dosing tanks and pH levels.";
+    const remoteNearHidden = "Monitors greenhouse misting valves and humidity levels.";
+    const remoteUnrelatedHidden = "Tracks nightly compiler warnings in mobile repos.";
+
+    const makePeerJevClient = (scoresBySubstring: ReadonlyArray<readonly [string, number]>) =>
+      HttpClient.make((request) =>
+        Effect.sync(() => {
+          const rawText =
+            request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
+          const body = JSON.parse(rawText) as {
+            readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+          };
+          const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+          for (const [key, q] of Object.entries(body.questions)) {
+            let score = 0.06;
+            for (const [needle, value] of scoresBySubstring) {
+              if (q.instructions.includes(needle)) {
+                score = value;
+                break;
+              }
+            }
+            answers[key] = { type: "noul", noul: score };
+          }
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ answers }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }),
+      );
+
+    const peerHarness = createHarness({
+      environmentId: ENV_REMOTE,
+      environmentLabel: "Studio Mac",
+      env: {
+        TYPESAFE_BASE_URL: "https://typesafe.example.test",
+        TYPESAFE_API_KEY: "peer-fixture-key",
+      },
+      httpClient: makePeerJevClient([
+        ["hydroponic dosing tanks", 0.95],
+        ["misting valves", 0.54],
+      ]),
+    });
+
+    const observedPeerArgs: Array<unknown> = [];
+    const observedPeerWireResponses: Array<string> = [];
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const peerCtx = yield* Layer.build(peerHarness.fullLayer);
+        const peerLinkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: ENV_REMOTE,
+          requestNamespace: "ns:linked-from-main",
+          thread: undefined,
+          client: {
+            sessionId: "peer-session-main",
+            label: "Command Center",
+            access: "full-access",
+            linked: true,
+          },
+          issuedAt: 1,
+          capabilities: new Set(["orchestration"]),
+        };
+
+        // Seed remote peer Bots + private search profiles inside the peer's own SQLite DB.
+        yield* Effect.gen(function* () {
+          const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* schedules.botCommand({
+            type: "save",
+            create: true,
+            bot: makeBot("remote-sprout", "Sprout", {
+              description: "LEGACY_REMOTE_DESC",
+              instructions: "Check pH reservoir probe on studio bench.",
+            }),
+          });
+          yield* schedules.botCommand({
+            type: "save",
+            create: true,
+            bot: makeBot("remote-dewdrop", "Dewdrop", {
+              instructions: "Read greenhouse hygrometer and pulse misting relay.",
+            }),
+          });
+          yield* schedules.botCommand({
+            type: "save",
+            create: true,
+            bot: makeBot("remote-compiler", "Build Watch", {
+              instructions: "Inspect nightly compiler logs.",
+            }),
+          });
+          const listed = yield* schedules.list();
+          for (const [id, summary] of [
+            ["remote-sprout", remoteMatchHidden],
+            ["remote-dewdrop", remoteNearHidden],
+            ["remote-compiler", remoteUnrelatedHidden],
+          ] as const) {
+            const bot = listed.bots!.find((b) => b.id === id)!;
+            const fp = computeBotJobFingerprint(bot, []);
+            yield* sql`INSERT INTO ultra_bot_search_profiles(bot_id, job_fingerprint, summary, updated_at)
+              VALUES(${id}, ${fp}, ${summary}, ${now})`;
+          }
+        }).pipe(Effect.provide(peerCtx));
+
+        const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+          links: () =>
+            Effect.succeed({
+              environmentId: ENV_LOCAL,
+              links: [
+                {
+                  environmentId: ENV_REMOTE,
+                  label: "Studio Mac",
+                  status: "reachable" as const,
+                  access: "full-access" as const,
+                  expiresAt: "2027-01-01T00:00:00.000Z",
+                  lastError: null,
+                },
+              ],
+              notListed: "",
+            }),
+          call: (_scope, _tool, _environmentId, params) => {
+            observedPeerArgs.push(params);
+            return peerHarness
+              .callTool<BotFindResult>(
+                peerLinkedScope,
+                "t3_bots_find",
+                params as Record<string, unknown>,
+              )
+              .pipe(
+                Effect.provide(peerCtx),
+                Effect.flatMap((res) => {
+                  if (!res.ok) return Effect.die(res.error);
+                  observedPeerWireResponses.push(JSON.stringify(res.value));
+                  return Effect.succeed(res.value as never);
+                }),
+              );
+          },
+          readThread: () => Effect.die("unused"),
+          interruptThread: () => Effect.die("unused"),
+          waitForThread: () => Effect.die("unused"),
+        };
+
+        const localHarness = createHarness({
+          environmentId: ENV_LOCAL,
+          environmentLabel: "Command Center",
+          env: {
+            TYPESAFE_BASE_URL: "https://typesafe.example.test",
+            TYPESAFE_API_KEY: "local-fixture-key",
+          },
+          httpClient: makePeerJevClient([["hydroponic nutrient dosing", 0.86]]),
+          peerForwarding,
+        });
+
+        yield* Effect.gen(function* () {
+          const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+          const sql = yield* SqlClient.SqlClient;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          yield* schedules.botCommand({
+            type: "save",
+            create: true,
+            bot: makeBot("local-orchid", "Orchid", {
+              instructions: "Measure EC probe and adjust backyard dosing relay.",
+            }),
+          });
+          yield* schedules.botCommand({
+            type: "save",
+            create: true,
+            bot: makeBot("local-ledger", "Ledger", {
+              instructions: "Reconcile monthly vendor invoices.",
+            }),
+          });
+          const listed = yield* schedules.list();
+          const orchid = listed.bots!.find((b) => b.id === "local-orchid")!;
+          yield* sql`INSERT INTO ultra_bot_search_profiles(bot_id, job_fingerprint, summary, updated_at)
+            VALUES('local-orchid', ${computeBotJobFingerprint(orchid, [])}, ${localHidden}, ${now})`;
+
+          const userScope = makeThreadScope(USER_THREAD_ID);
+
+          // Page 1: merges peer score (Sprout 0.95) above local score (Orchid 0.86) and leaves near-miss for page 2.
+          const page1 = yield* localHarness.callTool<BotFindResult>(userScope, "t3_bots_find", {
+            query: "hydroponic greenhouse dosing",
+            offset: 0,
+            limit: 2,
+          });
+          expect(page1.ok).toBe(true);
+          if (!page1.ok) return;
+          expect(page1.value.source).toBe("jev");
+          expect(page1.value.totalMatches).toBe(2);
+          expect(page1.value.totalEvaluated).toBe(5);
+          expect(page1.value.matches.map((m) => [m.environmentLabel, m.name, m.score])).toEqual([
+            ["Studio Mac", "Sprout", 0.95],
+            ["Command Center", "Orchid", 0.86],
+          ]);
+          expect(page1.value.possibleMatches).toBeUndefined();
+          expect(page1.value.nextOffset).toBe(2);
+          expect(page1.value.truncated).toBe(true);
+
+          // Page 2: delivers the peer's approximate near-miss (Dewdrop 0.54).
+          const page2 = yield* localHarness.callTool<BotFindResult>(userScope, "t3_bots_find", {
+            query: "hydroponic greenhouse dosing",
+            offset: 2,
+            limit: 2,
+          });
+          expect(page2.ok).toBe(true);
+          if (!page2.ok) return;
+          expect(page2.value.matches).toEqual([]);
+          expect(
+            page2.value.possibleMatches?.map((m) => [m.environmentLabel, m.name, m.score]),
+          ).toEqual([["Studio Mac", "Dewdrop", 0.54]]);
+          expect(page2.value.truncated).toBe(false);
+          expect(page2.value.nextOffset).toBeUndefined();
+
+          // Peer received authorized query with includeLinked:false and NO private-read flag.
+          expect(observedPeerArgs[0]).toMatchObject({
+            query: "hydroponic greenhouse dosing",
+            includeLinked: false,
+          });
+          // Neither peer wire payloads nor origin responses ever expose private search profiles or legacy descriptions.
+          for (const serialized of [
+            ...observedPeerWireResponses,
+            JSON.stringify(page1.value),
+            JSON.stringify(page2.value),
+          ]) {
+            expect(serialized).not.toContain("hydroponic");
+            expect(serialized).not.toContain("misting valves");
+            expect(serialized).not.toContain("LEGACY_REMOTE_DESC");
+            expect(serialized).not.toContain('"description"');
+            expect(serialized).not.toContain("searchProfile");
+          }
+        }).pipe(Effect.provide(localHarness.fullLayer));
+      }),
+    );
+  },
+);
+
+it.effect(
+  "creates a scheduled Bot ('Joker' every 6 hours) using default project/model and stable clientRequestId retries producing exactly one Bot and one owned trigger",
+  () => {
+    const { fullLayer, callTool } = createHarness();
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const userScope = makeThreadScope(USER_THREAD_ID);
+
+      // 1. Create Joker omitting projectId & modelSelection (inherits defaults) with stable clientRequestId.
+      const createArgs = {
+        action: "create",
+        name: "Joker",
+        instructions: "Tell the user a different original joke each run without repeating.",
+        clientRequestId: "joker-bot-create-1",
+      };
+      const created1 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", createArgs);
+      const created2 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", createArgs);
+      expect(created1.ok).toBe(true);
+      expect(created2.ok).toBe(true);
+      if (!created1.ok || !created2.ok) return;
+      expect(created2.value.botId).toBe(created1.value.botId);
+      const jokerId = created1.value.botId!;
+
+      // 2. Add 6-hour interval trigger on the same botId with its own stable clientRequestId, and retry it.
+      const triggerArgs = {
+        action: "upsert_trigger",
+        botId: jokerId,
+        triggerTitle: "Every 6 hours",
+        schedule: { type: "interval", everyMs: 21_600_000 },
+        clientRequestId: "joker-trigger-6h-1",
+      };
+      const trigger1 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", triggerArgs);
+      const trigger2 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", triggerArgs);
+      expect(trigger1.ok).toBe(true);
+      expect(trigger2.ok).toBe(true);
+      if (!trigger1.ok || !trigger2.ok) return;
+      expect(trigger2.value.trigger?.taskId).toBe(trigger1.value.trigger?.taskId);
+      expect(trigger1.value.trigger?.scheduleSummary).toBe("every 6h");
+
+      // 3. Read back via inspect to confirm Bot + owned trigger without running immediately.
+      const inspected = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "inspect",
+        botId: jokerId,
+      });
+      expect(inspected.ok).toBe(true);
+      if (!inspected.ok || !inspected.value.bot) return;
+      expect(inspected.value.bot.name).toBe("Joker");
+      expect(inspected.value.bot.projectId).toBe(PROJECT_ID);
+      expect(inspected.value.bot.modelSelection).toEqual(DEFAULT_MODEL);
+      expect(inspected.value.bot.triggerCount).toBe(1);
+      expect(inspected.value.bot.triggers).toHaveLength(1);
+      expect(inspected.value.bot.triggers[0]?.schedule).toEqual({
+        type: "interval",
+        everyMs: 21_600_000,
+      });
+      expect(JSON.stringify(inspected.value)).not.toContain('"description"');
+
+      // 4. Verify storage: exactly 1 Bot (empty legacy description), 1 owned trigger, 0 standalone tasks, 0 runs.
+      const listed = yield* schedules.list();
+      expect(listed.bots).toHaveLength(1);
+      expect(listed.bots?.[0]?.id).toBe(jokerId);
+      expect(listed.bots?.[0]?.description).toBe("");
+      expect(listed.tasks).toHaveLength(1);
+      expect(listed.tasks[0]?.botId).toBe(jokerId);
+
+      const history = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "history",
+        botId: jokerId,
+      });
+      expect(history.ok).toBe(true);
+      if (history.ok) {
+        expect(history.value.runs).toEqual([]);
+      }
     }).pipe(Effect.provide(fullLayer));
   },
 );

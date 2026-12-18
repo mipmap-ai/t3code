@@ -15,6 +15,7 @@ import {
   BOT_SEMANTIC_MIN_SCORE,
   BOT_SEMANTIC_NEAR_MISS_MIN_SCORE,
   type BotDiscoveryCandidate,
+  type BotDiscoveryIndexedCandidate,
   DISCOVERY_CONFIG_ENV_VAR,
   DISCOVERY_CONFIG_FILENAME,
   JEV_BOT_DISCOVERY_MODEL,
@@ -22,36 +23,40 @@ import {
   discoverBots,
   evaluateJevBotBatch,
   isAllowedPrivateHttpIpLiteral,
+  mergeBotDiscoveryEvaluations,
   resolveBotDiscoveryConnection,
   validateBotDiscoveryBaseUrl,
 } from "./BotDiscovery.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_REMOTE = EnvironmentId.make("env-remote");
 const PROJECT_HOME = ProjectId.make("proj-home");
 
 function makeCandidate(
   index: number,
   name: string,
-  description: string,
+  searchProfile: string,
   overrides: Partial<BotDiscoveryCandidate> = {},
-): BotDiscoveryCandidate {
+): BotDiscoveryIndexedCandidate {
   return {
-    environmentId: ENV_LOCAL,
-    environmentLabel: "Workstation",
-    botId: `bot-${index}`,
-    name,
-    description,
-    enabled: true,
-    projectId: PROJECT_HOME,
-    projectTitle: "Workspace",
-    skills: [],
-    triggerCount: 0,
-    triggers: [],
-    ...overrides,
+    candidate: {
+      environmentId: ENV_LOCAL,
+      environmentLabel: "Workstation",
+      botId: `bot-${index}`,
+      name,
+      enabled: true,
+      projectId: PROJECT_HOME,
+      projectTitle: "Workspace",
+      skills: [],
+      triggerCount: 0,
+      triggers: [],
+      ...overrides,
+    },
+    searchProfile,
   };
 }
 
-const SYNTHETIC_CATALOGUE: ReadonlyArray<BotDiscoveryCandidate> = [
+const SYNTHETIC_CATALOGUE: ReadonlyArray<BotDiscoveryIndexedCandidate> = [
   makeCandidate(
     0,
     "Prism",
@@ -156,7 +161,9 @@ it.effect(
   () =>
     Effect.gen(function* () {
       for (const [query, expectedIndices] of SYNTHETIC_CASES) {
-        const expectedNames = new Set(expectedIndices.map((idx) => SYNTHETIC_CATALOGUE[idx]!.name));
+        const expectedNames = new Set(
+          expectedIndices.map((idx) => SYNTHETIC_CATALOGUE[idx]!.candidate.name),
+        );
         const client = mockHttpClient(({ url, headers, body }) => {
           expect(url).toBe("https://typesafe.example.test/v1/systemone");
           expect(headers.authorization).toBe("Bearer fixture-key");
@@ -201,7 +208,7 @@ it.effect(
   "evaluates 320-Bot libraries across all Jev batches and always finds exact matches beyond #120",
   () =>
     Effect.gen(function* () {
-      const largeLibrary: ReadonlyArray<BotDiscoveryCandidate> = Array.from(
+      const largeLibrary: ReadonlyArray<BotDiscoveryIndexedCandidate> = Array.from(
         { length: 320 },
         (_, index) =>
           makeCandidate(
@@ -284,7 +291,7 @@ it.effect(
       const batch = SYNTHETIC_CATALOGUE.slice(0, 4);
       const evaluated = evaluateJevBotBatch(
         "everything around my home",
-        batch.map((candidate, index) => ({ key: `b${index}`, candidate })),
+        batch.map((entry, index) => ({ key: `b${index}`, entry })),
         {
           answers: {
             b0: { type: "noul", noul: 0.91 },
@@ -295,7 +302,10 @@ it.effect(
       );
       expect(evaluated).not.toBeNull();
       expect(evaluated!.matched.map((m) => m.name)).toEqual(["Prism"]);
-      expect(evaluated!.unanswered.map((m) => m.name)).toEqual(["Comfort", "Record Shelf"]);
+      expect(evaluated!.unanswered.map((m) => m.candidate.name)).toEqual([
+        "Comfort",
+        "Record Shelf",
+      ]);
 
       const client = mockHttpClient(({ body }) => {
         const parsed = body as {
@@ -622,16 +632,18 @@ it.effect(
   "never matches 300 Bots via host label 'Home Mac' in fallback mode and pages all 300 otherBots cleanly",
   () =>
     Effect.gen(function* () {
-      const library: ReadonlyArray<BotDiscoveryCandidate> = Array.from({ length: 300 }, (_, i) =>
-        makeCandidate(
-          i,
-          `Maintenance ${String(i).padStart(3, "0")}`,
-          `Routine nightly task #${i} for server caches.`,
-          {
-            environmentLabel: "Home Mac",
-            projectTitle: "Home Lab",
-          },
-        ),
+      const library: ReadonlyArray<BotDiscoveryIndexedCandidate> = Array.from(
+        { length: 300 },
+        (_, i) =>
+          makeCandidate(
+            i,
+            `Maintenance ${String(i).padStart(3, "0")}`,
+            `Routine nightly task #${i} for server caches.`,
+            {
+              environmentLabel: "Home Mac",
+              projectTitle: "Home Lab",
+            },
+          ),
       );
 
       const seenIds = new Set<string>();
@@ -666,3 +678,113 @@ it.effect(
       expect(seenIds.size).toBe(300);
     }),
 );
+
+it.effect(
+  "matches via hidden searchProfile without ever exposing searchProfile or description in public results",
+  () =>
+    Effect.gen(function* () {
+      const hiddenMarker = "HIDDEN_HYDROPONIC_NUTRIENT_DOSING_PURPOSE";
+      const candidates: ReadonlyArray<BotDiscoveryIndexedCandidate> = [
+        makeCandidate(0, "Orchid", `Controls ${hiddenMarker} pumps in the greenhouse.`),
+        makeCandidate(1, "Ledger", "Reconciles quarterly supplier invoices."),
+      ];
+
+      // Lexical fallback matches hidden searchProfile even though name "Orchid" does not contain query terms.
+      const lexical = yield* discoverBots({
+        query: "hydroponic nutrient dosing",
+        candidates,
+      }).pipe(Effect.provideService(HostProcess.Environment, {}));
+
+      expect(lexical.source).toBe("fallback");
+      expect(lexical.matches.map((m) => m.name)).toEqual(["Orchid"]);
+      expect(JSON.stringify(lexical)).not.toContain(hiddenMarker);
+      expect(JSON.stringify(lexical)).not.toContain("searchProfile");
+      expect(JSON.stringify(lexical)).not.toContain("description");
+
+      // Semantic Jev receives hidden searchProfile in prompt payload, but never leaks it in results.
+      let seenJevPayload = "";
+      const client = mockHttpClient(({ body }) => {
+        seenJevPayload = JSON.stringify(body);
+        const parsed = body as {
+          readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+        };
+        const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+        for (const [key, q] of Object.entries(parsed.questions)) {
+          answers[key] = {
+            type: "noul",
+            noul: q.instructions.includes(hiddenMarker) ? 0.93 : 0.07,
+          };
+        }
+        return { status: 200, body: { answers } };
+      });
+      const semantic = yield* discoverBots({
+        query: "greenhouse plant nutrients",
+        candidates,
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provideService(HostProcess.Environment, {
+          TYPESAFE_BASE_URL: "https://typesafe.example.test",
+          TYPESAFE_API_KEY: "fixture-key",
+        }),
+      );
+      expect(seenJevPayload).toContain(hiddenMarker);
+      expect(semantic.source).toBe("jev");
+      expect(semantic.matches.map((m) => m.name)).toEqual(["Orchid"]);
+      expect(JSON.stringify(semantic)).not.toContain(hiddenMarker);
+      expect(JSON.stringify(semantic)).not.toContain("searchProfile");
+      expect(JSON.stringify(semantic)).not.toContain("description");
+    }),
+);
+
+it("merges peer-side and local evaluations by score with cross-host near-misses and honest paging", () => {
+  const localMatch = makeCandidate(1, "Alpha", "hidden-local").candidate;
+  const remoteTop = makeCandidate(2, "Beta", "hidden-remote", {
+    environmentId: ENV_REMOTE,
+    environmentLabel: "Studio Mac",
+  }).candidate;
+  const remoteNear = makeCandidate(3, "Gamma", "hidden-near", {
+    environmentId: ENV_REMOTE,
+    environmentLabel: "Studio Mac",
+  }).candidate;
+
+  const page1 = mergeBotDiscoveryEvaluations({
+    query: "greenhouse climate",
+    evaluations: [
+      {
+        source: "jev",
+        matches: [{ ...localMatch, score: 0.85, matchReason: "semantic" }],
+        possibleMatches: [],
+        otherBots: [],
+        totalEvaluated: 3,
+      },
+      {
+        source: "jev",
+        matches: [{ ...remoteTop, score: 0.94, matchReason: "semantic" }],
+        possibleMatches: [{ ...remoteNear, score: 0.58 }],
+        otherBots: [],
+        totalEvaluated: 4,
+      },
+      {
+        // Empty peer must not downgrade merged source from "jev".
+        source: "fallback",
+        matches: [],
+        possibleMatches: [],
+        otherBots: [],
+        totalEvaluated: 0,
+      },
+    ],
+    offset: 0,
+    limit: 2,
+  });
+
+  expect(page1.source).toBe("jev");
+  expect(page1.totalMatches).toBe(2);
+  expect(page1.totalEvaluated).toBe(7);
+  expect(page1.matches.map((m) => [m.environmentId, m.name, m.score])).toEqual([
+    [ENV_REMOTE, "Beta", 0.94],
+    [ENV_LOCAL, "Alpha", 0.85],
+  ]);
+  expect(page1.possibleMatches).toBeUndefined();
+  expect(page1.nextOffset).toBe(2);
+  expect(page1.truncated).toBe(true);
+});

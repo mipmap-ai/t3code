@@ -21,7 +21,7 @@ const dependencies = [
 
 const BotFindTool = Tool.make(BOT_FIND_TOOL_NAME, {
   description:
-    "Find or list saved Ultra Bots across this environment and reachable linked hosts by natural-language topic, capability, or name (e.g. 'everything around my home'). Returns concise safe summaries with stable environmentId+botId disambiguation (no standing instructions or webhook secrets); paused Bots remain searchable. Also returns possibleMatches (ambiguous semantic near-misses ranked by descending score) and paged otherBots when needed; assess them and page large libraries with offset/nextOffset.",
+    "Find or list saved Ultra Bots across this environment and reachable linked hosts by natural-language topic, capability, or name (e.g. 'everything around my home'). Returns concise safe summaries (name, skills, triggers, match reason) with stable environmentId+botId disambiguation (no standing instructions, internal search summaries, or webhook secrets); paused Bots remain searchable. Review possibleMatches (ambiguous semantic near-misses ranked by descending score) and paged otherBots when needed; page large libraries with offset/nextOffset.",
   parameters: BotFindInput,
   success: BotFindResult,
   failure: OrchestratorMcpFailure,
@@ -35,7 +35,7 @@ const BotFindTool = Tool.make(BOT_FIND_TOOL_NAME, {
 
 const BotManageTool = Tool.make(BOT_MANAGE_TOOL_NAME, {
   description:
-    "Inspect, create, edit, pause/enable, delete, run, view history, or manage triggers for a saved Ultra Bot by environmentId and botId. inspect/history: read one Bot. create: new Bot (optional stable botId for cloudMode:'any' mirrors; create-only, refuses collisions). update: patch given fields only, preserving others (including skills/cloudMode). set_enabled/delete/run: act on a Bot (run requires enabled). upsert_trigger: add or edit a trigger (with explicit taskId: create:true creates only if absent; omit/false updates an existing trigger on this Bot). delete_trigger: remove one trigger. To mirror a cloudMode:'any' Bot onto a linked host, check t3_environment_links, that host's projects and orchestrator_capabilities, then create with the same botId and trigger taskIds using local settings; never replicate secrets (use request_secret for HMAC signing).",
+    "Inspect, create, edit, pause/enable, delete, run, view history, or manage triggers for a saved Ultra Bot (never use schedule_task for Bots). To create a scheduled Bot: 1) action:'create' with name, instructions, and a stable clientRequestId (omit projectId/modelSelection to inherit defaults; optional botId for cloudMode:'any' mirrors, create-only); 2) action:'upsert_trigger' on that botId with triggerTitle, schedule (e.g. {type:'interval',everyMs:21600000} for every 6h, or fixed_time/once/webhook), and its own clientRequestId (with explicit taskId: create:true creates only if absent; omit/false updates); 3) action:'inspect' to confirm; do not call action:'run' unless asked. update patches given fields only (preserving skills/cloudMode). set_enabled/delete/run/history/delete_trigger act by environmentId+botId (run requires enabled). To mirror a cloudMode:'any' Bot onto a linked host, check t3_environment_links, projects, and orchestrator_capabilities, then create with the same botId and trigger taskIds using local settings; never replicate secrets (use request_secret for HMAC signing).",
   parameters: BotManageInput,
   success: BotManageResult,
   failure: OrchestratorMcpFailure,
