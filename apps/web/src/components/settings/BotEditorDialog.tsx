@@ -404,6 +404,7 @@ function BotEditorForm({
     commitDraftState({ botDirty: true, botSaveError: null });
   };
 
+  const [openingScratch, setOpeningScratch] = useState(false);
   const selectedProjectId = form.projectId || projects[0]?.id || "";
   const selectedProject = projects.find((project) => project.id === selectedProjectId);
   const instanceEntries = providerInstanceEntriesFor(
@@ -452,6 +453,7 @@ function BotEditorForm({
   const limitInvalid =
     parsedLimit !== null && (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1);
   const missingRequired =
+    openingScratch ||
     !form.name.trim() ||
     !form.instructions.trim() ||
     !projects.some((project) => project.id === selectedProjectId) ||
@@ -1002,7 +1004,7 @@ function BotEditorForm({
             <BotField label={gt`Runs on`} htmlFor="bot-editor-environment">
               <Select
                 value={environmentId}
-                disabled={persistedBot !== null || saving}
+                disabled={persistedBot !== null || saving || openingScratch}
                 onValueChange={(id) => {
                   const next = connectedEnvironments.find((entry) => entry.environmentId === id);
                   if (!next) return;
@@ -1218,11 +1220,18 @@ function BotEditorForm({
                     <BotField label={gt`Project`} htmlFor="bot-editor-project">
                       <Select
                         value={selectedProjectId}
+                        disabled={openingScratch}
                         onValueChange={(projectId) => {
                           if (projectId === "__scratch__") {
+                            // Protect the choice now. A late reply belongs only to this form,
+                            // even if the same Bot has since been closed and reopened.
+                            commitDraftState({ botDirty: true, botSaveError: null });
+                            setOpeningScratch(true);
                             void openScratch({ environmentId, input: {} }).then((result) => {
-                              if (result._tag === "Success")
-                                updateForm({ projectId: result.value.id });
+                              if (result._tag === "Success") {
+                                setForm((current) => ({ ...current, projectId: result.value.id }));
+                              }
+                              setOpeningScratch(false);
                             });
                             return;
                           }
@@ -1234,7 +1243,9 @@ function BotEditorForm({
                             placeholder={gt`Select a project`}
                             dir={selectedProject ? textDirection(selectedProject.title) : undefined}
                           >
-                            {selectedProject?.isScratch ? gt`No project` : selectedProject?.title}
+                            {openingScratch || selectedProject?.isScratch
+                              ? gt`No project`
+                              : selectedProject?.title}
                           </SelectValue>
                         </SelectTrigger>
                         <SelectPopup>
