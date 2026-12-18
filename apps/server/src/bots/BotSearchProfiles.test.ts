@@ -6,6 +6,7 @@ import {
   IsoDateTime,
   type ManagedPolicyDocument,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   type ScheduledTask,
   ScheduledTaskId,
@@ -34,12 +35,16 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { UltraBotCloud } from "../scheduledTasks/UltraBotCloud.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import {
   BOT_SEARCH_PROFILE_INSTRUCTIONS,
   type BotSearchProfileOptions,
@@ -1395,6 +1400,182 @@ describe("BotSearchProfiles", () => {
               assert.include(saved ?? "", "WLED porch lights");
               assert.include(saved ?? "", "patio lighting");
               assert.notInclude(saved ?? "", "...");
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+
+    it.effect(
+      "falls back once to the Bot's own eligible execution model after two transient 429s without invoking unrelated providers",
+      () =>
+        Effect.gen(function* () {
+          const primarySelection = {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          };
+          const botSelection = {
+            instanceId: ProviderInstanceId.make("codex_bot"),
+            model: "gpt-6.3-astra",
+          };
+          const unrelatedSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6-luna",
+          };
+          const bot = makeBot("bot-fallback", {
+            name: "Quipper",
+            projectId: PROJECT_A,
+            instructions: "Create a fresh pun each day without repeating prior material.",
+            modelSelection: botSelection,
+          });
+          const trigger = makeTask("task-fallback", bot.id, {
+            projectId: PROJECT_A,
+            title: "Night Shift",
+            prompt: "Offer a short joke for the night shift.",
+          });
+          const settings: ServerSettings = {
+            ...DEFAULT_SERVER_SETTINGS,
+            textGenerationModelSelection: primarySelection,
+            defaultModelSelection: unrelatedSelection,
+            providerInstances: {
+              ...DEFAULT_SERVER_SETTINGS.providerInstances,
+              [primarySelection.instanceId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { enabled: true },
+              },
+              [unrelatedSelection.instanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                config: { enabled: true },
+              },
+              [botSelection.instanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                config: { enabled: true, customModels: [botSelection.model] },
+              },
+            },
+          };
+
+          const calls: Array<TextGeneration.ThreadTitleGenerationInput> = [];
+          const expectedSummary =
+            "Generates fresh daily wordplay and short night-shift jokes while avoiding repeats.";
+          const instances = [primarySelection, unrelatedSelection, botSelection].map(
+            ({ instanceId, model }) => ({
+              instanceId,
+              driverKind: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+              enabled: true,
+              continuationIdentity: {
+                driverKind: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+                continuationKey: instanceId,
+              },
+              snapshot: {
+                getSnapshot: Effect.succeed({
+                  instanceId,
+                  driver: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+                  enabled: true,
+                  installed: true,
+                  status: "ready" as const,
+                  auth: { status: "authenticated" as const },
+                  checkedAt: NOW_ISO,
+                  version: null,
+                  models: [
+                    {
+                      slug: model,
+                      name: model,
+                      isCustom: true,
+                      capabilities: null,
+                      supportsTextGeneration: true,
+                    },
+                  ],
+                  skills: [],
+                  slashCommands: [],
+                }),
+              },
+              orchestrationAdapter: {},
+              textGeneration: {
+                generateThreadTitle: (input: TextGeneration.ThreadTitleGenerationInput) =>
+                  Effect.gen(function* () {
+                    calls.push(input);
+                    if (instanceId === botSelection.instanceId) {
+                      return { title: expectedSummary };
+                    }
+                    if (instanceId === unrelatedSelection.instanceId) {
+                      return { title: "Unrelated provider should never be invoked." };
+                    }
+                    return yield* new TextGenerationError({
+                      operation: "generateThreadTitle",
+                      detail: "API Error (429): Rate limit exceeded. Please try again later.",
+                    });
+                  }),
+              },
+            }),
+          );
+
+          yield* syncUltraBotsTable([bot]);
+          const updates = yield* PubSub.unbounded<ScheduledTaskListResult>();
+          const fakeScheduledTasks = Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
+            list: () => Effect.succeed({ bots: [bot], tasks: [trigger] }),
+            subscribeList: () =>
+              Stream.concat(
+                Stream.make({ bots: [bot], tasks: [trigger] }),
+                Stream.fromPubSub(updates),
+              ),
+          } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]);
+
+          const textGenLayer = Layer.effect(
+            TextGeneration.TextGeneration,
+            TextGeneration.make,
+          ).pipe(
+            Layer.provideMerge(
+              Layer.mergeAll(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  listInstances: Effect.succeed(instances),
+                  getInstance: (id: ProviderInstanceId) =>
+                    Effect.succeed(instances.find((item) => item.instanceId === id)),
+                } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]),
+                makeFakeSettingsLayer(settings),
+                Layer.succeed(TextGenerators.TextGenerators, {
+                  runner: () => Effect.undefined,
+                } as unknown as TextGenerators.TextGenerators["Service"]),
+                Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
+                  resolveLink: () => Effect.die("unexpected"),
+                } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
+                ProviderInstallationGate.layer,
+                ManagedPolicy.layerTest(),
+              ),
+            ),
+          );
+
+          const runnerLayer = layerWithOptions({
+            debounce: "10 millis",
+            initialRetryDelay: "15 millis",
+            maxRetryDelay: "100 millis",
+            maxRetryAttempts: 6,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                fakeScheduledTasks,
+                textGenLayer,
+                makeFakeSettingsLayer(settings),
+                makeFakeProjectStore(),
+                ManagedPolicy.layerTest(),
+              ),
+            ),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(runnerLayer);
+              yield* flushFiber;
+              yield* TestClock.adjust("1 second");
+              yield* flushFiber;
+
+              const profiles = yield* readCurrentBotSearchProfiles([bot], [trigger]);
+              assert.strictEqual(profiles.get(bot.id), expectedSummary);
+              assert.deepStrictEqual(
+                calls.map((call) => call.modelSelection),
+                [primarySelection, primarySelection, botSelection],
+              );
             }),
           );
         }).pipe(Effect.provide(memoryMigratedSqliteLayer)),

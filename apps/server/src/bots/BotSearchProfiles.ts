@@ -44,6 +44,7 @@ const DEFAULT_MAX_RETRY_ATTEMPTS = 6;
 const DEFAULT_COOLDOWN_RETRY_DELAY = Duration.minutes(15);
 const DEFAULT_MAX_COOLDOWN_RETRY_DELAY = Duration.hours(1);
 const DEFAULT_STREAM_RETRY_DELAY = Duration.seconds(2);
+const BOT_EXECUTION_FALLBACK_AFTER_RATE_LIMITS = 2;
 const SQL_IN_CHUNK_SIZE = 200;
 
 const MAX_EVIDENCE_NAME_CHARS = 120;
@@ -67,7 +68,7 @@ const isTextGenerationError = Schema.is(TextGenerationError);
 
 // Auth, permission, policy, billing, or hard-quota denials fail identically on retry, even with HTTP 429.
 const PERMANENT_PROVIDER_REFUSAL_RE =
-  /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient credits|credits exhausted|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
+  /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient[-_ ]credits|credits exhausted|no (?:remaining )?credits(?: remaining)?|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
 
 // An explicit plan block is different from an upsell alongside a temporary rate limit.
 const PLAN_REFUSAL_RE =
@@ -75,6 +76,12 @@ const PLAN_REFUSAL_RE =
 
 const TRANSIENT_RATE_LIMIT_RE =
   /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|retry[-_ ]?after|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
+
+// A temporary quota window can justify retrying the primary. Changing providers needs a confirmed throttle.
+const NON_429_HTTP_STATUS_RE = /\b(?:HTTP|status(?:\s+code)?)\s+(?!429\b)[45]\d{2}\b/iu;
+
+const CONFIRMED_RATE_LIMIT_FALLBACK_RE =
+  /(?:\bis rate-limiting requests(?::|\.|$)|\b(?:API Error|Request rejected)\s*\(429\)|\b(?:HTTP|status(?:\s+code)?)\s*429\b|\b429\s+too many requests\b)/iu;
 
 const QUOTA_REFUSAL_RE = /\b(?:quota(?:[-_ ]?(?:exceeded|exhausted|limit))?|usage[-_ ]limit)\b/iu;
 
@@ -761,6 +768,22 @@ function isRetryableFailure(error: unknown): boolean {
   return !QUOTA_REFUSAL_RE.test(detail);
 }
 
+function isTransientRateLimitFailure(error: unknown): boolean {
+  if (!isTextGenerationError(error)) {
+    return false;
+  }
+  const detail = error.detail;
+  if (
+    NON_429_HTTP_STATUS_RE.test(detail) ||
+    PERMANENT_PROVIDER_REFUSAL_RE.test(detail) ||
+    PLAN_REFUSAL_RE.test(detail) ||
+    QUOTA_REFUSAL_RE.test(detail)
+  ) {
+    return false;
+  }
+  return CONFIRMED_RATE_LIMIT_FALLBACK_RE.test(detail);
+}
+
 function summarizeErrorForLog(error: unknown): string {
   const raw = isTextGenerationError(error)
     ? `${error.operation}: ${error.detail}`
@@ -920,41 +943,88 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
     (effect) => Effect.ignore(effect),
   );
 
-  const generateProfileForSnapshot = Effect.fn("BotSearchProfiles.generateProfileForSnapshot")(
-    function* (desired: DesiredBotSnapshot) {
-      const baseSettings = yield* serverSettings.getSettings.pipe(
-        Effect.mapError(
-          (cause) =>
-            new TextGenerationError({
-              operation: "generateThreadTitle",
-              detail: "Could not read server settings for Bot search profile generation.",
-              cause,
-            }),
-        ),
-      );
-      const projectSettings = resolveProjectSettings(baseSettings, desired.bot.projectId).settings;
-      let modelSelection = projectSettings.textGenerationModelSelection;
+  const resolvePrimarySelection = Effect.fn("BotSearchProfiles.resolvePrimarySelection")(function* (
+    projectId: UltraBot["projectId"],
+  ) {
+    const baseSettings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError(
+        (cause) =>
+          new TextGenerationError({
+            operation: "generateThreadTitle",
+            detail: "Could not read server settings for Bot search profile generation.",
+            cause,
+          }),
+      ),
+    );
+    const resolvedProject = resolveProjectSettings(baseSettings, projectId);
+    const projectSettings = resolvedProject.settings;
+    const projectSelection =
+      resolvedProject.sources.textGenerationModelSelection === "project"
+        ? resolvedProject.overrides.textGenerationModelSelection
+        : undefined;
+    const configuredSelection = projectSelection ?? baseSettings.textGenerationModelSelection;
+    let modelSelection = projectSettings.textGenerationModelSelection;
+    const autoChosenByProjectSettings =
+      modelSelection.instanceId !== configuredSelection.instanceId ||
+      modelSelection.model !== configuredSelection.model;
+    const autoChosenByServerSettings =
+      projectSelection === undefined &&
+      ServerSettings.isTextGenerationProviderAutoFallback(baseSettings);
 
-      if (Option.isSome(managedPolicyOption)) {
-        const managedProviders = managedPolicyOption.value.providers;
-        const isAllowed = (selection: typeof modelSelection) => {
-          if (textGeneratorForSelection(projectSettings, selection.instanceId) !== undefined) {
-            return true;
-          }
-          const driver =
-            projectSettings.providerInstances[selection.instanceId]?.driver ??
-            ProviderDriverKind.make(selection.instanceId);
-          return managedProviders.isDriverAllowed(driver);
-        };
-        if (!isAllowed(modelSelection)) {
-          if (isAllowed(baseSettings.textGenerationModelSelection)) {
-            modelSelection = baseSettings.textGenerationModelSelection;
-          } else {
-            return yield* new TextGenerationError({
-              operation: "generateThreadTitle",
-              detail: "Text generation provider is blocked by managed policy.",
-            });
-          }
+    const isAllowedByPolicy = (
+      selection: typeof modelSelection,
+      allowTextGenerator = true,
+    ): boolean => {
+      if (Option.isNone(managedPolicyOption)) return true;
+      if (
+        allowTextGenerator &&
+        textGeneratorForSelection(projectSettings, selection.instanceId) !== undefined
+      ) {
+        return true;
+      }
+      const driver =
+        projectSettings.providerInstances[selection.instanceId]?.driver ??
+        ProviderDriverKind.make(selection.instanceId);
+      return managedPolicyOption.value.providers.isDriverAllowed(driver);
+    };
+
+    if (!isAllowedByPolicy(modelSelection)) {
+      if (isAllowedByPolicy(baseSettings.textGenerationModelSelection)) {
+        modelSelection = baseSettings.textGenerationModelSelection;
+      } else {
+        return yield* new TextGenerationError({
+          operation: "generateThreadTitle",
+          detail: "Text generation provider is blocked by managed policy.",
+        });
+      }
+    }
+
+    const primarySelection = modelSelection;
+    const primaryKey = `${primarySelection.instanceId}\0${primarySelection.model}`;
+    const isConfiguredPrimary =
+      !autoChosenByProjectSettings &&
+      !autoChosenByServerSettings &&
+      primarySelection.instanceId === configuredSelection.instanceId &&
+      primarySelection.model === configuredSelection.model;
+
+    return { primarySelection, primaryKey, isConfiguredPrimary, isAllowedByPolicy };
+  });
+
+  const generateProfileForSnapshot = Effect.fn("BotSearchProfiles.generateProfileForSnapshot")(
+    function* (desired: DesiredBotSnapshot, fallbackPrimaryKey: string | null, token: number) {
+      const { primarySelection, primaryKey, isConfiguredPrimary, isAllowedByPolicy } =
+        yield* resolvePrimarySelection(desired.bot.projectId);
+      let modelSelection = primarySelection;
+
+      let usedFallback = false;
+      if (isConfiguredPrimary && fallbackPrimaryKey !== null && fallbackPrimaryKey === primaryKey) {
+        const botSelection = desired.bot.modelSelection;
+        const isDifferent =
+          botSelection.instanceId !== modelSelection.instanceId ||
+          botSelection.model !== modelSelection.model;
+        if (isDifferent && isAllowedByPolicy(botSelection, false)) {
+          modelSelection = botSelection;
+          usedFallback = true;
         }
       }
 
@@ -969,23 +1039,86 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         projectTitle,
       );
       const cwd = yield* resolveWorkingDirectory;
+      let dispatchedSelection = modelSelection;
 
-      const generated = yield* textGeneration.generateThreadTitle({
-        cwd,
-        message: evidence,
-        instructions: BOT_SEARCH_PROFILE_INSTRUCTIONS,
-        linkedContext: "",
-        maxTitleChars: MAX_PROFILE_CHARS,
-        modelSelection,
-        projectId: desired.bot.projectId,
-      });
+      const beforeDispatch = usedFallback
+        ? () =>
+            Effect.gen(function* () {
+              const latest = yield* stateLock.withPermits(1)(
+                Effect.sync(() =>
+                  isStillCurrent(desired.bot.id, desired.fingerprint, token)
+                    ? latestDesired.get(desired.bot.id)
+                    : undefined,
+                ),
+              );
+              if (
+                latest === undefined ||
+                latest.bot.modelSelection.instanceId !== modelSelection.instanceId ||
+                latest.bot.modelSelection.model !== modelSelection.model
+              ) {
+                return yield* new TextGenerationError({
+                  operation: "generateThreadTitle",
+                  detail:
+                    "Bot search profile fallback was aborted because the Bot or its model changed while queued.",
+                });
+              }
+              const latestPrimary = yield* resolvePrimarySelection(latest.bot.projectId);
+              if (
+                !latestPrimary.isConfiguredPrimary ||
+                latestPrimary.primaryKey !== primaryKey ||
+                !latestPrimary.isAllowedByPolicy(latest.bot.modelSelection, false)
+              ) {
+                return yield* new TextGenerationError({
+                  operation: "generateThreadTitle",
+                  detail:
+                    "Bot search profile fallback was aborted because the configured text generation primary changed while queued.",
+                });
+              }
+            })
+        : undefined;
 
-      return validateGeneratedBotSearchProfile(
-        generated.title,
-        desired.bot,
-        desired.tasks,
-        redactedLiterals,
-      );
+      const generated = yield* textGeneration
+        .generateThreadTitle({
+          cwd,
+          message: evidence,
+          instructions: BOT_SEARCH_PROFILE_INSTRUCTIONS,
+          linkedContext: "",
+          maxTitleChars: MAX_PROFILE_CHARS,
+          modelSelection,
+          projectId: desired.bot.projectId,
+          onResolvedModelSelection: (resolved) => {
+            dispatchedSelection = resolved;
+          },
+          ...(usedFallback ? { disableFallback: true, beforeDispatch } : {}),
+        })
+        .pipe(
+          Effect.mapError((error) => ({
+            error,
+            usedFallback,
+            primaryKey,
+            ranConfiguredPrimary:
+              !usedFallback &&
+              isConfiguredPrimary &&
+              dispatchedSelection.instanceId === primarySelection.instanceId &&
+              dispatchedSelection.model === primarySelection.model,
+          })),
+        );
+
+      return {
+        summary: validateGeneratedBotSearchProfile(
+          generated.title,
+          desired.bot,
+          desired.tasks,
+          redactedLiterals,
+        ),
+        usedFallback,
+        primaryKey,
+        ranConfiguredPrimary:
+          !usedFallback &&
+          isConfiguredPrimary &&
+          dispatchedSelection.instanceId === primarySelection.instanceId &&
+          dispatchedSelection.model === primarySelection.model,
+      };
     },
   );
 
@@ -1032,30 +1165,115 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         return;
       }
 
+      let consecutiveRateLimitFailures = 0;
+      let lastThrottledPrimaryKey: string | null = null;
+      let usedBotExecutionFallback = false;
+
       for (let attempt = 0; ; attempt += 1) {
         const stillValidBeforePermit = yield* stateLock.withPermits(1)(
           Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
         );
         if (!stillValidBeforePermit) return;
 
-        const outcome = yield* generationSemaphore.withPermits(1)(
-          Effect.gen(function* () {
-            const stillValidAfterPermit = yield* stateLock.withPermits(1)(
-              Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
-            );
-            if (!stillValidAfterPermit) {
-              return { _tag: "superseded" as const };
+        const fallbackPrimaryKey: string | null =
+          !usedBotExecutionFallback &&
+          consecutiveRateLimitFailures >= BOT_EXECUTION_FALLBACK_AFTER_RATE_LIMITS
+            ? lastThrottledPrimaryKey
+            : null;
+
+        type AttemptOutcome =
+          | { readonly _tag: "superseded" }
+          | {
+              readonly _tag: "success";
+              readonly summary: string | null;
+              readonly usedFallback: boolean;
+              readonly primaryKey: string;
+              readonly ranConfiguredPrimary: boolean;
             }
-            return yield* generateProfileForSnapshot(desired).pipe(
-              Effect.map((summary) => ({ _tag: "success" as const, summary })),
-              Effect.catch((error) => Effect.succeed({ _tag: "error" as const, error })),
-            );
-          }),
-        );
+          | {
+              readonly _tag: "error";
+              readonly error: unknown;
+              readonly usedFallback: boolean;
+              readonly primaryKey: string | null;
+              readonly ranConfiguredPrimary: boolean;
+            };
+
+        const attemptEffect: Effect.Effect<AttemptOutcome> = Effect.gen(function* () {
+          const currentDesired = yield* stateLock.withPermits(1)(
+            Effect.sync(() =>
+              isStillCurrent(botId, fingerprint, token) ? latestDesired.get(botId) : undefined,
+            ),
+          );
+          if (currentDesired === undefined) {
+            return { _tag: "superseded" as const };
+          }
+          return yield* generateProfileForSnapshot(currentDesired, fallbackPrimaryKey, token).pipe(
+            Effect.map(({ summary, usedFallback, primaryKey, ranConfiguredPrimary }) => ({
+              _tag: "success" as const,
+              summary,
+              usedFallback,
+              primaryKey,
+              ranConfiguredPrimary,
+            })),
+            Effect.catch((caught) => {
+              const isWrapped =
+                typeof caught === "object" &&
+                caught !== null &&
+                "error" in caught &&
+                "usedFallback" in caught;
+              return Effect.succeed({
+                _tag: "error" as const,
+                error: isWrapped ? caught.error : caught,
+                usedFallback: isWrapped ? Boolean(caught.usedFallback) : false,
+                primaryKey:
+                  isWrapped && "primaryKey" in caught && typeof caught.primaryKey === "string"
+                    ? caught.primaryKey
+                    : null,
+                ranConfiguredPrimary:
+                  isWrapped && "ranConfiguredPrimary" in caught
+                    ? Boolean(caught.ranConfiguredPrimary)
+                    : false,
+              });
+            }),
+          );
+        });
+        const outcome = yield* generationSemaphore.withPermits(1)(attemptEffect);
 
         if (outcome._tag === "superseded") return;
 
         if (outcome._tag === "success") {
+          if (outcome.summary === null && outcome.usedFallback) {
+            usedBotExecutionFallback = true;
+            const stillCurrentAfterFallback = yield* stateLock.withPermits(1)(
+              Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
+            );
+            if (!stillCurrentAfterFallback) return;
+
+            const inCooldown = attempt >= maxRetryAttempts;
+            const nextDelay = inCooldown
+              ? retryDelayForAttempt(
+                  attempt - maxRetryAttempts + 1,
+                  cooldownRetryMs,
+                  maxCooldownRetryMs,
+                )
+              : retryDelayForAttempt(attempt + 1, initialRetryMs, maxRetryMs);
+
+            yield* Effect.logWarning(
+              "Bot search profile fallback returned suspect or empty output; resuming primary retries.",
+            ).pipe(
+              Effect.annotateLogs({
+                botId,
+                fingerprintPrefix: fingerprint.slice(0, 15),
+                attempt: attempt + 1,
+                phase: inCooldown ? "cooldown" : "backoff",
+                nextRetryMs: Duration.toMillis(nextDelay),
+              }),
+            );
+
+            yield* Effect.sleep(nextDelay);
+            continue;
+          }
+
           const shouldCommit = yield* stateLock.withPermits(1)(
             Effect.sync(() => {
               if (!isStillCurrent(botId, fingerprint, token)) return "stale" as const;
@@ -1096,7 +1314,27 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
           return;
         }
 
-        const retryable = isRetryableFailure(outcome.error);
+        if (outcome.usedFallback) {
+          usedBotExecutionFallback = true;
+        }
+        const retryable = outcome.usedFallback ? true : isRetryableFailure(outcome.error);
+        if (!outcome.usedFallback && retryable) {
+          if (
+            outcome.ranConfiguredPrimary &&
+            outcome.primaryKey !== null &&
+            isTransientRateLimitFailure(outcome.error)
+          ) {
+            if (outcome.primaryKey === lastThrottledPrimaryKey) {
+              consecutiveRateLimitFailures += 1;
+            } else {
+              lastThrottledPrimaryKey = outcome.primaryKey;
+              consecutiveRateLimitFailures = 1;
+            }
+          } else {
+            lastThrottledPrimaryKey = null;
+            consecutiveRateLimitFailures = 0;
+          }
+        }
         const stillCurrentOnError = yield* stateLock.withPermits(1)(
           Effect.sync(() => {
             if (!isStillCurrent(botId, fingerprint, token)) return false;

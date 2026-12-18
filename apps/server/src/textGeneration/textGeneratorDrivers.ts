@@ -43,20 +43,55 @@ const LIST_MODELS_TIMEOUT = "25 seconds";
 const MAX_MODEL_PAGES = 10;
 const MAX_ERROR_DETAIL_LENGTH = 300;
 
+// Decode fields independently. A numeric code must not hide a billing refusal in type or message.
 const ApiErrorBody = Schema.Struct({
-  error: Schema.Struct({ message: Schema.String }),
+  error: Schema.Struct({
+    message: Schema.optional(Schema.Unknown),
+    code: Schema.optional(Schema.Unknown),
+    type: Schema.optional(Schema.Unknown),
+  }),
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
-const describeStatus = (label: string, status: number, message: string | undefined) => {
+const classifyPermanentApiErrorReason = (
+  error: (typeof ApiErrorBody.Type)["error"] | undefined,
+): string | undefined => {
+  const code = typeof error?.code === "string" ? error.code.trim().toLowerCase() : undefined;
+  const type = typeof error?.type === "string" ? error.type.trim().toLowerCase() : undefined;
+  if (code === "insufficient_quota" || type === "insufficient_quota") {
+    return "reported insufficient quota";
+  }
+  if (code === "insufficient_credits" || type === "insufficient_credits") {
+    return "reported insufficient credits";
+  }
+  if (
+    code === "billing_error" ||
+    type === "billing_error" ||
+    code === "billing_hard_limit_reached" ||
+    type === "billing_hard_limit_reached" ||
+    code === "billing_not_active" ||
+    type === "billing_not_active"
+  ) {
+    return "reported a billing error";
+  }
+  return undefined;
+};
+
+const describeStatus = (
+  label: string,
+  status: number,
+  message: string | undefined,
+  permanentReason?: string | undefined,
+) => {
   const reason =
-    status === 401 || status === 403
+    permanentReason ??
+    (status === 401 || status === 403
       ? "rejected the API key"
       : status === 404
         ? "couldn't find that model or endpoint"
         : status === 429
           ? "is rate-limiting requests"
-          : `returned HTTP ${status}`;
+          : `returned HTTP ${status}`);
   const trimmed = message?.trim();
   const end =
     (trimmed?.codePointAt(MAX_ERROR_DETAIL_LENGTH - 1) ?? 0) > 0xffff
@@ -96,11 +131,17 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
   );
   const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
   if (response.status < 200 || response.status >= 300) {
-    const message = decodeApiErrorBody(body).pipe((option) =>
-      option._tag === "Some" ? option.value.error.message : undefined,
+    const apiError = decodeApiErrorBody(body).pipe((option) =>
+      option._tag === "Some" ? option.value.error : undefined,
     );
+    const message = typeof apiError?.message === "string" ? apiError.message : undefined;
     return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
+      detail: describeStatus(
+        label,
+        response.status,
+        message,
+        classifyPermanentApiErrorReason(apiError),
+      ),
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(

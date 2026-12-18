@@ -783,6 +783,13 @@ function migrateLegacyProviderSettings(
 type DriverAllowed = (driver: ProviderDriverKind) => boolean;
 const anyDriver: DriverAllowed = () => true;
 
+// Track the effective snapshot without persisting a routing decision or exposing it to clients.
+const autoFallbackTextGenerationSettings = new WeakSet<ServerSettings>();
+
+export function isTextGenerationProviderAutoFallback(settings: ServerSettings): boolean {
+  return autoFallbackTextGenerationSettings.has(settings);
+}
+
 function resolveTextGenerationProvider(
   settings: ServerSettings,
   isDriverAllowed: DriverAllowed = anyDriver,
@@ -811,7 +818,12 @@ function fallbackTextGenerationProvider(
       ),
     { defaultModelSelection: settings.defaultModelSelection },
   );
-  return fallback === null ? settings : { ...settings, textGenerationModelSelection: fallback };
+  if (fallback === null) {
+    return settings;
+  }
+  const substituted: ServerSettings = { ...settings, textGenerationModelSelection: fallback };
+  autoFallbackTextGenerationSettings.add(substituted);
+  return substituted;
 }
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([

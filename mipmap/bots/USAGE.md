@@ -53,6 +53,6 @@ If a host loses connectivity, its changes wait for a successful sync. If a sched
 
 ## What search uses
 
-Ultra maintains a private search summary in the background. The host uses its configured text generation model to summarize the job, including standing instructions, assigned skills and trigger assignments. When the job changes, Ultra stops using the old summary and generates a new one. You can still find a Bot by name while the update is pending. There is no description field to maintain.
+Ultra maintains a private search summary in the background. The host uses its configured text generation model to summarize the job, including standing instructions, assigned skills and trigger assignments. If that text model is repeatedly rate-limited, the host can fall back once to the Bot's own configured model when it is available and approved for the project. When the job changes, Ultra stops using the old summary and generates a new one. You can still find a Bot by name while the update is pending. There is no description field to maintain.
 
 For semantic search, each participating host sends the search phrase, generated summary, Bot name, skill names and trigger titles to TypeSafe Jev. A project title can supply context for an otherwise empty entry. The search request excludes raw instructions, assignments, webhook credentials and conversations. Keep sensitive material out of job text and titles. If Jev is unavailable, Ultra falls back to text matching.

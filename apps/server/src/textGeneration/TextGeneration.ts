@@ -6,12 +6,18 @@ import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProjectProviderInstanceEnabled,
+  textGeneratorForSelection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { readCustomModelEntries } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  ThreadTitleGenerationInput,
+  ThreadTitleGenerationResult,
+} from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -37,7 +43,31 @@ export type {
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
 
-export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
+export interface ServerThreadTitleGenerationInput extends ThreadTitleGenerationInput {
+  /** When true, fail instead of silently rerouting to another provider/model if the requested selection is unavailable or exhausted. */
+  readonly disableFallback?: boolean | undefined;
+  /** Optional observer called with the final resolved selection right before provider dispatch. */
+  readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
+  /** Optional check run after installationGate grants permission, immediately before invoking the provider. */
+  readonly beforeDispatch?: (() => Effect.Effect<void, TextGenerationError>) | undefined;
+}
+
+export const DisableModelFallback = Context.Reference<boolean>(
+  "t3/textGeneration/DisableModelFallback",
+  { defaultValue: () => false },
+);
+
+export const ReportResolvedModelSelection = Context.Reference<
+  ((selection: ModelSelection) => void) | undefined
+>("t3/textGeneration/ReportResolvedModelSelection", { defaultValue: () => undefined });
+
+export interface ServerTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
+  readonly generateThreadTitle: (
+    input: ServerThreadTitleGenerationInput,
+  ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
+}
+
+export class TextGeneration extends Context.Service<TextGeneration, ServerTextGeneration>()(
   "t3/textGeneration/TextGeneration",
 ) {}
 
@@ -74,6 +104,83 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const assertStrictSelectionEligible = Effect.fn("TextGeneration.assertStrictSelectionEligible")(
+    function* (
+      operation: TextGenerationOp,
+      selection: ModelSelection,
+      projectId: ProjectId | null | undefined,
+    ) {
+      const textGenerator = yield* textGenerators.runner(selection.instanceId);
+      if (textGenerator !== undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+        });
+      }
+      const instances = yield* registry.listInstances;
+      const snapshots = yield* Effect.forEach(
+        instances,
+        (instance) => instance.snapshot.getSnapshot,
+      );
+      const investigates = (instanceId: string) =>
+        instances.some(
+          (instance) =>
+            instance.instanceId === instanceId && instance.investigatesCheckout === true,
+        );
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+      const cannotInvestigate =
+        operation === "generateReviewGuide" &&
+        selected !== undefined &&
+        !investigates(selected.instanceId);
+      const exhausted = exhaustedUsageWindow(selected, now, selection.model);
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Could not read text generation model settings.",
+              cause,
+            }),
+        ),
+      );
+      const advertisedModel = selected?.models.find((model) => model.slug === selection.model);
+      const instanceConfig = settings.providerInstances[selection.instanceId]?.config;
+      const customModelsValue =
+        typeof instanceConfig === "object" &&
+        instanceConfig !== null &&
+        "customModels" in instanceConfig
+          ? instanceConfig.customModels
+          : undefined;
+      const isExplicitCustomModel = readCustomModelEntries(customModelsValue).some(
+        (entry) => entry.slug === selection.model,
+      );
+      const modelAvailable =
+        advertisedModel !== undefined
+          ? advertisedModel.supportsTextGeneration !== false
+          : isExplicitCustomModel;
+      if (
+        cannotInvestigate ||
+        exhausted ||
+        selected === undefined ||
+        selected.enabled !== true ||
+        !selected.installed ||
+        selected.auth.status === "unauthenticated" ||
+        selected.status === "error" ||
+        !isProviderAvailable(selected) ||
+        !isProviderTextGenerationCapable(selected) ||
+        !modelAvailable ||
+        textGeneratorForSelection(settings, selection.instanceId) !== undefined ||
+        !resolveProjectProviderInstanceEnabled(settings, projectId ?? null, selection.instanceId)
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+        });
+      }
+    },
+  );
+
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     selection: ModelSelection,
@@ -82,10 +189,41 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    options?: {
+      readonly disableFallback?: boolean | undefined;
+      readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
+      readonly beforeDispatch?: (() => Effect.Effect<void, TextGenerationError>) | undefined;
+    },
   ) {
+    if (options?.disableFallback === true) {
+      yield* assertStrictSelectionEligible(operation, selection, projectId);
+      const dispatch = installationGate.execute(
+        selection.instanceId,
+        Effect.gen(function* () {
+          yield* assertStrictSelectionEligible(operation, selection, projectId);
+          if (options.beforeDispatch) {
+            yield* options.beforeDispatch();
+          }
+          options.onResolvedModelSelection?.(selection);
+          const service = yield* resolveInstance(registry, operation, selection.instanceId);
+          return yield* invoke(service, selection);
+        }),
+      );
+      let guarded = Effect.provideService(dispatch, DisableModelFallback, true);
+      if (options.onResolvedModelSelection) {
+        guarded = Effect.provideService(
+          guarded,
+          ReportResolvedModelSelection,
+          options.onResolvedModelSelection,
+        );
+      }
+      return yield* guarded;
+    }
+
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+      options?.onResolvedModelSelection?.(selection);
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
@@ -115,7 +253,8 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    const exhausted = exhaustedUsageWindow(selected, now, selection.model);
+    if (unusable || exhausted) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -166,12 +305,20 @@ export const make = Effect.gen(function* () {
           "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
-    return yield* installationGate.execute(
+    options?.onResolvedModelSelection?.(selection);
+    const dispatch = installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
         Effect.flatMap((service) => invoke(service, selection)),
       ),
     );
+    return yield* options?.onResolvedModelSelection
+      ? Effect.provideService(
+          dispatch,
+          ReportResolvedModelSelection,
+          options.onResolvedModelSelection,
+        )
+      : dispatch;
   });
   return TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
@@ -218,26 +365,28 @@ export const make = Effect.gen(function* () {
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
+      const { disableFallback, onResolvedModelSelection, beforeDispatch, ...providerInput } = input;
       return generate(
         "generateThreadTitle",
-        input.modelSelection,
-        input.projectId,
+        providerInput.modelSelection,
+        providerInput.projectId,
         (textGeneration, modelSelection) =>
           Effect.gen(function* () {
             const linkedContext =
-              input.linkedContext ??
-              (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
+              providerInput.linkedContext ??
+              (yield* ThreadTitleLinks.resolveThreadTitleLinks(providerInput).pipe(
                 Effect.provideService(
                   SourceControlProviderRegistry.SourceControlProviderRegistry,
                   sourceControl,
                 ),
               ));
             return yield* textGeneration.generateThreadTitle({
-              ...input,
+              ...providerInput,
               linkedContext,
               modelSelection,
             });
           }),
+        { disableFallback, onResolvedModelSelection, beforeDispatch },
       );
     }),
   });
