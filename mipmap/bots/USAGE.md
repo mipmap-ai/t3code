@@ -20,7 +20,11 @@ To open the editor from any regular thread, ask **“Take me to Joker’s settin
 
 If the editor doesn’t open, check that the device is connected to the Bot’s machine and open **Settings → Bots → Edit** there. You can also ask **“What is Joker set up to do?”** to get an answer in chat.
 
-To run a Bot yourself, open **New Thread**, type `@` and select its name, or use the Bot picker below the composer. Enter the assignment and choose **Run Bot**. The locked controls show which choices come from the Bot. Its runs open as regular Ultra conversations.
+## Chat with a Bot
+
+Open **New Thread** and select the Bot from the picker or type `@` and choose its name. Ask **“What did you do on your last run?”** and choose **Send**. The Bot uses its saved responsibilities and recent run reports to answer. Only your own words appear in your message. Questions leave the run history and automatic triggers alone.
+
+To start the job, send **“Run now”** on its own. You can also name the job, for example **“Run cleanup now”** for Disk Cleanup. Quoting that phrase, asking about it or including it in a longer question keeps the conversation read-only. The usual Bot permissions and time limit apply when you run it. You can also use **Run now** in **Settings → Bots**.
 
 ## Give a Bot a job
 

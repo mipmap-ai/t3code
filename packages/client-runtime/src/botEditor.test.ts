@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   needsBotHostUpdate,
   activeBotPicker,
-  botAssignment,
+  botMessage,
   botChoices,
   botPreset,
   botSettings,
@@ -84,11 +84,11 @@ describe("Bot composer", () => {
       expect(state.selected?.key).toBe(selected.key);
     }
   });
-  it("keeps a blank assignment empty and identifies the source of an existing conversation", () => {
-    expect(botAssignment("")).toBe("");
-    expect(botAssignment("Review @file", { id: "t", environmentId: first, title: "Release" })).toBe(
-      "Review @file\n\nSource thread: Release (first / t)",
-    );
+  it("keeps the source separate from the user's exact message and never requests a run", () => {
+    expect(botMessage(bot.id, "")).toEqual({ type: "message", id: bot.id, text: "" });
+    const source = { id: "t", environmentId: first, title: "Release" };
+    const text = "  Review @file\n\nSource thread: my own words  ";
+    expect(botMessage(bot.id, text, source)).toEqual({ type: "message", id: bot.id, text, source });
   });
 });
 

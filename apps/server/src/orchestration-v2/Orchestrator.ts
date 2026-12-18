@@ -8658,6 +8658,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       goalCommand === null
         ? resolveMessageDispatch(projection, command)
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
+    // A Bot question must get its own read-only reply. Steering would deliver it directly to
+    // a job's live agent, bypassing the decision about whether to execute a job at all.
+    if (
+      command.createdBy === "user" &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
+      (yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command)))
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -14031,6 +14040,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: "Automatic completion deliveries cannot be promoted to Steer.",
+      });
+    }
+    if (
+      yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Bot messages need a separate turn. Leave this message queued.",
       });
     }
 

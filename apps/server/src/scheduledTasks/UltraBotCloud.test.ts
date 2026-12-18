@@ -42,7 +42,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
-import { formatBotWakeText } from "./UltraBots.ts";
+import { formatBotWakeText } from "../bots/BotConversation.ts";
 
 const decodeBot = Schema.decodeUnknownEffect(UltraBot);
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
@@ -51,11 +51,21 @@ const SECRET = "s".repeat(32);
 const TRUSTED_ORIGIN = "https://mini.tail-example.ts.net:9443/.well-known/ultra-bots";
 
 interface CapturedLaunch {
+  readonly messageId: MessageId;
   readonly threadId: ThreadId;
   readonly text: string;
   readonly runtimeMode: string;
   readonly model: string;
 }
+
+const privateContextFor = Effect.fn("privateContextFor")(function* (launch: CapturedLaunch) {
+  const sql = yield* SqlClient.SqlClient;
+  const [execution] = yield* sql<{ private_context: string }>`
+    SELECT private_context FROM ultra_bot_runs
+    WHERE thread_id = ${launch.threadId} AND message_id = ${launch.messageId}
+  `;
+  return execution?.private_context;
+});
 
 interface MockCloudRecorder {
   readonly syncs: UltraBotCloud.CloudSyncRequest[];
@@ -238,6 +248,7 @@ function makeHarness(options?: {
               ...list,
               {
                 threadId,
+                messageId,
                 text: input.initialMessage?.text ?? "",
                 runtimeMode: input.runtimeMode,
                 model: input.modelSelection.model,
@@ -429,9 +440,10 @@ it.effect(
         const fired = yield* Ref.get(launches);
         expect(fired).toHaveLength(1);
         expect(fired[0]?.runtimeMode).toBe("approval-required");
-        expect(fired[0]?.text).toContain("Assigned skills");
-        expect(fired[0]?.text).toContain("file-pr, ultra");
-        expect(fired[0]?.text).toContain("PR #10");
+        expect(yield* privateContextFor(fired[0]!)).toBe(
+          "Review diff.\n\nAssigned skills (apply when relevant if available in this environment; no extra permissions granted): file-pr, ultra",
+        );
+        expect(fired[0]?.text).toBe("PR #10");
 
         // Creating a cloud Bot when cloud is unconfigured fails closed.
         const cloudBot = yield* decodeBot({ ...bot, id: "bot:no-cloud", cloudMode: "pinned" });
@@ -559,9 +571,10 @@ it.effect(
         const afterCloudRun1 = yield* Ref.get(launches);
         expect(afterCloudRun1).toHaveLength(2);
         expect(afterCloudRun1[1]?.model).toBe("cloud-model");
-        expect(afterCloudRun1[1]?.text).toContain("Cloud instructions.");
-        expect(afterCloudRun1[1]?.text).toContain("Assigned skills");
-        expect(afterCloudRun1[1]?.text).toContain("Do cloud work");
+        expect(yield* privateContextFor(afterCloudRun1[1]!)).toBe(
+          "Cloud instructions.\n\nAssigned skills (apply when relevant if available in this environment; no extra permissions granted): ultra",
+        );
+        expect(afterCloudRun1[1]?.text).toBe("Do cloud work");
         expect((yield* service.find(ScheduledTaskId.make("task:cloud")))?.runCount).toBe(1);
 
         // Re-deliver same dispatchId on retry (attempt 2): MUST be idempotent (no 2nd launch, runCount stays 1, acks cleanly).
@@ -727,7 +740,9 @@ it.effect(
         yield* Effect.yieldNow;
         yield* Effect.yieldNow;
         expect(yield* Ref.get(launches)).toHaveLength(1);
-        expect((yield* Ref.get(launches))[0]?.text).toContain("Summarize webhook data.");
+        const launched = (yield* Ref.get(launches))[0]!;
+        expect(yield* privateContextFor(launched)).toBe("Summarize webhook data.");
+        expect(launched.text).not.toContain("Summarize webhook data.");
         expect((yield* Ref.get(launches))[0]?.text).toContain("opened");
         expect(recorder.acks.at(-1)).toMatchObject({
           dispatchId: "hook:task:wh:good-1",

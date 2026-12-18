@@ -826,6 +826,9 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  readonly isBotConversation: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -7295,6 +7298,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       "ProjectionStore.findThread",
     )(selectThread);
 
+    const isBotConversation: ProjectionStoreV2Shape["isBotConversation"] = (threadId) =>
+      sql`SELECT 1 FROM ultra_bot_chats WHERE thread_id = ${threadId}`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
     const hasProviderThread: ProjectionStoreV2Shape["hasProviderThread"] = Effect.fn(
       "ProjectionStore.hasProviderThread",
     )((threadId, providerThreadId) =>
@@ -12388,6 +12397,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      isBotConversation: readOnReader(isBotConversation),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

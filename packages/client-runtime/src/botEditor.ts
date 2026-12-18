@@ -1,5 +1,6 @@
 import { Atom } from "effect/reactivity";
 import type {
+  BotCommand,
   BotRun,
   EnvironmentId,
   ScheduledTask,
@@ -302,14 +303,12 @@ export function botSettings(bot: UltraBot) {
   ].join(" · ");
 }
 
-export function botAssignment(
+export function botMessage(
+  id: string,
   text: string,
   source?: { title: string; id: string; environmentId: EnvironmentId },
-) {
-  if (!source) return text;
-  return [text.trim(), `Source thread: ${source.title} (${source.environmentId} / ${source.id})`]
-    .filter(Boolean)
-    .join("\n\n");
+): Extract<BotCommand, { type: "message" }> {
+  return { type: "message", id, text, ...(source ? { source } : {}) };
 }
 
 // Keep the selection for the original draft while a queued edit or approval owns the input.

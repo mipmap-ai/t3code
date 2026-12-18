@@ -1,3 +1,4 @@
+import { isDirectUserInitiatedMessage } from "./BotConversation.ts";
 import {
   type BotCommand,
   type BotResult,
@@ -5,7 +6,6 @@ import {
   type EnvironmentId,
   MessageId,
   type ModelSelection,
-  type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   OrchestratorMcpFailure,
@@ -365,22 +365,6 @@ const ACTIVE_UI_NAVIGATION_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>(
   "running",
   "waiting",
 ]);
-
-function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessage): boolean {
-  return (
-    message.role === "user" &&
-    message.createdBy === "user" &&
-    (message.creationSource === "web" || message.creationSource === "mobile") &&
-    message.notification === undefined &&
-    message.scheduledTaskId === undefined &&
-    message.senderThreadId === undefined &&
-    message.linkedSender === undefined &&
-    message.idleCompaction === undefined &&
-    message.workflowScript !== true &&
-    message.delegatedCompletion === undefined &&
-    message.context?.guest === undefined
-  );
-}
 
 type SteerOutboxStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 

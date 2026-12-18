@@ -1,6 +1,6 @@
 import {
   activeBotPicker,
-  botAssignment,
+  botMessage,
   botChoices,
   botSettings,
   composerBots,
@@ -646,6 +646,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     }
   };
   const botDisabled =
+    !draftMessage.trim() ||
     !available ||
     botBlocked ||
     busyBot ||
@@ -653,7 +654,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     queuedEdit !== null ||
     pendingNativeImageCount > 0 ||
     pendingPastedTextAttachmentCount > 0;
-  const runBot = async () => {
+  const sendBotMessage = async () => {
     if (!selected || botDisabled || runningBot.current) return;
     runningBot.current = true;
     setBusyBot(true);
@@ -661,7 +662,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       const { environmentId: target, bot } = selected;
       await inputRef.current?.flushPendingInput();
       const draft = getComposerDraftSnapshot(composerDraftKey);
-      if (draft.attachments.length || draft.context !== undefined) return;
+      if (!draft.text.trim() || draft.attachments.length || draft.context !== undefined) return;
       const source = props.isDraft
         ? undefined
         : {
@@ -671,7 +672,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           };
       const result = await botCommand({
         environmentId: target,
-        input: { type: "run", id: bot.id, assignment: botAssignment(draft.text, source) },
+        input: botMessage(bot.id, draft.text, source),
       });
       if (result._tag !== "Success" || !result.value.threadId) return;
       if (getComposerDraftSnapshot(composerDraftKey).text === draft.text)
@@ -963,7 +964,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             )}
             {(!available || botBlocked) && (
               <Text className="px-3 text-xs text-foreground-muted">
-                {botBlocked ? gt`Remove attachments to run a Bot` : gt`Bot or project unavailable`}
+                {botBlocked
+                  ? gt`Remove attachments to message a Bot`
+                  : gt`Bot or project unavailable`}
               </Text>
             )}
           </>
@@ -1268,7 +1271,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onBlur={handleBlur}
                     onSubmit={(alternate) =>
                       selected
-                        ? void runBot()
+                        ? void sendBotMessage()
                         : void handleSend(
                             alternate && sendPresentation.alternate !== null
                               ? sendPresentation.alternate
@@ -1357,10 +1360,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 {selected ? (
                   <ComposerActionButton
                     size={usesLargeControls ? "large" : "regular"}
-                    accessibilityLabel={gt`Run Bot`}
+                    accessibilityLabel={gt`Send`}
                     icon="arrow.up"
                     disabled={botDisabled}
-                    onPress={() => void runBot()}
+                    onPress={() => void sendBotMessage()}
                   />
                 ) : showStopAction && !dictationOwnsSend ? (
                   <ComposerActionButton

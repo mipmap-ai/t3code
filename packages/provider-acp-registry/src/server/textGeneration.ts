@@ -129,6 +129,6 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
   return TextGenerationOperations.fromRunner(
     "AcpRegistryTextGeneration",
     TextGenerationOperations.withoutInvestigation("ACP Registry", run),
-    { timesResponse: true },
+    { timesResponse: true, readOnlyBotChat: true },
   ) satisfies ProviderTextGeneration;
 });

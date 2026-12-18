@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
-  botAssignment,
+  botMessage,
   botChoices,
   botSettings,
   composerBots,
@@ -58,7 +58,7 @@ export function useBotComposer(owner: string) {
       const { environmentId, bot } = current;
       const result = await command({
         environmentId,
-        input: { type: "run", id: bot.id, assignment: botAssignment(text, source) },
+        input: botMessage(bot.id, text, source),
       });
       if (result._tag !== "Success") {
         toastManager.add({
@@ -221,7 +221,15 @@ export function BotControls({ showPicker }: { showPicker: boolean }) {
   );
 }
 
-export function BotSend({ reason, send }: { reason: string | null; send: () => void }) {
+export function BotSend({
+  reason,
+  disabled,
+  send,
+}: {
+  reason: string | null;
+  disabled: boolean;
+  send: () => void;
+}) {
   const gt = useGT();
   const state = useContext(BotComposerContext);
   return (
@@ -230,9 +238,9 @@ export function BotSend({ reason, send }: { reason: string | null; send: () => v
       <Button
         type="button"
         size="sm"
-        disabled={!!reason || state?.busy}
+        disabled={disabled || !!reason || state?.busy}
         onClick={send}
-      >{gt`Run Bot`}</Button>
+      >{gt`Send`}</Button>
     </>
   );
 }
