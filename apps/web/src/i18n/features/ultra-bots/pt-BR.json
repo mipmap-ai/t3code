@@ -1,50 +1,224 @@
 {
   "03027d58fe8e299a": "Bots",
+  "047c60a6074c3fa0": "Optional assignment for this trigger",
   "04ece45c2da8fa50": "Bot ou projeto indisponível",
+  "0555e184b85d4fca": "Save Bot",
   "066d1bd180b21231": "Adicione um nome, instruções permanentes, um projeto e um modelo.",
+  "066eaf8ed7361af7": "minute",
+  "067c47a17588f43d": ["Remove skill ", ["skill"]],
+  "0741309d36c77ff9": "Cloudflare execution",
+  "0a9f44c5e0c83112": [
+    ["webhookDenial"],
+    " Switch this trigger to a schedule, or pause it, to save."
+  ],
+  "0c82c03b03c7dccb": "Triggers",
+  "0d5a8db9857cff62": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Save Bot with ", ["count"], " trigger"],
+        "other": ["Save Bot with ", ["count"], " triggers"]
+      }
+    ]
+  ],
+  "106aa337e893a76e": "Runs when a request arrives",
+  "1162929d25eb77aa": "Trigger type",
+  "11844da873754be1": "When a request arrives",
+  "13010cede3b61b73": [["amount"], " day"],
+  "1634284963571239": "History",
+  "17b0142941b6fd5d": "Retry save",
+  "17cfa4a03d3382ef": "Run settings",
+  "18a0676a43e1978d": "Save was interrupted.",
+  "1a47c2cc18b465c1": "Repeat on",
+  "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c1ddbbd4567f2ab": "Desativado",
   "20a99d0f692d28eb": "Insira um número inteiro positivo.",
   "23459c89930265db": "Gerenciar apenas as próprias",
+  "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
+  "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
   "27164853a02e45f0": "Aprovação necessária",
   "27f32f1c36a59e73": "Editar bot",
+  "2b028c697b0e7858": "Once",
+  "2b3a07f2576e616d": [["count"], " per week"],
   "2c99ebe7f733999d": "Executar bot",
+  "2fd0bb6cf4185b7d": "Loading run history…",
+  "3079611f0353811f": "minutes",
+  "30bfe41d6d97da1e": "Schedules the Bot can manage",
+  "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "Novo bot",
+  "37375ceb8750773f": "Bot is paused. This trigger will be saved without starting any runs.",
   "37da2e6f9d244b80": "Bots e tarefas agendadas",
+  "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "Novo bot",
+  "3b5fe28ca00911ad": [["title"], ": ", ["error"]],
+  "3e86cb0c32b9dff9": "Enter a name and standing instructions",
   "3ee0db60b43d059d": "Adicionar gatilho",
+  "444f3419015e31c6": ["Next run ", ["when"]],
+  "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
+  "46dd64bc4fee4c02": "New trigger",
   "483d9a5447ce30f9": "As instruções permanentes se aplicam a todas as execuções.",
   "48b51ccbd68ac426": "Editar gatilho",
   "499f5e0160bec5ab": "Branch atual",
   "4fbd3406ce57b057": "Histórico de execuções",
   "50acf4ce052eb6a5": "Salvar bot",
+  "5156afbd9f703716": "Trigger name",
+  "52918084869139bd": "Give your Bot a name",
+  "53940837f82ca4cf": "Run Bot",
+  "54cfc941ce5eb384": "hours",
   "555ea6d69a34e024": "Salvar gatilho",
+  "566bd45034e8eb90": "Run once",
+  "570d580b8a127160": ["Once · ", ["when"]],
+  "5823c7fb06b800fd": "After saving, point an external service at this webhook URL.",
+  "5958a97273eeaae5": "One run",
+  "5add23578869bd8e": "Choose a compatible host",
+  "5f16cde442b6c0ca": "Removal was interrupted.",
   "5fd3e9d8430ef53c": "Na fila",
+  "64e3be58dbed0c7d": "Trigger type",
+  "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "Nenhum bot encontrado",
+  "69336e5ce586f3dd": "Enter a positive whole run time",
   "6a674118513788c7": "Gerenciar todas",
   "6b663395a9f6aeb5": "Adicione um nome e um agendamento válido.",
+  "6d876c60a2f14d6e": "Could not save Bot",
+  "6e2456239deaa882": "day",
   "71b578af6a19f196": "As respostas vão para a sessão atual.",
+  "72cebef04af929fc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " trigger"],
+        "other": [["count"], " triggers"]
+      }
+    ]
+  ],
+  "75a0a4c349ef233d": "On demand only. Add a trigger to run this Bot automatically.",
+  "790edeb7840ea5f8": ["Time · ", ["zone"]],
+  "792a5a0c72dd716a": "Pick a date and time in the future.",
   "795f6b613f378165": "Remover",
+  "79c9709e46a90a89": "Interval unit",
   "7a4dc76257521d0c": "Gerenciar apenas as próprias",
   "7d0b77f5a0a6e80e": "Gatilho",
   "7f2c81bf240ca118": "Buscar bots",
+  "8009e8a7a07c3320": "On webhook request",
+  "8645cbf5da1e5658": "Increase interval",
+  "86df38dc79ddadb3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hour"],
+        "other": [["count"], " hours"]
+      }
+    ]
+  ],
   "873218f592f8558a": "Instruções permanentes",
+  "87c3166f540199cc": [["amount"], " min"],
+  "914dadf434f6db5a": "No runs yet.",
+  "93d060b483c01e09": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Bot saved, but ", ["count"], " trigger change failed"],
+        "other": ["Bot saved, but ", ["count"], " trigger changes failed"]
+      }
+    ]
+  ],
+  "96ae1a4686bba54a": "Optional assignment for this trigger",
   "975af68260d69cfa": "Este ambiente precisa de uma atualização para usar Bots. Atualize o host ou escolha outro ambiente.",
+  "9af30506fb3e6f7c": "Time",
+  "9be1d7c9ef31f723": "Interval amount",
   "9d05421baf6e6d4b": "Local",
+  "9e735f799fa2dfb1": "Choose a time and at least one day.",
+  "9e8a8fbdd6a0acf5": [["count"], " per day"],
+  "9ef8455e6cf766c3": "Advanced webhook options",
+  "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
+  "a373517be8b46b12": "Trigger is paused. It will stay saved without starting any runs.",
+  "a424940785c8ea2f": [["amount"], " hr"],
   "a6921bb5c480ef18": "Remova os anexos para executar um bot",
+  "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
+  "a6ed44430f63c700": "Could not remove trigger",
+  "aba3f673b73d9a9a": "days",
+  "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Modo de aprovação",
+  "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
+  "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
+  "b3e96afa793ade4e": "Next run",
+  "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "Bots",
   "b721bd58f0342841": "Adicionar gatilho",
+  "b89b6b3934300496": "Remove trigger",
   "bde7d50ae33cc3c3": "Remover bot e gatilhos",
+  "be9b5a886465ea6f": "Weekdays",
+  "c353a1ed36b9f09f": "Cloud · Pinned host",
   "c5b512f2a90f45a2": "Gerenciar todas",
   "c63db68d0720062d": "Permissão de agendamento",
   "c7ccc06a8ee652a7": "Tarefas independentes",
+  "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "Tarefa e contexto opcionais",
   "cc84de5aae856d4e": "Sem limite",
+  "cf569fa5c17be3bc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " minute"],
+        "other": [["count"], " minutes"]
+      }
+    ]
+  ],
+  "cf5b913fec547088": "Decrease interval",
+  "d1be81a1275aadf4": [
+    "Use ",
+    ["bodyPath"],
+    ", ",
+    ["headerName"],
+    ", ",
+    ["queryName"],
+    ", ",
+    ["body"],
+    " or ",
+    ["request"],
+    " in the optional assignment below; only what it names reaches the Bot."
+  ],
   "d3ede1a39393479e": "Duração máxima (minutos)",
+  "d46a5c1810ce27f2": "Every day",
   "d602018a3f5fd4ae": "O bot define esta configuração. Selecione “Sem bot” para alterá-la.",
   "d7b9408b1362c085": "Enviado",
-  "dd8ad7131ca34290": "Histórico de execuções",
+  "dc23e15f4c6a4acb": "Could not save trigger",
+  "de7f446026fe37da": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " skill"],
+        "other": [["count"], " skills"]
+      }
+    ]
+  ],
+  "deee0e9781734029": "Cloud · Any eligible host",
+  "e0fed759ade71a69": "Assigned skills",
+  "e3354c85ff23a1cb": "Scheduled through Cloudflare and dispatched only to this host.",
+  "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
+  "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "Sem bot",
+  "e8020e194fef6c8c": "Webhook",
+  "e84150a13375d9e8": "Each trigger runs the Bot independently. You can also run it on demand.",
   "eae67ee55f02ba4a": "Revertido",
-  "ee3624f690dee81b": "Executar agora"
+  "ec674105751fee8c": "Runs directly on this host while it is online.",
+  "eddc8176c40b07ad": "Paused (Bot paused)",
+  "ee32b04e4341ab81": "Interval presets",
+  "ee3e370b731ae338": ["Fix \"", ["title"], "\" before saving."],
+  "eeb25930e7ff57bb": "Next 3 runs",
+  "f1264475782f29b4": "hour",
+  "f27bb984f4ef671b": ["Remove \"", ["title"], "\": ", ["error"]],
+  "f5d97c22f0d96239": "Waiting for an incoming request",
+  "f9296a4f2bd166ae": "Scheduled through Cloudflare and dispatched to any eligible online host.",
+  "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
+  "fbe10344798995dc": "On demand only",
+  "fc07d5ba6f172109": "Confirm removal",
+  "fde19a5afa6ba80f": "Interval",
+  "ffaf0677bed122d5": "Retry remaining trigger changes"
 }

@@ -9,6 +9,7 @@ import {
   ProviderDriverKind,
   type ServerProvider,
   type UnifiedSettings,
+  ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
@@ -66,6 +67,7 @@ const state = vi.hoisted(() => ({
   remove: vi.fn(),
   tasks: [] as ScheduledTask[],
   bots: [] as UltraBot[],
+  botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
@@ -91,6 +93,7 @@ function setup() {
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.tasks = [task];
   state.bots = [];
+  state.botFeatures = undefined;
   state.secondary = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
@@ -186,7 +189,11 @@ vi.mock(import("../../state/query"), async (original) => ({
     data:
       request === null || request === threadFamilyRead
         ? request
-        : { tasks: state.tasksLoaded ? state.tasks : [], bots: state.bots },
+        : {
+            tasks: state.tasksLoaded ? state.tasks : [],
+            bots: state.bots,
+            ...(state.botFeatures ? { botFeatures: state.botFeatures } : {}),
+          },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -265,9 +272,13 @@ describe("ScheduledTasksSettings", () => {
     await using screen = await render(<ScheduledTasksSettings />);
     await screen.getByRole("button", { name: "New Bot" }).click();
     await expect.element(page.getByRole("heading", { name: "New Bot" })).toBeVisible();
+    await expect.element(page.getByText(/On demand only\./)).toBeVisible();
+    await page.getByRole("button", { name: /Run settings/ }).click();
     for (const label of ["Disabled", "Approval required", "New thread each run"]) {
-      await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+      await expect.element(page.getByText(label, { exact: true }).first()).toBeVisible();
     }
+    expect(page.getByLabelText("Cloudflare execution").query()).toBeNull();
+    expect(page.getByLabelText("Assigned skills").query()).toBeNull();
     await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Fixture");
     await userEvent.fill(
       page.getByRole("textbox", { name: "Standing instructions" }),
@@ -328,18 +339,180 @@ describe("ScheduledTasksSettings", () => {
       .element(screen.getByRole("button", { name: "Edit", exact: true }).first())
       .toBeVisible();
     await screen.getByRole("button", { name: "Add trigger" }).click();
-    await expect.element(page.getByRole("heading", { name: "Add trigger" })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "New trigger" })).toBeVisible();
+    await expect.element(page.getByText("Next 3 runs")).toBeVisible();
+    await page.getByRole("button", { name: "Optional assignment for this trigger" }).click();
     await expect
-      .element(page.getByRole("textbox", { name: "Optional assignment and context" }))
+      .element(page.getByRole("textbox", { name: "Optional assignment for this trigger" }))
       .toHaveValue("");
     expect(page.getByRole("dialog").getByText("Model", { exact: true }).query()).toBeNull();
     await page.getByRole("button", { name: "Save trigger" }).click();
     await vi.waitFor(() =>
       expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
         environmentId,
-        input: expect.objectContaining({ botId: "fixture", prompt: "", modelSelection: selection }),
+        input: expect.objectContaining({
+          botId: "fixture",
+          title: "Every 30 minutes",
+          prompt: "",
+          modelSelection: selection,
+        }),
       }),
     );
+    expect(state.bot).not.toHaveBeenCalled();
+  });
+
+  it("creates a Bot with triggers, retries a failed trigger without duplicating the Bot, and saves advertised skills and cloud mode", async () => {
+    setupEffortTask();
+    state.botFeatures = { skills: true, cloud: true };
+    state.upsert
+      .mockReturnValueOnce(Effect.succeed({ id: ScheduledTaskId.make("t1") }))
+      .mockReturnValueOnce(
+        Effect.fail(new ScheduledTaskError({ message: "Webhook temporarily unavailable" })),
+      )
+      .mockReturnValueOnce(Effect.succeed({ id: ScheduledTaskId.make("t2") }));
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Joker");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Tell a fresh joke",
+    );
+
+    // Add an unnamed interval trigger via preset (tests fallback title + live next runs).
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "1 hr" }).click();
+    await expect.element(page.getByText("Next 3 runs")).toBeVisible();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await expect.element(page.getByText("Every 1 hour", { exact: true })).toBeVisible();
+
+    // Add a named webhook trigger with an optional assignment.
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Disk alert");
+    await page.getByRole("button", { name: "Webhook" }).click();
+    await page.getByRole("button", { name: "Optional assignment for this trigger" }).click();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Optional assignment for this trigger" }),
+      "Joke about low disk space",
+    );
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await expect.element(page.getByText("Disk alert", { exact: true })).toBeVisible();
+
+    // Configure advertised Cloudflare mode and assigned skills under Run settings.
+    await page.getByRole("button", { name: /Run settings/ }).click();
+    await page.getByRole("combobox", { name: "Cloudflare execution" }).click();
+    await page.getByRole("option", { name: "Cloud · Pinned host" }).click();
+    await userEvent.fill(page.getByLabelText("Assigned skills"), "file-pr");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await expect.element(page.getByText(/Bot saved, but 1 trigger change failed/)).toBeVisible();
+    expect(state.bot).toHaveBeenCalledTimes(1);
+    expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: {
+        type: "save",
+        create: true,
+        bot: expect.objectContaining({
+          name: "Joker",
+          skills: ["file-pr"],
+          cloudMode: "pinned",
+        }),
+      },
+    });
+    expect(state.upsert).toHaveBeenCalledTimes(2);
+    const secondUpsert = state.upsert.mock.calls[1]?.[1] as { input?: { id?: string } } | undefined;
+    const failedTriggerId = secondUpsert?.input?.id;
+    expect(failedTriggerId).toBeTruthy();
+
+    // Retry saves only the failed trigger using the same stable UUID without re-saving the Bot.
+    await page.getByRole("button", { name: "Retry save" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(3));
+    expect(state.bot).toHaveBeenCalledTimes(1);
+    expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: failedTriggerId,
+        title: "Disk alert",
+        prompt: "Joke about low disk space",
+      }),
+    });
+  });
+
+  it("edits a Bot with existing triggers, independently toggling one and removing another without re-upserting untouched triggers", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-edit",
+        name: "Ops Bot",
+        description: "Watches services",
+        instructions: "Check service status",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "self",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: 15,
+      },
+    ];
+    state.tasks = [
+      ...state.tasks,
+      {
+        ...task,
+        id: ScheduledTaskId.make("keep-clean"),
+        title: "Untouched check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("toggle-me"),
+        title: "Hourly check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("remove-me"),
+        title: "Old check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await expect.element(page.getByText("Untouched check", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Hourly check", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Old check", { exact: true })).toBeVisible();
+
+    // Independently pause "Hourly check".
+    await page.getByRole("switch", { name: "Enable Hourly check" }).click();
+
+    // Open and remove "Old check" with two-step confirmation.
+    await page.getByRole("button", { name: "Edit Old check" }).click();
+    await page.getByRole("button", { name: "Remove trigger" }).click();
+    await page.getByRole("button", { name: "Confirm removal" }).click();
+    expect(page.getByText("Old check", { exact: true }).query()).toBeNull();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          id: ScheduledTaskId.make("toggle-me"),
+          requireExisting: true,
+          enabled: false,
+        }),
+      }),
+    );
+    expect(state.remove).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      environmentId,
+      input: { id: ScheduledTaskId.make("remove-me") },
+    });
     expect(state.bot).not.toHaveBeenCalled();
   });
 
