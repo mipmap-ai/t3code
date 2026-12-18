@@ -52,15 +52,18 @@ vi.mock("react-native", () => ({
     placeholder,
     value,
     onChangeText,
+    className,
   }: {
     accessibilityLabel?: string;
     placeholder?: string;
     value?: string;
     onChangeText?: (value: string) => void;
+    className?: string;
   }) => (
     <input
       aria-label={accessibilityLabel}
       placeholder={placeholder}
+      className={className}
       value={value ?? ""}
       onChange={(event) => onChangeText?.(event.target.value)}
     />
@@ -90,6 +93,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: () => {},
+  useIsFocused: () => useAtomValue(isFocusedAtom),
   useNavigation: () => ({
     isFocused: () => false,
     navigate: vi.fn(),
@@ -204,6 +208,7 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
   }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
 }));
 const migrationAtom = Atom.make(136);
+const isFocusedAtom = Atom.make(true);
 const botFeaturesAtom = Atom.make<
   { readonly skills: boolean; readonly cloud: boolean } | undefined
 >(undefined);
@@ -292,6 +297,7 @@ vi.mock("../../state/queries", () => ({
 }));
 
 import { appAtomRegistry } from "../../state/atom-registry";
+import { FabSuppressionContext } from "../home/FabScrollContext";
 import { editDraft } from "./scheduledTaskDraft";
 import {
   scheduledTaskEditorSessionAtom,
@@ -306,11 +312,23 @@ import {
 
 let root: Root;
 let container: HTMLDivElement;
+let fabSuppressionCount = 0;
+function acquireFabSuppression() {
+  let released = false;
+  fabSuppressionCount += 1;
+  return () => {
+    if (released) return;
+    released = true;
+    fabSuppressionCount -= 1;
+  };
+}
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   root = createRoot(container);
+  fabSuppressionCount = 0;
   appAtomRegistry.set(migrationAtom, 136);
+  appAtomRegistry.set(isFocusedAtom, true);
   appAtomRegistry.set(botFeaturesAtom, undefined);
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
@@ -365,7 +383,9 @@ beforeEach(() => {
   act(() =>
     root.render(
       <RegistryContext.Provider value={appAtomRegistry}>
-        <SettingsScheduledTaskEditRouteScreen />
+        <FabSuppressionContext value={acquireFabSuppression}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </FabSuppressionContext>
       </RegistryContext.Provider>,
     ),
   );
@@ -431,10 +451,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     act(() => button("New Bot").click());
     const created = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
     if (!created) throw new Error("Missing new Bot draft");
@@ -522,10 +545,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     expect(container.textContent).toContain("Monitor");
     expect(container.textContent).not.toContain("Legacy hidden summary");
 
@@ -533,10 +559,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTaskEditRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTaskEditRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(1);
     expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
     expect(container.querySelector('input[aria-label="Description"]')).toBeNull();
     expect(container.textContent).not.toContain("Description");
@@ -702,10 +731,26 @@ describe("scheduled task batched edits", () => {
       });
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTaskNewRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTaskNewRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       );
     });
+    expect(fabSuppressionCount).toBe(1);
+    const botNameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
+    const customSkillInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Add skill by name"]',
+    );
+    const addSkillButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add skill"]',
+    );
+    expect(botNameInput?.className).toContain("min-h-[44px]");
+    expect(botNameInput?.className).toContain("android:min-h-[48px]");
+    expect(customSkillInput?.className).toContain("min-h-[44px]");
+    expect(customSkillInput?.className).toContain("android:min-h-[48px]");
+    expect(addSkillButton?.textContent).toBe("Add");
+    expect(addSkillButton?.disabled).toBe(true);
     act(() => button("Select code-review").click());
     act(() => button("Select Cloud · Pinned host").click());
     await act(async () => {
@@ -729,6 +774,14 @@ describe("scheduled task batched edits", () => {
     act(() => appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: false }));
     expect(container.textContent).toContain("Cloud Bots are not configured on this host");
     expect(button("Save Bot").disabled).toBe(true);
+
+    // Leaving focus or unmounting restores the Android Home FAB promptly
+    act(() => appAtomRegistry.set(isFocusedAtom, false));
+    expect(fabSuppressionCount).toBe(0);
+    act(() => appAtomRegistry.set(isFocusedAtom, true));
+    expect(fabSuppressionCount).toBe(1);
+    act(() => root.render(null));
+    expect(fabSuppressionCount).toBe(0);
   });
 
   it("edits a Bot with persisted triggers: upserts only edited triggers with requireExisting, preserves webhook signature/filters, and deletes only explicit removals", async () => {
@@ -793,18 +846,24 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     act(() => button("Edit").click());
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTaskEditRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTaskEditRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(1);
     expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
     expect(container.textContent).toContain("Heartbeat");
     expect(container.textContent).toContain("Disk alert");
@@ -921,10 +980,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     act(() => button("Edit").click());
     act(() =>
       root.render(
@@ -1141,10 +1203,13 @@ describe("scheduled task batched edits", () => {
       });
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTaskNewRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTaskNewRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       );
     });
+    expect(fabSuppressionCount).toBe(1);
     expect(mocks.preventRemove.enabled).toBe(false);
 
     // Edit trigger name -> parent removal guard becomes active
@@ -1166,6 +1231,8 @@ describe("scheduled task batched edits", () => {
       "Your unsaved changes will be lost.",
       expect.any(Array),
     );
+    act(() => appAtomRegistry.set(isFocusedAtom, false));
+    expect(fabSuppressionCount).toBe(0);
   });
 
   it("guards Back and Cancel on a dirty nested trigger, closes cleanly when untouched, and applies on Done", () => {
@@ -1189,14 +1256,18 @@ describe("scheduled task batched edits", () => {
       });
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTaskNewRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTaskNewRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       );
     });
 
     // Open nested trigger and immediately press Back while untouched -> closes without alert
+    expect(fabSuppressionCount).toBe(1);
     act(() => button("Add trigger").click());
     expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+    expect(fabSuppressionCount).toBe(1);
     act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
     expect(mocks.alert).not.toHaveBeenCalled();
     expect(container.querySelector("h1")?.textContent).toBe("New Bot");
@@ -1387,15 +1458,19 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     expect(container.textContent).toContain("Every 6 hours");
     expect(container.textContent).not.toContain("360");
   });
 
   it("submits the selected interval when saved before React commits", async () => {
+    expect(fabSuppressionCount).toBe(0);
     await act(async () => {
       button("Interval").click();
       button("Save changes").click();
@@ -1509,10 +1584,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     expect(container.querySelector("h1")?.textContent).toBe("Bots");
     expect(container.textContent).toContain("New Bot");
     expect(container.textContent).toContain("Release Bot");
@@ -1528,10 +1606,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsScheduledTasksRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
     expect(container.querySelector("h1")?.textContent).toBe("Scheduled tasks");
     expect(container.textContent).toContain("New task");
     expect(container.textContent).toContain("Nightly cleanup");
@@ -1598,10 +1679,13 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsBotsRouteScreen />
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
         </RegistryContext.Provider>,
       ),
     );
+    expect(fabSuppressionCount).toBe(0);
 
     const botTriggerMenu = mocks.menus.find(
       (menu) => menu.accessibilityLabel === "Actions for Light check · Home lights",

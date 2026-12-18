@@ -63,6 +63,7 @@ import {
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
+import { useSuppressAndroidHomeFab } from "../home/FabScrollContext";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { MenuAction } from "@react-native-menu/menu";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
@@ -88,7 +89,12 @@ import {
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { MessageResolver } from "../../i18n/messages";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useFocusEffect, useNavigation, usePreventRemove } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+  usePreventRemove,
+} from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -277,6 +283,7 @@ function FormField(props: {
   readonly disabled?: boolean;
   readonly placeholder?: string;
   readonly borderTop?: boolean;
+  readonly inputClassName?: string;
 }) {
   return (
     <View
@@ -294,7 +301,7 @@ function FormField(props: {
         keyboardType={props.keyboardType}
         placeholder={props.placeholder}
         placeholderTextColorClassName="accent-foreground-muted"
-        className="min-h-8 font-sans text-base text-foreground"
+        className={props.inputClassName ?? "min-h-8 font-sans text-base text-foreground"}
       />
     </View>
   );
@@ -706,7 +713,11 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
   } | null>(null);
   const [nestedTriggerDirty, setNestedTriggerDirty] = useState(false);
   const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
+  const isFocused = useIsFocused();
   const draft = editor?.draft;
+  const isBotOrTriggerEditor =
+    draft?.bot !== undefined || Boolean(draft?.task?.botId || draft?.triggerBotId);
+  useSuppressAndroidHomeFab(isFocused && isBotOrTriggerEditor);
   const title =
     editingTrigger !== null
       ? editingTrigger.index < 0
@@ -1791,6 +1802,7 @@ function TaskForm({
               disabled={saving}
               value={draft.title}
               placeholder={gt`Give your Bot a name`}
+              inputClassName="min-h-[44px] font-sans text-base text-foreground android:min-h-[48px]"
               onChange={(title) => setDraft((current) => ({ ...current, title }))}
             />
             {promptField}
@@ -1991,13 +2003,14 @@ function TaskForm({
                     value={customSkillInput}
                     readOnly={saving}
                     onChangeText={setCustomSkillInput}
+                    textAlignVertical="center"
                     placeholder={gt`Add skill by name`}
                     placeholderTextColorClassName="accent-foreground-muted"
-                    className="min-h-9 min-w-0 flex-1 font-sans text-base text-foreground"
+                    className="min-h-[44px] min-w-0 flex-1 font-sans text-base text-foreground android:min-h-[48px]"
                   />
-                  <Button
+                  <BotActionButton
                     label={gt`Add`}
-                    size="compact"
+                    accessibilityLabel={gt`Add skill`}
                     disabled={saving || !customSkillInput.trim()}
                     onPress={() => {
                       const trimmed = customSkillInput.trim();
