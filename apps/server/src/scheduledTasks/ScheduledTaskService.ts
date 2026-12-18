@@ -31,7 +31,17 @@ import {
   scheduledTaskThreadMode,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
-import { makeBots } from "./UltraBots.ts";
+import {
+  makeBots,
+  botGrantDenial,
+  canManageTrigger,
+  taskGrantDenial,
+  type BotCallerGrant,
+  type BotCommandOptions,
+  type BotRunGrant,
+  type ScheduledTaskDeleteOptions,
+  type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
+} from "./UltraBots.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -40,6 +50,7 @@ import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -99,6 +110,13 @@ import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
+
+export interface ScheduledTaskUpsertOptions extends UltraBotUpsertOptions {
+  /** For updates where the caller omitted `schedule`, preserve live `latestTask.schedule` and stored webhook credentials inside the write transaction. */
+  readonly preserveSchedule?: boolean;
+}
+
+export type { BotCallerGrant, BotCommandOptions, BotRunGrant, ScheduledTaskDeleteOptions };
 
 /** The task a create carrying this idempotency key writes, and rewrites when the key is replayed. */
 export const scheduledTaskIdForCommand = (commandId: CommandId) =>
@@ -214,6 +232,22 @@ export type WebhookTriggerResult =
 const webhookFilters = (filters: ReadonlyArray<ScheduledTaskWebhookFilter> | undefined) =>
   filters?.length ? { filters } : {};
 
+const normalizeWebhookDedupe = (
+  dedupe:
+    | {
+        readonly replayKey?: string | undefined;
+        readonly coalesceKey?: string | undefined;
+        readonly coalesceWindowSeconds?: number | undefined;
+      }
+    | undefined,
+) =>
+  dedupe === undefined ||
+  (dedupe.replayKey === undefined &&
+    dedupe.coalesceKey === undefined &&
+    dedupe.coalesceWindowSeconds === undefined)
+    ? {}
+    : { dedupe };
+
 const decodeTask = Schema.decodeUnknownEffect(ScheduledTask);
 const decodeTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
 const decodeScheduleJson = Schema.decodeUnknownEffect(
@@ -295,7 +329,10 @@ interface WebhookDeliveryRow {
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
-    readonly botCommand: (input: BotCommand) => Effect.Effect<BotResult, ScheduledTaskError>;
+    readonly botCommand: (
+      input: BotCommand,
+      options?: BotCommandOptions,
+    ) => Effect.Effect<BotResult, ScheduledTaskError>;
     readonly botAuthority: (
       threadId: ThreadId,
       task?: ScheduledTask,
@@ -310,12 +347,14 @@ export class ScheduledTaskService extends Context.Service<
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
       creatorBotId?: string,
+      options?: ScheduledTaskUpsertOptions,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly delete: (
       input: ScheduledTaskDeleteInput,
+      options?: ScheduledTaskDeleteOptions,
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
     /** Deletes only tasks that still target this thread, including their webhook deliveries. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
@@ -615,6 +654,7 @@ export const layer = Layer.effect(
       ReadonlyMap<ScheduledTaskId, ReadonlyArray<number>>
     >(new Map());
     const pendingInFlight = yield* Ref.make<ReadonlySet<string>>(new Set());
+    const activeCloudWebhookDeliveries = yield* Ref.make<ReadonlySet<string>>(new Set());
     const webhookFilteredLogWindows = yield* Ref.make<
       ReadonlyMap<ScheduledTaskId, ReadonlyArray<number>>
     >(new Map());
@@ -671,95 +711,43 @@ export const layer = Layer.effect(
         Effect.mapError((cause) => taskError("Could not load cloud Bots.", { cause })),
       );
 
-    interface CloudPendingState {
-      readonly dirty: boolean;
-      readonly version: number;
+    interface CloudRuntimeState {
       readonly lastSyncAtMs: number;
-      readonly lastPollAtMs: number;
+      readonly lastSyncOk: boolean;
       readonly lastSyncedTimeZone: string | null;
-      readonly deletedBotIds: ReadonlySet<string>;
-      readonly deletedTaskIds: ReadonlySet<string>;
-      readonly unlinkedBotIds: ReadonlySet<string>;
-      readonly rotatedTaskIds: ReadonlySet<string>;
-      readonly secretChangedTaskIds: ReadonlySet<string>;
-      readonly recreateBotIds: ReadonlySet<string>;
-      readonly recreateTaskIds: ReadonlySet<string>;
+      readonly lastPollAtMs: number;
     }
 
-    const initialCloudBots = cloud === null ? new Set<string>() : yield* loadCloudBotIds();
-    const cloudPending = yield* Ref.make<CloudPendingState>({
-      dirty: initialCloudBots.size > 0,
-      version: 0,
+    const cloudRuntime = yield* Ref.make<CloudRuntimeState>({
       lastSyncAtMs: 0,
-      lastPollAtMs: 0,
+      lastSyncOk: false,
       lastSyncedTimeZone: null,
-      deletedBotIds: new Set(),
-      deletedTaskIds: new Set(),
-      unlinkedBotIds: new Set(),
-      rotatedTaskIds: new Set(),
-      secretChangedTaskIds: new Set(),
-      recreateBotIds: new Set(),
-      recreateTaskIds: new Set(),
+      lastPollAtMs: 0,
     });
     const triggerCloudSyncRef = yield* Ref.make<Effect.Effect<void>>(Effect.void);
 
-    const markCloudDirty = (update?: {
-      readonly deletedBotId?: string;
-      readonly clearDeletedBotId?: string;
-      readonly unlinkedBotId?: string;
-      readonly clearUnlinkedBotId?: string;
-      readonly deletedTaskId?: string;
-      readonly clearDeletedTaskId?: string;
-      readonly rotatedTaskId?: string;
-      readonly secretChangedTaskId?: string;
-      readonly recreateBotId?: string;
-      readonly recreateTaskIds?: ReadonlyArray<string>;
-    }) => {
-      if (cloud === null) return Effect.void;
-      return Ref.update(cloudPending, (state) => {
-        const deletedBotIds = new Set(state.deletedBotIds);
-        const unlinkedBotIds = new Set(state.unlinkedBotIds);
-        const deletedTaskIds = new Set(state.deletedTaskIds);
-        const rotatedTaskIds = new Set(state.rotatedTaskIds);
-        const secretChangedTaskIds = new Set(state.secretChangedTaskIds);
-        const recreateBotIds = new Set(state.recreateBotIds);
-        const recreateTaskIds = new Set(state.recreateTaskIds);
-        if (update?.deletedBotId) {
-          deletedBotIds.add(update.deletedBotId);
-          unlinkedBotIds.delete(update.deletedBotId);
-          recreateBotIds.delete(update.deletedBotId);
-        }
-        if (update?.clearDeletedBotId) deletedBotIds.delete(update.clearDeletedBotId);
-        if (update?.unlinkedBotId) {
-          unlinkedBotIds.add(update.unlinkedBotId);
-          recreateBotIds.delete(update.unlinkedBotId);
-        }
-        if (update?.clearUnlinkedBotId) unlinkedBotIds.delete(update.clearUnlinkedBotId);
-        if (update?.deletedTaskId) {
-          deletedTaskIds.add(update.deletedTaskId);
-          recreateTaskIds.delete(update.deletedTaskId);
-        }
-        if (update?.clearDeletedTaskId) deletedTaskIds.delete(update.clearDeletedTaskId);
-        if (update?.rotatedTaskId) rotatedTaskIds.add(update.rotatedTaskId);
-        if (update?.secretChangedTaskId) secretChangedTaskIds.add(update.secretChangedTaskId);
-        if (update?.recreateBotId) recreateBotIds.add(update.recreateBotId);
-        if (update?.recreateTaskIds) {
-          for (const taskId of update.recreateTaskIds) recreateTaskIds.add(taskId);
-        }
-        return {
-          ...state,
-          dirty: true,
-          version: state.version + 1,
-          deletedBotIds,
-          unlinkedBotIds,
-          deletedTaskIds,
-          rotatedTaskIds,
-          secretChangedTaskIds,
-          recreateBotIds,
-          recreateTaskIds,
-        };
-      }).pipe(Effect.andThen(Effect.flatten(Ref.get(triggerCloudSyncRef))));
-    };
+    const wakeCloudSync = () =>
+      cloud === null ? Effect.void : Effect.flatten(Ref.get(triggerCloudSyncRef));
+
+    const recordCloudSecretChangedIntentInTx = (taskId: string) =>
+      sql`
+        UPDATE ultra_bot_cloud_sync_meta SET revision = revision + 1 WHERE singleton = 1
+      `.pipe(
+        Effect.andThen(
+          sql`
+            INSERT INTO ultra_bot_cloud_sync_intents (entity_type, entity_id, intent, revision)
+            VALUES (
+              'task',
+              ${taskId},
+              'secret_changed',
+              (SELECT revision FROM ultra_bot_cloud_sync_meta WHERE singleton = 1)
+            )
+            ON CONFLICT (entity_type, entity_id, intent)
+            DO UPDATE SET revision = excluded.revision
+          `,
+        ),
+        Effect.asVoid,
+      );
 
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
       const [rows, origin, cloudBotIds] = yield* Effect.all([
@@ -775,7 +763,7 @@ export const layer = Layer.effect(
       );
     });
 
-    const getRows = (id: ScheduledTaskId) =>
+    const getRowInTx = (id: ScheduledTaskId) =>
       sql<ScheduledTaskRow>`
       SELECT
         task_id,
@@ -804,7 +792,9 @@ export const layer = Layer.effect(
         webhook_secret
       FROM scheduled_tasks
       WHERE task_id = ${id}
-    `.pipe(NodeSqliteClient.readOnly);
+    `;
+
+    const getRows = (id: ScheduledTaskId) => getRowInTx(id).pipe(NodeSqliteClient.readOnly);
 
     const findTask = Effect.fn("ScheduledTaskService.findTask")(function* (id: ScheduledTaskId) {
       const rows = yield* getRows(id).pipe(
@@ -860,7 +850,8 @@ export const layer = Layer.effect(
     });
 
     // Run transitions own run-state columns; settings saves must not overwrite them.
-    // Check existence in the write so edits cannot undo concurrent deletion.
+    // Check existence in the write so edits cannot undo concurrent deletion, and
+    // requireAbsent creates cannot overwrite a concurrent create with the same id.
     const saveTask = (
       task: ScheduledTask,
       requireExisting: boolean,
@@ -873,113 +864,175 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
+      requireAbsent = false,
     ) =>
-      sql<{ task_id: string }>`
-        INSERT INTO scheduled_tasks (
-          task_id,
-          title,
-          prompt,
-          enabled,
-          schedule_json,
-          project_id,
-          thread_id,
-          thread_mode,
-          workspace_strategy_json,
-          model_selection_json,
-          runtime_mode,
-          interaction_mode,
-          created_by,
-          creation_source,
-          created_at,
-          updated_at,
-          next_run_at,
-          last_run_at,
-          last_run_status,
-          last_run_error,
-          run_count,
-          bot_id,creator_bot_id,gate_script,
-          webhook_token,
-          webhook_secret
-        )
-        SELECT
-          ${task.id},
-          ${task.title},
-          ${task.prompt},
-          ${task.enabled ? 1 : 0},
-          ${JSON.stringify(task.schedule)},
-          ${task.projectId},
-          ${task.threadId},
-          ${scheduledTaskThreadMode(task)},
-          ${JSON.stringify(task.workspaceStrategy)},
-          ${JSON.stringify(task.modelSelection)},
-          ${task.runtimeMode},
-          ${task.interactionMode},
-          ${task.createdBy},
-          ${task.creationSource},
-          ${task.createdAt},
-          ${task.updatedAt},
-          ${task.nextRunAt},
-          ${task.lastRunAt},
-          ${task.lastRunStatus},
-          ${task.lastRunError},
-          ${task.runCount},
-          ${task.botId ?? null},${task.creatorBotId ?? null},${task.gateScript ?? null},
-          ${webhook.token},
-          ${webhook.secret}
-        WHERE ${requireExisting ? 0 : 1} = 1
-           OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
-        ON CONFLICT (task_id)
-        DO UPDATE SET
-          title = excluded.title,
-          prompt = excluded.prompt,
-          enabled = excluded.enabled,
-          schedule_json = excluded.schedule_json,
-          project_id = excluded.project_id,
-          -- A first run may bind the thread while this save is in flight, so a save
-          -- without a thread keeps any thread but the one it unbinds.
-          thread_id = CASE
-            WHEN excluded.thread_mode = 'new_thread' THEN NULL
-            WHEN excluded.project_id != scheduled_tasks.project_id THEN excluded.thread_id
-            ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
-          END,
-          thread_mode = excluded.thread_mode,
-          workspace_strategy_json = excluded.workspace_strategy_json,
-          model_selection_json = excluded.model_selection_json,
-          runtime_mode = excluded.runtime_mode,
-          interaction_mode = excluded.interaction_mode,
-          gate_script = excluded.gate_script,
-          updated_at = excluded.updated_at,
-          -- Keep a next_run_at that a finishing run moved during this save, unless
-          -- another edit changed the schedule or enabled state meanwhile.
-          next_run_at = CASE
-            WHEN ${keptSchedule === null ? 0 : 1} = 1
-              AND scheduled_tasks.schedule_json IN (
-                excluded.schedule_json,
-                ${keptSchedule === null ? null : JSON.stringify(keptSchedule)}
-              )
-              AND scheduled_tasks.enabled = excluded.enabled
-            THEN scheduled_tasks.next_run_at
-            ELSE excluded.next_run_at
-          END,
-          -- Only rotate changes a live token, so a save racing a rotation
-          -- cannot bring the old URL back.
-          webhook_token = CASE
-            WHEN excluded.webhook_token IS NULL THEN NULL
-            ELSE COALESCE(scheduled_tasks.webhook_token, excluded.webhook_token)
-          END,
-          webhook_secret = CASE
-            WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
-            ELSE scheduled_tasks.webhook_secret
-          END
-        RETURNING task_id
-      `.pipe(
+      (requireAbsent
+        ? sql<{ task_id: string }>`
+            INSERT INTO scheduled_tasks (
+              task_id,
+              title,
+              prompt,
+              enabled,
+              schedule_json,
+              project_id,
+              thread_id,
+              thread_mode,
+              workspace_strategy_json,
+              model_selection_json,
+              runtime_mode,
+              interaction_mode,
+              created_by,
+              creation_source,
+              created_at,
+              updated_at,
+              next_run_at,
+              last_run_at,
+              last_run_status,
+              last_run_error,
+              run_count,
+              bot_id,creator_bot_id,gate_script,
+              webhook_token,
+              webhook_secret
+            )
+            SELECT
+              ${task.id},
+              ${task.title},
+              ${task.prompt},
+              ${task.enabled ? 1 : 0},
+              ${JSON.stringify(task.schedule)},
+              ${task.projectId},
+              ${task.threadId},
+              ${scheduledTaskThreadMode(task)},
+              ${JSON.stringify(task.workspaceStrategy)},
+              ${JSON.stringify(task.modelSelection)},
+              ${task.runtimeMode},
+              ${task.interactionMode},
+              ${task.createdBy},
+              ${task.creationSource},
+              ${task.createdAt},
+              ${task.updatedAt},
+              ${task.nextRunAt},
+              ${task.lastRunAt},
+              ${task.lastRunStatus},
+              ${task.lastRunError},
+              ${task.runCount},
+              ${task.botId ?? null},${task.creatorBotId ?? null},${task.gateScript ?? null},
+              ${webhook.token},
+              ${webhook.secret}
+            WHERE NOT EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
+            ON CONFLICT (task_id) DO NOTHING
+            RETURNING task_id
+          `
+        : sql<{ task_id: string }>`
+            INSERT INTO scheduled_tasks (
+              task_id,
+              title,
+              prompt,
+              enabled,
+              schedule_json,
+              project_id,
+              thread_id,
+              thread_mode,
+              workspace_strategy_json,
+              model_selection_json,
+              runtime_mode,
+              interaction_mode,
+              created_by,
+              creation_source,
+              created_at,
+              updated_at,
+              next_run_at,
+              last_run_at,
+              last_run_status,
+              last_run_error,
+              run_count,
+              bot_id,creator_bot_id,gate_script,
+              webhook_token,
+              webhook_secret
+            )
+            SELECT
+              ${task.id},
+              ${task.title},
+              ${task.prompt},
+              ${task.enabled ? 1 : 0},
+              ${JSON.stringify(task.schedule)},
+              ${task.projectId},
+              ${task.threadId},
+              ${scheduledTaskThreadMode(task)},
+              ${JSON.stringify(task.workspaceStrategy)},
+              ${JSON.stringify(task.modelSelection)},
+              ${task.runtimeMode},
+              ${task.interactionMode},
+              ${task.createdBy},
+              ${task.creationSource},
+              ${task.createdAt},
+              ${task.updatedAt},
+              ${task.nextRunAt},
+              ${task.lastRunAt},
+              ${task.lastRunStatus},
+              ${task.lastRunError},
+              ${task.runCount},
+              ${task.botId ?? null},${task.creatorBotId ?? null},${task.gateScript ?? null},
+              ${webhook.token},
+              ${webhook.secret}
+            WHERE ${requireExisting ? 0 : 1} = 1
+               OR EXISTS (SELECT 1 FROM scheduled_tasks WHERE task_id = ${task.id})
+            ON CONFLICT (task_id)
+            DO UPDATE SET
+              title = excluded.title,
+              prompt = excluded.prompt,
+              enabled = excluded.enabled,
+              schedule_json = excluded.schedule_json,
+              project_id = excluded.project_id,
+              -- A first run may bind the thread while this save is in flight, so a save
+              -- without a thread keeps any thread but the one it unbinds.
+              thread_id = CASE
+                WHEN excluded.thread_mode = 'new_thread' THEN NULL
+                WHEN excluded.project_id != scheduled_tasks.project_id THEN excluded.thread_id
+                ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
+              END,
+              thread_mode = excluded.thread_mode,
+              workspace_strategy_json = excluded.workspace_strategy_json,
+              model_selection_json = excluded.model_selection_json,
+              runtime_mode = excluded.runtime_mode,
+              interaction_mode = excluded.interaction_mode,
+              gate_script = excluded.gate_script,
+              updated_at = excluded.updated_at,
+              -- Keep a next_run_at that a finishing run moved during this save, unless
+              -- another edit changed the schedule or enabled state meanwhile.
+              next_run_at = CASE
+                WHEN ${keptSchedule === null ? 0 : 1} = 1
+                  AND scheduled_tasks.schedule_json IN (
+                    excluded.schedule_json,
+                    ${keptSchedule === null ? null : JSON.stringify(keptSchedule)}
+                  )
+                  AND scheduled_tasks.enabled = excluded.enabled
+                THEN scheduled_tasks.next_run_at
+                ELSE excluded.next_run_at
+              END,
+              -- Only rotate changes a live token, so a save racing a rotation
+              -- cannot bring the old URL back.
+              webhook_token = CASE
+                WHEN excluded.webhook_token IS NULL THEN NULL
+                ELSE COALESCE(scheduled_tasks.webhook_token, excluded.webhook_token)
+              END,
+              webhook_secret = CASE
+                WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
+                ELSE scheduled_tasks.webhook_secret
+              END
+            RETURNING task_id
+          `
+      ).pipe(
         Effect.mapError((cause) =>
           taskError("Could not save schedule task.", { taskId: task.id, cause }),
         ),
         Effect.flatMap((rows) =>
           rows.length > 0
             ? Effect.void
-            : taskError("Schedule task not found.", { taskId: task.id }),
+            : taskError(
+                requireAbsent ? "Schedule task already exists." : "Schedule task not found.",
+                { taskId: task.id },
+              ),
         ),
       );
 
@@ -1341,339 +1394,419 @@ export const layer = Layer.effect(
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
-      const run = Effect.gen(function* () {
-        // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
-        if (active === null) {
-          if (webhook !== undefined) {
-            return yield* new WebhookDeliverySkipped({
-              reason: "The task was deleted before this delivery ran.",
-            });
+      interface RunTaskOutcome {
+        readonly task: ScheduledTask;
+        readonly threadId: ThreadId | null;
+        readonly dispatchFailed: boolean;
+        readonly skippedReason?: string;
+      }
+      const run: Effect.Effect<RunTaskOutcome, ScheduledTaskError | WebhookDeliverySkipped> =
+        Effect.gen(function* (): Effect.fn.Return<
+          RunTaskOutcome,
+          ScheduledTaskError | WebhookDeliverySkipped
+        > {
+          // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
+          const active = yield* findTask(task.id);
+          if (active === null) {
+            if (webhook !== undefined) {
+              return yield* new WebhookDeliverySkipped({
+                reason: "The task was deleted before this delivery ran.",
+              });
+            }
+            if (trigger !== "scheduled") {
+              return yield* taskError("Schedule task not found.", { taskId: task.id });
+            }
+            return { task, threadId: null, dispatchFailed: false };
           }
-          if (trigger !== "scheduled") {
-            return yield* taskError("Schedule task not found.", { taskId: task.id });
-          }
-          return { task, threadId: null, dispatchFailed: false };
-        }
-        if (
-          webhook !== undefined &&
-          (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
-            NodeSqliteClient.readOnly,
-          )).length > 0
-        )
-          return {
-            task: { ...active, lastRunStatus: "succeeded" as const },
-            threadId: null,
-            dispatchFailed: false,
-          };
-        const parsedNextRunAt =
-          active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
-        if (
-          trigger === "scheduled" &&
-          (!active.enabled ||
-            Option.isNone(parsedNextRunAt) ||
-            DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt) ||
-            // The clock can step back after the poll picked a later slot for a missed one.
-            (slot !== undefined &&
-              DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
-        ) {
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
-        const binding = active.botId ? yield* bots.load(active.botId) : undefined;
-        // Cloud owns timing for cloud Bots; local timers never fire them.
-        if (trigger === "scheduled" && binding?.bot.cloudMode !== undefined) {
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
-        if (trigger === "cloud_scheduled") {
           if (
-            cloudDispatch === undefined ||
-            binding?.bot.cloudMode === undefined ||
-            !binding.bot.enabled ||
-            !active.enabled
-          ) {
-            return yield* taskError("Cloud Bot trigger is not enabled locally.", {
-              taskId: active.id,
-            });
-          }
-        }
-        if (binding && !binding.bot.enabled) {
-          if (webhook) return yield* new WebhookDeliverySkipped({ reason: "Bot is paused." });
-          if (trigger === "manual") return yield* taskError("Bot is paused.");
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
-        const boundId = binding?.threadId ?? active.threadId;
-        // A thread that stays busy would otherwise collect one copy of the
-        // prompt per interval. A failed read falls through to the normal send.
-        const checksQueuedRun =
-          trigger === "scheduled" && active.schedule.type !== "once" && boundId !== null;
-        if (checksQueuedRun && boundId !== null) {
-          const occurrence = yield* unfinishedOccurrence(
-            active.id,
-            ThreadId.make(boundId),
-            (binding?.bot.threadMode ?? scheduledTaskThreadMode(active)) === "fresh_session",
-          ).pipe(Effect.orElseSucceed(() => null));
-          if (occurrence !== null) {
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              occurrence === "awaiting"
-                ? "previous occurrence still awaiting background work"
-                : "previous occurrence still queued",
-              occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
-        }
-        // Run now and webhook deliveries are explicit requests, so only timed runs check first.
-        if (trigger === "scheduled" && active.gateScript !== undefined) {
-          const gate = yield* checkGate(active, active.gateScript);
-          if (gate !== "passed") {
-            yield* rescheduleMissedRun(
-              active,
-              yield* localNow,
-              "gate script did not pass",
-              gate === "skipped" ? undefined : gate,
-            );
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
-        }
-        // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
-        if (
-          (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
-          (yield* findTask(active.id))?.updatedAt !== active.updatedAt
-        ) {
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
-        // Reject queued deliveries after pause, same-id recreation or trigger changes.
-        if (webhook !== undefined) {
-          const reason =
-            active.createdAt !== task.createdAt
-              ? "The task was replaced before this delivery ran."
-              : active.schedule.type !== "webhook"
-                ? "The task's trigger changed before this delivery ran."
-                : webhookPolicyBlock !== undefined
-                  ? webhookPolicyBlock
-                  : !active.enabled
-                    ? "The task was paused before this delivery ran."
-                    : null;
-          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
-        }
-
-        const fireKey =
-          cloudDispatch !== undefined
-            ? `${active.id}:cloud:${cloudDispatch.dispatchId}`
-            : webhook === undefined
-              ? directRunFireKey(active.id, startedAt, trigger)
-              : `${active.id}:webhook:${webhook.deliveryId}`;
-        const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-
-        // Cloud dispatch retries after a post-wake host crash must not re-wake or double-count.
-        if (cloudDispatch !== undefined) {
-          const [priorRun] = yield* sql<{ thread_id: ThreadId }>`
-            SELECT thread_id FROM ultra_bot_runs WHERE message_id = ${messageId} AND run_id <> ''
-          `.pipe(NodeSqliteClient.readOnly);
-          if (priorRun !== undefined) {
-            return { task: active, threadId: priorRun.thread_id, dispatchFailed: false };
-          }
-        }
-
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
-                // Recovery must distinguish this delivery from other windows waiting on the same task.
-                yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
-              }),
-            )
-            .pipe(
+            webhook !== undefined &&
+            (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
+              NodeSqliteClient.readOnly,
               Effect.mapError((cause) =>
-                taskError("Could not start webhook run.", { taskId: task.id, cause }),
+                taskError("Could not inspect pending webhook.", { taskId: active.id, cause }),
+              ),
+            )).length > 0
+          )
+            return {
+              task: { ...active, lastRunStatus: "succeeded" as const },
+              threadId: null,
+              dispatchFailed: false,
+            };
+          const parsedNextRunAt =
+            active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
+          if (
+            trigger === "scheduled" &&
+            (!active.enabled ||
+              Option.isNone(parsedNextRunAt) ||
+              DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt) ||
+              // The clock can step back after the poll picked a later slot for a missed one.
+              (slot !== undefined &&
+                DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
+          ) {
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+          const binding = active.botId ? yield* bots.load(active.botId) : undefined;
+          // Cloud owns timing for cloud Bots; local timers never fire them.
+          if (trigger === "scheduled" && binding?.bot.cloudMode !== undefined) {
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+          if (trigger === "cloud_scheduled") {
+            if (
+              cloudDispatch === undefined ||
+              binding?.bot.cloudMode === undefined ||
+              !binding.bot.enabled ||
+              !active.enabled
+            ) {
+              return yield* taskError("Cloud Bot trigger is not enabled locally.", {
+                taskId: active.id,
+              });
+            }
+          }
+          if (binding && !binding.bot.enabled) {
+            if (webhook) return yield* new WebhookDeliverySkipped({ reason: "Bot is paused." });
+            if (trigger === "manual") return yield* taskError("Bot is paused.");
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+          const boundId = binding?.threadId ?? active.threadId;
+          // A thread that stays busy would otherwise collect one copy of the
+          // prompt per interval. A failed read falls through to the normal send.
+          const checksQueuedRun =
+            (trigger === "scheduled" || trigger === "cloud_scheduled") &&
+            active.schedule.type !== "once" &&
+            boundId !== null;
+          if (checksQueuedRun && boundId !== null) {
+            const occurrence = yield* unfinishedOccurrence(
+              active.id,
+              ThreadId.make(boundId),
+              (binding?.bot.threadMode ?? scheduledTaskThreadMode(active)) === "fresh_session",
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (occurrence !== null) {
+              const skipReason =
+                occurrence === "held"
+                  ? HELD_OCCURRENCE_ERROR
+                  : occurrence === "awaiting"
+                    ? "Previous occurrence is still awaiting background work."
+                    : "Previous occurrence is still queued.";
+              if (trigger === "cloud_scheduled") {
+                yield* Effect.logInfo("Skipping schedule task run", {
+                  taskId: active.id,
+                  reason:
+                    occurrence === "awaiting"
+                      ? "previous occurrence still awaiting background work"
+                      : "previous occurrence still queued",
+                });
+                if (occurrence === "held") {
+                  const updated = yield* sql`
+                  UPDATE scheduled_tasks
+                  SET updated_at = ${iso(startedAt)},
+                      last_run_status = CASE
+                        WHEN last_run_status IS ${active.lastRunStatus}
+                          AND last_run_error IS ${active.lastRunError}
+                        THEN 'failed' ELSE last_run_status END,
+                      last_run_error = CASE
+                        WHEN last_run_status IS ${active.lastRunStatus}
+                          AND last_run_error IS ${active.lastRunError}
+                        THEN ${HELD_OCCURRENCE_ERROR} ELSE last_run_error END
+                  WHERE task_id = ${active.id}
+                    AND last_run_at IS ${active.lastRunAt}
+                  RETURNING task_id
+                `.pipe(Effect.orElseSucceed(() => []));
+                  if (updated.length > 0) yield* notifyChanged;
+                }
+                return {
+                  task: active,
+                  threadId: null,
+                  dispatchFailed: false,
+                  skippedReason: skipReason,
+                };
+              }
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                occurrence === "awaiting"
+                  ? "previous occurrence still awaiting background work"
+                  : "previous occurrence still queued",
+                occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
+          }
+          // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+          if (trigger === "scheduled" && active.gateScript !== undefined) {
+            const gate = yield* checkGate(active, active.gateScript);
+            if (gate !== "passed") {
+              yield* rescheduleMissedRun(
+                active,
+                yield* localNow,
+                "gate script did not pass",
+                gate === "skipped" ? undefined : gate,
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
+          }
+          // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
+          if (
+            (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
+            (yield* findTask(active.id))?.updatedAt !== active.updatedAt
+          ) {
+            if (trigger === "cloud_scheduled") {
+              const refreshed = yield* findTask(active.id);
+              const refreshedBot =
+                refreshed?.botId !== undefined
+                  ? yield* bots.load(refreshed.botId).pipe(Effect.orElseSucceed(() => null))
+                  : null;
+              if (
+                refreshed === null ||
+                refreshedBot === null ||
+                refreshedBot.bot.cloudMode === undefined ||
+                !refreshedBot.bot.enabled ||
+                !refreshed.enabled
+              ) {
+                return yield* taskError("Cloud Bot trigger is not enabled locally.", {
+                  taskId: active.id,
+                });
+              }
+            }
+            return { task: active, threadId: null, dispatchFailed: false };
+          }
+          // Reject queued deliveries after pause, same-id recreation, cloud-mode switch, or trigger changes.
+          if (webhook !== undefined) {
+            const reason =
+              active.createdAt !== task.createdAt
+                ? "The task was replaced before this delivery ran."
+                : active.schedule.type !== "webhook"
+                  ? "The task's trigger changed before this delivery ran."
+                  : binding?.bot.cloudMode !== undefined &&
+                      !webhook.deliveryId.startsWith("delivery:cloud:")
+                    ? "Cloud Bot webhooks only run through the cloud gateway."
+                    : webhookPolicyBlock !== undefined
+                      ? webhookPolicyBlock
+                      : !active.enabled
+                        ? "The task was paused before this delivery ran."
+                        : null;
+            if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+          }
+
+          const fireKey =
+            cloudDispatch !== undefined
+              ? `${active.id}:cloud:${cloudDispatch.dispatchId}`
+              : webhook === undefined
+                ? directRunFireKey(active.id, startedAt, trigger)
+                : `${active.id}:webhook:${webhook.deliveryId}`;
+          const commandId = CommandId.make(`scheduled-task:${fireKey}`);
+          const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+
+          // Cloud dispatch retries after a post-wake host crash must not re-wake or double-count.
+          if (cloudDispatch !== undefined) {
+            const [priorRun] = yield* sql<{ thread_id: ThreadId }>`
+            SELECT thread_id FROM ultra_bot_runs WHERE message_id = ${messageId} AND run_id <> ''
+          `.pipe(
+              NodeSqliteClient.readOnly,
+              Effect.mapError((cause) =>
+                taskError("Could not inspect prior cloud Bot run.", { taskId: active.id, cause }),
               ),
             );
+            if (priorRun !== undefined) {
+              return { task: active, threadId: priorRun.thread_id, dispatchFailed: false };
+            }
+          }
 
-        yield* notifyChanged;
-
-        const prompt = webhook?.prompt ?? active.prompt;
-        const threadMode = scheduledTaskThreadMode(active);
-
-        // A bound thread can move to another project (No project to a project) while
-        // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
-        const sendBound = (
-          threadId: ThreadId,
-          projectId: ProjectId,
-          retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: "queue",
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
-              }),
-            );
-
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result = active.botId
-          ? yield* Effect.exit(bots.wake(active.botId, commandId, messageId, prompt, active))
-          : active.threadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                ),
+          if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
+          else
+            yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
+                  // Recovery must distinguish this delivery from other windows waiting on the same task.
+                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
+                }),
               )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
+              .pipe(
+                Effect.mapError((cause) =>
+                  taskError("Could not start webhook run.", { taskId: task.id, cause }),
                 ),
               );
 
-        const runSucceeded = result._tag === "Success";
-        if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
-        const completedAt = yield* localNow;
-        const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
-        const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
-        const threadId = runSucceeded ? result.value : null;
-        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
-        // One transaction, so an edit cannot land between reading the schedule and
-        // writing the next run computed from it. The origin is read first: it reads
-        // files, and the transaction holds SQLite's writer lock.
-        const [origin, cloudBotIds] = yield* Effect.all([
-          readWebhookOrigin,
-          active.botId === undefined ? Effect.succeed(null) : loadCloudBotIds(),
-        ]);
-        const record = Effect.gen(function* () {
-          const [row] = yield* getRows(task.id);
-          const current =
-            row === undefined
-              ? null
-              : yield* decodeRow(row, origin, cloudBotIds, cloud?.origin ?? null);
-          const scheduleSource = current ?? task;
-          // A save that pointed the task at another thread mid-run is not refused by this move.
-          const movedOff = moved && scheduleSource.threadId === active.threadId;
-          const isCloudOwned =
-            scheduleSource.botId !== undefined &&
-            cloudBotIds !== null &&
-            cloudBotIds.has(scheduleSource.botId);
-          const completed: ScheduledTask = {
-            ...scheduleSource,
-            enabled: scheduleSource.enabled && !movedOff,
-            updatedAt: iso(completedAt),
-            lastRunAt: startedAtIso,
-            nextRunAt: movedOff
-              ? null
-              : isCloudOwned
-                ? scheduleSource.schedule.type === "once"
-                  ? null
-                  : scheduleSource.nextRunAt
-                : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
-            lastRunStatus,
-            lastRunError,
-            runCount: scheduleSource.runCount + 1,
-          };
-          if (current === null) return { recorded: completed, written: false };
-          // startedAtIso in the guard ensures this writes only to the row this
-          // run marked as running — a task deleted mid-run and recreated with
-          // the same id (idempotent commandId replay) must not be stamped.
-          const completion = markCompleted({
-            id: task.id,
-            completedAtIso: completed.updatedAt,
-            nextRunAtIso: completed.nextRunAt,
-            status: lastRunStatus,
-            error: lastRunError,
-            startedAtIso,
-            disable: movedOff,
-            pendingOutcome: threadId === null ? null : { threadId, messageId },
-          });
-          let written = false;
-          if (webhook === undefined) written = yield* completion;
-          else {
-            const pending =
-              yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId}`;
-            if (pending.length === 0) written = yield* completion;
-            else {
-              const counted =
-                yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${runSucceeded ? "completed" : "failed"}
-                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
-              if (counted.length > 0) written = yield* completion;
-            }
-          }
-          // A row recreated mid-run is not this run's, so report what is stored.
-          return { recorded: written ? completed : current, written };
-        });
-        const { recorded, written } = yield* sql
-          .withTransaction(record)
-          .pipe(
-            Effect.mapError((cause) =>
-              isScheduledTaskError(cause)
-                ? cause
-                : taskError(
-                    webhook === undefined
-                      ? "Could not record schedule task run."
-                      : "Could not record webhook completion.",
-                    { taskId: task.id, cause },
+          yield* notifyChanged;
+
+          const prompt = webhook?.prompt ?? active.prompt;
+          const threadMode = scheduledTaskThreadMode(active);
+
+          // A bound thread can move to another project (No project to a project) while
+          // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+          const sendBound = (
+            threadId: ThreadId,
+            projectId: ProjectId,
+            retries: number,
+          ): ReturnType<typeof threadManagement.sendToThread> =>
+            threadManagement
+              .sendToThread({
+                projectId,
+                commandId,
+                threadId,
+                messageId,
+                scheduledTaskId: active.id,
+                text: prompt,
+                attachments: [],
+                mode: "queue",
+                ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+                createdBy: active.createdBy,
+                creationSource: active.creationSource,
+              })
+              .pipe(
+                Effect.catchTags({
+                  ThreadManagementThreadNotFoundError: (error) =>
+                    retries === 0
+                      ? Effect.fail(error)
+                      : threadManagement.getThreadShell(threadId).pipe(
+                          Effect.orElseSucceed(() => null),
+                          Effect.flatMap((shell) =>
+                            shell === null || shell.projectId === projectId
+                              ? Effect.fail(error)
+                              : sendBound(threadId, shell.projectId, retries - 1),
+                          ),
+                        ),
+                }),
+              );
+
+          // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+          const result = active.botId
+            ? yield* Effect.exit(bots.wake(active.botId, commandId, messageId, prompt, active))
+            : active.threadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
                   ),
-            ),
-          );
-        if (written) yield* notifyChanged;
-        if (written && threadId !== null) {
-          yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
-        }
-        // The stored row can belong to a replacement, so report this dispatch separately.
-        return { task: recorded, threadId, dispatchFailed: !runSucceeded };
-      }).pipe(
-        Effect.onError((cause) =>
-          releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId),
-        ),
-      );
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                    Effect.as(ThreadId.make(active.threadId)),
+                  ),
+                );
+
+          const runSucceeded = result._tag === "Success";
+          if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
+          const completedAt = yield* localNow;
+          const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
+          const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
+          const threadId = runSucceeded ? result.value : null;
+          const moved = result._tag === "Failure" && threadMovedAway(result.cause);
+          // One transaction, so an edit cannot land between reading the schedule and
+          // writing the next run computed from it. The origin is read first: it reads
+          // files, and the transaction holds SQLite's writer lock.
+          const [origin, cloudBotIds] = yield* Effect.all([
+            readWebhookOrigin,
+            active.botId === undefined ? Effect.succeed(null) : loadCloudBotIds(),
+          ]);
+          const record = Effect.gen(function* () {
+            const [row] = yield* getRowInTx(task.id);
+            const current =
+              row === undefined
+                ? null
+                : yield* decodeRow(row, origin, cloudBotIds, cloud?.origin ?? null);
+            const scheduleSource = current ?? task;
+            // A save that pointed the task at another thread mid-run is not refused by this move.
+            const movedOff = moved && scheduleSource.threadId === active.threadId;
+            const isCloudOwned =
+              scheduleSource.botId !== undefined &&
+              cloudBotIds !== null &&
+              cloudBotIds.has(scheduleSource.botId);
+            const completed: ScheduledTask = {
+              ...scheduleSource,
+              enabled: scheduleSource.enabled && !movedOff,
+              updatedAt: iso(completedAt),
+              lastRunAt: startedAtIso,
+              nextRunAt: movedOff
+                ? null
+                : isCloudOwned
+                  ? scheduleSource.schedule.type === "once"
+                    ? null
+                    : scheduleSource.nextRunAt
+                  : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
+              lastRunStatus,
+              lastRunError,
+              runCount: scheduleSource.runCount + 1,
+            };
+            if (current === null) return { recorded: completed, written: false };
+            // startedAtIso in the guard ensures this writes only to the row this
+            // run marked as running — a task deleted mid-run and recreated with
+            // the same id (idempotent commandId replay) must not be stamped.
+            const completion = markCompleted({
+              id: task.id,
+              completedAtIso: completed.updatedAt,
+              nextRunAtIso: completed.nextRunAt,
+              status: lastRunStatus,
+              error: lastRunError,
+              startedAtIso,
+              disable: movedOff,
+              pendingOutcome: threadId === null ? null : { threadId, messageId },
+            });
+            let written = false;
+            if (webhook === undefined) written = yield* completion;
+            else {
+              const pending =
+                yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId}`;
+              if (pending.length === 0) written = yield* completion;
+              else {
+                const counted =
+                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${runSucceeded ? "completed" : "failed"}
+                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
+                if (counted.length > 0) written = yield* completion;
+              }
+            }
+            // A row recreated mid-run is not this run's, so report what is stored.
+            return { recorded: written ? completed : current, written };
+          });
+          const { recorded, written } = yield* sql
+            .withTransaction(record)
+            .pipe(
+              Effect.mapError((cause) =>
+                isScheduledTaskError(cause)
+                  ? cause
+                  : taskError(
+                      webhook === undefined
+                        ? "Could not record schedule task run."
+                        : "Could not record webhook completion.",
+                      { taskId: task.id, cause },
+                    ),
+              ),
+            );
+          if (written) yield* notifyChanged;
+          if (written && threadId !== null) {
+            yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
+          }
+          // The stored row can belong to a replacement, so report this dispatch separately.
+          return { task: recorded, threadId, dispatchFailed: !runSucceeded };
+        }).pipe(
+          Effect.onError((cause) =>
+            releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId),
+          ),
+        );
 
       // Reserve and release as one bracket so an interrupt cannot leave the task marked busy.
       return yield* Effect.acquireUseRelease(
@@ -1683,12 +1816,12 @@ export const layer = Layer.effect(
           next.add(task.id);
           return [true, next] as const;
         }),
-        (reserved) =>
+        (reserved): Effect.Effect<RunTaskOutcome, ScheduledTaskError | WebhookDeliverySkipped> =>
           reserved
             ? run
             : trigger !== "scheduled"
               ? Effect.fail(taskError("Schedule task is already running.", { taskId: task.id }))
-              : Effect.succeed({ task, threadId: null, dispatchFailed: false }),
+              : Effect.succeed<RunTaskOutcome>({ task, threadId: null, dispatchFailed: false }),
         (reserved) =>
           reserved
             ? Ref.update(activeRuns, (active) => {
@@ -1981,15 +2114,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input, creatorBotId) {
-      // A webhook task the policy blocks can still be edited while it is off.
-      if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
-        return yield* taskError(
-          webhookPolicyBlock,
-          input.id === undefined ? {} : { taskId: input.id },
-        );
-      }
-      const now = yield* localNow;
+    )(function* (input, creatorBotId, options) {
       const uuid =
         input.commandId === undefined
           ? yield* random
@@ -2005,192 +2130,431 @@ export const layer = Layer.effect(
         (input.commandId
           ? scheduledTaskIdForCommand(input.commandId)
           : ScheduledTaskId.make(`scheduled-task:${uuid}`));
-      // Look up by the *resolved* id so idempotent creates (commandId replays)
-      // keep their run history, and so real load failures propagate instead
-      // of silently resetting an existing row.
-      const existingTask = yield* findTask(id);
-      if (
-        existingTask &&
-        ((input.botId && existingTask.botId !== input.botId) ||
-          (input.id === undefined &&
-            input.commandId !== undefined &&
-            existingTask.botId !== input.botId))
-      )
-        return yield* taskError("Cannot change a trigger's Bot.");
-      const botId = existingTask?.botId ?? input.botId;
-      const bot = botId ? (yield* bots.load(botId)).bot : undefined;
-      if (!bot && !input.prompt.trim()) return yield* taskError("A scheduled task needs a prompt.");
-      if (bot) {
-        if (input.gateScript) return yield* taskError("Bot triggers cannot run gate scripts.");
-        input = {
-          ...input,
-          projectId: bot.projectId,
-          modelSelection: bot.modelSelection,
-          runtimeMode: bot.runtimeMode,
-          interactionMode: bot.interactionMode,
-          threadId: null,
-          threadMode: "new_thread",
-          workspaceStrategy: { type: "root" },
-        };
-      }
-      const threadMode = resolveThreadMode(input, existingTask);
-      const keptThreadId =
-        input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
-      // A bound thread belongs to its project, so moving the task leaves it for a new one.
-      const movedOffThread =
-        existingTask !== null &&
-        existingTask.projectId !== input.projectId &&
-        keptThreadId === existingTask.threadId;
-      const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
-      // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
-      if (threadId !== null && threadId !== existingTask?.threadId) {
-        yield* requireDestinationThread(threadId, input.projectId, id);
-      }
-      // Refused on save rather than at run time; a disabled task can still be saved, so one
-      // stored above the ceiling can be turned off before its mode is lowered. A task bound to a
-      // thread runs in that thread's mode, which the orchestrator checks instead. Checked before
-      // the save consumes a webhook secret.
-      const modeDenial =
-        input.enabled && threadId === null
-          ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
-          : undefined;
-      if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
-      // Keep the existing next_run_at when the schedule itself is untouched:
-      // editing a title or prompt must not postpone (or resurrect) a due
-      // run — only schedule/enabled changes restart the clock.
-      const existingWebhookSignature =
-        existingTask?.schedule.type === "webhook" ? existingTask.schedule.signature : null;
-      const schedule: ScheduledTask["schedule"] =
-        input.schedule.type === "webhook"
-          ? {
-              type: "webhook",
-              // Omitting signature on an existing signed webhook preserves it; explicit null clears it.
-              signature:
-                input.schedule.signature === undefined
-                  ? existingWebhookSignature
-                  : input.schedule.signature === null
-                    ? null
-                    : {
-                        header: input.schedule.signature.header.toLowerCase(),
-                        encoding: input.schedule.signature.encoding,
-                        prefix: input.schedule.signature.prefix,
-                      },
-              maxDeliveryAgeMinutes:
-                input.schedule.maxDeliveryAgeMinutes === undefined
-                  ? existingTask?.schedule.type === "webhook"
-                    ? (existingTask.schedule.maxDeliveryAgeMinutes ?? null)
-                    : null
-                  : input.schedule.maxDeliveryAgeMinutes,
-              ...(input.schedule.dedupe === undefined
-                ? existingTask?.schedule.type === "webhook" &&
-                  existingTask.schedule.dedupe !== undefined
-                  ? { dedupe: existingTask.schedule.dedupe }
-                  : {}
-                : { dedupe: input.schedule.dedupe }),
-              ...webhookFilters(
-                // Omitted keeps the stored filters, so a client that predates
-                // them can re-save a task without clearing them.
-                input.schedule.filters ??
-                  (existingTask?.schedule.type === "webhook"
-                    ? existingTask.schedule.filters
-                    : undefined),
-              ),
-            }
-          : input.schedule.type === "once"
-            ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
-            : input.schedule;
-      let webhook;
-      if (input.schedule.type === "webhook") {
-        const existing = existingTask === null ? null : yield* findWebhookCredentials(id);
-        const token = existing?.token ?? (yield* newWebhookToken);
-        const signatureInput = input.schedule.signature;
-        const effectiveSignature = schedule.type === "webhook" ? schedule.signature : null;
-        // A secretRef is a value the user entered for an agent; this
-        // save consumes it, so it cannot be used again. A replay of a
-        // save that already used it keeps the secret that save stored.
-        const replay = input.commandId !== undefined && existing?.secret != null;
-        const fromRef =
-          signatureInput?.secretRef === undefined
-            ? undefined
-            : yield* secretRequests
-                .consume({ ref: signatureInput.secretRef, projectId: input.projectId })
-                .pipe(
-                  Effect.catch((error) =>
-                    replay ? Effect.void : Effect.fail(taskError(error.message, { taskId: id })),
-                  ),
-                );
-        // A ref, when given, is the only source: a plain secret sent
-        // alongside it must not replace what a replayed save stored.
-        const provided = signatureInput?.secretRef === undefined ? signatureInput?.secret : fromRef;
-        const secret = effectiveSignature == null ? null : (provided ?? existing?.secret ?? null);
-        const secretChanged =
-          signatureInput === null || provided !== undefined || existing === null;
-        if (effectiveSignature != null && secret === null) {
-          return yield* taskError("A webhook signature check needs a signing secret.", {
-            taskId: id,
-          });
+
+      const initialTask = yield* findTask(id);
+      const lockBotId = options?.expectedBotId ?? input.botId ?? initialTask?.botId;
+
+      const executeUpsert = Effect.gen(function* () {
+        const now = yield* localNow;
+        // Pre-check before any irreversible side effects (like consuming a secretRef) or async IO.
+        const preTask = yield* findTask(id);
+        if (options?.requireAbsent === true && preTask !== null) {
+          return yield* taskError("Schedule task already exists.", { taskId: id });
         }
-        webhook = { token, secret, secretChanged };
-      } else {
-        webhook = { token: null, secret: null, secretChanged: true };
-      }
-      const workspaceStrategy = yield* resolveWorkspaceStrategy(
-        input.projectId,
-        input.workspaceStrategy,
-      );
-      const scheduleUnchanged =
-        existingTask !== null &&
-        existingTask.enabled === input.enabled &&
-        isSameSchedule(existingTask.schedule, schedule);
-      if (!scheduleUnchanged)
-        yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
-      const gateScript =
-        input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
-      const creator = existingTask ? existingTask.creatorBotId : creatorBotId;
-      const task: ScheduledTask = {
-        id,
-        ...(botId ? { botId } : {}),
-        ...(creator ? { creatorBotId: creator } : {}),
-        title: input.title,
-        prompt: input.prompt,
-        enabled: input.enabled,
-        schedule,
-        projectId: input.projectId,
-        threadId,
-        threadMode,
-        workspaceStrategy,
-        modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
-        creationSource: existingTask?.creationSource ?? input.creationSource ?? "web",
-        createdAt: existingTask?.createdAt ?? iso(now),
-        updatedAt: iso(now),
-        nextRunAt: scheduleUnchanged
-          ? existingTask.nextRunAt
-          : nextRunAt({ enabled: input.enabled, schedule }, now),
-        lastRunAt: existingTask?.lastRunAt ?? null,
-        lastRunStatus: existingTask?.lastRunStatus ?? "never",
-        lastRunError: existingTask?.lastRunError ?? null,
-        runCount: existingTask?.runCount ?? 0,
-        ...(gateScript == null ? {} : { gateScript }),
-      };
-      yield* saveTask(
-        task,
-        input.requireExisting === true,
-        scheduleUnchanged ? existingTask.schedule : null,
-        threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
-        webhook,
-      );
-      if (bot?.cloudMode !== undefined) {
-        yield* markCloudDirty({
-          clearDeletedTaskId: id,
-          ...(existingTask === null ? { recreateTaskIds: [id] } : {}),
-          ...(webhook.secretChanged ? { secretChangedTaskId: id } : {}),
-        });
-      }
-      yield* notifyChanged;
-      return { task: (yield* findTask(id)) ?? task };
+        if (input.requireExisting === true && preTask === null) {
+          return yield* taskError("Schedule task not found.", { taskId: id });
+        }
+        if (
+          preTask &&
+          ((input.botId && preTask.botId !== input.botId) ||
+            (input.id === undefined &&
+              input.commandId !== undefined &&
+              preTask.botId !== input.botId))
+        ) {
+          return yield* taskError("Cannot change a trigger's Bot.");
+        }
+        const preBotId = preTask?.botId ?? input.botId;
+        if (options?.expectedBotId !== undefined && preBotId !== options.expectedBotId) {
+          return yield* taskError("Cannot change a trigger's Bot.", { taskId: id });
+        }
+        const preBot = preBotId ? (yield* bots.load(preBotId)).bot : undefined;
+        if (options?.grant !== undefined) {
+          if (preBot !== undefined) {
+            const denial = botGrantDenial(preBot, options.grant);
+            if (denial !== undefined) return yield* taskError(denial, { taskId: id });
+          }
+          if (preTask !== null) {
+            const denial = taskGrantDenial(preTask, options.grant);
+            if (denial !== undefined) return yield* taskError(denial, { taskId: id });
+          }
+        }
+        if (options?.callingBotId !== undefined) {
+          const callingBot = (yield* bots.load(options.callingBotId)).bot;
+          if (callingBot.scheduling === "disabled") {
+            return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+          }
+          if (preTask !== null && !canManageTrigger(callingBot, preTask)) {
+            return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+          }
+          if (
+            preTask === null &&
+            callingBot.scheduling === "self" &&
+            (preBotId !== callingBot.id || input.schedule.type === "webhook")
+          ) {
+            return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+          }
+        }
+        if (!preBot && !input.prompt.trim()) {
+          return yield* taskError("A scheduled task needs a prompt.");
+        }
+        if (preBot && input.gateScript) {
+          return yield* taskError("Bot triggers cannot run gate scripts.");
+        }
+
+        const preserveSchedule = options?.preserveSchedule === true;
+        const preEnabled =
+          options?.preserveEnabled === true && preTask !== null ? preTask.enabled : input.enabled;
+        const preScheduleType =
+          preserveSchedule && preTask !== null ? preTask.schedule.type : input.schedule.type;
+        // A webhook task the policy blocks can still be edited while it is off.
+        if (preEnabled && preScheduleType === "webhook" && webhookPolicyBlock !== undefined) {
+          return yield* taskError(
+            webhookPolicyBlock,
+            input.id === undefined ? {} : { taskId: input.id },
+          );
+        }
+
+        const preProjectId = preBot ? preBot.projectId : input.projectId;
+        const preRuntimeMode = preBot ? preBot.runtimeMode : input.runtimeMode;
+        const preThreadMode = preBot ? ("new_thread" as const) : resolveThreadMode(input, preTask);
+        const preKeptThreadId = preBot
+          ? null
+          : (input.threadId ?? (input.unbindThread === true ? null : (preTask?.threadId ?? null)));
+        const preMovedOffThread =
+          !preBot &&
+          preTask !== null &&
+          preTask.projectId !== preProjectId &&
+          preKeptThreadId === preTask.threadId;
+        const preThreadId =
+          preThreadMode === "new_thread" || preMovedOffThread ? null : preKeptThreadId;
+        // An unchanged destination is not rechecked, so a task on an archived thread stays editable.
+        if (preThreadId !== null && preThreadId !== preTask?.threadId) {
+          yield* requireDestinationThread(preThreadId, preProjectId, id);
+        }
+        // Refused on save rather than at run time; checked before consuming any webhook secretRef.
+        const preModeDenial =
+          preEnabled && preThreadId === null
+            ? managedRuntimeModeDenial(managedPolicy.summary, preRuntimeMode)
+            : undefined;
+        if (preModeDenial !== undefined) return yield* taskError(preModeDenial, { taskId: id });
+
+        const resolvedWorkspaceStrategy = preBot
+          ? ({ type: "root" } as const)
+          : yield* resolveWorkspaceStrategy(preProjectId, input.workspaceStrategy);
+
+        const generatedWebhookToken =
+          preScheduleType === "webhook" || input.schedule.type === "webhook"
+            ? yield* newWebhookToken
+            : null;
+
+        let consumedSecretFromRef: string | undefined = undefined;
+        if (
+          !(preserveSchedule && preTask !== null) &&
+          input.schedule.type === "webhook" &&
+          input.schedule.signature != null &&
+          input.schedule.signature.secretRef !== undefined
+        ) {
+          const existingCreds = preTask === null ? null : yield* findWebhookCredentials(id);
+          const replay = input.commandId !== undefined && existingCreds?.secret != null;
+          const fromRef = yield* secretRequests
+            .consume({ ref: input.schedule.signature.secretRef, projectId: preProjectId })
+            .pipe(
+              Effect.catch((error) =>
+                replay ? Effect.undefined : Effect.fail(taskError(error.message, { taskId: id })),
+              ),
+            );
+          consumedSecretFromRef = fromRef;
+        }
+
+        const origin = yield* readWebhookOrigin;
+
+        const commitResult = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const [latestRow] = yield* getRowInTx(id);
+              if (options?.requireAbsent === true && latestRow !== undefined) {
+                return yield* taskError("Schedule task already exists.", { taskId: id });
+              }
+              if (input.requireExisting === true && latestRow === undefined) {
+                return yield* taskError("Schedule task not found.", { taskId: id });
+              }
+              const cloudBotIdsInTx =
+                latestRow?.bot_id != null
+                  ? yield* sql<{ id: string }>`
+                      SELECT id FROM ultra_bots WHERE json_extract(definition,'$.cloudMode') IS NOT NULL
+                    `.pipe(Effect.map((rows) => new Set(rows.map((r) => r.id))))
+                  : null;
+              const latestTask =
+                latestRow === undefined
+                  ? null
+                  : yield* decodeRow(latestRow, origin, cloudBotIdsInTx, cloud?.origin ?? null);
+              if (
+                latestTask &&
+                ((input.botId && latestTask.botId !== input.botId) ||
+                  (input.id === undefined &&
+                    input.commandId !== undefined &&
+                    latestTask.botId !== input.botId))
+              ) {
+                return yield* taskError("Cannot change a trigger's Bot.");
+              }
+              const botId = latestTask?.botId ?? input.botId;
+              if (options?.expectedBotId !== undefined && botId !== options.expectedBotId) {
+                return yield* taskError("Cannot change a trigger's Bot.", { taskId: id });
+              }
+              const bot = botId ? (yield* bots.load(botId)).bot : undefined;
+              if (options?.grant !== undefined) {
+                if (bot !== undefined) {
+                  const denial = botGrantDenial(bot, options.grant);
+                  if (denial !== undefined) return yield* taskError(denial, { taskId: id });
+                }
+                if (latestTask !== null) {
+                  const denial = taskGrantDenial(latestTask, options.grant);
+                  if (denial !== undefined) return yield* taskError(denial, { taskId: id });
+                }
+              }
+              if (options?.callingBotId !== undefined) {
+                const callingBot = (yield* bots.load(options.callingBotId)).bot;
+                if (callingBot.scheduling === "disabled") {
+                  return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+                }
+                if (latestTask !== null && !canManageTrigger(callingBot, latestTask)) {
+                  return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+                }
+                if (
+                  latestTask === null &&
+                  callingBot.scheduling === "self" &&
+                  (botId !== callingBot.id || input.schedule.type === "webhook")
+                ) {
+                  return yield* taskError("Bot scheduling permission denied.", { taskId: id });
+                }
+              }
+              if (!bot && !input.prompt.trim()) {
+                return yield* taskError("A scheduled task needs a prompt.");
+              }
+              if (bot && input.gateScript) {
+                return yield* taskError("Bot triggers cannot run gate scripts.");
+              }
+
+              const effectiveEnabled =
+                options?.preserveEnabled === true && latestTask !== null
+                  ? latestTask.enabled
+                  : input.enabled;
+
+              const effectiveInput = bot
+                ? {
+                    ...input,
+                    enabled: effectiveEnabled,
+                    projectId: bot.projectId,
+                    modelSelection: bot.modelSelection,
+                    runtimeMode: bot.runtimeMode,
+                    interactionMode: bot.interactionMode,
+                    threadId: null,
+                    threadMode: "new_thread" as const,
+                    workspaceStrategy: { type: "root" as const },
+                  }
+                : { ...input, enabled: effectiveEnabled };
+
+              const preserveLiveSchedule = preserveSchedule && latestTask !== null;
+              const effectiveScheduleType = preserveLiveSchedule
+                ? latestTask.schedule.type
+                : effectiveInput.schedule.type;
+
+              if (
+                effectiveInput.enabled &&
+                effectiveScheduleType === "webhook" &&
+                webhookPolicyBlock !== undefined
+              ) {
+                return yield* taskError(
+                  webhookPolicyBlock,
+                  input.id === undefined ? {} : { taskId: input.id },
+                );
+              }
+
+              const threadMode = resolveThreadMode(effectiveInput, latestTask);
+              const keptThreadId =
+                effectiveInput.threadId ??
+                (effectiveInput.unbindThread === true ? null : (latestTask?.threadId ?? null));
+              const movedOffThread =
+                latestTask !== null &&
+                latestTask.projectId !== effectiveInput.projectId &&
+                keptThreadId === latestTask.threadId;
+              const threadId = threadMode === "new_thread" || movedOffThread ? null : keptThreadId;
+
+              const modeDenial =
+                effectiveInput.enabled && threadId === null
+                  ? managedRuntimeModeDenial(managedPolicy.summary, effectiveInput.runtimeMode)
+                  : undefined;
+              if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+
+              // Preserve live schedule (when caller omitted schedule via preserveSchedule) or
+              // omitted advanced webhook fields against the LIVE row inside the write lock,
+              // while explicit null/[]/{} clear the corresponding field.
+              const latestWebhook =
+                latestTask?.schedule.type === "webhook" ? latestTask.schedule : null;
+              const schedule: ScheduledTask["schedule"] = preserveLiveSchedule
+                ? latestTask.schedule
+                : effectiveInput.schedule.type === "webhook"
+                  ? {
+                      type: "webhook",
+                      signature:
+                        effectiveInput.schedule.signature === undefined
+                          ? (latestWebhook?.signature ?? null)
+                          : effectiveInput.schedule.signature === null
+                            ? null
+                            : {
+                                header: effectiveInput.schedule.signature.header.toLowerCase(),
+                                encoding: effectiveInput.schedule.signature.encoding,
+                                prefix: effectiveInput.schedule.signature.prefix,
+                              },
+                      maxDeliveryAgeMinutes:
+                        effectiveInput.schedule.maxDeliveryAgeMinutes === undefined
+                          ? (latestWebhook?.maxDeliveryAgeMinutes ?? null)
+                          : effectiveInput.schedule.maxDeliveryAgeMinutes,
+                      ...(effectiveInput.schedule.dedupe === undefined
+                        ? normalizeWebhookDedupe(latestWebhook?.dedupe)
+                        : normalizeWebhookDedupe(effectiveInput.schedule.dedupe)),
+                      ...webhookFilters(
+                        effectiveInput.schedule.filters === undefined
+                          ? latestWebhook?.filters
+                          : effectiveInput.schedule.filters,
+                      ),
+                    }
+                  : effectiveInput.schedule.type === "once"
+                    ? {
+                        type: "once",
+                        runAt: iso(DateTime.makeUnsafe(effectiveInput.schedule.runAt)),
+                      }
+                    : effectiveInput.schedule;
+
+              let webhook: {
+                readonly token: string | null;
+                readonly secret: string | null;
+                readonly secretChanged: boolean;
+              };
+              if (preserveLiveSchedule) {
+                if (schedule.type === "webhook") {
+                  const token = latestRow?.webhook_token ?? generatedWebhookToken;
+                  const secret =
+                    schedule.signature == null ? null : (latestRow?.webhook_secret ?? null);
+                  if (schedule.signature != null && secret === null) {
+                    return yield* taskError("A webhook signature check needs a signing secret.", {
+                      taskId: id,
+                    });
+                  }
+                  webhook = { token, secret, secretChanged: false };
+                } else {
+                  webhook = { token: null, secret: null, secretChanged: false };
+                }
+              } else if (effectiveInput.schedule.type === "webhook") {
+                const token = latestRow?.webhook_token ?? generatedWebhookToken;
+                const signatureInput = effectiveInput.schedule.signature;
+                const effectiveSignature = schedule.type === "webhook" ? schedule.signature : null;
+                const provided =
+                  signatureInput?.secretRef === undefined
+                    ? signatureInput?.secret
+                    : consumedSecretFromRef;
+                const secret =
+                  effectiveSignature == null
+                    ? null
+                    : (provided ?? latestRow?.webhook_secret ?? null);
+                const secretChanged =
+                  signatureInput === null || provided !== undefined || latestRow === undefined;
+                if (effectiveSignature != null && secret === null) {
+                  return yield* taskError("A webhook signature check needs a signing secret.", {
+                    taskId: id,
+                  });
+                }
+                webhook = { token, secret, secretChanged };
+              } else {
+                webhook = { token: null, secret: null, secretChanged: true };
+              }
+
+              if (bot?.cloudMode !== undefined && (effectiveInput.enabled || latestTask === null)) {
+                const localTz = DateTime.zoneToString(DateTime.zoneMakeLocal());
+                const cloudValidationError = UltraBotCloud.validateCloudSyncTrigger({
+                  taskId: id,
+                  botId: bot.id,
+                  title: effectiveInput.title,
+                  timeZone: UltraBotCloud.isValidCloudTimeZone(localTz) ? localTz : "UTC",
+                  schedule,
+                  webhookToken: webhook.token,
+                  webhookSecret: webhook.secret,
+                });
+                if (cloudValidationError !== null) {
+                  return yield* taskError(cloudValidationError, { taskId: id });
+                }
+              }
+
+              const scheduleUnchanged =
+                latestTask !== null &&
+                latestTask.enabled === effectiveInput.enabled &&
+                isSameSchedule(latestTask.schedule, schedule);
+              if (!scheduleUnchanged) {
+                yield* requireFutureOnce({ enabled: effectiveInput.enabled, schedule }, now, id);
+              }
+              const gateScript =
+                effectiveInput.gateScript === undefined
+                  ? latestTask?.gateScript
+                  : effectiveInput.gateScript;
+              const creator = latestTask ? latestTask.creatorBotId : creatorBotId;
+              const task: ScheduledTask = {
+                id,
+                ...(botId ? { botId } : {}),
+                ...(creator ? { creatorBotId: creator } : {}),
+                title: effectiveInput.title,
+                prompt: effectiveInput.prompt,
+                enabled: effectiveInput.enabled,
+                schedule,
+                projectId: effectiveInput.projectId,
+                threadId,
+                threadMode,
+                workspaceStrategy: bot ? { type: "root" } : resolvedWorkspaceStrategy,
+                modelSelection: effectiveInput.modelSelection,
+                runtimeMode: effectiveInput.runtimeMode,
+                interactionMode: effectiveInput.interactionMode,
+                createdBy: latestTask?.createdBy ?? effectiveInput.createdBy ?? "user",
+                creationSource:
+                  latestTask?.creationSource ?? effectiveInput.creationSource ?? "web",
+                createdAt: latestTask?.createdAt ?? iso(now),
+                updatedAt: iso(now),
+                nextRunAt: scheduleUnchanged
+                  ? latestTask.nextRunAt
+                  : nextRunAt({ enabled: effectiveInput.enabled, schedule }, now),
+                lastRunAt: latestTask?.lastRunAt ?? null,
+                lastRunStatus: latestTask?.lastRunStatus ?? "never",
+                lastRunError: latestTask?.lastRunError ?? null,
+                runCount: latestTask?.runCount ?? 0,
+                ...(gateScript == null ? {} : { gateScript }),
+              };
+              yield* saveTask(
+                task,
+                input.requireExisting === true,
+                scheduleUnchanged ? latestTask.schedule : null,
+                threadId === null && effectiveInput.unbindThread === true
+                  ? (latestTask?.threadId ?? null)
+                  : null,
+                webhook,
+                options?.requireAbsent === true,
+              );
+              if (
+                bot?.cloudMode !== undefined &&
+                webhook.secretChanged &&
+                latestRow !== undefined &&
+                latestRow.webhook_secret === webhook.secret
+              ) {
+                yield* recordCloudSecretChangedIntentInTx(id);
+              }
+              return { task, isCloudBot: bot?.cloudMode !== undefined };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isScheduledTaskError(cause)
+                ? cause
+                : taskError("Could not save schedule task.", { taskId: id, cause }),
+            ),
+          );
+
+        if (commitResult.isCloudBot) {
+          yield* wakeCloudSync();
+        }
+        yield* notifyChanged;
+        return { task: (yield* findTask(id)) ?? commitResult.task };
+      });
+
+      return options !== undefined && lockBotId !== undefined
+        ? yield* bots.withBotLock(lockBotId, executeUpsert)
+        : yield* executeUpsert;
     });
 
     const checkEnable = Effect.fn("ScheduledTaskService.checkEnable")(function* (
@@ -2258,7 +2622,7 @@ export const layer = Layer.effect(
       }
       if (existing.botId !== undefined) {
         const owner = yield* bots.load(existing.botId).pipe(Effect.orElseSucceed(() => null));
-        if (owner?.bot.cloudMode !== undefined) yield* markCloudDirty();
+        if (owner?.bot.cloudMode !== undefined) yield* wakeCloudSync();
       }
       yield* notifyChanged;
       return {
@@ -2300,19 +2664,98 @@ export const layer = Layer.effect(
 
     const deleteTask: ScheduledTaskService["Service"]["delete"] = Effect.fn(
       "ScheduledTaskService.delete",
-    )(function* (input) {
-      const existing = yield* findTask(input.id).pipe(Effect.orElseSucceed(() => null));
-      const owner =
-        existing?.botId !== undefined
-          ? yield* bots.load(existing.botId).pipe(Effect.orElseSucceed(() => null))
-          : null;
-      yield* deleteRow(input.id);
-      yield* forgetWebhookTask(input.id);
-      if (owner?.bot.cloudMode !== undefined) {
-        yield* markCloudDirty({ deletedTaskId: input.id });
-      }
-      yield* notifyChanged;
-      return { id: input.id };
+    )(function* (input, options) {
+      const initial = yield* findTask(input.id).pipe(Effect.orElseSucceed(() => null));
+      const lockBotId = options?.expectedBotId ?? initial?.botId;
+
+      const executeDelete = Effect.gen(function* () {
+        if (options === undefined) {
+          const owner =
+            initial?.botId !== undefined
+              ? yield* bots.load(initial.botId).pipe(Effect.orElseSucceed(() => null))
+              : null;
+          yield* deleteRow(input.id);
+          yield* forgetWebhookTask(input.id);
+          if (owner?.bot.cloudMode !== undefined) {
+            yield* wakeCloudSync();
+          }
+          yield* notifyChanged;
+          return { id: input.id };
+        }
+
+        const origin = yield* readWebhookOrigin;
+        const wasCloudBot = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const [latestRow] = yield* getRowInTx(input.id);
+              if (latestRow === undefined) return false;
+              const cloudBotIdsInTx =
+                latestRow.bot_id != null
+                  ? yield* sql<{ id: string }>`
+                      SELECT id FROM ultra_bots WHERE json_extract(definition,'$.cloudMode') IS NOT NULL
+                    `.pipe(Effect.map((rows) => new Set(rows.map((r) => r.id))))
+                  : null;
+              const latestTask = yield* decodeRow(
+                latestRow,
+                origin,
+                cloudBotIdsInTx,
+                cloud?.origin ?? null,
+              );
+              if (
+                options.expectedBotId !== undefined &&
+                latestTask.botId !== options.expectedBotId
+              ) {
+                return yield* taskError("Task does not belong to that Bot.", { taskId: input.id });
+              }
+              const ownerBot =
+                latestTask.botId !== undefined
+                  ? (yield* bots.load(latestTask.botId)).bot
+                  : undefined;
+              if (options.grant !== undefined) {
+                const taskDenial = taskGrantDenial(latestTask, options.grant);
+                if (taskDenial !== undefined) {
+                  return yield* taskError(taskDenial, { taskId: input.id });
+                }
+                if (ownerBot !== undefined) {
+                  const botDenial = botGrantDenial(ownerBot, options.grant);
+                  if (botDenial !== undefined) {
+                    return yield* taskError(botDenial, { taskId: input.id });
+                  }
+                }
+              }
+              if (options.callingBotId !== undefined) {
+                const callingBot = (yield* bots.load(options.callingBotId)).bot;
+                if (
+                  callingBot.scheduling === "disabled" ||
+                  !canManageTrigger(callingBot, latestTask)
+                ) {
+                  return yield* taskError("Bot scheduling permission denied.", {
+                    taskId: input.id,
+                  });
+                }
+              }
+              yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${input.id}`;
+              yield* sql`DELETE FROM scheduled_tasks WHERE task_id = ${input.id}`;
+              return ownerBot?.cloudMode !== undefined;
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isScheduledTaskError(cause)
+                ? cause
+                : taskError("Could not delete schedule task.", { taskId: input.id, cause }),
+            ),
+          );
+
+        yield* forgetWebhookTask(input.id);
+        if (wasCloudBot) yield* wakeCloudSync();
+        yield* notifyChanged;
+        return { id: input.id };
+      });
+
+      return options !== undefined && lockBotId !== undefined
+        ? yield* bots.withBotLock(lockBotId, executeDelete)
+        : yield* executeDelete;
     });
 
     const deleteForThread = Effect.fn("ScheduledTaskService.deleteForThread")(function* (
@@ -2404,7 +2847,7 @@ export const layer = Layer.effect(
       if (task.botId !== undefined) {
         const owner = yield* bots.load(task.botId).pipe(Effect.orElseSucceed(() => null));
         if (owner?.bot.cloudMode !== undefined) {
-          yield* markCloudDirty({ rotatedTaskId: input.id });
+          yield* wakeCloudSync();
         }
       }
       yield* notifyChanged;
@@ -2675,75 +3118,129 @@ export const layer = Layer.effect(
           SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
           WHERE delivery_id = ${deliveryId} AND value LIKE 'delivery:relay:%'
         )`.pipe(Effect.mapError(dedupeError));
-        if (deliveryId.startsWith("delivery:relay:"))
+        yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
+          SELECT 'cloud:' || substr(value, ${"delivery:cloud:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
+          WHERE delivery_id = ${deliveryId} AND value LIKE 'delivery:cloud:%'
+        )`.pipe(Effect.mapError(dedupeError));
+        if (deliveryId.startsWith("delivery:relay:")) {
           yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id = ${deliveryId.slice("delivery:relay:".length)}`.pipe(
             Effect.mapError(dedupeError),
           );
+        } else if (deliveryId.startsWith("delivery:cloud:")) {
+          yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id = ${`cloud:${deliveryId.slice("delivery:cloud:".length)}`}`.pipe(
+            Effect.mapError(dedupeError),
+          );
+        }
       },
       (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
     );
 
-    const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* (
-      task: ScheduledTask,
-      deliveryId: string,
-      prompt: string,
-    ) {
-      const runOutcome = (outcome: "started" | "skipped" | "failed") =>
-        Effect.all([
-          Effect.annotateCurrentSpan({ "scheduled_task.webhook.run_outcome": outcome }),
-          Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
-        ]);
-      const dispatched = yield* Ref.make(false);
-      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
-        Effect.flatMap(({ dispatchFailed }) =>
-          dispatchFailed
-            ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
-                Effect.andThen(releaseFailedDelivery(deliveryId)),
-              )
-            : runOutcome("started"),
-        ),
-        Effect.catchTags({
-          WebhookDeliverySkipped: (skipped) =>
-            runOutcome("skipped").pipe(
-              Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
-              Effect.andThen(releaseFailedDelivery(deliveryId)),
-            ),
-        }),
-        Effect.as(true),
-        // Dispatch success owns the replay key even if later bookkeeping fails.
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const started = yield* Ref.get(dispatched);
-            yield* Effect.logWarning("Webhook dispatch failed", { taskId: task.id, cause });
-            yield* runOutcome(started ? "started" : "failed");
-            yield* markDeliveryFailed(
-              deliveryId,
-              started
-                ? "The run started, but completion could not be recorded."
-                : "The run failed to start.",
-            );
-            if (!started) {
-              yield* sql
-                .withTransaction(
-                  Effect.gen(function* () {
-                    const counted =
-                      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'failed'
-                WHERE delivery_id = ${deliveryId} AND state = 'running' RETURNING delivery_id`;
-                    if (counted.length > 0)
-                      yield* sql`UPDATE scheduled_tasks SET run_count = run_count + 1
-                WHERE task_id = ${task.id} AND created_at = ${task.createdAt}`;
+    type WebhookRunResult = {
+      readonly completed: boolean;
+      readonly status: "started" | "skipped" | "failed" | "busy";
+      readonly reason?: string;
+    };
+
+    const runWebhookDeliveryOutcome = Effect.fn("ScheduledTaskService.runWebhookDelivery")(
+      function* (
+        task: ScheduledTask,
+        deliveryId: string,
+        prompt: string,
+      ): Effect.fn.Return<WebhookRunResult, ScheduledTaskError> {
+        const runOutcome = (outcome: "started" | "skipped" | "failed") =>
+          Effect.all([
+            Effect.annotateCurrentSpan({ "scheduled_task.webhook.run_outcome": outcome }),
+            Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
+          ]);
+        const dispatched = yield* Ref.make(false);
+        return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
+          Effect.flatMap(({ dispatchFailed, task: recorded }) =>
+            dispatchFailed
+              ? runOutcome("failed").pipe(
+                  Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
+                  Effect.andThen(releaseFailedDelivery(deliveryId)),
+                  Effect.as<WebhookRunResult>({
+                    completed: true,
+                    status: "failed",
+                    ...(recorded.lastRunError ? { reason: recorded.lastRunError } : {}),
                   }),
                 )
-                .pipe(Effect.mapError(dedupeError));
-              yield* releaseFailedDelivery(deliveryId);
-            }
-            // Pending windows retry the same command id to finish bookkeeping.
-            return !started;
+              : runOutcome("started").pipe(
+                  Effect.as<WebhookRunResult>({ completed: true, status: "started" }),
+                ),
+          ),
+          Effect.catchTags({
+            WebhookDeliverySkipped: (skipped) =>
+              runOutcome("skipped").pipe(
+                Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
+                Effect.andThen(releaseFailedDelivery(deliveryId)),
+                Effect.as<WebhookRunResult>({
+                  completed: true,
+                  status: "skipped",
+                  reason: skipped.reason,
+                }),
+              ),
           }),
-        ),
-      );
-    });
+          // Dispatch success owns the replay key even if later bookkeeping fails.
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              const started = yield* Ref.get(dispatched);
+              const failure = Cause.squash(cause);
+              const busy =
+                !started &&
+                isScheduledTaskError(failure) &&
+                failure.message === "Schedule task is already running.";
+              yield* Effect.logWarning("Webhook dispatch failed", { taskId: task.id, cause });
+              yield* runOutcome(started ? "started" : "failed");
+              yield* markDeliveryFailed(
+                deliveryId,
+                started
+                  ? "The run started, but completion could not be recorded."
+                  : "The run failed to start.",
+              );
+              if (!started) {
+                yield* sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      const counted =
+                        yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'failed'
+                WHERE delivery_id = ${deliveryId} AND state = 'running' RETURNING delivery_id`;
+                      if (counted.length > 0)
+                        yield* sql`UPDATE scheduled_tasks SET run_count = run_count + 1
+                WHERE task_id = ${task.id} AND created_at = ${task.createdAt}`;
+                    }),
+                  )
+                  .pipe(Effect.mapError(dedupeError));
+                yield* releaseFailedDelivery(deliveryId);
+              }
+              // Pending windows retry the same command id to finish bookkeeping.
+              return {
+                completed: !started,
+                status: started
+                  ? ("started" as const)
+                  : busy
+                    ? ("busy" as const)
+                    : ("failed" as const),
+                ...(started ? {} : { reason: dispatchErrorMessage(cause) }),
+              };
+            }),
+          ),
+        );
+      },
+    );
+
+    const runWebhookDelivery = (task: ScheduledTask, deliveryId: string, prompt: string) =>
+      runWebhookDeliveryOutcome(task, deliveryId, prompt).pipe(Effect.map((r) => r.completed));
+
+    type CloudWebhookTriggerResult =
+      | WebhookTriggerResult
+      | { readonly _tag: "busy" }
+      | { readonly _tag: "dispatch_skipped"; readonly reason: string }
+      | { readonly _tag: "dispatch_failed"; readonly error: string };
+
+    type WebhookIngress =
+      | { readonly _tag: "external" }
+      | { readonly _tag: "cloud"; readonly dispatchId: string };
 
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
@@ -2769,7 +3266,7 @@ export const layer = Layer.effect(
     });
 
     const triggerWebhook: ScheduledTaskService["Service"]["triggerWebhook"] = (request) =>
-      triggerWebhookUnobserved(request).pipe(
+      triggerWebhookUnobserved(request, { _tag: "external" }).pipe(
         // Accepted deliveries may have queued a coalescing window.
         Effect.ensuring(pendingWebhooks.invalidate),
         Effect.tapError(() => observeDelivery(request, "error", undefined, undefined)),
@@ -2782,10 +3279,30 @@ export const layer = Layer.effect(
               request.relayDeliveryId === undefined ? "direct" : "relay",
           },
         }),
+      ) as Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
+
+    const triggerCloudWebhook = (
+      request: WebhookTriggerRequest,
+      dispatchId: string,
+    ): Effect.Effect<CloudWebhookTriggerResult, ScheduledTaskError> =>
+      triggerWebhookUnobserved(request, { _tag: "cloud", dispatchId }).pipe(
+        Effect.ensuring(pendingWebhooks.invalidate),
+        Effect.tapError(() => observeDelivery(request, "error", undefined, undefined)),
+        Metrics.withMetrics({ timer: Metrics.webhookDeliveryDuration }),
+        Effect.withSpan("ScheduledTaskService.triggerCloudWebhook", {
+          attributes: {
+            "scheduled_task.webhook.method": request.method,
+            "scheduled_task.webhook.body_bytes": request.body.byteLength,
+            "scheduled_task.webhook.source": "cloud",
+          },
+        }),
       );
 
     // triggerWebhook owns the operation span and its task-id annotation.
-    const triggerWebhookUnobserved = Effect.fnUntraced(function* (request: WebhookTriggerRequest) {
+    const triggerWebhookUnobserved = Effect.fnUntraced(function* (
+      request: WebhookTriggerRequest,
+      ingress: WebhookIngress,
+    ): Effect.fn.Return<CloudWebhookTriggerResult, ScheduledTaskError> {
       // Refused before any lookup or log, so a blocked hook neither runs nor records a delivery.
       if (webhookPolicyBlock !== undefined) {
         return yield* observeDelivery(request, "blocked_by_policy", undefined, undefined).pipe(
@@ -2819,6 +3336,20 @@ export const layer = Layer.effect(
       const schedule = task.schedule;
       if (schedule.type !== "webhook") return yield* notFound;
 
+      // Enforce strict ingress separation: cloud Bot webhooks ONLY run through the trusted
+      // internal cloud Worker path, never via direct local or T3 relay HTTP routes.
+      if (task.botId !== undefined) {
+        const ownerBot = yield* bots.load(task.botId).pipe(Effect.orElseSucceed(() => null));
+        if (ingress._tag === "external" && ownerBot?.bot.cloudMode !== undefined) {
+          return yield* notFound;
+        }
+        if (ingress._tag === "cloud" && ownerBot?.bot.cloudMode === undefined) {
+          return yield* notFound;
+        }
+      } else if (ingress._tag === "cloud") {
+        return yield* notFound;
+      }
+
       const now = yield* localNow;
       // Anyone can reach the tunnel directly and set the relay's header, so
       // a receive time is never later than now: a future one would pin the
@@ -2832,14 +3363,20 @@ export const layer = Layer.effect(
             );
       const observe = (outcome: WebhookDeliveryOutcome) =>
         observeDelivery(request, outcome, receivedAt, now);
+      const claimKey =
+        ingress._tag === "cloud" ? `cloud:${ingress.dispatchId}` : request.relayDeliveryId;
       const deliveryId = ScheduledTaskWebhookDeliveryId.make(
-        request.relayDeliveryId === undefined
-          ? `delivery:${yield* random
-              .uuidV4()
-              .pipe(
-                Effect.mapError((cause) => taskError("Could not generate delivery id.", { cause })),
-              )}`
-          : `delivery:relay:${request.relayDeliveryId}`,
+        ingress._tag === "cloud"
+          ? `delivery:cloud:${ingress.dispatchId}`
+          : request.relayDeliveryId === undefined
+            ? `delivery:${yield* random
+                .uuidV4()
+                .pipe(
+                  Effect.mapError((cause) =>
+                    taskError("Could not generate delivery id.", { cause }),
+                  ),
+                )}`
+            : `delivery:relay:${request.relayDeliveryId}`,
       );
       // Claimed in its own table, kept longer than the relay holds a request,
       // because the delivery log is trimmed. A rate-limited delivery stays
@@ -2847,33 +3384,126 @@ export const layer = Layer.effect(
       // would treat it as already delivered.
       let claimAcquired = false;
       const releaseClaim = <A>(result: A) =>
-        !claimAcquired || request.relayDeliveryId === undefined
+        !claimAcquired || claimKey === undefined
           ? Effect.succeed(result)
           : sql`
                 DELETE FROM scheduled_task_webhook_relay_deliveries
-                WHERE relay_delivery_id = ${request.relayDeliveryId}
+                WHERE relay_delivery_id = ${claimKey}
               `.pipe(Effect.ignore, Effect.as(result));
-      // From the claim until the run is forked nothing may interrupt: a
-      // request dropped in between (the relay hangs up after its timeout)
-      // would leave a claimed delivery that never runs, or a queue slot that
-      // is never released.
-      return yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          if (request.relayDeliveryId !== undefined) {
-            const claimed = yield* sql<{ relay_delivery_id: string }>`
+
+      type CloudImmediateContinuation = {
+        readonly _tag: "run_cloud_immediate";
+        readonly prompt: string;
+        readonly release: Effect.Effect<void>;
+      };
+
+      // From the claim until the run is forked (or handed to durable cloud execution) nothing may
+      // interrupt: a dropped request in between would leave a claimed delivery that never runs,
+      // or a queue slot that is never released.
+      const admission = yield* Effect.uninterruptible(
+        Effect.gen(function* (): Effect.fn.Return<
+          CloudWebhookTriggerResult | CloudImmediateContinuation,
+          ScheduledTaskError
+        > {
+          if (claimKey !== undefined) {
+            const insertClaim = () =>
+              sql<{ relay_delivery_id: string }>`
                 INSERT INTO scheduled_task_webhook_relay_deliveries
                   (relay_delivery_id, task_id, seen_at)
-                VALUES (${request.relayDeliveryId}, ${task.id}, ${iso(now)})
+                VALUES (${claimKey}, ${task.id}, ${iso(now)})
                 ON CONFLICT (relay_delivery_id) DO NOTHING
                 RETURNING relay_delivery_id
               `.pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not record webhook delivery.", { taskId: task.id, cause }),
-              ),
-            );
+                Effect.mapError((cause) =>
+                  taskError("Could not record webhook delivery.", { taskId: task.id, cause }),
+                ),
+              );
+            const claimed = yield* insertClaim();
             if (claimed.length === 0) {
-              yield* observe("duplicate");
-              return { _tag: "accepted" as const, deliveryId, outcome: "duplicate" as const };
+              if (ingress._tag === "cloud") {
+                if ((yield* Ref.get(activeCloudWebhookDeliveries)).has(deliveryId)) {
+                  return { _tag: "busy" as const };
+                }
+                const messageId = MessageId.make(
+                  `scheduled-task-message:${task.id}:webhook:${deliveryId}`,
+                );
+                const [launched] = yield* sql<{ run_id: string }>`
+                  SELECT run_id FROM ultra_bot_runs
+                  WHERE message_id = ${messageId} AND run_id <> ''
+                  LIMIT 1
+                `.pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.mapError((cause) =>
+                    taskError("Could not inspect cloud webhook run.", { taskId: task.id, cause }),
+                  ),
+                );
+                const [pendingRow] = yield* sql<{ delivery_id: string }>`
+                  SELECT delivery_id FROM scheduled_task_webhook_pending
+                  WHERE delivery_id = ${deliveryId}
+                     OR EXISTS (
+                       SELECT 1 FROM json_each(delivery_ids_json) WHERE value = ${deliveryId}
+                     )
+                  LIMIT 1
+                `.pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.mapError((cause) =>
+                    taskError("Could not inspect pending cloud webhook.", {
+                      taskId: task.id,
+                      cause,
+                    }),
+                  ),
+                );
+                const [resolvedRow] = yield* sql<{ outcome: string }>`
+                  SELECT outcome FROM scheduled_task_webhook_deliveries
+                  WHERE delivery_id = ${deliveryId}
+                    AND outcome IN ('filtered', 'duplicate', 'coalesced', 'disabled', 'expired', 'rejected_signature')
+                  LIMIT 1
+                `.pipe(
+                  NodeSqliteClient.readOnly,
+                  Effect.mapError((cause) =>
+                    taskError("Could not inspect cloud webhook delivery log.", {
+                      taskId: task.id,
+                      cause,
+                    }),
+                  ),
+                );
+                if (
+                  launched !== undefined ||
+                  pendingRow !== undefined ||
+                  resolvedRow !== undefined
+                ) {
+                  const outcome =
+                    resolvedRow?.outcome === "filtered"
+                      ? ("filtered" as const)
+                      : ("duplicate" as const);
+                  yield* observe(outcome);
+                  return { _tag: "accepted" as const, deliveryId, outcome };
+                }
+                // Prior attempt crashed after claiming but before durably launching or queuing.
+                // Clear orphaned claim + replay key and resume cleanly with deterministic ids.
+                yield* sql
+                  .withTransaction(
+                    Effect.gen(function* () {
+                      yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id = ${claimKey}`;
+                      yield* sql`DELETE FROM scheduled_task_webhook_replay_keys WHERE delivery_id = ${deliveryId}`;
+                    }),
+                  )
+                  .pipe(
+                    Effect.mapError((cause) =>
+                      taskError("Could not recover orphaned cloud webhook claim.", {
+                        taskId: task.id,
+                        cause,
+                      }),
+                    ),
+                  );
+                const reclaimed = yield* insertClaim();
+                if (reclaimed.length === 0) {
+                  return { _tag: "busy" as const };
+                }
+              } else {
+                yield* observe("duplicate");
+                return { _tag: "accepted" as const, deliveryId, outcome: "duplicate" as const };
+              }
             }
             claimAcquired = true;
             yield* sql`
@@ -2959,7 +3589,10 @@ export const layer = Layer.effect(
 
           const failedFilter = findFailedWebhookFilter(schedule.filters ?? [], request);
           if (failedFilter !== null) {
-            if (yield* takeFilteredLogSlot(task.id, DateTime.toEpochMillis(now))) {
+            if (
+              ingress._tag === "cloud" ||
+              (yield* takeFilteredLogSlot(task.id, DateTime.toEpochMillis(now)))
+            ) {
               yield* log("filtered", {
                 signatureVerified: signature !== null,
                 error: describeFailedWebhookFilter(failedFilter),
@@ -3027,7 +3660,9 @@ export const layer = Layer.effect(
                       deliveryId,
                       DateTime.toEpochMillis(now),
                       reserve,
-                      takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)),
+                      ingress._tag === "cloud"
+                        ? Effect.succeed(true)
+                        : takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)),
                       checkCapacity,
                       (ownerId) => replaceDeliveryRequest(ownerId, request),
                     ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
@@ -3035,7 +3670,8 @@ export const layer = Layer.effect(
                       outcome === "pending" ||
                       outcome === "coalesced" ||
                       (outcome === "duplicate" &&
-                        (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now))))
+                        (ingress._tag === "cloud" ||
+                          (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))))
                     )
                       yield* log(outcome === "pending" ? "accepted" : outcome, {
                         signatureVerified: signature !== null,
@@ -3120,7 +3756,10 @@ export const layer = Layer.effect(
                 reserveImmediate,
               ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               if (outcome === "duplicate") {
-                if (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
+                if (
+                  ingress._tag === "cloud" ||
+                  (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
+                )
                   yield* log("duplicate", { signatureVerified: signature !== null });
               } else
                 yield* log("accepted", {
@@ -3150,6 +3789,15 @@ export const layer = Layer.effect(
             } as const);
           }
           yield* observe("accepted");
+          if (ingress._tag === "cloud") {
+            // Hand off to durable awaited execution outside uninterruptible before cloud ACK.
+            claimAcquired = false;
+            return {
+              _tag: "run_cloud_immediate" as const,
+              prompt: rendered.prompt,
+              release,
+            };
+          }
           const permit = yield* webhookPermit(task.id);
           yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
             permit.withPermits(1),
@@ -3166,7 +3814,7 @@ export const layer = Layer.effect(
           Effect.onError(() =>
             Effect.all([
               releaseClaim(undefined),
-              (request.relayDeliveryId === undefined || claimAcquired
+              (claimKey === undefined || claimAcquired
                 ? releaseReplay(deliveryId)
                 : Effect.void
               ).pipe(Effect.ignore),
@@ -3174,6 +3822,39 @@ export const layer = Layer.effect(
           ),
         ),
       );
+
+      if (admission._tag !== "run_cloud_immediate") {
+        return admission;
+      }
+
+      const permit = yield* webhookPermit(task.id);
+      const outcome = yield* Effect.acquireUseRelease(
+        Ref.update(activeCloudWebhookDeliveries, (active) => new Set(active).add(deliveryId)),
+        () =>
+          runWebhookDeliveryOutcome(task, deliveryId, admission.prompt).pipe(
+            permit.withPermits(1),
+            withLocalTracing,
+          ),
+        () =>
+          Ref.update(activeCloudWebhookDeliveries, (active) => {
+            const next = new Set(active);
+            next.delete(deliveryId);
+            return next;
+          }).pipe(Effect.andThen(admission.release)),
+      );
+      if (outcome.status === "started") {
+        return { _tag: "accepted" as const, deliveryId, outcome: "accepted" as const };
+      }
+      if (outcome.status === "busy") {
+        return { _tag: "busy" as const };
+      }
+      if (outcome.status === "skipped") {
+        return { _tag: "dispatch_skipped" as const, reason: outcome.reason ?? "Skipped." };
+      }
+      return {
+        _tag: "dispatch_failed" as const,
+        error: outcome.reason ?? "The run failed to start.",
+      };
     });
 
     const dispatchPending = Effect.fn("ScheduledTaskService.dispatchPendingWebhooks", {
@@ -3300,43 +3981,258 @@ export const layer = Layer.effect(
       const CLOUD_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
       const CLOUD_SYNC_REJECTED_ERROR =
         "Cloud sync rejected this trigger (ownership conflict or deleted upstream).";
+      const CLOUD_SYNC_SKIPPED_PREFIX = "Cloud sync skipped: ";
+
+      interface CloudSyncMetaRow {
+        readonly revision: number;
+        readonly synced_revision: number;
+        readonly last_synced_time_zone: string | null;
+      }
+
+      interface CloudSyncIntentRow {
+        readonly entity_type: "bot" | "task";
+        readonly entity_id: string;
+        readonly intent: "delete" | "unlink" | "recreate" | "rotate_token" | "secret_changed";
+        readonly revision: number;
+      }
+
+      const readCloudSyncMetaAndIntents = () =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const [metaRow] = yield* sql<CloudSyncMetaRow>`
+                SELECT revision, synced_revision, last_synced_time_zone
+                FROM ultra_bot_cloud_sync_meta
+                WHERE singleton = 1
+              `;
+              const intents = yield* sql<CloudSyncIntentRow>`
+                SELECT entity_type, entity_id, intent, revision
+                FROM ultra_bot_cloud_sync_intents
+                ORDER BY revision ASC, entity_type ASC, entity_id ASC, intent ASC
+              `;
+              return {
+                meta: metaRow ?? { revision: 0, synced_revision: 0, last_synced_time_zone: null },
+                intents,
+              };
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly);
+
+      const readCloudSyncSnapshot = () =>
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const [metaRow] = yield* sql<CloudSyncMetaRow>`
+                SELECT revision, synced_revision, last_synced_time_zone
+                FROM ultra_bot_cloud_sync_meta
+                WHERE singleton = 1
+              `;
+              const intents = yield* sql<CloudSyncIntentRow>`
+                SELECT entity_type, entity_id, intent, revision
+                FROM ultra_bot_cloud_sync_intents
+                ORDER BY revision ASC, entity_type ASC, entity_id ASC, intent ASC
+              `;
+              const allBots = yield* bots.list();
+              const allRows = yield* sql<ScheduledTaskRow>`
+                SELECT
+                  task_id,
+                  title,
+                  prompt,
+                  enabled,
+                  schedule_json,
+                  project_id,
+                  thread_id,
+                  thread_mode,
+                  workspace_strategy_json,
+                  model_selection_json,
+                  runtime_mode,
+                  interaction_mode,
+                  created_by,
+                  creation_source,
+                  created_at,
+                  updated_at,
+                  next_run_at,
+                  last_run_at,
+                  last_run_status,
+                  last_run_error,
+                  run_count,
+                  bot_id,creator_bot_id,gate_script,
+                  webhook_token,
+                  webhook_secret
+                FROM scheduled_tasks
+                ORDER BY created_at DESC, task_id ASC
+              `;
+              return {
+                meta: metaRow ?? { revision: 0, synced_revision: 0, last_synced_time_zone: null },
+                intents,
+                allBots,
+                allRows,
+              };
+            }),
+          )
+          .pipe(NodeSqliteClient.readOnly);
+
+      const currentCloudTimeZone = () => {
+        const localTz = DateTime.zoneToString(DateTime.zoneMakeLocal());
+        return UltraBotCloud.isValidCloudTimeZone(localTz) ? localTz : "UTC";
+      };
 
       const syncCloudState = Effect.fn("ScheduledTaskService.syncCloudState")(
         function* () {
-          const snapshot = yield* Ref.get(cloudPending);
-          const allBots = yield* bots.list();
-          const cloudBots = allBots.filter(
+          const snapshot = yield* readCloudSyncSnapshot();
+          const cloudBots = snapshot.allBots.filter(
             (bot): bot is UltraBot & { readonly cloudMode: "pinned" | "any" } =>
               bot.cloudMode !== undefined,
           );
-          const hasTombstones =
-            snapshot.deletedBotIds.size > 0 ||
-            snapshot.deletedTaskIds.size > 0 ||
-            snapshot.unlinkedBotIds.size > 0;
-          if (cloudBots.length === 0 && !hasTombstones && !snapshot.dirty) return;
+          const hasPendingIntents = snapshot.intents.length > 0;
+          const isDirty = snapshot.meta.synced_revision < snapshot.meta.revision;
+          const runtimeBefore = yield* Ref.get(cloudRuntime);
+          if (cloudBots.length === 0 && !hasPendingIntents && !isDirty) {
+            if (!runtimeBefore.lastSyncOk) {
+              const nowMs = DateTime.toEpochMillis(yield* localNow);
+              yield* Ref.update(cloudRuntime, (state) => ({
+                ...state,
+                lastSyncAtMs: nowMs,
+                lastSyncOk: true,
+                lastSyncedTimeZone: currentCloudTimeZone(),
+              }));
+            }
+            return;
+          }
 
-          const cloudBotMap = new Map(cloudBots.map((bot) => [bot.id, bot]));
-          const allRows = yield* selectAllRows();
-          const timeZone = DateTime.zoneToString(DateTime.zoneMakeLocal());
+          const timeZone = currentCloudTimeZone();
+
+          // Index durable intents by entity/kind while keeping exact revision stamps for safe clearing.
+          const recreateBotIntents = new Map<string, CloudSyncIntentRow>();
+          const recreateTaskIntents = new Map<string, CloudSyncIntentRow>();
+          const rotatedTaskIntents = new Map<string, CloudSyncIntentRow>();
+          const secretChangedTaskIntents = new Map<string, CloudSyncIntentRow>();
+          const deleteBotIntents: CloudSyncIntentRow[] = [];
+          const unlinkBotIntents: CloudSyncIntentRow[] = [];
+          const deleteTaskIntents: CloudSyncIntentRow[] = [];
+          const dropInvalidIntents: CloudSyncIntentRow[] = [];
+
+          for (const intent of snapshot.intents) {
+            if (intent.entity_type === "bot") {
+              if (intent.intent === "recreate") recreateBotIntents.set(intent.entity_id, intent);
+              else if (intent.intent === "delete") deleteBotIntents.push(intent);
+              else if (intent.intent === "unlink") unlinkBotIntents.push(intent);
+            } else {
+              if (intent.intent === "recreate") recreateTaskIntents.set(intent.entity_id, intent);
+              else if (intent.intent === "rotate_token")
+                rotatedTaskIntents.set(intent.entity_id, intent);
+              else if (intent.intent === "secret_changed")
+                secretChangedTaskIntents.set(intent.entity_id, intent);
+              else if (intent.intent === "delete") deleteTaskIntents.push(intent);
+            }
+          }
+
+          // Validate & isolate bots per item so an invalid/legacy long-name bot never poisons inventory.
+          const validBots: Array<{
+            readonly botId: string;
+            readonly name: string;
+            readonly enabled: boolean;
+            readonly cloudMode: "pinned" | "any";
+            readonly recreate?: boolean;
+          }> = [];
+          const validBotMap = new Map<
+            string,
+            UltraBot & { readonly cloudMode: "pinned" | "any" }
+          >();
+          const allCloudBotMap = new Map(cloudBots.map((bot) => [bot.id, bot]));
+          const invalidBotReasons = new Map<string, string>();
+          const sentIntents: CloudSyncIntentRow[] = [];
+
+          for (const bot of cloudBots) {
+            const invalidReason = UltraBotCloud.validateCloudSyncBot({
+              botId: bot.id,
+              name: bot.name,
+              cloudMode: bot.cloudMode,
+            });
+            if (invalidReason !== null) {
+              invalidBotReasons.set(bot.id, invalidReason);
+              const recreateIntent = recreateBotIntents.get(bot.id);
+              if (recreateIntent) dropInvalidIntents.push(recreateIntent);
+              continue;
+            }
+            if (validBots.length >= UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC) {
+              invalidBotReasons.set(
+                bot.id,
+                `Cloud sync supports at most ${UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC} Bots per host.`,
+              );
+              continue;
+            }
+            const recreateIntent = recreateBotIntents.get(bot.id);
+            if (recreateIntent) sentIntents.push(recreateIntent);
+            validBotMap.set(bot.id, bot);
+            validBots.push({
+              botId: bot.id,
+              name: bot.name,
+              enabled:
+                bot.enabled &&
+                managedRuntimeModeDenial(managedPolicy.summary, bot.runtimeMode) === undefined,
+              cloudMode: bot.cloudMode,
+              ...(recreateIntent !== undefined ? { recreate: true } : {}),
+            });
+          }
+
+          interface SyncedTaskSnapshot {
+            readonly taskId: string;
+            readonly botId: string;
+            readonly createdAt: string;
+            readonly updatedAt: string;
+            readonly scheduleJson: string;
+            readonly enabled: number;
+            readonly botEnabled: boolean;
+            readonly botCloudMode: "pinned" | "any";
+          }
+
           const triggers: UltraBotCloud.CloudSyncTrigger[] = [];
+          const triggerIntentRows = new Map<string, ReadonlyArray<CloudSyncIntentRow>>();
+          const taskSnapshots = new Map<string, SyncedTaskSnapshot>();
+          const invalidTaskReasons = new Map<string, string>();
 
-          for (const row of allRows) {
+          for (const row of snapshot.allRows) {
             if (row.bot_id === null) continue;
-            const bot = cloudBotMap.get(row.bot_id);
+            const ownerBot = allCloudBotMap.get(row.bot_id);
+            if (ownerBot === undefined) continue;
+            const snap: SyncedTaskSnapshot = {
+              taskId: row.task_id,
+              botId: row.bot_id,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at,
+              scheduleJson: row.schedule_json,
+              enabled: row.enabled,
+              botEnabled: ownerBot.enabled,
+              botCloudMode: ownerBot.cloudMode,
+            };
+            taskSnapshots.set(row.task_id, snap);
+
+            const botInvalidReason = invalidBotReasons.get(row.bot_id);
+            if (botInvalidReason !== undefined) {
+              invalidTaskReasons.set(row.task_id, botInvalidReason);
+              continue;
+            }
+            const bot = validBotMap.get(row.bot_id);
             if (bot === undefined) continue;
+
             const schedule = yield* decodeScheduleJson(row.schedule_json).pipe(
               Effect.orElseSucceed(() => null),
             );
-            if (schedule === null) continue;
+            if (schedule === null) {
+              invalidTaskReasons.set(row.task_id, "Trigger schedule could not be decoded.");
+              continue;
+            }
             const localAllowed =
               row.enabled === 1 &&
               managedRuntimeModeDenial(managedPolicy.summary, bot.runtimeMode) === undefined &&
               !(schedule.type === "webhook" && webhookPolicyBlock !== undefined);
-            const rotated = snapshot.rotatedTaskIds.has(row.task_id);
-            const secretChanged = snapshot.secretChangedTaskIds.has(row.task_id);
-            const recreate =
-              snapshot.recreateTaskIds.has(row.task_id) || snapshot.recreateBotIds.has(row.bot_id);
-            triggers.push({
+            const rotatedIntent = rotatedTaskIntents.get(row.task_id);
+            const secretChangedIntent = secretChangedTaskIntents.get(row.task_id);
+            const recreateTaskIntent = recreateTaskIntents.get(row.task_id);
+            const recreate = recreateTaskIntent !== undefined || recreateBotIntents.has(row.bot_id);
+
+            const candidate: UltraBotCloud.CloudSyncTrigger = {
               taskId: row.task_id,
               botId: row.bot_id,
               title: row.title,
@@ -3347,71 +4243,138 @@ export const layer = Layer.effect(
               ...(schedule.type === "webhook"
                 ? {
                     ...(row.webhook_token !== null ? { webhookToken: row.webhook_token } : {}),
-                    ...(rotated ? { webhookTokenRotated: true } : {}),
-                    ...(secretChanged
+                    ...(rotatedIntent !== undefined ? { webhookTokenRotated: true } : {}),
+                    ...(secretChangedIntent !== undefined
                       ? { webhookSecret: row.webhook_secret, webhookSecretChanged: true }
                       : row.webhook_secret !== null
                         ? { webhookSecret: row.webhook_secret }
                         : {}),
                   }
                 : {}),
-            });
+            };
+            const triggerInvalidReason = UltraBotCloud.validateCloudSyncTrigger(candidate);
+            if (triggerInvalidReason !== null) {
+              invalidTaskReasons.set(row.task_id, triggerInvalidReason);
+              if (recreateTaskIntent) dropInvalidIntents.push(recreateTaskIntent);
+              if (rotatedIntent) dropInvalidIntents.push(rotatedIntent);
+              if (secretChangedIntent) dropInvalidIntents.push(secretChangedIntent);
+              continue;
+            }
+            if (triggers.length >= UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC) {
+              invalidTaskReasons.set(
+                row.task_id,
+                `Cloud sync supports at most ${UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC} triggers per host.`,
+              );
+              continue;
+            }
+            const attachedIntents: CloudSyncIntentRow[] = [];
+            if (recreateTaskIntent) attachedIntents.push(recreateTaskIntent);
+            if (rotatedIntent) attachedIntents.push(rotatedIntent);
+            if (secretChangedIntent) attachedIntents.push(secretChangedIntent);
+            triggerIntentRows.set(row.task_id, attachedIntents);
+            triggers.push(candidate);
           }
 
-          const response = yield* cloud.sync({
+          // Orphaned task/bot intents for entities that no longer exist in cloud inventory.
+          for (const [botId, intent] of recreateBotIntents) {
+            if (!allCloudBotMap.has(botId)) dropInvalidIntents.push(intent);
+          }
+          for (const intent of [
+            ...recreateTaskIntents.values(),
+            ...rotatedTaskIntents.values(),
+            ...secretChangedTaskIntents.values(),
+          ]) {
+            if (!taskSnapshots.has(intent.entity_id)) dropInvalidIntents.push(intent);
+          }
+
+          const deletedBotIds: string[] = [];
+          const unlinkedBotIds: string[] = [];
+          const deletedTaskIds: string[] = [];
+          let deferredIntents = false;
+
+          for (const intent of deleteBotIntents) {
+            if (!UltraBotCloud.isSafeCloudId(intent.entity_id)) {
+              dropInvalidIntents.push(intent);
+              continue;
+            }
+            if (deletedBotIds.length >= UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC) {
+              deferredIntents = true;
+              continue;
+            }
+            deletedBotIds.push(intent.entity_id);
+            sentIntents.push(intent);
+          }
+          for (const intent of unlinkBotIntents) {
+            if (!UltraBotCloud.isSafeCloudId(intent.entity_id)) {
+              dropInvalidIntents.push(intent);
+              continue;
+            }
+            if (unlinkedBotIds.length >= UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC) {
+              deferredIntents = true;
+              continue;
+            }
+            unlinkedBotIds.push(intent.entity_id);
+            sentIntents.push(intent);
+          }
+          for (const intent of deleteTaskIntents) {
+            if (!UltraBotCloud.isSafeCloudId(intent.entity_id)) {
+              dropInvalidIntents.push(intent);
+              continue;
+            }
+            if (deletedTaskIds.length >= UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC) {
+              deferredIntents = true;
+              continue;
+            }
+            deletedTaskIds.push(intent.entity_id);
+            sentIntents.push(intent);
+          }
+
+          const buildSyncPayload = (
+            currentTriggers: ReadonlyArray<UltraBotCloud.CloudSyncTrigger>,
+          ): UltraBotCloud.CloudSyncRequest => ({
             environmentId: cloud.environmentId,
             timeZone,
-            bots: cloudBots.map((bot) => ({
-              botId: bot.id,
-              name: bot.name,
-              enabled:
-                bot.enabled &&
-                managedRuntimeModeDenial(managedPolicy.summary, bot.runtimeMode) === undefined,
-              cloudMode: bot.cloudMode,
-              ...(snapshot.recreateBotIds.has(bot.id) ? { recreate: true } : {}),
-            })),
-            triggers,
-            ...(snapshot.deletedBotIds.size > 0
-              ? { deletedBotIds: [...snapshot.deletedBotIds] }
-              : {}),
-            ...(snapshot.deletedTaskIds.size > 0
-              ? { deletedTaskIds: [...snapshot.deletedTaskIds] }
-              : {}),
-            ...(snapshot.unlinkedBotIds.size > 0
-              ? { unlinkedBotIds: [...snapshot.unlinkedBotIds] }
-              : {}),
+            bots: validBots,
+            triggers: currentTriggers,
+            ...(deletedBotIds.length > 0 ? { deletedBotIds } : {}),
+            ...(deletedTaskIds.length > 0 ? { deletedTaskIds } : {}),
+            ...(unlinkedBotIds.length > 0 ? { unlinkedBotIds } : {}),
           });
 
-          const nowMs = DateTime.toEpochMillis(yield* localNow);
-          yield* Ref.update(cloudPending, (current) => {
-            const deletedBotIds = new Set(current.deletedBotIds);
-            for (const id of snapshot.deletedBotIds) deletedBotIds.delete(id);
-            const deletedTaskIds = new Set(current.deletedTaskIds);
-            for (const id of snapshot.deletedTaskIds) deletedTaskIds.delete(id);
-            const unlinkedBotIds = new Set(current.unlinkedBotIds);
-            for (const id of snapshot.unlinkedBotIds) unlinkedBotIds.delete(id);
-            const rotatedTaskIds = new Set(current.rotatedTaskIds);
-            for (const id of snapshot.rotatedTaskIds) rotatedTaskIds.delete(id);
-            const secretChangedTaskIds = new Set(current.secretChangedTaskIds);
-            for (const id of snapshot.secretChangedTaskIds) secretChangedTaskIds.delete(id);
-            const recreateBotIds = new Set(current.recreateBotIds);
-            for (const id of snapshot.recreateBotIds) recreateBotIds.delete(id);
-            const recreateTaskIds = new Set(current.recreateTaskIds);
-            for (const id of snapshot.recreateTaskIds) recreateTaskIds.delete(id);
-            return {
-              ...current,
-              dirty: current.version !== snapshot.version,
-              lastSyncAtMs: nowMs,
-              lastSyncedTimeZone: timeZone,
-              deletedBotIds,
-              deletedTaskIds,
-              unlinkedBotIds,
-              rotatedTaskIds,
-              secretChangedTaskIds,
-              recreateBotIds,
-              recreateTaskIds,
-            };
-          });
+          // Enforce the Worker's 256 KiB host API payload budget by quarantining overflow triggers.
+          const includedTriggers = [...triggers];
+          let payload = buildSyncPayload(includedTriggers);
+          while (
+            includedTriggers.length > 0 &&
+            UltraBotCloud.cloudSyncPayloadByteLength(payload) >
+              UltraBotCloud.CLOUD_MAX_HOST_API_BYTES
+          ) {
+            const dropped = includedTriggers.pop()!;
+            invalidTaskReasons.set(
+              dropped.taskId,
+              "Cloud sync payload exceeded the host size limit.",
+            );
+            triggerIntentRows.delete(dropped.taskId);
+            payload = buildSyncPayload(includedTriggers);
+          }
+          for (const included of includedTriggers) {
+            const attached = triggerIntentRows.get(included.taskId);
+            if (attached) {
+              for (const row of attached) sentIntents.push(row);
+            }
+          }
+
+          if (invalidBotReasons.size > 0 || invalidTaskReasons.size > 0) {
+            yield* Effect.logWarning(
+              "Ultra Bot cloud sync quarantined one or more invalid local items",
+              {
+                invalidBotCount: invalidBotReasons.size,
+                invalidTaskCount: invalidTaskReasons.size,
+              },
+            );
+          }
+
+          const response = yield* cloud.sync(payload);
 
           const rejectedBotSet = new Set(response.rejectedBotIds ?? []);
           const rejectedTaskSet = new Set(response.rejectedTaskIds ?? []);
@@ -3422,46 +4385,153 @@ export const layer = Layer.effect(
             });
           }
 
-          let updatedRows = false;
-          for (const item of response.triggers) {
-            if (rejectedTaskSet.has(item.taskId)) continue;
-            const updated = yield* sql<{ task_id: string }>`
-              UPDATE scheduled_tasks
-              SET next_run_at = ${item.nextRunAt},
-                  last_run_error = CASE
-                    WHEN last_run_error = ${CLOUD_SYNC_REJECTED_ERROR} THEN NULL
-                    ELSE last_run_error
-                  END
-              WHERE task_id = ${item.taskId}
-                AND (next_run_at IS NOT ${item.nextRunAt} OR last_run_error = ${CLOUD_SYNC_REJECTED_ERROR})
-              RETURNING task_id
-            `.pipe(Effect.orElseSucceed(() => []));
-            if (updated.length > 0) updatedRows = true;
-          }
+          const intentsToClear = [...sentIntents, ...dropInvalidIntents];
+          const updatedRows = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              // Only clear intents at or below the revision we actually synced so concurrent
+              // mutations (second token rotation, delete, unlink, etc.) are never dropped.
+              for (const intent of intentsToClear) {
+                yield* sql`
+                  DELETE FROM ultra_bot_cloud_sync_intents
+                  WHERE entity_type = ${intent.entity_type}
+                    AND entity_id = ${intent.entity_id}
+                    AND intent = ${intent.intent}
+                    AND revision <= ${intent.revision}
+                `;
+              }
+              if (!deferredIntents) {
+                yield* sql`
+                  UPDATE ultra_bot_cloud_sync_meta
+                  SET synced_revision = MAX(synced_revision, ${snapshot.meta.revision}),
+                      last_synced_time_zone = ${timeZone}
+                  WHERE singleton = 1
+                `;
+              } else {
+                yield* sql`
+                  UPDATE ultra_bot_cloud_sync_meta
+                  SET last_synced_time_zone = ${timeZone}
+                  WHERE singleton = 1
+                `;
+              }
 
-          for (const trigger of triggers) {
-            if (!rejectedTaskSet.has(trigger.taskId) && !rejectedBotSet.has(trigger.botId))
-              continue;
-            const updated = yield* sql<{ task_id: string }>`
-              UPDATE scheduled_tasks
-              SET next_run_at = NULL,
-                  last_run_error = ${CLOUD_SYNC_REJECTED_ERROR}
-              WHERE task_id = ${trigger.taskId}
-                AND last_run_status <> 'running'
-                AND (next_run_at IS NOT NULL OR last_run_error IS NOT ${CLOUD_SYNC_REJECTED_ERROR})
-              RETURNING task_id
-            `.pipe(Effect.orElseSucceed(() => []));
-            if (updated.length > 0) updatedRows = true;
-          }
+              let changed = false;
+              const syncedTriggerIds = new Set(includedTriggers.map((t) => t.taskId));
+              for (const item of response.triggers) {
+                if (rejectedTaskSet.has(item.taskId) || !syncedTriggerIds.has(item.taskId))
+                  continue;
+                const snap = taskSnapshots.get(item.taskId);
+                if (snap === undefined) continue;
+                // Guard sync apply against stale local versions and cloud->local unlinks.
+                const updated = yield* sql<{ task_id: string }>`
+                  UPDATE scheduled_tasks
+                  SET next_run_at = ${item.nextRunAt},
+                      last_run_error = CASE
+                        WHEN last_run_error = ${CLOUD_SYNC_REJECTED_ERROR}
+                          OR last_run_error LIKE ${`${CLOUD_SYNC_SKIPPED_PREFIX}%`}
+                        THEN NULL
+                        ELSE last_run_error
+                      END
+                  WHERE task_id = ${item.taskId}
+                    AND bot_id = ${snap.botId}
+                    AND created_at = ${snap.createdAt}
+                    AND updated_at = ${snap.updatedAt}
+                    AND schedule_json = ${snap.scheduleJson}
+                    AND enabled = ${snap.enabled}
+                    AND EXISTS (
+                      SELECT 1 FROM ultra_bots
+                      WHERE id = scheduled_tasks.bot_id
+                        AND json_extract(definition, '$.cloudMode') = ${snap.botCloudMode}
+                        AND json_extract(definition, '$.enabled') = ${snap.botEnabled ? 1 : 0}
+                    )
+                    AND (
+                      next_run_at IS NOT ${item.nextRunAt}
+                      OR last_run_error = ${CLOUD_SYNC_REJECTED_ERROR}
+                      OR last_run_error LIKE ${`${CLOUD_SYNC_SKIPPED_PREFIX}%`}
+                    )
+                  RETURNING task_id
+                `;
+                if (updated.length > 0) changed = true;
+              }
+
+              for (const trigger of includedTriggers) {
+                if (!rejectedTaskSet.has(trigger.taskId) && !rejectedBotSet.has(trigger.botId))
+                  continue;
+                const snap = taskSnapshots.get(trigger.taskId);
+                if (snap === undefined) continue;
+                const updated = yield* sql<{ task_id: string }>`
+                  UPDATE scheduled_tasks
+                  SET next_run_at = NULL,
+                      last_run_error = ${CLOUD_SYNC_REJECTED_ERROR}
+                  WHERE task_id = ${trigger.taskId}
+                    AND bot_id = ${snap.botId}
+                    AND created_at = ${snap.createdAt}
+                    AND updated_at = ${snap.updatedAt}
+                    AND schedule_json = ${snap.scheduleJson}
+                    AND enabled = ${snap.enabled}
+                    AND last_run_status <> 'running'
+                    AND EXISTS (
+                      SELECT 1 FROM ultra_bots
+                      WHERE id = scheduled_tasks.bot_id
+                        AND json_extract(definition, '$.cloudMode') = ${snap.botCloudMode}
+                        AND json_extract(definition, '$.enabled') = ${snap.botEnabled ? 1 : 0}
+                    )
+                    AND (next_run_at IS NOT NULL OR last_run_error IS NOT ${CLOUD_SYNC_REJECTED_ERROR})
+                  RETURNING task_id
+                `;
+                if (updated.length > 0) changed = true;
+              }
+
+              for (const [taskId, reason] of invalidTaskReasons) {
+                const snap = taskSnapshots.get(taskId);
+                if (snap === undefined) continue;
+                const message = `${CLOUD_SYNC_SKIPPED_PREFIX}${reason}`;
+                const updated = yield* sql<{ task_id: string }>`
+                  UPDATE scheduled_tasks
+                  SET next_run_at = NULL,
+                      last_run_error = ${message}
+                  WHERE task_id = ${taskId}
+                    AND bot_id = ${snap.botId}
+                    AND created_at = ${snap.createdAt}
+                    AND updated_at = ${snap.updatedAt}
+                    AND schedule_json = ${snap.scheduleJson}
+                    AND enabled = ${snap.enabled}
+                    AND last_run_status <> 'running'
+                    AND EXISTS (
+                      SELECT 1 FROM ultra_bots
+                      WHERE id = scheduled_tasks.bot_id
+                        AND json_extract(definition, '$.cloudMode') = ${snap.botCloudMode}
+                        AND json_extract(definition, '$.enabled') = ${snap.botEnabled ? 1 : 0}
+                    )
+                    AND (next_run_at IS NOT NULL OR last_run_error IS NOT ${message})
+                  RETURNING task_id
+                `;
+                if (updated.length > 0) changed = true;
+              }
+
+              return changed;
+            }),
+          );
+
+          const nowMs = DateTime.toEpochMillis(yield* localNow);
+          yield* Ref.update(cloudRuntime, (state) => ({
+            ...state,
+            lastSyncAtMs: nowMs,
+            lastSyncOk: true,
+            lastSyncedTimeZone: timeZone,
+          }));
 
           if (updatedRows) yield* notifyChanged;
         },
         cloudSyncPermit.withPermits(1),
         Effect.catch((cause) =>
-          Effect.logWarning("Ultra Bot cloud sync unavailable", {
-            operation: "sync",
-            status: UltraBotCloud.isUltraBotCloudError(cause) ? cause.status : undefined,
-          }),
+          Ref.update(cloudRuntime, (state) => ({ ...state, lastSyncOk: false })).pipe(
+            Effect.andThen(
+              Effect.logWarning("Ultra Bot cloud sync unavailable", {
+                operation: "sync",
+                status: UltraBotCloud.isUltraBotCloudError(cause) ? cause.status : undefined,
+              }),
+            ),
+          ),
         ),
       );
 
@@ -3470,8 +4540,14 @@ export const layer = Layer.effect(
         syncCloudState().pipe(Effect.forkIn(serviceScope), Effect.asVoid),
       );
 
+      interface CloudDispatchContext {
+        readonly pollServerTimeMs: number;
+        readonly pollReceivedAtMs: number;
+        readonly polledCloudMode: "pinned" | "any" | undefined;
+      }
+
       const executeCloudDispatch = Effect.fn("ScheduledTaskService.executeCloudDispatch")(
-        function* (dispatch: UltraBotCloud.CloudPollDispatch) {
+        function* (dispatch: UltraBotCloud.CloudPollDispatch, ctx: CloudDispatchContext) {
           const taskIdOption = decodeTaskId(dispatch.taskId);
           if (Option.isNone(taskIdOption)) {
             yield* cloud
@@ -3490,6 +4566,20 @@ export const layer = Layer.effect(
               ? yield* bots.load(dispatch.botId).pipe(Effect.orElseSucceed(() => null))
               : null;
 
+          const effectiveCloudMode = binding?.bot.cloudMode ?? ctx.polledCloudMode;
+          const shouldFailoverNack = effectiveCloudMode !== "pinned";
+
+          const nackForFailover = (error: string, retryAfterMs = 5_000) =>
+            cloud
+              .nack({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                retryable: true,
+                retryAfterMs,
+                error,
+              })
+              .pipe(Effect.ignore);
+
           const runtimeDenial =
             binding === null
               ? "Bot not found locally."
@@ -3503,16 +4593,8 @@ export const layer = Layer.effect(
             !task.enabled ||
             runtimeDenial !== undefined
           ) {
-            if (binding?.bot.cloudMode === "any") {
-              yield* cloud
-                .nack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  retryable: true,
-                  retryAfterMs: 5_000,
-                  error: "Host no longer eligible for this dispatch.",
-                })
-                .pipe(Effect.ignore);
+            if (shouldFailoverNack) {
+              yield* nackForFailover("Host no longer eligible for this dispatch.");
             } else {
               yield* cloud
                 .ack({
@@ -3524,6 +4606,61 @@ export const layer = Layer.effect(
             }
             return;
           }
+
+          // Validate a fresh lease locally AND with the Worker immediately before launching
+          // so expired or revoked grants always fail closed.
+          const validateAndRenewLease = Effect.gen(function* () {
+            const leaseExpiresMs = Date.parse(dispatch.leaseExpiresAt);
+            const currentHostMs = DateTime.toEpochMillis(yield* localNow);
+            const estimatedServerNowMs =
+              ctx.pollServerTimeMs + Math.max(0, currentHostMs - ctx.pollReceivedAtMs);
+            if (!Number.isFinite(leaseExpiresMs) || estimatedServerNowMs >= leaseExpiresMs) {
+              yield* Effect.logWarning("Refusing cloud dispatch with expired lease", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+              });
+              return false;
+            }
+            const renewed = yield* cloud
+              .renew({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                leaseMs: cloud.leaseMs,
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.catch((cause) =>
+                  Effect.logWarning("Refusing cloud dispatch after lease validation failed", {
+                    dispatchId: dispatch.dispatchId,
+                    taskId: dispatch.taskId,
+                    status: cause.status,
+                  }).pipe(Effect.as(false)),
+                ),
+              );
+            return renewed;
+          });
+
+          const withLeaseHeartbeat = <A, E, R>(work: Effect.Effect<A, E, R>) => {
+            const renewIntervalMs = Math.max(5_000, Math.floor(cloud.leaseMs / 3));
+            const heartbeatLoop = Effect.forever(
+              Effect.sleep(Duration.millis(renewIntervalMs)).pipe(
+                Effect.andThen(
+                  cloud
+                    .renew({
+                      dispatchId: dispatch.dispatchId,
+                      leaseToken: dispatch.leaseToken,
+                      leaseMs: cloud.leaseMs,
+                    })
+                    .pipe(Effect.ignore),
+                ),
+              ),
+            );
+            return Effect.acquireUseRelease(
+              Effect.forkIn(heartbeatLoop, serviceScope),
+              () => work,
+              (fiber) => Fiber.interrupt(fiber),
+            );
+          };
 
           if (dispatch.kind === "scheduled") {
             if (task.schedule.type === "webhook") {
@@ -3537,10 +4674,13 @@ export const layer = Layer.effect(
                 .pipe(Effect.ignore);
               return;
             }
+            if (!(yield* validateAndRenewLease)) return;
             const runExit = yield* Effect.exit(
-              runTask(task, "cloud_scheduled", undefined, undefined, {
-                dispatchId: dispatch.dispatchId,
-              }),
+              withLeaseHeartbeat(
+                runTask(task, "cloud_scheduled", undefined, undefined, {
+                  dispatchId: dispatch.dispatchId,
+                }),
+              ),
             );
             if (Exit.isFailure(runExit)) {
               const failure = Cause.squash(runExit.cause);
@@ -3548,27 +4688,51 @@ export const layer = Layer.effect(
                 isScheduledTaskError(failure) &&
                 failure.message === "Schedule task is already running.";
               if (busy) {
-                yield* cloud
-                  .nack({
-                    dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    retryable: true,
-                    retryAfterMs: 10_000,
-                    error: "Task already running on host.",
-                  })
-                  .pipe(Effect.ignore);
-              } else {
-                yield* cloud
-                  .ack({
-                    dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    outcome: "failed",
-                    error: UltraBotCloud.sanitizeCloudErrorMessage(
-                      dispatchErrorMessage(runExit.cause),
-                    ),
-                  })
-                  .pipe(Effect.ignore);
+                yield* nackForFailover("Task already running on host.", 10_000);
+                return;
               }
+              const eligibilityLost =
+                isScheduledTaskError(failure) &&
+                (failure.message === "Cloud Bot trigger is not enabled locally." ||
+                  failure.message === "Bot is paused." ||
+                  failure.message === "Schedule task not found." ||
+                  failure.message === "Bot no longer exists." ||
+                  failure.message === "Bot trigger no longer exists.");
+              if (eligibilityLost) {
+                if (shouldFailoverNack) {
+                  yield* nackForFailover("Host no longer eligible for this dispatch.");
+                } else {
+                  yield* cloud
+                    .ack({
+                      dispatchId: dispatch.dispatchId,
+                      leaseToken: dispatch.leaseToken,
+                      outcome: "disabled",
+                    })
+                    .pipe(Effect.ignore);
+                }
+                return;
+              }
+              yield* cloud
+                .ack({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "failed",
+                  error: UltraBotCloud.sanitizeCloudErrorMessage(
+                    dispatchErrorMessage(runExit.cause),
+                  ),
+                })
+                .pipe(Effect.ignore);
+              return;
+            }
+            if ("skippedReason" in runExit.value && runExit.value.skippedReason !== undefined) {
+              yield* cloud
+                .ack({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "skipped",
+                  error: UltraBotCloud.sanitizeCloudErrorMessage(runExit.value.skippedReason),
+                })
+                .pipe(Effect.ignore);
               return;
             }
             if (runExit.value.dispatchFailed) {
@@ -3594,7 +4758,7 @@ export const layer = Layer.effect(
             return;
           }
 
-          // Webhook dispatch: untrusted body stays strictly data framed by triggerWebhook + renderWebhookPrompt.
+          // Webhook dispatch: untrusted body stays strictly data framed by triggerCloudWebhook + renderWebhookPrompt.
           const payload = dispatch.webhook;
           if (payload === undefined || task.schedule.type !== "webhook") {
             yield* cloud
@@ -3608,16 +4772,8 @@ export const layer = Layer.effect(
             return;
           }
           if (webhookPolicyBlock !== undefined) {
-            if (binding.bot.cloudMode === "any") {
-              yield* cloud
-                .nack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  retryable: true,
-                  retryAfterMs: 5_000,
-                  error: "Webhook blocked by local host policy.",
-                })
-                .pipe(Effect.ignore);
+            if (shouldFailoverNack) {
+              yield* nackForFailover("Webhook blocked by local host policy.");
             } else {
               yield* cloud
                 .ack({
@@ -3634,14 +4790,18 @@ export const layer = Layer.effect(
             Effect.orElseSucceed(() => null),
           );
           if (creds?.token == null) {
-            yield* cloud
-              .ack({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                outcome: "skipped",
-                error: "Webhook trigger not configured locally.",
-              })
-              .pipe(Effect.ignore);
+            if (shouldFailoverNack) {
+              yield* nackForFailover("Webhook trigger not configured locally.");
+            } else {
+              yield* cloud
+                .ack({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "skipped",
+                  error: "Webhook trigger not configured locally.",
+                })
+                .pipe(Effect.ignore);
+            }
             return;
           }
           if (Buffer.byteLength(payload.bodyBase64, "base64") > CLOUD_WEBHOOK_MAX_BODY_BYTES) {
@@ -3655,30 +4815,27 @@ export const layer = Layer.effect(
               .pipe(Effect.ignore);
             return;
           }
+          if (!(yield* validateAndRenewLease)) return;
           const bodyBytes = new Uint8Array(Buffer.from(payload.bodyBase64, "base64"));
-          const webhookResult = yield* triggerWebhook({
-            hookId: task.id,
-            token: creds.token,
-            method: payload.method,
-            path: payload.path,
-            query: payload.query,
-            headers: payload.headers,
-            body: bodyBytes,
-            bodyText: new TextDecoder().decode(bodyBytes),
-            relayDeliveryId: `cloud:${dispatch.dispatchId}`,
-            receivedAt: payload.receivedAt,
-          }).pipe(Effect.exit);
+          const webhookResult = yield* withLeaseHeartbeat(
+            triggerCloudWebhook(
+              {
+                hookId: task.id,
+                token: creds.token,
+                method: payload.method,
+                path: payload.path,
+                query: payload.query,
+                headers: payload.headers,
+                body: bodyBytes,
+                bodyText: new TextDecoder().decode(bodyBytes),
+                receivedAt: payload.receivedAt,
+              },
+              dispatch.dispatchId,
+            ),
+          ).pipe(Effect.exit);
 
           if (Exit.isFailure(webhookResult)) {
-            yield* cloud
-              .nack({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                retryable: true,
-                retryAfterMs: 15_000,
-                error: "Local webhook dispatch error.",
-              })
-              .pipe(Effect.ignore);
+            yield* nackForFailover("Local webhook dispatch error.", 15_000);
             return;
           }
           switch (webhookResult.value._tag) {
@@ -3701,25 +4858,48 @@ export const layer = Layer.effect(
                 .pipe(Effect.ignore);
               break;
             }
-            case "rate_limited":
-              yield* cloud
-                .nack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  retryable: true,
-                  retryAfterMs: 30_000,
-                  error: "Host webhook rate limited.",
-                })
-                .pipe(Effect.ignore);
+            case "busy":
+              yield* nackForFailover("Task already running on host.", 10_000);
               break;
-            case "disabled":
+            case "dispatch_skipped":
+              if (shouldFailoverNack) {
+                yield* nackForFailover("Host no longer eligible for this dispatch.");
+              } else {
+                yield* cloud
+                  .ack({
+                    dispatchId: dispatch.dispatchId,
+                    leaseToken: dispatch.leaseToken,
+                    outcome: "disabled",
+                    error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.reason),
+                  })
+                  .pipe(Effect.ignore);
+              }
+              break;
+            case "dispatch_failed":
               yield* cloud
                 .ack({
                   dispatchId: dispatch.dispatchId,
                   leaseToken: dispatch.leaseToken,
-                  outcome: "disabled",
+                  outcome: "failed",
+                  error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.error),
                 })
                 .pipe(Effect.ignore);
+              break;
+            case "rate_limited":
+              yield* nackForFailover("Host webhook rate limited.", 30_000);
+              break;
+            case "disabled":
+              if (shouldFailoverNack) {
+                yield* nackForFailover("Host no longer eligible for this dispatch.");
+              } else {
+                yield* cloud
+                  .ack({
+                    dispatchId: dispatch.dispatchId,
+                    leaseToken: dispatch.leaseToken,
+                    outcome: "disabled",
+                  })
+                  .pipe(Effect.ignore);
+              }
               break;
             case "expired":
               yield* cloud
@@ -3742,13 +4922,17 @@ export const layer = Layer.effect(
               break;
             case "blocked_by_policy":
             case "not_found":
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "skipped",
-                })
-                .pipe(Effect.ignore);
+              if (shouldFailoverNack) {
+                yield* nackForFailover("Host no longer eligible for this dispatch.");
+              } else {
+                yield* cloud
+                  .ack({
+                    dispatchId: dispatch.dispatchId,
+                    leaseToken: dispatch.leaseToken,
+                    outcome: "skipped",
+                  })
+                  .pipe(Effect.ignore);
+              }
               break;
           }
         },
@@ -3758,50 +4942,73 @@ export const layer = Layer.effect(
         attributes: routineSpan,
       })(function* () {
         const nowMs = DateTime.toEpochMillis(yield* localNow);
-        const pending = yield* Ref.get(cloudPending);
-        const allBots = yield* bots.list().pipe(Effect.orElseSucceed(() => []));
+        const runtime = yield* Ref.get(cloudRuntime);
+        const { meta, intents } = yield* readCloudSyncMetaAndIntents();
+        const allBots: ReadonlyArray<UltraBot> = yield* bots
+          .list()
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<UltraBot>));
         const cloudBots = allBots.filter(
-          (bot): bot is UltraBot & { readonly cloudMode: "pinned" | "any" } =>
+          (bot): bot is Omit<UltraBot, "cloudMode"> & { readonly cloudMode: "pinned" | "any" } =>
             bot.cloudMode !== undefined,
         );
-        const hasTombstones =
-          pending.deletedBotIds.size > 0 ||
-          pending.deletedTaskIds.size > 0 ||
-          pending.unlinkedBotIds.size > 0;
+        const hasPendingIntents = intents.length > 0;
+        const isDirty = meta.synced_revision < meta.revision;
 
-        const currentTimeZone = DateTime.zoneToString(DateTime.zoneMakeLocal());
+        const currentTimeZone = currentCloudTimeZone();
         const timeZoneChanged =
           cloudBots.length > 0 &&
-          pending.lastSyncedTimeZone !== null &&
-          pending.lastSyncedTimeZone !== currentTimeZone;
+          runtime.lastSyncedTimeZone !== null &&
+          runtime.lastSyncedTimeZone !== currentTimeZone;
 
-        if (cloudBots.length === 0 && !pending.dirty && !hasTombstones) return;
+        if (cloudBots.length === 0 && !isDirty && !hasPendingIntents) return;
 
         if (
-          pending.dirty ||
-          hasTombstones ||
+          !runtime.lastSyncOk ||
+          isDirty ||
+          hasPendingIntents ||
           timeZoneChanged ||
-          (cloudBots.length > 0 && nowMs - pending.lastSyncAtMs >= CLOUD_RECONCILE_INTERVAL_MS)
+          (cloudBots.length > 0 && nowMs - runtime.lastSyncAtMs >= CLOUD_RECONCILE_INTERVAL_MS)
         ) {
           yield* syncCloudState();
         }
 
+        // Never poll obsolete jobs after a failed sync or while local state remains dirty.
+        const afterRuntime = yield* Ref.get(cloudRuntime);
+        const afterJournal = yield* readCloudSyncMetaAndIntents();
+        const cleanToPoll =
+          afterRuntime.lastSyncOk &&
+          afterJournal.meta.synced_revision >= afterJournal.meta.revision &&
+          afterJournal.intents.length === 0 &&
+          afterRuntime.lastSyncedTimeZone === currentCloudTimeZone();
+        if (!cleanToPoll) return;
+
         if (cloudBots.length === 0) return;
 
-        const afterSync = yield* Ref.get(cloudPending);
-        if (afterSync.lastPollAtMs > 0 && nowMs - afterSync.lastPollAtMs < cloud.pollIntervalMs) {
+        if (
+          afterRuntime.lastPollAtMs > 0 &&
+          nowMs - afterRuntime.lastPollAtMs < cloud.pollIntervalMs
+        ) {
           return;
         }
-        yield* Ref.update(cloudPending, (state) => ({ ...state, lastPollAtMs: nowMs }));
+        yield* Ref.update(cloudRuntime, (state) => ({ ...state, lastPollAtMs: nowMs }));
 
-        const eligibleBots = cloudBots.filter(
-          (bot) =>
-            bot.enabled &&
-            managedRuntimeModeDenial(managedPolicy.summary, bot.runtimeMode) === undefined,
-        );
+        const pollTimeZone = currentCloudTimeZone();
+        const eligibleBots = cloudBots
+          .filter(
+            (bot) =>
+              bot.enabled &&
+              managedRuntimeModeDenial(managedPolicy.summary, bot.runtimeMode) === undefined &&
+              UltraBotCloud.validateCloudSyncBot({
+                botId: bot.id,
+                name: bot.name,
+                cloudMode: bot.cloudMode,
+              }) === null,
+          )
+          .slice(0, UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC);
         if (eligibleBots.length === 0) return;
 
         const eligibleBotSet = new Set(eligibleBots.map((bot) => bot.id));
+        const polledBotModes = new Map(eligibleBots.map((bot) => [bot.id, bot.cloudMode]));
         const rows = yield* selectAllRows();
         const eligibleTaskIds: string[] = [];
         for (const row of rows) {
@@ -3811,17 +5018,31 @@ export const layer = Layer.effect(
           );
           if (schedule === null) continue;
           if (schedule.type === "webhook" && webhookPolicyBlock !== undefined) continue;
+          if (
+            UltraBotCloud.validateCloudSyncTrigger({
+              taskId: row.task_id,
+              botId: row.bot_id,
+              title: row.title,
+              timeZone: pollTimeZone,
+              schedule,
+              webhookToken: row.webhook_token,
+              webhookSecret: row.webhook_secret,
+            }) !== null
+          ) {
+            continue;
+          }
           eligibleTaskIds.push(row.task_id);
+          if (eligibleTaskIds.length >= UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC) break;
         }
         if (eligibleTaskIds.length === 0) return;
 
         const polled = yield* cloud
           .poll({
             environmentId: cloud.environmentId,
-            timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
+            timeZone: pollTimeZone,
             eligibleBotIds: [...eligibleBotSet],
             eligibleTaskIds,
-            maxClaims: 5,
+            maxClaims: 1,
             leaseMs: cloud.leaseMs,
           })
           .pipe(
@@ -3834,10 +5055,20 @@ export const layer = Layer.effect(
           );
         if (polled === null || polled.dispatches.length === 0) return;
 
-        yield* Effect.forEach(polled.dispatches, executeCloudDispatch, {
-          concurrency: 1,
-          discard: true,
-        });
+        const pollReceivedAtMs = DateTime.toEpochMillis(yield* localNow);
+        yield* Effect.forEach(
+          polled.dispatches,
+          (dispatch) =>
+            executeCloudDispatch(dispatch, {
+              pollServerTimeMs: polled.serverTimeMs,
+              pollReceivedAtMs,
+              polledCloudMode: polledBotModes.get(dispatch.botId),
+            }),
+          {
+            concurrency: 1,
+            discard: true,
+          },
+        );
       });
 
       yield* scheduler.register("ultra-bot-cloud", runCloudTick());
@@ -3845,7 +5076,7 @@ export const layer = Layer.effect(
 
     const botCommand: ScheduledTaskService["Service"]["botCommand"] = Effect.fn(
       "ScheduledTaskService.botCommand",
-    )(function* (input: BotCommand) {
+    )(function* (input: BotCommand, options?: BotCommandOptions) {
       const previous =
         input.type === "delete" || input.type === "setEnabled"
           ? yield* bots.load(input.id).pipe(Effect.orElseSucceed(() => null))
@@ -3853,42 +5084,45 @@ export const layer = Layer.effect(
             ? yield* bots.load(input.bot.id).pipe(Effect.orElseSucceed(() => null))
             : null;
 
-      const result = yield* bots.command(input, resumeTriggers);
-
-      if (input.type === "delete" && previous?.bot.cloudMode !== undefined) {
-        yield* markCloudDirty({ deletedBotId: input.id });
-      } else if (input.type === "setEnabled" && previous?.bot.cloudMode !== undefined) {
-        yield* markCloudDirty();
-      } else if (input.type === "save") {
-        if (previous?.bot.cloudMode !== undefined && input.bot.cloudMode === undefined) {
-          if (input.bot.enabled) {
-            yield* resumeTriggers(input.bot).pipe(Effect.ignore);
-          }
-          yield* markCloudDirty({ unlinkedBotId: input.bot.id });
-        } else if (input.bot.cloudMode !== undefined) {
-          const isIntentionalCloudLink = input.create || previous?.bot.cloudMode === undefined;
-          const relinkedTaskIds = isIntentionalCloudLink
-            ? yield* sql<{ task_id: string }>`
-                SELECT task_id FROM scheduled_tasks WHERE bot_id = ${input.bot.id}
-              `.pipe(
-                NodeSqliteClient.readOnly,
-                Effect.map((rows) => rows.map((row) => row.task_id)),
-                Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
-              )
-            : [];
-          yield* markCloudDirty({
-            clearDeletedBotId: input.bot.id,
-            clearUnlinkedBotId: input.bot.id,
-            ...(isIntentionalCloudLink
-              ? {
-                  recreateBotId: input.bot.id,
-                  ...(relinkedTaskIds.length > 0 ? { recreateTaskIds: relinkedTaskIds } : {}),
-                }
-              : {}),
+      // Reject invalid cloud Bot names/IDs when creating, enabling, or linking to cloud
+      // while preserving legacy local Bots and always allowing pause/unlink/delete.
+      if (input.type === "save" && input.bot.cloudMode !== undefined) {
+        const cloudMode = input.bot.cloudMode;
+        if (input.create || input.bot.enabled || previous?.bot.cloudMode === undefined) {
+          const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+            botId: input.bot.id,
+            name: input.bot.name,
+            cloudMode,
           });
+          if (cloudBotError !== null) {
+            return yield* taskError(cloudBotError);
+          }
         }
       }
 
+      const result = yield* bots.command(input, resumeTriggers, options);
+
+      let cloudRelevant = false;
+      if (input.type === "delete" && previous?.bot.cloudMode !== undefined) {
+        cloudRelevant = true;
+      } else if (input.type === "setEnabled" && previous?.bot.cloudMode !== undefined) {
+        cloudRelevant = true;
+      } else if (input.type === "save") {
+        if (previous?.bot.cloudMode !== undefined && input.bot.cloudMode === undefined) {
+          // Reload persisted Bot so preserveEnabled is respected before resuming local triggers.
+          const saved = yield* bots.load(input.bot.id).pipe(Effect.orElseSucceed(() => null));
+          if (saved?.bot.enabled === true) {
+            yield* resumeTriggers(saved.bot).pipe(Effect.ignore);
+          }
+          cloudRelevant = true;
+        } else if (input.bot.cloudMode !== undefined) {
+          cloudRelevant = true;
+        }
+      }
+
+      if (cloudRelevant) {
+        yield* wakeCloudSync();
+      }
       if (input.type !== "history") yield* notifyChanged;
       return result;
     });
