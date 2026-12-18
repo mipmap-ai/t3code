@@ -1,4 +1,6 @@
 import {
+  type BotCommand,
+  type BotResult,
   CommandId,
   type EnvironmentId,
   type ModelSelection,
@@ -7,7 +9,11 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskDeleteInput,
+  type ScheduledTaskDeleteResult,
+  type ScheduledTaskError,
   type ScheduledTaskListResult,
+  type ScheduledTaskMutationResult,
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
   type ScheduledTaskUpsertSchedule,
@@ -50,7 +56,13 @@ import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import { canManageTrigger } from "../scheduledTasks/UltraBots.ts";
+import {
+  type BotCallerGrant,
+  type BotCommandOptions,
+  type ScheduledTaskDeleteOptions,
+  type ScheduledTaskUpsertOptions,
+  canManageTrigger,
+} from "../scheduledTasks/UltraBots.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   type BotCloudMode,
@@ -88,6 +100,26 @@ type ExtendedScheduledTaskListResult = ScheduledTaskListResult & {
   readonly botFeatures?: BotFeatures | undefined;
 };
 
+/**
+ * Forward-compatible server-internal invocation surface for `ScheduledTaskService`.
+ * These extra arguments are never exposed over WS/RPC (`ws.ts` passes only the first arg).
+ */
+type ScheduledTaskServiceInternal = ScheduledTaskService.ScheduledTaskService["Service"] & {
+  readonly botCommand: (
+    input: BotCommand,
+    options?: BotCommandOptions,
+  ) => Effect.Effect<BotResult, ScheduledTaskError>;
+  readonly upsert: (
+    input: ScheduledTaskUpsertInput,
+    creatorBotId?: string,
+    options?: ScheduledTaskUpsertOptions,
+  ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
+  readonly delete: (
+    input: ScheduledTaskDeleteInput,
+    options?: ScheduledTaskDeleteOptions,
+  ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
+};
+
 const PEER_BOT_FIND_TIMEOUT = Duration.millis(5_000);
 const PEER_BOT_FIND_CONCURRENCY = 4;
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
@@ -102,6 +134,32 @@ const PeerBotFindTool = Tool.make(BOT_FIND_TOOL_NAME, {
 
 const fail = (code: OrchestratorMcpFailure["code"], message: string) =>
   new OrchestratorMcpFailure({ code, message });
+
+function mapScheduledTaskError(
+  fallbackCode: OrchestratorMcpFailure["code"],
+  prefix: string,
+  error: { readonly message: string },
+): OrchestratorMcpFailure {
+  const msg = error.message;
+  if (msg.includes("above caller limit") && msg.includes("runtime mode")) {
+    return fail("runtime_mode_escalation_denied", `${prefix}: ${msg}`);
+  }
+  if (msg.includes("above caller limit") && msg.includes("interaction mode")) {
+    return fail("interaction_mode_escalation_denied", `${prefix}: ${msg}`);
+  }
+  if (
+    msg.includes("scheduling:'all'") ||
+    msg.includes("scheduling permission denied") ||
+    msg.includes("limits threads to ") ||
+    msg.includes("policy does not allow")
+  ) {
+    return fail("capability_denied", `${prefix}: ${msg}`);
+  }
+  if (msg.includes("Bot is paused.") || msg.toLowerCase().includes("already exists")) {
+    return fail("invalid_request", `${prefix}: ${msg}`);
+  }
+  return fail(fallbackCode, `${prefix}: ${msg}`);
+}
 
 function readBotSkills(bot: ExtendedUltraBot): ReadonlyArray<string> {
   if (!Array.isArray(bot.skills)) return [];
@@ -309,6 +367,7 @@ export class BotManagementService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const scheduledTasksInternal = scheduledTasks as ScheduledTaskServiceInternal;
   const projects = yield* ProjectService.ProjectService;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -428,6 +487,45 @@ const make = Effect.gen(function* () {
     if (!withinLimits(provenance.caller.limits, bot)) return false;
     return triggers.every((trigger) => withinLimits(provenance.caller.limits, trigger));
   };
+
+  const callerGrant = (
+    provenance: CallerProvenance,
+    extra: Pick<BotCallerGrant, "requireEnabled" | "preserveEnabled"> = {},
+  ): BotCallerGrant => ({
+    maxRuntimeMode: provenance.caller.limits.runtimeMode,
+    maxInteractionMode: provenance.caller.limits.interactionMode,
+    allowElevatedScheduling:
+      (provenance.caller.limits.runtimeMode === "full-access" &&
+        provenance.caller.limits.interactionMode === "default") ||
+      provenance.callingBot?.scheduling === "all",
+    ...extra,
+  });
+
+  const verifyTriggerReplayAuthority = Effect.fn(
+    "BotManagementService.verifyTriggerReplayAuthority",
+  )(function* (provenance: CallerProvenance, bot: UltraBot, existingTask: ScheduledTask) {
+    if (existingTask.botId !== bot.id) {
+      return yield* fail(
+        "invalid_request",
+        `Task "${existingTask.id}" no longer belongs to Bot "${bot.id}".`,
+      );
+    }
+    if (!withinLimits(provenance.caller.limits, existingTask)) {
+      return yield* fail(
+        "runtime_mode_escalation_denied",
+        `Trigger "${existingTask.title}" now runs above this caller's limits.`,
+      );
+    }
+    if (
+      provenance.callingBot !== undefined &&
+      !canManageTrigger(provenance.callingBot, existingTask)
+    ) {
+      return yield* fail(
+        "capability_denied",
+        "Bot scheduling permission denied for this trigger; it was modified outside this Bot's authority.",
+      );
+    }
+  });
 
   const assertBotWithinCallerLimits = Effect.fn("BotManagementService.assertBotWithinCallerLimits")(
     function* (
@@ -1022,19 +1120,38 @@ const make = Effect.gen(function* () {
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
             };
 
-            yield* scheduledTasks
-              .botCommand({ type: "save", create: true, bot: nextBot })
+            const createOutcome = yield* scheduledTasksInternal
+              .botCommand(
+                { type: "save", create: true, bot: nextBot },
+                { grant: callerGrant(provenance) },
+              )
               .pipe(
-                Effect.mapError((error) =>
-                  fail("invalid_request", `Could not create Bot: ${error.message}`),
-                ),
+                Effect.as("created" as const),
+                Effect.catch((error) => {
+                  if (
+                    input.botId === undefined &&
+                    input.clientRequestId !== undefined &&
+                    error.message.toLowerCase().includes("already exists")
+                  ) {
+                    return Effect.succeed("already_exists" as const);
+                  }
+                  return Effect.fail(
+                    mapScheduledTaskError("invalid_request", "Could not create Bot", error),
+                  );
+                }),
               );
 
             const refreshed = yield* listTasksAndBots();
-            const saved =
-              ((refreshed.bots ?? []).find((candidate) => candidate.id === targetBotId) as
-                | ExtendedUltraBot
-                | undefined) ?? nextBot;
+            const found = (refreshed.bots ?? []).find(
+              (candidate) => candidate.id === targetBotId,
+            ) as ExtendedUltraBot | undefined;
+            if (createOutcome === "already_exists" && found === undefined) {
+              return yield* fail(
+                "invalid_request",
+                `Bot "${targetBotId}" already existed during concurrent creation and is no longer present.`,
+              );
+            }
+            const saved = found ?? nextBot;
             return {
               environmentId: scope.environmentId,
               environmentLabel: envLabel,
@@ -1152,11 +1269,16 @@ const make = Effect.gen(function* () {
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
             };
 
-            yield* scheduledTasks
-              .botCommand({ type: "save", create: false, bot: merged })
+            yield* scheduledTasksInternal
+              .botCommand(
+                { type: "save", create: false, bot: merged },
+                {
+                  grant: callerGrant(provenance, { preserveEnabled: input.enabled === undefined }),
+                },
+              )
               .pipe(
                 Effect.mapError((error) =>
-                  fail("invalid_request", `Could not update Bot: ${error.message}`),
+                  mapScheduledTaskError("invalid_request", "Could not update Bot", error),
                 ),
               );
 
@@ -1207,11 +1329,14 @@ const make = Effect.gen(function* () {
                 return yield* fail("capability_denied", policyDenial);
               }
             }
-            yield* scheduledTasks
-              .botCommand({ type: "setEnabled", id: existing.id, enabled: targetEnabled })
+            yield* scheduledTasksInternal
+              .botCommand(
+                { type: "setEnabled", id: existing.id, enabled: targetEnabled },
+                { grant: callerGrant(provenance) },
+              )
               .pipe(
                 Effect.mapError((error) =>
-                  fail("invalid_request", `Could not change Bot state: ${error.message}`),
+                  mapScheduledTaskError("invalid_request", "Could not change Bot state", error),
                 ),
               );
             const refreshed = yield* listTasksAndBots();
@@ -1245,11 +1370,11 @@ const make = Effect.gen(function* () {
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
             yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
-            yield* scheduledTasks
-              .botCommand({ type: "delete", id: existing.id })
+            yield* scheduledTasksInternal
+              .botCommand({ type: "delete", id: existing.id }, { grant: callerGrant(provenance) })
               .pipe(
                 Effect.mapError((error) =>
-                  fail("orchestration_error", `Could not delete Bot: ${error.message}`),
+                  mapScheduledTaskError("orchestration_error", "Could not delete Bot", error),
                 ),
               );
             return {
@@ -1291,15 +1416,18 @@ const make = Effect.gen(function* () {
             if (policyDenial !== undefined) {
               return yield* fail("capability_denied", policyDenial);
             }
-            const result = yield* scheduledTasks
-              .botCommand({
-                type: "run",
-                id: bot.id,
-                assignment: input.assignment?.trim() ?? "",
-              })
+            const result = yield* scheduledTasksInternal
+              .botCommand(
+                {
+                  type: "run",
+                  id: bot.id,
+                  assignment: input.assignment?.trim() ?? "",
+                },
+                { grant: callerGrant(provenance, { requireEnabled: true }) },
+              )
               .pipe(
                 Effect.mapError((error) =>
-                  fail("orchestration_error", `Could not run Bot: ${error.message}`),
+                  mapScheduledTaskError("orchestration_error", "Could not run Bot", error),
                 ),
               );
             if (result.threadId === undefined) {
@@ -1398,27 +1526,7 @@ const make = Effect.gen(function* () {
                   );
                 }
                 // Deterministic clientRequestId replay: never overwrite user modifications or exceed authority.
-                if (existingTask.botId !== bot.id) {
-                  return yield* fail(
-                    "invalid_request",
-                    `Task "${existingTask.id}" no longer belongs to Bot "${bot.id}".`,
-                  );
-                }
-                if (!withinLimits(provenance.caller.limits, existingTask)) {
-                  return yield* fail(
-                    "runtime_mode_escalation_denied",
-                    `Trigger "${existingTask.title}" now runs above this caller's limits.`,
-                  );
-                }
-                if (
-                  provenance.callingBot !== undefined &&
-                  !canManageTrigger(provenance.callingBot, existingTask)
-                ) {
-                  return yield* fail(
-                    "capability_denied",
-                    "Bot scheduling permission denied for this trigger; it was modified outside this Bot's authority.",
-                  );
-                }
+                yield* verifyTriggerReplayAuthority(provenance, bot, existingTask);
                 return {
                   environmentId: scope.environmentId,
                   environmentLabel: envLabel,
@@ -1448,13 +1556,60 @@ const make = Effect.gen(function* () {
                 createdBy: "agent",
                 creationSource: "mcp",
               };
-              const { task } = yield* scheduledTasks
-                .upsert(upsertInput, provenance.callingBot?.id)
+              const createOptions: ScheduledTaskUpsertOptions = {
+                requireAbsent: true,
+                grant: callerGrant(provenance),
+                expectedBotId: bot.id,
+                ...(provenance.callingBot ? { callingBotId: provenance.callingBot.id } : {}),
+              };
+              const createdOutcome = yield* scheduledTasksInternal
+                .upsert(upsertInput, provenance.callingBot?.id, createOptions)
                 .pipe(
-                  Effect.mapError((error) =>
-                    fail("invalid_request", `Could not create trigger: ${error.message}`),
-                  ),
+                  Effect.map((result) => ({ status: "created" as const, task: result.task })),
+                  Effect.catch((error) => {
+                    if (
+                      input.taskId === undefined &&
+                      deterministicTaskId !== undefined &&
+                      error.message.toLowerCase().includes("already exists")
+                    ) {
+                      return Effect.succeed({ status: "already_exists" as const });
+                    }
+                    return Effect.fail(
+                      mapScheduledTaskError("invalid_request", "Could not create trigger", error),
+                    );
+                  }),
                 );
+              if (createdOutcome.status === "already_exists") {
+                const [refreshed, racedTask] = yield* Effect.all([
+                  listTasksAndBots(),
+                  scheduledTasks
+                    .find(deterministicTaskId!)
+                    .pipe(
+                      Effect.mapError((error) =>
+                        fail("orchestration_error", `Could not inspect trigger: ${error.message}`),
+                      ),
+                    ),
+                ]);
+                const liveBot = (refreshed.bots ?? []).find(
+                  (candidate) => candidate.id === targetBotId,
+                );
+                if (liveBot === undefined || racedTask === null) {
+                  return yield* fail(
+                    "invalid_request",
+                    `Trigger "${deterministicTaskId}" already existed during concurrent creation and could not be verified.`,
+                  );
+                }
+                const liveBotTriggers = refreshed.tasks.filter((t) => t.botId === liveBot.id);
+                yield* assertBotWithinCallerLimits(provenance, liveBot, liveBotTriggers);
+                yield* verifyTriggerReplayAuthority(provenance, liveBot, racedTask);
+                return {
+                  environmentId: scope.environmentId,
+                  environmentLabel: envLabel,
+                  botId: liveBot.id,
+                  trigger: toTriggerInspect(racedTask),
+                };
+              }
+              const { task } = createdOutcome;
               return {
                 environmentId: scope.environmentId,
                 environmentLabel: envLabel,
@@ -1511,11 +1666,17 @@ const make = Effect.gen(function* () {
               createdBy: existingTask.createdBy,
               creationSource: existingTask.creationSource,
             };
-            const { task } = yield* scheduledTasks
-              .upsert(upsertInput, provenance.callingBot?.id)
+            const updateOptions: ScheduledTaskUpsertOptions = {
+              grant: callerGrant(provenance),
+              expectedBotId: bot.id,
+              preserveEnabled: input.enabled === undefined,
+              ...(provenance.callingBot ? { callingBotId: provenance.callingBot.id } : {}),
+            };
+            const { task } = yield* scheduledTasksInternal
+              .upsert(upsertInput, provenance.callingBot?.id, updateOptions)
               .pipe(
                 Effect.mapError((error) =>
-                  fail("invalid_request", `Could not update trigger: ${error.message}`),
+                  mapScheduledTaskError("invalid_request", "Could not update trigger", error),
                 ),
               );
             return {
@@ -1576,11 +1737,16 @@ const make = Effect.gen(function* () {
                 "Bot scheduling permission denied for this trigger.",
               );
             }
-            yield* scheduledTasks
-              .delete({ id: existingTask.id })
+            const deleteOptions: ScheduledTaskDeleteOptions = {
+              expectedBotId: bot.id,
+              grant: callerGrant(provenance),
+              ...(provenance.callingBot ? { callingBotId: provenance.callingBot.id } : {}),
+            };
+            yield* scheduledTasksInternal
+              .delete({ id: existingTask.id }, deleteOptions)
               .pipe(
                 Effect.mapError((error) =>
-                  fail("orchestration_error", `Could not delete trigger: ${error.message}`),
+                  mapScheduledTaskError("orchestration_error", "Could not delete trigger", error),
                 ),
               );
             return {

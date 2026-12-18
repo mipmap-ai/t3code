@@ -1,0 +1,391 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { expect, it } from "@effect/vitest";
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type ManagedPolicyDocument,
+  type RuntimeMode,
+  type UltraBot,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { UltraBotCloud } from "./UltraBotCloud.ts";
+import { type BotCallerGrant, makeBots } from "./UltraBots.ts";
+
+const PROJECT_ID = ProjectId.make("proj-ultrabots-test");
+const MODEL = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-test",
+} as const;
+
+function makeBot(id: string, overrides: Partial<UltraBot> = {}): UltraBot {
+  return {
+    id,
+    name: `Bot ${id}`,
+    description: "Test Bot",
+    instructions: "Original instructions",
+    enabled: true,
+    projectId: PROJECT_ID,
+    modelSelection: MODEL,
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+    threadMode: "new_thread",
+    scheduling: "disabled",
+    limitMinutes: null,
+    ...overrides,
+  };
+}
+
+function makeTestLayer(options?: {
+  readonly policy?: ManagedPolicyDocument;
+  readonly onLaunch?: (input: {
+    readonly threadId: ThreadId;
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: string;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<void>;
+}) {
+  const launched: Array<{
+    readonly threadId: ThreadId;
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: string;
+    readonly messageId: MessageId;
+  }> = [];
+  let runCounter = 0;
+
+  const layer = Layer.mergeAll(
+    Sqlite.layerMemory,
+    NodeCrypto.layer,
+    ManagedPolicy.layerTest(options?.policy),
+    Layer.succeed(UltraBotCloud, null),
+    Layer.succeed(ThreadManagementService.ThreadManagementService, {
+      getThreadShell: () => Effect.succeed(null),
+      dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
+      sendToThread: () => Effect.die("unexpected sendToThread"),
+      getThreadRecords: () => Effect.die("unused"),
+      interruptThread: () => Effect.die("unused"),
+    } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+    Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+      launch: (input: {
+        readonly threadId: ThreadId;
+        readonly runtimeMode: RuntimeMode;
+        readonly interactionMode: string;
+        readonly initialMessage: { readonly messageId: MessageId };
+      }) =>
+        Effect.gen(function* () {
+          const entry = {
+            threadId: input.threadId,
+            runtimeMode: input.runtimeMode,
+            interactionMode: input.interactionMode,
+            messageId: input.initialMessage.messageId,
+          };
+          launched.push(entry);
+          if (options?.onLaunch) {
+            yield* options.onLaunch(entry);
+          }
+          runCounter += 1;
+          return {
+            threadId: input.threadId,
+            projection: {
+              runs: [
+                {
+                  id: RunId.make(`run-${runCounter}`),
+                  userMessageId: input.initialMessage.messageId,
+                },
+              ],
+            },
+          };
+        }),
+    } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+  );
+
+  return { layer, launched };
+}
+
+it.effect(
+  "atomically revalidates enabled and runtime/interaction/scheduling grants under execution lock at run",
+  () => {
+    const launchEntered = Deferred.makeUnsafe<void>();
+    const releaseLaunch = Deferred.makeUnsafe<void>();
+    let gateNextLaunch = false;
+
+    const { layer, launched } = makeTestLayer({
+      onLaunch: () =>
+        gateNextLaunch
+          ? Effect.gen(function* () {
+              yield* Deferred.succeed(launchEntered, undefined);
+              yield* Deferred.await(releaseLaunch);
+            })
+          : Effect.void,
+    });
+
+    const lowGrant: BotCallerGrant = {
+      maxRuntimeMode: "approval-required",
+      maxInteractionMode: "plan",
+      allowElevatedScheduling: false,
+      requireEnabled: true,
+    };
+
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const noopResume = () => Effect.void;
+      const base = makeBot("bot-run-race");
+      yield* bots.command({ type: "save", create: true, bot: base }, noopResume);
+
+      // 1. Concurrent UI raises runtimeMode -> MCP run denied under lock, zero dispatch, zero ultra_bot_runs rows.
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...base, runtimeMode: "full-access" } },
+        noopResume,
+      );
+      const runtimeDenied = yield* Effect.flip(
+        bots.command({ type: "run", id: base.id, assignment: "Run 1" }, noopResume, {
+          grant: lowGrant,
+        }),
+      );
+      expect(runtimeDenied.message).toContain("runtime mode full-access");
+      expect(launched).toHaveLength(0);
+
+      // 2. Concurrent UI raises interactionMode -> MCP run denied under lock.
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...base, interactionMode: "default" } },
+        noopResume,
+      );
+      const interactionDenied = yield* Effect.flip(
+        bots.command({ type: "run", id: base.id, assignment: "Run 2" }, noopResume, {
+          grant: lowGrant,
+        }),
+      );
+      expect(interactionDenied.message).toContain("interaction mode default");
+      expect(launched).toHaveLength(0);
+
+      // 3. Concurrent UI raises scheduling:'all' -> MCP run denied under lock.
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...base, scheduling: "all" } },
+        noopResume,
+      );
+      const schedulingDenied = yield* Effect.flip(
+        bots.command({ type: "run", id: base.id, assignment: "Run 3" }, noopResume, {
+          grant: lowGrant,
+        }),
+      );
+      expect(schedulingDenied.message).toContain("scheduling:'all'");
+      expect(launched).toHaveLength(0);
+
+      // 4. Concurrent UI pauses Bot -> MCP run with requireEnabled:true denied under lock.
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...base, enabled: false } },
+        noopResume,
+      );
+      const pausedDenied = yield* Effect.flip(
+        bots.command({ type: "run", id: base.id, assignment: "Run 4" }, noopResume, {
+          grant: lowGrant,
+        }),
+      );
+      expect(pausedDenied.message).toBe("Bot is paused.");
+      expect(launched).toHaveLength(0);
+      const runRowsBefore = yield* sql`SELECT * FROM ultra_bot_runs WHERE bot_id=${base.id}`;
+      expect(runRowsBefore).toHaveLength(0);
+
+      // 5. Reverse interleaving: MCP run acquires execution lock first, UI raise waits until launch completes.
+      yield* bots.command({ type: "save", create: false, bot: base }, noopResume);
+      gateNextLaunch = true;
+      const runFiber = yield* Effect.forkChild(
+        bots.command({ type: "run", id: base.id, assignment: "Run 5" }, noopResume, {
+          grant: lowGrant,
+        }),
+      );
+      yield* Deferred.await(launchEntered);
+
+      let uiSaveCompleted = false;
+      const uiSaveFiber = yield* Effect.forkChild(
+        bots
+          .command(
+            { type: "save", create: false, bot: { ...base, runtimeMode: "full-access" } },
+            noopResume,
+          )
+          .pipe(Effect.tap(() => Effect.sync(() => (uiSaveCompleted = true)))),
+      );
+      yield* Effect.yieldNow;
+      expect(uiSaveCompleted).toBe(false);
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.runtimeMode).toBe("approval-required");
+
+      yield* Deferred.succeed(releaseLaunch, undefined);
+      yield* Fiber.join(runFiber);
+      yield* Fiber.join(uiSaveFiber);
+      expect(uiSaveCompleted).toBe(true);
+      expect((yield* bots.load(base.id)).bot.runtimeMode).toBe("full-access");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "prevents untrusted MCP caller from modifying, toggling, or deleting a Bot after concurrent permission raise",
+  () => {
+    const { layer } = makeTestLayer();
+    const lowGrant: BotCallerGrant = {
+      maxRuntimeMode: "approval-required",
+      maxInteractionMode: "plan",
+      allowElevatedScheduling: false,
+    };
+
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      let resumeCalls = 0;
+      const resumeSpy = () =>
+        Effect.sync(() => {
+          resumeCalls += 1;
+        });
+
+      const base = makeBot("bot-raised-edit", { enabled: false });
+      yield* bots.command({ type: "save", create: true, bot: base }, resumeSpy);
+
+      // Concurrent UI raises Bot to full-access + scheduling:'all'.
+      const raised = {
+        ...base,
+        instructions: "Trusted UI instructions",
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        scheduling: "all" as const,
+      };
+      yield* bots.command({ type: "save", create: false, bot: raised }, resumeSpy);
+
+      // Untrusted MCP edit (even trying to write low-privilege fields) MUST fail and keep UI state intact.
+      const editErr = yield* Effect.flip(
+        bots.command(
+          {
+            type: "save",
+            create: false,
+            bot: { ...base, instructions: "Hijacked by low-privilege caller", enabled: true },
+          },
+          resumeSpy,
+          { grant: lowGrant },
+        ),
+      );
+      expect(editErr.message).toContain("scheduling:'all'");
+
+      // Untrusted MCP setEnabled(true) MUST fail and MUST NOT call resume.
+      const toggleErr = yield* Effect.flip(
+        bots.command({ type: "setEnabled", id: base.id, enabled: true }, resumeSpy, {
+          grant: lowGrant,
+        }),
+      );
+      expect(toggleErr.message).toContain("scheduling:'all'");
+
+      // Untrusted MCP delete MUST fail and keep Bot intact.
+      const deleteErr = yield* Effect.flip(
+        bots.command({ type: "delete", id: base.id }, resumeSpy, { grant: lowGrant }),
+      );
+      expect(deleteErr.message).toContain("scheduling:'all'");
+
+      expect(resumeCalls).toBe(0);
+      const current = (yield* bots.load(base.id)).bot;
+      expect(current.instructions).toBe("Trusted UI instructions");
+      expect(current.runtimeMode).toBe("full-access");
+      expect(current.scheduling).toBe("all");
+      expect(current.enabled).toBe(false);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "prevents premature resume/live re-enable on concurrent pause, policy denial, duplicate create, and incomplete wake retry",
+  () => {
+    const policy: ManagedPolicyDocument = {
+      schemaVersion: 1,
+      organization: "Example Corp",
+      limits: {
+        maxRuntimeMode: "approval-required",
+      },
+    };
+    const { layer, launched } = makeTestLayer({ policy });
+
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      let resumeCalls = 0;
+      const resumeSpy = () =>
+        Effect.sync(() => {
+          resumeCalls += 1;
+        });
+
+      // 1. Concurrent UI pause during stale MCP patch with preserveEnabled:true MUST keep Bot paused and never call resume.
+      const bot = makeBot("bot-preserve-paused", { enabled: true });
+      yield* bots.command({ type: "save", create: true, bot }, resumeSpy);
+      yield* bots.command({ type: "setEnabled", id: bot.id, enabled: false }, resumeSpy);
+      yield* bots.command(
+        {
+          type: "save",
+          create: false,
+          bot: { ...bot, description: "Patched while paused", enabled: true },
+        },
+        resumeSpy,
+        {
+          grant: {
+            maxRuntimeMode: "approval-required",
+            maxInteractionMode: "plan",
+            allowElevatedScheduling: false,
+            preserveEnabled: true,
+          },
+        },
+      );
+      const afterPatch = (yield* bots.load(bot.id)).bot;
+      expect(afterPatch.description).toBe("Patched while paused");
+      expect(afterPatch.enabled).toBe(false);
+      expect(resumeCalls).toBe(0);
+
+      // 2. Duplicate create:true MUST fail without overwriting or calling resume.
+      const dupErr = yield* Effect.flip(
+        bots.command(
+          { type: "save", create: true, bot: { ...bot, enabled: true, instructions: "Overwrite" } },
+          resumeSpy,
+        ),
+      );
+      expect(dupErr.message).toBe("Bot already exists.");
+      expect((yield* bots.load(bot.id)).bot.enabled).toBe(false);
+      expect(resumeCalls).toBe(0);
+
+      // 3. setEnabled(true) on a persisted full-access Bot blocked by ManagedPolicy MUST fail before calling resume.
+      const highBotJson = JSON.stringify(
+        makeBot("bot-policy-blocked", { enabled: false, runtimeMode: "full-access" }),
+      );
+      yield* sql`INSERT INTO ultra_bots(id,definition) VALUES('bot-policy-blocked',${highBotJson})`;
+      const policyErr = yield* Effect.flip(
+        bots.command({ type: "setEnabled", id: "bot-policy-blocked", enabled: true }, resumeSpy),
+      );
+      expect(policyErr.message).toContain("Example Corp limits threads to Supervised.");
+      expect((yield* bots.load("bot-policy-blocked")).bot.enabled).toBe(false);
+      expect(resumeCalls).toBe(0);
+
+      // 4. Retrying an incomplete wake (prior ultra_bot_runs row with empty run_id) after Bot was paused MUST NOT dispatch.
+      const retryMsgId = MessageId.make("msg-incomplete-retry");
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${retryMsgId},${bot.id},${ThreadId.make("thread:prior-1")},'','Retry',NULL,NULL,${now},'new_thread',NULL)`;
+      const wakeRetryErr = yield* Effect.flip(
+        bots.wake(bot.id, CommandId.make("cmd-retry"), retryMsgId, "Retry", undefined, {
+          maxRuntimeMode: "approval-required",
+          maxInteractionMode: "plan",
+          allowElevatedScheduling: false,
+          requireEnabled: true,
+        }),
+      );
+      expect(wakeRetryErr.message).toBe("Bot is paused.");
+      expect(launched).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  },
+);
