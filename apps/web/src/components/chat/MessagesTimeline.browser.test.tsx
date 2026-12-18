@@ -435,6 +435,10 @@ describe("MessagesTimeline work rows", () => {
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
     await heading.click();
+    // The streamed reply retargets the smooth scroll that expanding the heading just started.
+    const scrolled = new Promise<Event>((resolve) =>
+      viewport.addEventListener("scrollend", resolve, { once: true }),
+    );
     await screen.rerender(
       <MessagesTimeline
         {...props}
@@ -444,9 +448,9 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
-    // Live follow uses native smooth scrolling while working, which can run past vi.waitFor's
-    // 1 s default over ~3,000 px of expanded and streamed content under load.
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), { timeout: 5_000 });
+    await scrolled;
+    expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
