@@ -434,6 +434,7 @@ describe("MessagesTimeline work rows", () => {
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    const previousBottom = viewport.scrollHeight;
     await heading.click();
     await screen.rerender(
       <MessagesTimeline
@@ -444,6 +445,29 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
+    // Live follow uses native smooth scrolling across the expanded turn and streamed reply,
+    // and overlapping retargets can suppress scrollend in Chromium. Verify follow starts
+    // moving past the previous bottom and brings the end of the streamed reply into view
+    // before checking the final settle.
+    await vi.waitFor(() =>
+      expect(viewport.scrollTop + viewport.clientHeight).toBeGreaterThan(previousBottom),
+    );
+    const lastStreamedParagraph = screen.getByText("Streamed reply", { exact: true }).last();
+    await expect.element(lastStreamedParagraph).toBeInTheDocument();
+    await new Promise<void>((resolve) => {
+      const observer = new IntersectionObserver(
+        (observations) => {
+          if (observations.some((entry) => entry.isIntersecting)) {
+            observer.disconnect();
+            resolve();
+          }
+        },
+        { root: viewport },
+      );
+      onTestFinished(() => observer.disconnect());
+      observer.observe(lastStreamedParagraph.element());
+    });
+    expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
   });
 

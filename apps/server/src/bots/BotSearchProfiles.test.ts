@@ -962,6 +962,152 @@ describe("BotSearchProfiles", () => {
     );
 
     it.effect(
+      "recovers automatically after extended rate limits and stops on hard 429 denials",
+      () =>
+        Effect.gen(function* () {
+          const rateLimitedBot = makeBot("bot-rate-limited", {
+            name: "Release Digest",
+            instructions: "Track production releases and compile weekly engineering rollout notes.",
+          });
+          const denials = [
+            {
+              bot: makeBot("bot-hard-denied", {
+                name: "Billing Sentinel",
+                instructions: "Review invoice exports and reconcile failed subscription charges.",
+              }),
+              detail:
+                "API Error (429): insufficient_quota - You exceeded your current quota, please check your plan and billing details.",
+            },
+            {
+              bot: makeBot("bot-monthly", { name: "Monthly Ledger" }),
+              detail: "429: Monthly usage limit reached.",
+            },
+            {
+              bot: makeBot("bot-upgrade", { name: "Upgrade Planner" }),
+              detail: "429: Upgrade your plan to continue.",
+            },
+          ];
+          const bots = [rateLimitedBot, ...denials.map(({ bot }) => bot)];
+          const expectedSummary =
+            "Monitors software deployments, compiles changelog digests, and flags release regression risks.";
+
+          const attemptsByBot = new Map<string, number>();
+
+          const harness = yield* makeSyntheticHarness({
+            initial: { bots, tasks: [] },
+            profileOptions: {
+              debounce: "750 millis",
+              concurrency: 1,
+              initialRetryDelay: "5 seconds",
+              maxRetryDelay: "5 minutes",
+              maxRetryAttempts: 6,
+            },
+            generate: (input) =>
+              Effect.gen(function* () {
+                const denial = denials.find(({ bot }) => input.message.includes(bot.name));
+                const key =
+                  denial?.bot.id ??
+                  (input.message.includes(rateLimitedBot.name) ? rateLimitedBot.id : "other");
+                const count = (attemptsByBot.get(key) ?? 0) + 1;
+                attemptsByBot.set(key, count);
+
+                if (denial) {
+                  return yield* new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: denial.detail,
+                  });
+                }
+
+                if (key === "bot-rate-limited" && count <= 8) {
+                  return yield* new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail:
+                      "Claude CLI command failed: API Error: Request rejected (429) · This request would exceed your account’s rate limit. Please try again later.",
+                  });
+                }
+
+                return { title: expectedSummary };
+              }),
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(harness.runnerLayer);
+              yield* flushFiber;
+
+              // Initial attempt after 750ms debounce.
+              yield* TestClock.adjust("750 millis");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 1);
+              for (const { bot } of denials) {
+                assert.strictEqual(attemptsByBot.get(bot.id), 1, bot.name);
+              }
+
+              // Exhaust all 6 fast exponential retries: 5s, 10s, 20s, 40s, 80s, 160s (7 attempts total).
+              yield* TestClock.adjust("5 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("10 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("20 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("40 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("80 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("160 seconds");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 7);
+              for (const { bot } of denials) {
+                assert.strictEqual(attemptsByBot.get(bot.id), 1, bot.name);
+              }
+              assert.strictEqual((yield* readCurrentBotSearchProfiles(bots, [])).size, 0);
+
+              // Cooldown 1 (15m): no attempts during sleep, single probe at 15m, and no follow-up fast burst.
+              yield* TestClock.adjust("14 minutes");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 7);
+
+              yield* TestClock.adjust("1 minute");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 8);
+
+              yield* TestClock.adjust("6 minutes");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 8);
+
+              // Cooldown 2 (30m from attempt 8): recovers automatically without any new snapshot or restart.
+              yield* TestClock.adjust("23 minutes");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 8);
+
+              yield* TestClock.adjust("1 minute");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 9);
+              for (const { bot } of denials) {
+                assert.strictEqual(attemptsByBot.get(bot.id), 1, bot.name);
+              }
+
+              const profiles = yield* readCurrentBotSearchProfiles(bots, []);
+              assert.strictEqual(profiles.size, 1);
+              assert.strictEqual(profiles.get("bot-rate-limited"), expectedSummary);
+              for (const { bot } of denials) {
+                assert.isUndefined(profiles.get(bot.id), bot.name);
+              }
+
+              // No spurious retries after recovery or for the permanent billing denial.
+              yield* TestClock.adjust("2 hours");
+              yield* flushFiber;
+              assert.strictEqual(attemptsByBot.get("bot-rate-limited"), 9);
+              for (const { bot } of denials) {
+                assert.strictEqual(attemptsByBot.get(bot.id), 1, bot.name);
+              }
+              assert.isUndefined(attemptsByBot.get("other"));
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+
+    it.effect(
       "omits suspect model output, never logs raw instructions/secrets, and respects project/policy model selection",
       () =>
         Effect.gen(function* () {
