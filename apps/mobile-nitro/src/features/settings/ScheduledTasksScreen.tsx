@@ -1659,14 +1659,12 @@ function ScheduledTaskEditor(props: {
               offersOnce: offersOnce || trigger.persisted,
               webhookDenial,
               persistedNextRunAt: liveTriggerTask?.nextRunAt,
-              preferSavedWhenClean: true,
               resolve: m,
             });
             const resolvedTitle = resolveBotTriggerTitle(trigger, botTriggers, {
               nowMs,
               timeZone: tasksData?.timeZone,
               locale,
-              preferSavedWhenClean: true,
               resolve: m,
             });
             const detail = formatBotTriggerDetail({

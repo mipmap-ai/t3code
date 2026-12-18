@@ -112,7 +112,32 @@ describe("botTriggerDraft", () => {
     expect(formatBotIntervalSummary(6 * 60 * 60_000)).toBe("Every 6 hours");
     expect(formatBotIntervalSummary(24 * 60 * 60_000)).toBe("Every 1 day");
     expect(formatBotIntervalSummary(90_000)).toBe("Every 90 seconds");
-    expect(formatBotIntervalSummary(1_000)).toBe("Every 1 second");
+    expect(formatBotIntervalSummary(1_000)).toBe("Every 1 minute");
+  });
+
+  it("keeps the pending slot and one-minute effective cadence for legacy sub-minute triggers", () => {
+    const nowMs = Date.parse("2026-12-17T10:00:00.000Z");
+    const draft = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "interval", everyMs: 30_000 },
+      nextRunAt: "2026-12-17T10:00:45.000Z",
+    });
+    const renamed = { ...draft, name: "Renamed", dirty: true };
+    const schedule = botTriggerScheduleFromDraft(renamed);
+    expect(schedule).toEqual({ type: "interval", everyMs: 60_000 });
+    for (const state of [
+      draft,
+      renamed,
+      reconcileSavedBotTriggerDraft(renamed, schedule ?? undefined),
+    ]) {
+      const forecast = computeBotTriggerForecast(state, { nowMs });
+      expect(forecast.summary).toBe("Every 1 minute");
+      expect(forecast.runs.map((date) => date.toISOString())).toEqual([
+        "2026-12-17T10:00:45.000Z",
+        "2026-12-17T10:01:45.000Z",
+        "2026-12-17T10:02:45.000Z",
+      ]);
+    }
   });
 
   it("uses persisted nextRunAt for existing interval previews until the interval changes", () => {

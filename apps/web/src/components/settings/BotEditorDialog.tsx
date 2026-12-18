@@ -409,7 +409,6 @@ function BotEditorForm({
         timeZone,
         locale,
         timestampFormat,
-        preferSavedWhenClean: true,
         resolve: messages,
       }),
     );
@@ -1011,7 +1010,6 @@ function BotEditorForm({
                     offersOnce: offersOnce || trigger.persisted,
                     webhookDenial,
                     persistedNextRunAt: liveTask?.nextRunAt,
-                    preferSavedWhenClean: true,
                     resolve: messages,
                   });
                   const firstRun = forecast.runs[0];

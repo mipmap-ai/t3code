@@ -27,6 +27,7 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  formatBotIntervalSummary,
   resolveBotTriggerTitle,
   resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
@@ -202,7 +203,9 @@ function describeSchedule(
     );
   }
   if (task.schedule.type === "interval")
-    return formatScheduledTaskInterval(task.schedule.everyMs, resolve);
+    return task.botId
+      ? formatBotIntervalSummary(task.schedule.everyMs, resolve)
+      : formatScheduledTaskInterval(task.schedule.everyMs, resolve);
   const days = task.schedule.weekdays?.length
     ? repeatLabel(task.schedule.weekdays, resolve, locale)
     : resolve(msg("Every day"));
@@ -1787,14 +1790,12 @@ function TaskForm({
                 offersOnce: offersOnce || trigger.persisted,
                 webhookDenial,
                 persistedNextRunAt: liveTriggerTask?.nextRunAt,
-                preferSavedWhenClean: true,
                 resolve: m,
               });
               const resolvedTitle = resolveBotTriggerTitle(trigger, botTriggers, {
                 nowMs,
                 timeZone: tasks.data?.timeZone,
                 locale,
-                preferSavedWhenClean: true,
                 resolve: m,
               });
               const detail = formatBotTriggerDetail({

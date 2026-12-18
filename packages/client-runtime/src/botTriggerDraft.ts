@@ -71,7 +71,7 @@ export interface BotTriggerDraft {
   readonly intervalUnit: BotIntervalUnit;
   /** True when editing a legacy task whose saved interval was below 1 minute. */
   readonly legacySubMinuteInterval: boolean;
-  /** Persisted interval duration in ms when loaded/saved; used to detect actual interval changes. */
+  /** Effective cadence in ms, including the scheduler minimum for legacy intervals. */
   readonly savedEveryMs?: number | null | undefined;
   /**
    * Non-whole-minute persisted interval (>= 1 min, e.g. 90_000 ms) preserved verbatim on rename/edit
@@ -287,7 +287,10 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     intervalAmount: interval.amount,
     intervalUnit: interval.unit,
     legacySubMinuteInterval: interval.legacySubMinute,
-    savedEveryMs: schedule.type === "interval" ? schedule.everyMs : null,
+    savedEveryMs:
+      schedule.type === "interval"
+        ? Math.max(schedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS)
+        : null,
     preservedEveryMs,
     savedNextRunAt: task.nextRunAt,
     savedEnabled: task.enabled,
@@ -716,7 +719,7 @@ export function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): st
 }
 
 export function formatBotIntervalSummary(everyMs: number, resolve: M = mFallback): string {
-  const every = formatBotIntervalMs(everyMs, resolve);
+  const every = formatBotIntervalMs(Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS), resolve);
   return resolve(msg`Every ${{ every }}`);
 }
 
@@ -738,7 +741,6 @@ export function computeBotTriggerForecast(
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
     readonly persistedNextRunAt?: string | null | undefined;
-    readonly preferSavedWhenClean?: boolean | undefined;
     readonly resolve?: M | undefined;
   },
 ): BotTriggerForecast {
@@ -754,17 +756,8 @@ export function computeBotTriggerForecast(
   });
 
   if (draft.mode === "interval") {
-    const useSavedLegacySubMinute =
-      options.preferSavedWhenClean === true &&
-      draft.persisted &&
-      !draft.dirty &&
-      draft.legacySubMinuteInterval &&
-      draft.savedEveryMs != null &&
-      draft.savedEveryMs > 0;
-    const everyMs = useSavedLegacySubMinute
-      ? draft.savedEveryMs
-      : effectiveIntervalMsFromDraft(draft);
-    if ((error !== null && !useSavedLegacySubMinute) || everyMs === null) {
+    const everyMs = effectiveIntervalMsFromDraft(draft);
+    if (error !== null || everyMs === null) {
       return { runs: [], summary: resolve(msg("Interval")), cadenceHint: "", error };
     }
     const summary = formatBotIntervalSummary(everyMs, resolve);
@@ -983,7 +976,6 @@ export function computeBotTriggerActivePreview(
     readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
     readonly persistedNextRunAt?: string | null | undefined;
-    readonly preferSavedWhenClean?: boolean | undefined;
     readonly resolve?: M | undefined;
   },
 ): BotTriggerActivePreview {
@@ -997,7 +989,6 @@ export function computeBotTriggerActivePreview(
     offersOnce: options.offersOnce,
     webhookDenial: options.webhookDenial,
     persistedNextRunAt: options.persistedNextRunAt,
-    preferSavedWhenClean: options.preferSavedWhenClean,
     resolve,
   });
   const displayZone = draft.mode === "fixed" ? options.timeZone : undefined;
@@ -1056,7 +1047,6 @@ export function resolveBotTriggerTitle(
     readonly timeZone?: string | undefined;
     readonly locale?: string;
     readonly timestampFormat?: TimestampFormat;
-    readonly preferSavedWhenClean?: boolean | undefined;
     readonly resolve?: M;
   },
 ): string {
@@ -1146,7 +1136,7 @@ export function reconcileSavedBotTriggerDraft(
   const nextEveryMs =
     draft.mode === "interval"
       ? savedSchedule?.type === "interval"
-        ? savedSchedule.everyMs
+        ? Math.max(savedSchedule.everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS)
         : effectiveIntervalMsFromDraft(draft)
       : null;
   const intervalChanged =
