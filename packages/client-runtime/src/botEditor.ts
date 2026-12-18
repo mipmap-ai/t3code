@@ -25,7 +25,7 @@ export type UltraBotExtension = {
 export type UltraBotWithFeatures = UltraBot & UltraBotExtension;
 
 export const MAX_BOT_SKILLS = 64;
-export const MAX_BOT_SKILL_NAME_LENGTH = 128;
+const MAX_BOT_SKILL_NAME_LENGTH = 128;
 
 const DISALLOWED_SKILL_CHARS = /[\p{Cc}\p{Cs}]/u;
 

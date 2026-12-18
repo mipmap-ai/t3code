@@ -506,13 +506,6 @@ export function useScheduledTask(
   return tasksQuery.data?.tasks.find((task) => task.id === scheduledTaskId);
 }
 
-export function useScheduledTaskTitle(
-  environmentId: EnvironmentId,
-  scheduledTaskId: ScheduledTaskId | undefined,
-): string | undefined {
-  return useScheduledTask(environmentId, scheduledTaskId)?.title;
-}
-
 export function FoldedMessageHeader(props: {
   icon: LucideIcon;
   label: string;

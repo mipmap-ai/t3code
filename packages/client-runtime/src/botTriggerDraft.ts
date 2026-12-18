@@ -35,7 +35,7 @@ export const BOT_INTERVAL_UNIT_MINUTES: Record<BotIntervalUnit, number> = {
 };
 
 /** 3,650 days (10 years), matching the Bot prototype upper bound. */
-export const MAX_BOT_INTERVAL_MINUTES = 5_256_000;
+const MAX_BOT_INTERVAL_MINUTES = 5_256_000;
 
 export const BOT_INTERVAL_PRESETS: ReadonlyArray<{
   readonly amount: number;
@@ -48,7 +48,7 @@ export const BOT_INTERVAL_PRESETS: ReadonlyArray<{
   { amount: 1, unit: "days" },
 ];
 
-export const BOT_WEBHOOK_SIGNATURE_DEFAULTS = {
+const BOT_WEBHOOK_SIGNATURE_DEFAULTS = {
   signatureHeader: "x-hub-signature-256",
   signatureEncoding: "hex" as const,
   signaturePrefix: "sha256=",
@@ -682,7 +682,7 @@ function shortWeekday(day: number, locale: string): string {
   );
 }
 
-export function formatBotIntervalAmount(
+function formatBotIntervalAmount(
   amount: number,
   unit: BotIntervalUnit,
   resolve: M = mFallback,
@@ -702,7 +702,7 @@ export function formatBotIntervalAmount(
   );
 }
 
-export function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): string {
+function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): string {
   if (everyMs > 0 && everyMs % 86_400_000 === 0) {
     return formatBotIntervalAmount(everyMs / 86_400_000, "days", resolve);
   }

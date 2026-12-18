@@ -34,7 +34,7 @@ import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 
-export const BOT_SEARCH_PROFILE_VERSION = "v1";
+const BOT_SEARCH_PROFILE_VERSION = "v1";
 
 const DEFAULT_DEBOUNCE = Duration.millis(750);
 const DEFAULT_CONCURRENCY = 2;
