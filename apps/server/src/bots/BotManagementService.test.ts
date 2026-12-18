@@ -196,6 +196,7 @@ function createHarness(options?: {
     ThreadId,
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>
   >;
+  readonly onMessageLookup?: () => Effect.Effect<void>;
   readonly cloudEnabled?: boolean;
   readonly wrapScheduledTaskService?: (
     base: ScheduledTaskService.ScheduledTaskService["Service"],
@@ -304,7 +305,7 @@ function createHarness(options?: {
             if (message !== undefined) found.set(messageId, message);
           }
         }
-        return Effect.succeed(found);
+        return Effect.as(options?.onMessageLookup?.() ?? Effect.void, found);
       },
       ensureLegacyTranscript: () => Effect.void,
       getThreadSnapshot: (id: ThreadId) =>
@@ -3467,6 +3468,29 @@ it.effect(
         });
 
         // Build isolated remote peer context and seed matching botId on peer host.
+        const inventory = Effect.gen(function* () {
+          const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+          const { bots, tasks } = yield* schedules.list();
+          return { bots, tasks };
+        });
+        const seedTrigger = (title: string) =>
+          Effect.gen(function* () {
+            const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+            yield* schedules.upsert({
+              botId: sharedBotId,
+              title,
+              prompt: "Check the saved assignment",
+              enabled: false,
+              schedule: { type: "interval", everyMs: 3_600_000 },
+              projectId: PROJECT_ID,
+              threadId: null,
+              threadMode: "new_thread",
+              workspaceStrategy: { type: "root" },
+              modelSelection: DEFAULT_MODEL,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+            });
+          });
         const peerCtx = yield* Layer.build(remoteHarness.fullLayer);
         const remoteSeedScope = makeThreadScope(USER_THREAD_ID, { environmentId: ENV_REMOTE });
         yield* Effect.gen(function* () {
@@ -3482,6 +3506,7 @@ it.effect(
             },
           );
           expect(createdRemote.ok).toBe(true);
+          yield* seedTrigger("Remote check");
           // Even if a viewer is subscribed on the peer host, forwarded calls must never activate peer UI.
           const remoteViewers = yield* ThreadViewers.ThreadViewers;
           const peerQueue = yield* remoteViewers.openBotSettingsQueue(USER_THREAD_ID, peerSession);
@@ -3546,9 +3571,11 @@ it.effect(
             }),
         };
 
+        let onMessageLookup: Effect.Effect<void> = Effect.void;
         const localHarness = createHarness({
           environmentId: ENV_LOCAL,
           environmentLabel: "Main Mac",
+          onMessageLookup: () => onMessageLookup,
           env: {},
           peerForwarding,
           extraThreads: [
@@ -3576,6 +3603,13 @@ it.effect(
             },
           );
           expect(createdLocal.ok).toBe(true);
+          yield* seedTrigger("Local check");
+          const beforeLocal = yield* inventory;
+          const beforeRemote = yield* inventory.pipe(Effect.provide(peerCtx));
+          expect(beforeLocal.bots?.map((bot) => bot.id)).toEqual([sharedBotId]);
+          expect(beforeRemote.bots?.map((bot) => bot.id)).toEqual([sharedBotId]);
+          expect(beforeLocal.tasks.map((task) => task.title)).toEqual(["Local check"]);
+          expect(beforeRemote.tasks.map((task) => task.title)).toEqual(["Remote check"]);
 
           // 2. Offline name lookup works when Jev semantic model is unconfigured.
           const offlineFind = yield* localHarness.callTool<BotFindResult>(
@@ -3805,6 +3839,42 @@ it.effect(
           viewers.recordUserMessageSession(USER_THREAD_ID, promotedSteerMsgId, originSession);
           viewers.recordUserMessageSession(USER_THREAD_ID, unreadSteerMsgId, otherSession);
 
+          // A second device can submit a steer while the final sender lookup is still awaiting its result.
+          for (const environmentId of [ENV_LOCAL, ENV_REMOTE]) {
+            for (const status of ["pending", "running"] as const) {
+              let reads = 0;
+              onMessageLookup = Effect.gen(function* () {
+                if (++reads === 2) {
+                  yield* upsertSteerOutbox(
+                    "effect:steer:during-lookup",
+                    mobileSteerMsgId,
+                    status,
+                  ).pipe(Effect.orDie);
+                  turnItemsByThread.set(USER_THREAD_ID, [
+                    makeSteerItem(userMsgId, 100, {
+                      inputIntent: "turn_start",
+                      creationSource: "web",
+                    }),
+                    makeSteerItem(mobileSteerMsgId, 105),
+                  ]);
+                }
+              });
+              const interrupted = yield* localHarness.callTool<BotManageResult>(
+                userScope,
+                "t3_bots_manage",
+                { action: "open_settings", environmentId, botId: sharedBotId },
+              );
+              onMessageLookup = Effect.void;
+              expect(reads).toBe(2);
+              expect(interrupted.ok).toBe(false);
+              if (!interrupted.ok) expect(interrupted.error.code).toBe("parent_not_active");
+              expect(yield* Queue.clear(originReceived)).toEqual([]);
+              expect(yield* Queue.clear(otherReceived)).toEqual([]);
+              yield* clearSteerOutbox();
+              turnItemsByThread.delete(USER_THREAD_ID);
+            }
+          }
+
           // Orchestrator writes steer items as completed before provider delivery; fail closed when unconfirmed, pending, running, or failed.
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
@@ -3837,11 +3907,15 @@ it.effect(
             expect(yield* Queue.clear(otherReceived)).toEqual([]);
           }
 
+          // An older failed steer must not veto a newer confirmed turn or promotion.
+          const failedMessageId = MessageId.make("msg-failed-earlier");
+          yield* upsertSteerOutbox("effect:steer:failed-earlier", failedMessageId, "failed");
           // Once provider delivery succeeds, confirmed human steer takes ownership while a provider-buffered unread steer does not.
           yield* upsertSteerOutbox("effect:steer:mobile-1", mobileSteerMsgId, "succeeded");
           yield* upsertSteerOutbox("effect:steer:unread-1", unreadSteerMsgId, "succeeded");
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(failedMessageId, 103),
             makeSteerItem(mobileSteerMsgId, 105),
             makeSteerItem(unreadSteerMsgId, 106, { status: "pending" }),
           ]);
@@ -3862,6 +3936,7 @@ it.effect(
           // Promoted queued steer fails closed while pending/running and routes exclusively to the promoting device once succeeded.
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(failedMessageId, 103),
             makeSteerItem(mobileSteerMsgId, 105),
             makeSteerItem(promotedSteerMsgId, 106, {
               inputIntent: "promoted_queued_to_steer",
@@ -4048,10 +4123,19 @@ it.effect(
           );
           expect(noClientNav.ok).toBe(true);
           if (!noClientNav.ok) return;
-          expect(noClientNav.value.navigation?.status).toBe("no_active_client");
-          expect(noClientNav.value.navigation?.deliveredClients).toBe(0);
-          expect(noClientNav.value.navigation?.message).toContain("Joker");
-          expect(noClientNav.value.navigation?.message).toContain("Main Mac");
+          const noClientResult = {
+            environmentId: ENV_LOCAL,
+            environmentLabel: "Main Mac",
+            botId: sharedBotId,
+            navigation: {
+              status: "no_active_client",
+              botName: "Joker",
+              deliveredClients: 0,
+              message:
+                'Verified Bot "Joker" (bot-joker-shared) on Main Mac (env-local), but no active client supporting Bot settings navigation is currently viewing this thread from the requesting session. No UI change occurred and no Bot settings were modified or run. Open Bots -> "Joker" on Main Mac.',
+            },
+          };
+          expect(noClientNav.value).toStrictEqual(noClientResult);
           expect(yield* Queue.clear(otherReceived)).toEqual([]);
 
           // Non-mutating lower-mode thread: fails closed (no_active_client, zero broadcast) when originating session is unknown.
@@ -4070,8 +4154,7 @@ it.effect(
           );
           expect(lowModeNav.ok).toBe(true);
           if (!lowModeNav.ok) return;
-          expect(lowModeNav.value.navigation?.status).toBe("no_active_client");
-          expect(lowModeNav.value.navigation?.deliveredClients).toBe(0);
+          expect(lowModeNav.value).toStrictEqual(noClientResult);
           expect(yield* Queue.clear(unknownOriginQueue)).toEqual([]);
 
           // 5. Denied / stale / invalid callers are rejected without emitting anything.
@@ -4143,7 +4226,18 @@ it.effect(
             if (!denied.ok) expect(denied.error.code).toBe("capability_denied");
           }
 
-          // Confirm Bot stayed completely untouched and never ran.
+          // Opening either editor leaves both full definitions, assignments, and run histories intact.
+          expect(yield* inventory).toStrictEqual(beforeLocal);
+          expect(yield* inventory.pipe(Effect.provide(peerCtx))).toStrictEqual(beforeRemote);
+          const remoteHistory = yield* remoteHarness
+            .callTool<BotManageResult>(remoteSeedScope, "t3_bots_manage", {
+              action: "history",
+              environmentId: ENV_REMOTE,
+              botId: sharedBotId,
+            })
+            .pipe(Effect.provide(peerCtx));
+          expect(remoteHistory.ok).toBe(true);
+          if (remoteHistory.ok) expect(remoteHistory.value.runs).toEqual([]);
           const history = yield* localHarness.callTool<BotManageResult>(
             userScope,
             "t3_bots_manage",

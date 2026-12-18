@@ -337,7 +337,8 @@ it.effect(
         query: "Settings",
         candidates: namedCandidates,
       }).pipe(Effect.provideService(HostProcess.Environment, {}));
-      expect(bareSettings.matches.map((m) => m.name)).toContain("Settings");
+      expect(bareSettings.source).toBe("fallback");
+      expect(bareSettings.matches.map((match) => match.botId)).toEqual(["bot-3", "bot-4", "bot-7"]);
 
       const page1 = yield* discoverBots({
         candidates: largeLibrary,

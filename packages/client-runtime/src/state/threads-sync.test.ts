@@ -2623,9 +2623,14 @@ describe("EnvironmentThreads", () => {
           harness.observed,
           (value) => Option.isSome(value.data) && value.data.value.thread.title === "Away",
         );
-        expect(Exit.isFailure(yield* Effect.exit(sendTurn(rejectedMessageId)))).toBe(true);
-        yield* sendTurn(staleMessageId);
-        yield* TestClock.adjust("11 minutes");
+        const rejection = yield* Effect.flip(sendTurn(rejectedMessageId));
+        expect(rejection).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+        expect(rejection).toMatchObject({
+          _tag: "OrchestrationV2DispatchCommandError",
+          commandId: "cmd-bot-nav-rejected",
+          commandType: "message.dispatch",
+          message: "Command rejected",
+        });
 
         unsubscribe = subscribeBotSettingsRequests(TARGET.environmentId, THREAD_ID, (target) => {
           received.push(target);
@@ -2633,14 +2638,30 @@ describe("EnvironmentThreads", () => {
         yield* Queue.offerAll(harness.inputs, [
           makeBotSettingsItem(awayMessageId, "bot-joker-away"),
           makeBotSettingsItem(rejectedMessageId, "bot-joker"),
+          titleUpdated("Before expiry", CACHED_SNAPSHOT_SEQUENCE + 2),
+        ]);
+        const beforeExpiry = yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.thread.title === "Before expiry",
+        );
+        expect(beforeExpiry.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 2);
+        expect(received).toEqual([
+          { environmentId: targetEnvironmentId, botId: "bot-joker" },
+          { environmentId: targetEnvironmentId, botId: "bot-joker-2" },
+        ]);
+
+        // Expiry is independent of disconnected listeners and send failures.
+        yield* sendTurn(staleMessageId);
+        yield* TestClock.adjust("11 minutes");
+        yield* Queue.offerAll(harness.inputs, [
           makeBotSettingsItem(staleMessageId, "bot-joker"),
-          titleUpdated("After bot nav", CACHED_SNAPSHOT_SEQUENCE + 2),
+          titleUpdated("After bot nav", CACHED_SNAPSHOT_SEQUENCE + 3),
         ]);
         const afterEvents = yield* awaitThreadState(
           harness.observed,
           (value) => Option.isSome(value.data) && value.data.value.thread.title === "After bot nav",
         );
-        expect(afterEvents.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 2);
+        expect(afterEvents.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 3);
         expect(received).toEqual([
           { environmentId: targetEnvironmentId, botId: "bot-joker" },
           { environmentId: targetEnvironmentId, botId: "bot-joker-2" },
@@ -2650,7 +2671,7 @@ describe("EnvironmentThreads", () => {
         yield* harness.replaceSession;
         yield* awaitSubscriptionCount(harness, 2);
         expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(
-          CACHED_SNAPSHOT_SEQUENCE + 2,
+          CACHED_SNAPSHOT_SEQUENCE + 3,
         );
       }).pipe(
         Effect.provideService(

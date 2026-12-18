@@ -745,10 +745,12 @@ describe("scheduled task batched edits", () => {
     const addSkillButton = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Add skill"]',
     );
-    expect(botNameInput?.className).toContain("min-h-[44px]");
-    expect(botNameInput?.className).toContain("android:min-h-[48px]");
-    expect(customSkillInput?.className).toContain("min-h-[44px]");
-    expect(customSkillInput?.className).toContain("android:min-h-[48px]");
+    for (const input of [botNameInput, customSkillInput]) {
+      expect(input?.className.split(/\s+/u).filter((token) => token.includes("min-h-"))).toEqual([
+        "min-h-[44px]",
+        "android:min-h-[48px]",
+      ]);
+    }
     expect(addSkillButton?.textContent).toBe("Add");
     expect(addSkillButton?.disabled).toBe(true);
     act(() => button("Select code-review").click());

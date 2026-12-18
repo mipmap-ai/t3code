@@ -60,6 +60,7 @@ import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { type Caller, readCaller, resolveProjectId, unavailable } from "../mcp/threadAccess.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -383,21 +384,33 @@ function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessag
 
 type SteerOutboxStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 
-interface SteerDeliveryOutboxState {
-  readonly hasUnsettledSteer: boolean;
-  readonly latestSteerStatusByMessageId: ReadonlyMap<string, SteerOutboxStatus>;
-  readonly latestSteerStatusByTurnItemId: ReadonlyMap<TurnItemId, SteerOutboxStatus>;
-  readonly hasUnsettledRestartForActiveRun: boolean;
-  readonly latestRestartStatusForActiveRun: SteerOutboxStatus | undefined;
+type RunInputCandidate =
+  | { readonly kind: "delivered"; readonly item: OrchestrationV2TurnItem }
+  | { readonly kind: "requires_restart_confirmation"; readonly item: OrchestrationV2TurnItem }
+  | {
+      readonly kind: "requires_steer_confirmation";
+      readonly item: OrchestrationV2TurnItem;
+      readonly messageId: MessageId | null;
+    };
+
+const USER_TURN_ITEM_ID_PREFIX = "turn-item:message:";
+
+function steerMessageIdForNotificationTurnItem(itemId: TurnItemId): MessageId | null {
+  if (!itemId.startsWith(USER_TURN_ITEM_ID_PREFIX)) return null;
+  try {
+    const decoded = MessageId.make(
+      decodeURIComponent(itemId.slice(USER_TURN_ITEM_ID_PREFIX.length)),
+    );
+    return IdAllocator.derive.userTurnItem({ messageId: decoded }) === itemId ? decoded : null;
+  } catch {
+    return null;
+  }
 }
 
-type RunInputDeliveryState = "ignore" | "unread" | "unconfirmed" | "delivered";
-
-function classifyRunInputItem(
+function classifyRunInputCandidate(
   item: OrchestrationV2TurnItem,
   activeRun: OrchestrationV2Run,
-  steerOutbox: SteerDeliveryOutboxState | null,
-): RunInputDeliveryState {
+): "ignore" | "unread" | RunInputCandidate {
   if (item.runId !== activeRun.id) return "ignore";
   if (
     activeRun.rootNodeId !== null &&
@@ -417,27 +430,26 @@ function classifyRunInputItem(
       item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
     if (item.messageId === activeRun.userMessageId) {
       if (item.status !== "completed") return "unread";
-      if (!isSteerIntent) return "delivered";
-      return steerOutbox?.latestRestartStatusForActiveRun === "succeeded"
-        ? "delivered"
-        : "unconfirmed";
+      return isSteerIntent
+        ? { kind: "requires_restart_confirmation", item }
+        : { kind: "delivered", item };
     }
     if (!isSteerIntent) return "ignore";
     if (item.status !== "completed") return "unread";
-    return steerOutbox?.latestSteerStatusByMessageId.get(item.messageId) === "succeeded"
-      ? "delivered"
-      : "unconfirmed";
+    return { kind: "requires_steer_confirmation", item, messageId: item.messageId };
   }
   if (item.type === "notification") {
     // Steered automated notifications and delegated wakes use nativeItemRef:null and a non-system source.
     if (item.nativeItemRef !== null || item.source.kind === "system") return "ignore";
     if (item.status !== "completed") return "unread";
     if (item.id === IdAllocator.derive.userTurnItem({ messageId: activeRun.userMessageId })) {
-      return "delivered";
+      return { kind: "delivered", item };
     }
-    return steerOutbox?.latestSteerStatusByTurnItemId.get(item.id) === "succeeded"
-      ? "delivered"
-      : "unconfirmed";
+    return {
+      kind: "requires_steer_confirmation",
+      item,
+      messageId: steerMessageIdForNotificationTurnItem(item.id),
+    };
   }
   return "ignore";
 }
@@ -492,6 +504,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const peerForwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
@@ -1010,60 +1023,251 @@ const make = Effect.gen(function* () {
     return CommandId.make(`command:mcp:bot-trigger:${Hex.encode(hash)}`);
   });
 
-  const readSteerDeliveryOutbox = Effect.fn("BotManagementService.readSteerDeliveryOutbox")(
+  const hasUnsettledSteerOrRestart = Effect.fn("BotManagementService.hasUnsettledSteerOrRestart")(
     function* (threadId: ThreadId, activeRunId: RunId) {
-      if (Option.isNone(sqlClient)) return null;
+      if (Option.isNone(sqlClient)) return false;
       const sql = sqlClient.value;
-      const rows = yield* sql<{
-        readonly effect_type: string;
-        readonly status: SteerOutboxStatus;
-        readonly message_id: string | null;
-        readonly run_id: string | null;
-      }>`
-        SELECT
-          effect_type,
-          status,
-          json_extract(payload_json, '$.messageId') AS message_id,
-          json_extract(payload_json, '$.runId') AS run_id
+      const rows = yield* sql<{ readonly present: number }>`
+        SELECT 1 AS present
         FROM orchestration_v2_effect_outbox
         WHERE thread_id = ${threadId}
+          AND status IN ('pending', 'running')
           AND effect_type IN ('provider-turn.steer', 'provider-turn.restart')
-        ORDER BY rowid ASC
+          AND (
+            effect_type = 'provider-turn.steer'
+            OR json_extract(payload_json, '$.runId') = ${activeRunId}
+          )
+        LIMIT 1
       `.pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
+      return rows.length > 0;
+    },
+  );
 
-      let hasUnsettledSteer = false;
-      let hasUnsettledRestartForActiveRun = false;
-      let latestRestartStatusForActiveRun: SteerOutboxStatus | undefined;
-      const latestSteerStatusByMessageId = new Map<string, SteerOutboxStatus>();
-      const latestSteerStatusByTurnItemId = new Map<TurnItemId, SteerOutboxStatus>();
+  const readLatestRestartStatus = Effect.fn("BotManagementService.readLatestRestartStatus")(
+    function* (threadId: ThreadId, activeRunId: RunId) {
+      if (Option.isNone(sqlClient)) return undefined;
+      const sql = sqlClient.value;
+      const rows = yield* sql<{ readonly status: SteerOutboxStatus }>`
+        SELECT status
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+          AND status IN ('pending', 'running', 'succeeded', 'failed', 'cancelled')
+          AND effect_type = 'provider-turn.restart'
+          AND json_extract(payload_json, '$.runId') = ${activeRunId}
+        ORDER BY rowid DESC
+        LIMIT 1
+      `.pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
+      return rows[0]?.status;
+    },
+  );
 
-      for (const row of rows) {
-        if (row.effect_type === "provider-turn.steer") {
-          if (row.status === "pending" || row.status === "running") {
-            hasUnsettledSteer = true;
-          }
-          if (typeof row.message_id === "string") {
-            latestSteerStatusByMessageId.set(row.message_id, row.status);
-            latestSteerStatusByTurnItemId.set(
-              IdAllocator.derive.userTurnItem({ messageId: MessageId.make(row.message_id) }),
-              row.status,
+  const readLatestSteerStatus = Effect.fn("BotManagementService.readLatestSteerStatus")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) {
+    if (Option.isNone(sqlClient)) return undefined;
+    const sql = sqlClient.value;
+    const rows = yield* sql<{ readonly status: SteerOutboxStatus }>`
+      SELECT status
+      FROM orchestration_v2_effect_outbox
+      WHERE thread_id = ${threadId}
+        AND status IN ('pending', 'running', 'succeeded', 'failed', 'cancelled')
+        AND effect_type = 'provider-turn.steer'
+        AND json_extract(payload_json, '$.messageId') = ${messageId}
+      ORDER BY rowid DESC
+      LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
+    return rows[0]?.status;
+  });
+
+  const resolveOpenSettingsCandidate = Effect.fn(
+    "BotManagementService.resolveOpenSettingsCandidate",
+  )(function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    provenance: CallerProvenance,
+  ): Effect.fn.Return<ActiveUserNavigationCaller, OrchestratorMcpFailure> {
+    if (scope.thread === undefined) {
+      return yield* fail(
+        "thread_credential_required",
+        "Opening Bot settings requires an active user thread inside T3 Code, not an outside MCP client.",
+      );
+    }
+    if (provenance.callingBot !== undefined) {
+      return yield* fail(
+        "capability_denied",
+        "Autonomous Bots cannot open Bot settings in the UI.",
+      );
+    }
+    if (provenance.isSubagent) {
+      return yield* fail(
+        "capability_denied",
+        "Subagents and delegated children cannot open Bot settings in the UI.",
+      );
+    }
+    yield* assertNotLinked(provenance.caller, "open Bot settings");
+
+    const shell = provenance.caller.caller;
+    if (shell === undefined || shell.deletedAt !== null) {
+      return yield* fail("thread_not_found", "The calling thread was not found.");
+    }
+    if (shell.workflowRun !== undefined) {
+      return yield* fail("capability_denied", "Workflow runs cannot open Bot settings in the UI.");
+    }
+    if (
+      shell.archivedAt !== null ||
+      shell.providerInstanceId !== scope.thread.providerInstanceId ||
+      shell.activeRunId === null
+    ) {
+      return yield* fail(
+        "parent_not_active",
+        "Opening Bot settings requires an active user turn in an unarchived thread.",
+      );
+    }
+
+    // Check unsettled outbox state before turn items so an in-flight steer settling between reads cannot confirm retroactively.
+    const hasUnsettledOutbox = yield* hasUnsettledSteerOrRestart(shell.id, shell.activeRunId);
+    const records = yield* threads
+      .getThreadRecords(shell.id, ["runs", "turnItems"], {
+        runIds: [shell.activeRunId],
+        turnItemRunIds: [shell.activeRunId],
+        turnItemTypes: ["user_message", "notification", "run_interrupt_request"],
+      })
+      .pipe(Effect.mapError(unavailable));
+    const activeRun = records.runs.find((run) => run.id === shell.activeRunId);
+    if (activeRun === undefined || !ACTIVE_UI_NAVIGATION_RUN_STATUSES.has(activeRun.status)) {
+      return yield* fail(
+        "parent_not_active",
+        "Opening Bot settings requires an active user turn in this thread.",
+      );
+    }
+    if (activeRun.delegatedCompletion !== undefined || activeRun.delegatedTaskId !== undefined) {
+      return yield* fail(
+        "capability_denied",
+        "Opening Bot settings is not allowed during delegated or background wakes.",
+      );
+    }
+
+    const runTurnItems = (records.turnItems ?? []).filter((item) => item.runId === activeRun.id);
+    if (
+      runTurnItems.some(
+        (item) => item.type === "run_interrupt_request" && item.status === "completed",
+      )
+    ) {
+      return yield* fail(
+        "parent_not_active",
+        "The active user turn was interrupted; skipped opening Bot settings.",
+      );
+    }
+
+    if (hasUnsettledOutbox) {
+      return yield* fail(
+        "parent_not_active",
+        "A mid-turn steer is still being delivered to the active turn; skipped opening Bot settings.",
+      );
+    }
+
+    let latestRestartStatusLoaded = false;
+    let latestRestartStatus: SteerOutboxStatus | undefined;
+    const getLatestRestartStatus = () =>
+      latestRestartStatusLoaded
+        ? Effect.succeed(latestRestartStatus)
+        : readLatestRestartStatus(shell.id, activeRun.id).pipe(
+            Effect.tap((status) =>
+              Effect.sync(() => {
+                latestRestartStatus = status;
+                latestRestartStatusLoaded = true;
+              }),
+            ),
+          );
+
+    if (activeRun.status === "starting") {
+      const restartStatus = yield* getLatestRestartStatus();
+      if (restartStatus !== undefined && restartStatus !== "succeeded") {
+        return yield* fail(
+          "parent_not_active",
+          "A mid-turn steer is still being delivered to the active turn; skipped opening Bot settings.",
+        );
+      }
+    }
+
+    const relevantInputs: Array<RunInputCandidate> = [];
+    for (const item of runTurnItems) {
+      const candidate = classifyRunInputCandidate(item, activeRun);
+      if (candidate !== "ignore" && candidate !== "unread") {
+        relevantInputs.push(candidate);
+      }
+    }
+
+    let resolvedMessageId = activeRun.userMessageId;
+    if (relevantInputs.length > 0) {
+      relevantInputs.sort(
+        (left, right) =>
+          left.item.ordinal - right.item.ordinal || left.item.id.localeCompare(right.item.id),
+      );
+      const latestOrdinal = relevantInputs.at(-1)!.item.ordinal;
+      const latestCandidates = relevantInputs.filter(
+        (candidate) => candidate.item.ordinal === latestOrdinal,
+      );
+
+      for (const candidate of latestCandidates) {
+        if (candidate.kind === "requires_restart_confirmation") {
+          const restartStatus = yield* getLatestRestartStatus();
+          if (restartStatus !== "succeeded") {
+            return yield* fail(
+              "parent_not_active",
+              "A mid-turn steer has not confirmed provider delivery yet; skipped opening Bot settings.",
             );
           }
-        } else if (row.effect_type === "provider-turn.restart" && row.run_id === activeRunId) {
-          if (row.status === "pending" || row.status === "running") {
-            hasUnsettledRestartForActiveRun = true;
+        } else if (candidate.kind === "requires_steer_confirmation") {
+          const steerStatus =
+            candidate.messageId === null
+              ? undefined
+              : yield* readLatestSteerStatus(shell.id, candidate.messageId);
+          if (steerStatus !== "succeeded") {
+            return yield* fail(
+              "parent_not_active",
+              "A mid-turn steer has not confirmed provider delivery yet; skipped opening Bot settings.",
+            );
           }
-          latestRestartStatusForActiveRun = row.status;
         }
       }
 
-      return {
-        hasUnsettledSteer,
-        latestSteerStatusByMessageId,
-        latestSteerStatusByTurnItemId,
-        hasUnsettledRestartForActiveRun,
-        latestRestartStatusForActiveRun,
-      } satisfies SteerDeliveryOutboxState;
+      if (latestCandidates.some((candidate) => candidate.item.type !== "user_message")) {
+        return yield* fail(
+          "capability_denied",
+          "Opening Bot settings is only allowed during a turn or steer initiated directly by the user in T3 Code.",
+        );
+      }
+
+      const latestInput = latestCandidates.at(-1)!.item;
+      if (latestInput.type !== "user_message") {
+        return yield* fail(
+          "capability_denied",
+          "Opening Bot settings is only allowed during a turn or steer initiated directly by the user in T3 Code.",
+        );
+      }
+      resolvedMessageId = latestInput.messageId;
+    }
+
+    return { threadId: shell.id, runId: activeRun.id, messageId: resolvedMessageId };
+  });
+
+  const verifyOpenSettingsMessage = Effect.fn("BotManagementService.verifyOpenSettingsMessage")(
+    function* (caller: ActiveUserNavigationCaller): Effect.fn.Return<void, OrchestratorMcpFailure> {
+      const messages = yield* threads
+        .getMessagesById(caller.threadId, [caller.messageId])
+        .pipe(Effect.mapError(unavailable));
+      const userMessage = messages.get(caller.messageId);
+      if (
+        userMessage === undefined ||
+        (userMessage.runId !== null && userMessage.runId !== caller.runId) ||
+        !isDirectUserInitiatedMessage(userMessage)
+      ) {
+        return yield* fail(
+          "capability_denied",
+          "Opening Bot settings is only allowed during a turn or steer initiated directly by the user in T3 Code.",
+        );
+      }
     },
   );
 
@@ -1072,162 +1276,19 @@ const make = Effect.gen(function* () {
       scope: McpInvocationContext.McpInvocationScope,
       provenance: CallerProvenance,
     ): Effect.fn.Return<ActiveUserNavigationCaller, OrchestratorMcpFailure> {
-      if (scope.thread === undefined) {
-        return yield* fail(
-          "thread_credential_required",
-          "Opening Bot settings requires an active user thread inside T3 Code, not an outside MCP client.",
-        );
-      }
-      if (provenance.callingBot !== undefined) {
-        return yield* fail(
-          "capability_denied",
-          "Autonomous Bots cannot open Bot settings in the UI.",
-        );
-      }
-      if (provenance.isSubagent) {
-        return yield* fail(
-          "capability_denied",
-          "Subagents and delegated children cannot open Bot settings in the UI.",
-        );
-      }
-      yield* assertNotLinked(provenance.caller, "open Bot settings");
-
-      const shell = provenance.caller.caller;
-      if (shell === undefined || shell.deletedAt !== null) {
-        return yield* fail("thread_not_found", "The calling thread was not found.");
-      }
-      if (shell.workflowRun !== undefined) {
-        return yield* fail(
-          "capability_denied",
-          "Workflow runs cannot open Bot settings in the UI.",
-        );
-      }
-      if (
-        shell.archivedAt !== null ||
-        shell.providerInstanceId !== scope.thread.providerInstanceId ||
-        shell.activeRunId === null
-      ) {
-        return yield* fail(
-          "parent_not_active",
-          "Opening Bot settings requires an active user turn in an unarchived thread.",
-        );
-      }
-
-      // Read outbox state before turn items so a steer settling between reads cannot confirm retroactively.
-      const steerOutbox = yield* readSteerDeliveryOutbox(shell.id, shell.activeRunId);
-      const records = yield* threads
-        .getThreadRecords(shell.id, ["runs", "turnItems"], {
-          runIds: [shell.activeRunId],
-          turnItemRunIds: [shell.activeRunId],
-          turnItemTypes: ["user_message", "notification", "run_interrupt_request"],
-        })
-        .pipe(Effect.mapError(unavailable));
-      const activeRun = records.runs.find((run) => run.id === shell.activeRunId);
-      if (activeRun === undefined || !ACTIVE_UI_NAVIGATION_RUN_STATUSES.has(activeRun.status)) {
-        return yield* fail(
-          "parent_not_active",
-          "Opening Bot settings requires an active user turn in this thread.",
-        );
-      }
-      if (activeRun.delegatedCompletion !== undefined || activeRun.delegatedTaskId !== undefined) {
-        return yield* fail(
-          "capability_denied",
-          "Opening Bot settings is not allowed during delegated or background wakes.",
-        );
-      }
-
-      const runTurnItems = (records.turnItems ?? []).filter((item) => item.runId === activeRun.id);
-      if (
-        runTurnItems.some(
-          (item) => item.type === "run_interrupt_request" && item.status === "completed",
-        )
-      ) {
-        return yield* fail(
-          "parent_not_active",
-          "The active user turn was interrupted; skipped opening Bot settings.",
-        );
-      }
-
-      if (
-        steerOutbox !== null &&
-        (steerOutbox.hasUnsettledSteer ||
-          steerOutbox.hasUnsettledRestartForActiveRun ||
-          (activeRun.status === "starting" &&
-            steerOutbox.latestRestartStatusForActiveRun !== undefined &&
-            steerOutbox.latestRestartStatusForActiveRun !== "succeeded"))
-      ) {
-        return yield* fail(
-          "parent_not_active",
-          "A mid-turn steer is still being delivered to the active turn; skipped opening Bot settings.",
-        );
-      }
-
-      const deliveredInputs: Array<OrchestrationV2TurnItem> = [];
-      for (const item of runTurnItems) {
-        const delivery = classifyRunInputItem(item, activeRun, steerOutbox);
-        if (delivery === "unconfirmed") {
-          return yield* fail(
-            "parent_not_active",
-            "A mid-turn steer has not confirmed provider delivery yet; skipped opening Bot settings.",
-          );
-        }
-        if (delivery === "delivered") {
-          deliveredInputs.push(item);
-        }
-      }
-      deliveredInputs.sort(
-        (left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id),
-      );
-      let resolvedMessageId = activeRun.userMessageId;
-      if (deliveredInputs.length > 0) {
-        const latestInput = deliveredInputs.at(-1)!;
-        if (latestInput.type !== "user_message") {
-          return yield* fail(
-            "capability_denied",
-            "Opening Bot settings is only allowed during a turn or steer initiated directly by the user in T3 Code.",
-          );
-        }
-        resolvedMessageId = latestInput.messageId;
-      }
-
-      const messages = yield* threads
-        .getMessagesById(shell.id, [resolvedMessageId])
-        .pipe(Effect.mapError(unavailable));
-      const userMessage = messages.get(resolvedMessageId);
-      if (
-        userMessage === undefined ||
-        (userMessage.runId !== null && userMessage.runId !== activeRun.id) ||
-        !isDirectUserInitiatedMessage(userMessage)
-      ) {
-        return yield* fail(
-          "capability_denied",
-          "Opening Bot settings is only allowed during a turn or steer initiated directly by the user in T3 Code.",
-        );
-      }
-
-      return { threadId: shell.id, runId: activeRun.id, messageId: resolvedMessageId };
+      const candidate = yield* resolveOpenSettingsCandidate(scope, provenance);
+      yield* verifyOpenSettingsMessage(candidate);
+      return candidate;
     },
   );
 
-  const verifyOpenSettingsCallerCurrent = Effect.fn(
-    "BotManagementService.verifyOpenSettingsCallerCurrent",
-  )(function* (
-    scope: McpInvocationContext.McpInvocationScope,
-    expected: ActiveUserNavigationCaller,
-  ): Effect.fn.Return<void, OrchestratorMcpFailure> {
-    const provenance = yield* resolveProvenance(scope);
-    const current = yield* resolveOpenSettingsCaller(scope, provenance);
-    if (
-      current.threadId !== expected.threadId ||
-      current.runId !== expected.runId ||
-      current.messageId !== expected.messageId
-    ) {
-      return yield* fail(
-        "parent_not_active",
-        "The requesting user turn or message is no longer active; skipped opening Bot settings.",
-      );
-    }
-  });
+  const isSameOpenSettingsCaller = (
+    left: ActiveUserNavigationCaller,
+    right: ActiveUserNavigationCaller,
+  ): boolean =>
+    left.threadId === right.threadId &&
+    left.runId === right.runId &&
+    left.messageId === right.messageId;
 
   const dispatchOpenSettings = Effect.fn("BotManagementService.dispatchOpenSettings")(function* (
     caller: ActiveUserNavigationCaller,
@@ -1265,6 +1326,47 @@ const make = Effect.gen(function* () {
               message: `Verified Bot "${target.botName}" (${target.botId}) on ${target.environmentLabel} (${target.environmentId}), but no active client supporting Bot settings navigation is currently viewing this thread from the requesting session. No UI change occurred and no Bot settings were modified or run. Open Bots -> "${target.botName}" on ${target.environmentLabel}.`,
             },
     };
+  });
+
+  const finalizeOpenSettings = Effect.fn("BotManagementService.finalizeOpenSettings")(function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    expected: ActiveUserNavigationCaller,
+    target: {
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly botId: string;
+      readonly botName: string;
+    },
+  ): Effect.fn.Return<BotManageResult, OrchestratorMcpFailure> {
+    // Revalidate the caller and its message outside ThreadCommandExecutor so async message
+    // lookups never hold the per-thread command lock or deadlock against concurrent dispatches.
+    const preLockProvenance = yield* resolveProvenance(scope);
+    const preLockCandidate = yield* resolveOpenSettingsCandidate(scope, preLockProvenance);
+    if (!isSameOpenSettingsCaller(preLockCandidate, expected)) {
+      return yield* fail(
+        "parent_not_active",
+        "The requesting user turn or message is no longer active; skipped opening Bot settings.",
+      );
+    }
+    yield* verifyOpenSettingsMessage(expected);
+
+    // Serialize the final authoritative thread/run/outbox decision and synchronous live
+    // notification with Orchestrator's per-thread command lock so no steer committed during
+    // the message lookup or concurrently with dispatch can be bypassed.
+    return yield* threadCommands.withLock(
+      expected.threadId,
+      Effect.gen(function* () {
+        const lockedProvenance = yield* resolveProvenance(scope);
+        const lockedCandidate = yield* resolveOpenSettingsCandidate(scope, lockedProvenance);
+        if (!isSameOpenSettingsCaller(lockedCandidate, expected)) {
+          return yield* fail(
+            "parent_not_active",
+            "The requesting user turn or message is no longer active; skipped opening Bot settings.",
+          );
+        }
+        return yield* dispatchOpenSettings(expected, target);
+      }),
+    );
   });
 
   /**
@@ -1327,8 +1429,7 @@ const make = Effect.gen(function* () {
             "Linked environment returned an invalid Bot settings target response.",
           );
         }
-        yield* verifyOpenSettingsCallerCurrent(scope, originalCaller);
-        return yield* dispatchOpenSettings(originalCaller, {
+        return yield* finalizeOpenSettings(scope, originalCaller, {
           environmentId: targetEnvironmentId,
           environmentLabel: result.environmentLabel,
           botId: result.botId,
@@ -1505,8 +1606,7 @@ const make = Effect.gen(function* () {
         if (bot === undefined || !assertVisibleForRead(provenance, bot)) {
           return yield* fail("invalid_request", `Bot "${input.botId}" was not found.`);
         }
-        yield* verifyOpenSettingsCallerCurrent(scope, caller);
-        return yield* dispatchOpenSettings(caller, {
+        return yield* finalizeOpenSettings(scope, caller, {
           environmentId: scope.environmentId,
           environmentLabel: envLabel,
           botId: bot.id,
@@ -2320,4 +2420,7 @@ const make = Effect.gen(function* () {
   return BotManagementService.of({ preflightRemote, completeForwardedManage, find, manage });
 });
 
-export const layer = Layer.effect(BotManagementService, make);
+export const layer = Layer.effect(BotManagementService, make).pipe(
+  // Layers memoize by reference, so this shares Orchestrator's per-thread command lock.
+  Layer.provide(ThreadCommandExecutor.layer),
+);

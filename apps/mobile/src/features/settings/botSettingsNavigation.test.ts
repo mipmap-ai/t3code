@@ -4,6 +4,7 @@ import {
   subscribeBotSettingsRequests,
   type BotSettingsNavigationTarget,
 } from "@t3tools/client-runtime/bot-settings-navigation";
+import { taskToBotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   EnvironmentId,
   MessageId,
@@ -190,10 +191,16 @@ describe("native bot settings navigation", () => {
     const stampedSecond = takeBotSettingsLink(botDeepLink);
     const firstParams = stampedFirst?.routes[1]?.params as Record<string, unknown>;
     const secondParams = stampedSecond?.routes[1]?.params as Record<string, unknown>;
-    expect(firstParams.environmentId).toBe(targetEnv);
-    expect(firstParams.botId).toBe(targetBot.id);
-    expect(typeof firstParams.requestId).toBe("string");
-    expect(secondParams.requestId).not.toBe(firstParams.requestId);
+    const targetParams = { environmentId: targetEnv, botId: targetBot.id };
+    expect(firstParams).toStrictEqual({
+      ...targetParams,
+      requestId: expect.stringMatching(/^bot-settings:[1-9]\d*$/u),
+    });
+    const sequence = Number(String(firstParams.requestId).split(":")[1]);
+    expect(secondParams).toStrictEqual({
+      ...targetParams,
+      requestId: `bot-settings:${sequence + 1}`,
+    });
     expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.title).toBe(
       "Unsaved",
     );
@@ -260,11 +267,31 @@ describe("native bot settings navigation", () => {
       bot: targetBot,
       triggers: [ownedTrigger],
     });
+    const firstTarget = parseBotSettingsTarget(firstParams);
+    const secondTarget = parseBotSettingsTarget(secondParams);
+    const previousOpen = { requestKey: String(firstParams.requestId), outcome: "opened" } as const;
+    expect(isBotSettingsTargetSettled(firstTarget, previousOpen)).toBe(true);
+    expect(isBotSettingsTargetSettled(secondTarget, previousOpen)).toBe(false);
+    const reopened = resolveBotSettingsTarget({
+      target: secondTarget,
+      environmentsReady: true,
+      targetEnvironment: connectedTargetEnv,
+      canOperateBot: true,
+      accessDenied: false,
+      queryData: { bots: [targetBot], tasks: [ownedTrigger, otherBotTrigger] },
+      queryError: null,
+    });
+    expect(reopened).toEqual({ ...ready, requestKey: secondParams.requestId });
+    expect(
+      shouldOpenBotSettingsTarget({ resolution: reopened, settled: previousOpen, isFocused: true }),
+    ).toBe(true);
+
     if (ready.kind === "ready") {
+      const baseDraft = createDraft(null, null);
       const editorState = buildBotEditEditorState({
         environmentId: ready.environmentId,
         environmentLabel: ready.environmentLabel,
-        baseDraft: createDraft(null, null),
+        baseDraft,
         bot: ready.bot,
         triggers: ready.triggers,
       });
@@ -273,7 +300,47 @@ describe("native bot settings navigation", () => {
       expect(editorState.draft.botTriggers?.map((trigger) => trigger.id)).toEqual([
         ownedTrigger.id,
       ]);
-      expect(scheduledTaskEditorHasChanges(editorState, editorState)).toBe(false);
+      // Reconstruct the ordinary manual edit baseline from the saved rows, independently of the navigation helper.
+      const savedTrigger = taskToBotTriggerDraft(ownedTrigger);
+      const expected = {
+        environmentId: targetEnv,
+        environmentLabel: "Remote Mini",
+        draft: {
+          ...baseDraft,
+          threadId: null,
+          workspace: "root" as const,
+          gateScript: "",
+          bot: targetBot,
+          triggerBotId: undefined,
+          title: "Joker",
+          prompt: "Audit releases carefully.",
+          projectId: targetBot.projectId,
+          modelSelection: targetBot.modelSelection,
+          modelSelectionIsExplicit: true,
+          runtimeMode: targetBot.runtimeMode,
+          threadMode: targetBot.threadMode,
+          enabled: true,
+          limit: "",
+          scheduling: "disabled" as const,
+          skills: [],
+          cloudMode: undefined,
+          botDraftId: targetBot.id,
+          botBaseline: targetBot,
+          botTriggers: [savedTrigger],
+          botTriggerBaselines: { [ownedTrigger.id]: savedTrigger },
+          removedBotTriggerIds: [],
+          botSaveFailure: null,
+          botTriggerErrors: undefined,
+        },
+      };
+      expect(editorState).toStrictEqual(expected);
+      expect(scheduledTaskEditorHasChanges(expected, editorState)).toBe(false);
+      expect(
+        scheduledTaskEditorHasChanges(expected, {
+          ...editorState,
+          draft: { ...editorState.draft, prompt: "A local edit." },
+        }),
+      ).toBe(true);
     }
 
     // Wrong match by name ("Joker" instead of bot ID) must never match.
