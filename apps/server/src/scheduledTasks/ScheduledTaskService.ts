@@ -1762,6 +1762,12 @@ export const layer = Layer.effect(
             scheduleSource.botId !== undefined &&
             cloudBotIds !== null &&
             cloudBotIds.has(scheduleSource.botId);
+          // Only the dispatch for this exact one-time slot consumes it. Another
+          // run can finish after a user has already scheduled a replacement.
+          const consumesCloudSlot =
+            trigger === "cloud_scheduled" &&
+            scheduleSource.schedule.type === "once" &&
+            isSameSchedule(active.schedule, scheduleSource.schedule);
           const completed: ScheduledTask = {
             ...scheduleSource,
             enabled: scheduleSource.enabled && !movedOff,
@@ -1770,7 +1776,7 @@ export const layer = Layer.effect(
             nextRunAt: movedOff
               ? null
               : isCloudOwned
-                ? scheduleSource.schedule.type === "once"
+                ? consumesCloudSlot
                   ? null
                   : scheduleSource.nextRunAt
                 : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),

@@ -3039,3 +3039,85 @@ it.effect(
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(secondBoot.deps))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("keeps a replacement one-time timer when an earlier cloud launch finishes offline", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+    const started = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
+    const recorder: MockCloudRecorder = {
+      syncs: [],
+      polls: [],
+      acks: [],
+      nacks: [],
+      renews: [],
+      nextDispatches: [],
+      failSync: false,
+      failAckOnce: false,
+    };
+    const { deps, launches, runCloudTick } = yield* makeHarness({
+      cloud: makeMockCloud(recorder),
+      onLaunch: () => Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(finish)),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const bot = yield* decodeBot({
+        id: "bot:postpone",
+        name: "Calendar",
+        description: "",
+        instructions: "Check.",
+        enabled: true,
+        projectId: "project:1",
+        modelSelection: { instanceId: "codex", model: "default" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+        cloudMode: "pinned",
+      });
+      yield* service.botCommand({ type: "save", bot, create: true });
+      const input = yield* decodeUpsertInput({
+        ...bot,
+        botId: bot.id,
+        id: "task:postpone",
+        title: "Check calendar",
+        prompt: "Run",
+        schedule: { type: "interval", everyMs: 60_000 },
+        workspaceStrategy: { type: "root" },
+      });
+      yield* service.upsert(input);
+      yield* runCloudTick;
+      recorder.nextDispatches = [
+        {
+          dispatchId: "sched:postpone",
+          taskId: "task:postpone",
+          botId: bot.id,
+          kind: "scheduled",
+          scheduledFor: "2026-07-01T12:01:00.000Z",
+          attempt: 1,
+          leaseToken: "lease_postpone_123456",
+          leaseExpiresAt: "2026-07-01T12:02:00.000Z",
+        },
+      ];
+      yield* TestClock.adjust("1 minute");
+      const running = yield* Effect.forkChild(runCloudTick);
+      yield* Deferred.await(started);
+      recorder.failSync = true;
+      const runAt = "2026-07-03T12:00:00.000Z";
+      const id = ScheduledTaskId.make("task:postpone");
+      yield* service.upsert(
+        yield* decodeUpsertInput({ ...input, schedule: { type: "once", runAt } }),
+      );
+      expect((yield* service.find(id))?.nextRunAt).toBe(runAt);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(running);
+      expect(yield* Ref.get(launches)).toHaveLength(1);
+      expect(yield* service.find(id)).toMatchObject({
+        schedule: { type: "once", runAt },
+        nextRunAt: runAt,
+        runCount: 1,
+      });
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
