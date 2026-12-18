@@ -42,11 +42,11 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   };
 }
 
-export function botDeepLinkKey(environmentId: EnvironmentId, botId: string): string {
+function botDeepLinkKey(environmentId: EnvironmentId, botId: string): string {
   return JSON.stringify(["bot", environmentId, botId]);
 }
 
-export function triggerDeepLinkKey(
+function triggerDeepLinkKey(
   environmentId: EnvironmentId | undefined,
   taskId: ScheduledTaskId,
 ): string {
@@ -277,10 +277,7 @@ export type BotDeepLinkModalAction =
       readonly snapshotKey: string;
     };
 
-export function botDeepLinkSnapshotKey(
-  bot: UltraBot,
-  triggers: ReadonlyArray<ScheduledTask>,
-): string {
+function botDeepLinkSnapshotKey(bot: UltraBot, triggers: ReadonlyArray<ScheduledTask>): string {
   return JSON.stringify([
     bot,
     triggers.map((trigger) => [
@@ -294,7 +291,7 @@ export function botDeepLinkSnapshotKey(
   ]);
 }
 
-export function triggerDeepLinkSnapshotKey(bot: UltraBot, task: ScheduledTask): string {
+function triggerDeepLinkSnapshotKey(bot: UltraBot, task: ScheduledTask): string {
   return JSON.stringify([
     bot,
     [
