@@ -4,8 +4,14 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTest from "node:test";
 import { nextScheduledRunMs, validateSchedule } from "./schedule.mjs";
-import { verifyHmacSignature } from "./webhook.mjs";
-import worker, { BotControlPlane } from "./worker.mjs";
+import {
+  MAX_DEDUPE_EXPANSION_BYTES,
+  resolveReplayKey,
+  retainAllowedQuery,
+  sha256Hex,
+  verifyHmacSignature,
+} from "./webhook.mjs";
+import worker, { BotControlPlane, parseHostsConfig } from "./worker.mjs";
 
 const SECRET_A = "a".repeat(32);
 const SECRET_B = "b".repeat(32);
@@ -18,10 +24,12 @@ function fixture(t, initialNow = Date.parse("2026-07-01T12:00:00.000Z"), options
   let alarmAt = null;
   let randomSeq = 0;
   let txDepth = 0;
+  let sqlCount = 0;
 
   const storage = {
     sql: {
       exec(query, ...args) {
+        sqlCount += 1;
         const stmt = db.prepare(query);
         const rows = stmt.all(...args);
         return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
@@ -49,27 +57,25 @@ function fixture(t, initialNow = Date.parse("2026-07-01T12:00:00.000Z"), options
     },
   };
 
-  const hostsJson = JSON.stringify({
-    "host-a": { secret: SECRET_A },
+  const defaultHosts = {
+    "host-a": { secret: SECRET_A, allowedExecutors: ["host-b"] },
     "host-b": { secret: SECRET_B },
     "host-c": { secret: SECRET_C },
-  });
+  };
+  let hostsJson = JSON.stringify(options?.hosts ?? defaultHosts);
 
-  const plane = new BotControlPlane(
-    { storage },
-    { ULTRA_BOTS_HOSTS_JSON: hostsJson },
-    {
-      now: () => now,
-      limits: options?.limits,
-      randomHex: (bytes) => {
-        randomSeq += 1;
-        return NodeCrypto.createHash("sha256")
-          .update(`seed:${randomSeq}`)
-          .digest("hex")
-          .slice(0, bytes * 2);
-      },
+  const planeEnv = { ULTRA_BOTS_HOSTS_JSON: hostsJson };
+  const plane = new BotControlPlane({ storage }, planeEnv, {
+    now: () => now,
+    limits: options?.limits,
+    randomHex: (bytes) => {
+      randomSeq += 1;
+      return NodeCrypto.createHash("sha256")
+        .update(`seed:${randomSeq}`)
+        .digest("hex")
+        .slice(0, bytes * 2);
     },
-  );
+  });
 
   const env = {
     ULTRA_BOTS_HOSTS_JSON: hostsJson,
@@ -77,6 +83,12 @@ function fixture(t, initialNow = Date.parse("2026-07-01T12:00:00.000Z"), options
       idFromName: (name) => name,
       get: () => ({ fetch: (url, init) => plane.fetch(new Request(url, init)) }),
     },
+  };
+
+  const setHosts = (nextHosts) => {
+    hostsJson = typeof nextHosts === "string" ? nextHosts : JSON.stringify(nextHosts);
+    planeEnv.ULTRA_BOTS_HOSTS_JSON = hostsJson;
+    env.ULTRA_BOTS_HOSTS_JSON = hostsJson;
   };
 
   const hostPost = (path, hostId, secret, body) =>
@@ -125,6 +137,11 @@ function fixture(t, initialNow = Date.parse("2026-07-01T12:00:00.000Z"), options
     hostPost,
     hostGet,
     webhookCall,
+    setHosts,
+    getSqlCount: () => sqlCount,
+    resetSqlCount: () => {
+      sqlCount = 0;
+    },
     getNow: () => now,
     setNow: (value) => {
       now = value;
@@ -2211,7 +2228,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "enforces multi-tenant quotas and bounds DB growth across terminal dispatches, replays, and tombstones",
+  "enforces multi-tenant quotas and bounds DB growth across terminal dispatches, replays, and permanent ownership records",
   async (t) => {
     const fx = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"), {
       limits: {
@@ -2220,7 +2237,8 @@ NodeTest.test(
         maxPendingWebhooksGlobal: 10,
         maxTerminalDispatches: 3,
         maxReplaysPerTask: 3,
-        maxBotTombstones: 2,
+        maxBotOwnershipPerOwner: 2,
+        maxBotOwnershipGlobal: 10,
       },
     });
     const tokenA = "tok_" + "a".repeat(32);
@@ -2324,23 +2342,1266 @@ NodeTest.test(
       .all("task:a1");
     NodeAssert.ok(replayCount.count <= 3, `expected <= 3 replays, got ${replayCount.count}`);
 
-    // Bot tombstones capped at maxBotTombstones=2 when bots are repeatedly created and deleted.
+    // Permanent ownership tombstones refuse new-ID growth at cap (maxBotOwnershipPerOwner=2)
+    // instead of evicting earlier ownership records!
+    const createdC = [];
     for (const botId of ["bot:t1", "bot:t2", "bot:t3"]) {
       fx.advanceBy(1000);
-      await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
-        timeZone: "UTC",
-        bots: [{ botId, name: botId, enabled: true, cloudMode: "pinned" }],
-        triggers: [],
-      });
-      fx.advanceBy(1000);
-      await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
-        timeZone: "UTC",
-        bots: [],
-        triggers: [],
-        deletedBotIds: [botId],
-      });
+      const createRes = await (
+        await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
+          timeZone: "UTC",
+          bots: [{ botId, name: botId, enabled: true, cloudMode: "pinned" }],
+          triggers: [],
+        })
+      ).json();
+      createdC.push({ botId, rejected: createRes.rejectedBotIds ?? [] });
+      if ((createRes.rejectedBotIds ?? []).length === 0) {
+        fx.advanceBy(1000);
+        await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
+          timeZone: "UTC",
+          bots: [],
+          triggers: [],
+          deletedBotIds: [botId],
+        });
+      }
     }
-    const [tombCount] = fx.db.prepare("SELECT COUNT(*) AS count FROM bot_tombstones").all();
-    NodeAssert.ok(tombCount.count <= 2, `expected <= 2 bot tombstones, got ${tombCount.count}`);
+    NodeAssert.deepEqual(createdC, [
+      { botId: "bot:t1", rejected: [] },
+      { botId: "bot:t2", rejected: [] },
+      { botId: "bot:t3", rejected: ["bot:t3"] },
+    ]);
+    const [tombCount] = fx.db
+      .prepare("SELECT COUNT(*) AS count FROM bot_ownership_tombstones WHERE owner_host_id = ?")
+      .all("host-c");
+    NodeAssert.equal(tombCount.count, 2);
+  },
+);
+
+NodeTest.test(
+  "enforces env-backed allowedExecutors grants on registration, poll, status, and leases with zero leaks (Review 1)",
+  async (t) => {
+    // Malformed allowedExecutors configs fail closed.
+    NodeAssert.equal(
+      parseHostsConfig(
+        JSON.stringify({ "host-a": { secret: SECRET_A, allowedExecutors: "host-b" } }),
+      ),
+      null,
+    );
+    NodeAssert.equal(
+      parseHostsConfig(JSON.stringify({ "host-a": { secret: SECRET_A, allowedExecutors: ["*"] } })),
+      null,
+    );
+    NodeAssert.equal(
+      parseHostsConfig(
+        JSON.stringify({ "host-a": { secret: SECRET_A, allowedExecutor: ["host-b"] } }),
+      ),
+      null,
+    );
+    NodeAssert.equal(
+      parseHostsConfig(JSON.stringify({ "host-a": SECRET_A, "host-b": SECRET_A })),
+      null,
+    );
+
+    // 1) Absent allowedExecutors defaults to owner-only even for cloudMode: 'any'.
+    const fx = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"), {
+      hosts: {
+        "host-a": { secret: SECRET_A },
+        "host-b": SECRET_B,
+        "host-c": { secret: SECRET_C },
+      },
+    });
+    const token = "tok_" + "g".repeat(32);
+    const secret = "whsec_grant_test_secret";
+    const schedule = {
+      type: "webhook",
+      signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      maxDeliveryAgeMinutes: 60,
+    };
+
+    const syncA = await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:grant", name: "Grant Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:grant",
+          botId: "bot:grant",
+          title: "Signed Hook",
+          enabled: true,
+          schedule,
+          webhookToken: token,
+          webhookSecret: secret,
+          webhookSecretChanged: true,
+        },
+      ],
+    });
+    NodeAssert.equal(syncA.status, 200);
+
+    // Unrelated provisioned Host C supplying matching inventory + secret is rejected on sync.
+    const syncC = await (
+      await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
+        timeZone: "UTC",
+        bots: [{ botId: "bot:grant", name: "Grant Bot", enabled: true, cloudMode: "any" }],
+        triggers: [
+          {
+            taskId: "task:grant",
+            botId: "bot:grant",
+            title: "Signed Hook",
+            enabled: true,
+            schedule,
+            webhookSecret: secret,
+          },
+        ],
+      })
+    ).json();
+    NodeAssert.deepEqual(syncC.rejectedBotIds, ["bot:grant"]);
+    NodeAssert.deepEqual(syncC.rejectedTaskIds, ["task:grant"]);
+
+    // Send a signed webhook event.
+    const body = JSON.stringify({ event: "signed-1" });
+    const sig = "sha256=" + NodeCrypto.createHmac("sha256", secret).update(body).digest("hex");
+    NodeAssert.equal(
+      (
+        await fx.webhookCall("task:grant", token, {
+          headers: { "content-type": "application/json", "x-hub-signature-256": sig },
+          body,
+        })
+      ).status,
+      202,
+    );
+
+    // Neither Host B nor Host C can claim or see status when absent from allowedExecutors.
+    for (const [peerId, peerSecret] of [
+      ["host-b", SECRET_B],
+      ["host-c", SECRET_C],
+    ]) {
+      const pollPeer = await (
+        await fx.hostPost("/v1/hosts/poll", peerId, peerSecret, {
+          eligibleBotIds: ["bot:grant"],
+          eligibleTaskIds: ["task:grant"],
+        })
+      ).json();
+      NodeAssert.equal(pollPeer.dispatches.length, 0);
+      const statusPeer = await (await fx.hostGet("/v1/hosts/status", peerId, peerSecret)).json();
+      NodeAssert.deepEqual(statusPeer.bots, []);
+      NodeAssert.equal(statusPeer.queue.pending, 0);
+    }
+
+    // Owner Host A can always claim its own bot even without allowedExecutors.
+    const ownerClaim = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+          eligibleBotIds: ["bot:grant"],
+          eligibleTaskIds: ["task:grant"],
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(ownerClaim);
+
+    // Ungranted Host C probing lease endpoints gets identical 404 (zero leak).
+    for (const [path, payload] of [
+      [
+        "/v1/hosts/ack",
+        {
+          dispatchId: ownerClaim.dispatchId,
+          leaseToken: ownerClaim.leaseToken,
+          outcome: "succeeded",
+        },
+      ],
+      [
+        "/v1/hosts/nack",
+        { dispatchId: ownerClaim.dispatchId, leaseToken: ownerClaim.leaseToken, retryable: true },
+      ],
+      ["/v1/hosts/renew", { dispatchId: ownerClaim.dispatchId, leaseToken: ownerClaim.leaseToken }],
+    ]) {
+      NodeAssert.equal((await fx.hostPost(path, "host-c", SECRET_C, payload)).status, 404);
+    }
+
+    // Release back to pending and grant Host B explicitly in env ULTRA_BOTS_HOSTS_JSON.
+    await fx.hostPost("/v1/hosts/nack", "host-a", SECRET_A, {
+      dispatchId: ownerClaim.dispatchId,
+      leaseToken: ownerClaim.leaseToken,
+      retryable: true,
+      retryAfterMs: 1000,
+    });
+    fx.advanceBy(2000);
+    fx.setHosts({
+      "host-a": { secret: SECRET_A, allowedExecutors: ["host-b"] },
+      "host-b": { secret: SECRET_B },
+      "host-c": { secret: SECRET_C },
+    });
+
+    // Granted Host B can now register, see status, and claim; ungranted Host C is still blocked.
+    const syncB = await (
+      await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+        timeZone: "UTC",
+        bots: [{ botId: "bot:grant", name: "Grant Bot", enabled: true, cloudMode: "any" }],
+        triggers: [
+          {
+            taskId: "task:grant",
+            botId: "bot:grant",
+            title: "Signed Hook",
+            enabled: true,
+            schedule,
+            webhookSecret: secret,
+          },
+        ],
+      })
+    ).json();
+    NodeAssert.equal(syncB.rejectedBotIds, undefined);
+    NodeAssert.equal(syncB.rejectedTaskIds, undefined);
+
+    const claimB = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:grant"],
+          eligibleTaskIds: ["task:grant"],
+          leaseMs: 60_000,
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(claimB);
+
+    // Grants are directional: Host B's own bot cannot be joined by Host A without Host B granting Host A.
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [
+        { botId: "bot:grant", name: "Grant Bot", enabled: true, cloudMode: "any" },
+        { botId: "bot:b-owned", name: "B Owned", enabled: true, cloudMode: "any" },
+      ],
+      triggers: [
+        {
+          taskId: "task:grant",
+          botId: "bot:grant",
+          title: "Signed Hook",
+          enabled: true,
+          schedule,
+          webhookSecret: secret,
+        },
+      ],
+    });
+    const syncAOnB = await (
+      await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        timeZone: "UTC",
+        bots: [
+          { botId: "bot:grant", name: "Grant Bot", enabled: true, cloudMode: "any" },
+          { botId: "bot:b-owned", name: "B Owned", enabled: true, cloudMode: "any" },
+        ],
+        triggers: [
+          {
+            taskId: "task:grant",
+            botId: "bot:grant",
+            title: "Signed Hook",
+            enabled: true,
+            schedule,
+            webhookSecret: secret,
+          },
+        ],
+      })
+    ).json();
+    NodeAssert.deepEqual(syncAOnB.rejectedBotIds, ["bot:b-owned"]);
+
+    // Live env revocation immediately fences Host B's active lease, blocks poll, and hides status.
+    fx.setHosts({
+      "host-a": { secret: SECRET_A, allowedExecutors: [] },
+      "host-b": { secret: SECRET_B },
+      "host-c": { secret: SECRET_C },
+    });
+    const statusBAfterRevoke = await (
+      await fx.hostGet("/v1/hosts/status", "host-b", SECRET_B)
+    ).json();
+    NodeAssert.deepEqual(
+      statusBAfterRevoke.bots.map((b) => b.botId),
+      ["bot:b-owned"],
+    );
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/renew", "host-b", SECRET_B, {
+          dispatchId: claimB.dispatchId,
+          leaseToken: claimB.leaseToken,
+        })
+      ).status,
+      409,
+    );
+
+    // Owner Host A immediately reclaims the fenced dispatch without waiting for lease timeout.
+    const reclaimA = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+          eligibleBotIds: ["bot:grant"],
+          eligibleTaskIds: ["task:grant"],
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(reclaimA);
+    NodeAssert.equal(reclaimA.dispatchId, claimB.dispatchId);
+  },
+);
+
+NodeTest.test(
+  "restricts canonical deletion to owner, tombstones on owner unlink/relink, and preserves offline any eligibility (Review 2)",
+  async (t) => {
+    const fx = fixture(t);
+    const token = "tok_" + "u".repeat(32);
+
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:unlink", name: "Shared Hook Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:unlink",
+          botId: "bot:unlink",
+          title: "Webhook",
+          enabled: true,
+          schedule: { type: "webhook", signature: null },
+          webhookToken: token,
+        },
+      ],
+    });
+
+    // Bot-only secondary Host B registers ONLY the bot (no trigger eligibility).
+    const syncBBotOnly = await (
+      await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+        timeZone: "UTC",
+        bots: [{ botId: "bot:unlink", name: "Shared Hook Bot", enabled: true, cloudMode: "any" }],
+        triggers: [],
+      })
+    ).json();
+    NodeAssert.equal(syncBBotOnly.rejectedBotIds, undefined);
+
+    // Buffer a webhook before any unlink/delete tests.
+    NodeAssert.equal((await fx.webhookCall("task:unlink", token, { body: '{"n":1}' })).status, 202);
+
+    // Unrelated third host (Host C) sending deletedTaskIds/deletedBotIds/unlinkedBotIds CANNOT delete canonical rows.
+    await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
+      timeZone: "UTC",
+      bots: [],
+      triggers: [],
+      deletedBotIds: ["bot:unlink"],
+      deletedTaskIds: ["task:unlink"],
+      unlinkedBotIds: ["bot:unlink"],
+    });
+    NodeAssert.equal(
+      fx.db.prepare("SELECT COUNT(*) AS c FROM triggers WHERE task_id = ?").all("task:unlink")[0].c,
+      1,
+    );
+
+    // Even if Host A has temporarily no host_trigger_eligibility row (remaining.length === 0),
+    // non-owner Host C or Host B sending deletedTaskIds CANNOT canonically delete the trigger!
+    fx.db.prepare("DELETE FROM host_trigger_eligibility WHERE task_id = ?").run("task:unlink");
+    await fx.hostPost("/v1/hosts/sync", "host-c", SECRET_C, {
+      timeZone: "UTC",
+      bots: [],
+      triggers: [],
+      deletedTaskIds: ["task:unlink"],
+    });
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:unlink", name: "Shared Hook Bot", enabled: true, cloudMode: "any" }],
+      triggers: [],
+      deletedTaskIds: ["task:unlink"],
+    });
+    NodeAssert.equal(
+      fx.db.prepare("SELECT COUNT(*) AS c FROM triggers WHERE task_id = ?").all("task:unlink")[0].c,
+      1,
+    );
+
+    // Restore full Host B eligibility and verify ordinary offline Host A retains Host B 'any' eligibility!
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:unlink", name: "Shared Hook Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:unlink",
+          botId: "bot:unlink",
+          title: "Webhook",
+          enabled: true,
+          schedule: { type: "webhook", signature: null },
+        },
+      ],
+    });
+    // Host A is offline (no sync); Host B claims and acks the buffered webhook cleanly.
+    const offlineClaim = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:unlink"],
+          eligibleTaskIds: ["task:unlink"],
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(offlineClaim);
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+          dispatchId: offlineClaim.dispatchId,
+          leaseToken: offlineClaim.leaseToken,
+          outcome: "succeeded",
+        })
+      ).status,
+      200,
+    );
+
+    // Reset Host B back to bot-only, buffer another webhook, and now Owner Host A explicitly turns cloud OFF!
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:unlink", name: "Shared Hook Bot", enabled: true, cloudMode: "any" }],
+      triggers: [],
+    });
+    NodeAssert.equal((await fx.webhookCall("task:unlink", token, { body: '{"n":2}' })).status, 202);
+
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [],
+      triggers: [],
+      unlinkedBotIds: ["bot:unlink"],
+    });
+
+    // Zero orphan webhook: webhook now returns 404, bot/trigger/pending dispatches removed, tombstones written!
+    NodeAssert.equal((await fx.webhookCall("task:unlink", token, { body: '{"n":3}' })).status, 404);
+    NodeAssert.equal(
+      fx.db.prepare("SELECT COUNT(*) AS c FROM bots WHERE bot_id = ?").all("bot:unlink")[0].c,
+      0,
+    );
+    NodeAssert.equal(
+      fx.db.prepare("SELECT COUNT(*) AS c FROM triggers WHERE task_id = ?").all("task:unlink")[0].c,
+      0,
+    );
+    NodeAssert.equal(
+      fx.db
+        .prepare(
+          "SELECT COUNT(*) AS c FROM dispatches WHERE bot_id = ? AND status IN ('pending', 'leased')",
+        )
+        .all("bot:unlink")[0].c,
+      0,
+    );
+
+    // Stale Host B sync (even with recreate:true) cannot revive or hijack the unlinked bot.
+    const staleB = await (
+      await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+        timeZone: "UTC",
+        bots: [
+          {
+            botId: "bot:unlink",
+            name: "Revived By B",
+            enabled: true,
+            cloudMode: "any",
+            recreate: true,
+          },
+        ],
+        triggers: [],
+      })
+    ).json();
+    NodeAssert.deepEqual(staleB.rejectedBotIds, ["bot:unlink"]);
+
+    // Owner Host A explicitly relinks with recreate:true -> succeeds at generation 2!
+    const newToken = "tok_" + "v".repeat(32);
+    const relinkA = await (
+      await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        timeZone: "UTC",
+        bots: [
+          {
+            botId: "bot:unlink",
+            name: "Relinked Bot",
+            enabled: true,
+            cloudMode: "any",
+            recreate: true,
+          },
+        ],
+        triggers: [
+          {
+            taskId: "task:unlink",
+            botId: "bot:unlink",
+            title: "Relinked Hook",
+            enabled: true,
+            schedule: { type: "webhook", signature: null },
+            webhookToken: newToken,
+            recreate: true,
+          },
+        ],
+      })
+    ).json();
+    NodeAssert.equal(relinkA.rejectedBotIds, undefined);
+    NodeAssert.equal(relinkA.rejectedTaskIds, undefined);
+    NodeAssert.equal(
+      (await fx.webhookCall("task:unlink", newToken, { body: '{"n":4}' })).status,
+      202,
+    );
+  },
+);
+
+NodeTest.test(
+  "preserves hashed ownership tombstones permanently past 31+ days, refuses new-ID growth without eviction, and migrates legacy tables (Review 3)",
+  async (t) => {
+    const fx = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"), {
+      limits: {
+        maxBotOwnershipPerOwner: 2,
+        maxBotOwnershipGlobal: 10,
+        maxTriggerOwnershipPerOwner: 2,
+        maxTriggerOwnershipGlobal: 10,
+      },
+    });
+
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:perm-1", name: "Perm 1", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:perm-1",
+          botId: "bot:perm-1",
+          title: "Perm Trigger 1",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+      ],
+    });
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [],
+      triggers: [],
+      deletedBotIds: ["bot:perm-1"],
+    });
+
+    // Verify tombstone stores SHA-256 hash rather than raw ID.
+    const [botTomb] = fx.db.prepare("SELECT * FROM bot_ownership_tombstones").all();
+    NodeAssert.equal(botTomb.bot_id_hash, sha256Hex("bot:perm-1"));
+    NodeAssert.equal(botTomb.owner_host_id, "host-a");
+
+    // Advance 365 days (> 31 days) and run alarm/prune -> tombstones are STILL permanently enforced!
+    fx.advanceBy(365 * 24 * 60 * 60 * 1000);
+    await fx.plane.alarm();
+
+    const staleBAfterYear = await (
+      await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+        timeZone: "UTC",
+        bots: [
+          { botId: "bot:perm-1", name: "Stale B", enabled: true, cloudMode: "any", recreate: true },
+        ],
+        triggers: [],
+      })
+    ).json();
+    NodeAssert.deepEqual(staleBAfterYear.rejectedBotIds, ["bot:perm-1"]);
+
+    // Fill Host A's remaining ownership budget (bot:perm-2 + task:perm-2), delete, then 3rd new ID is REFUSED
+    // (NOT evicting bot:perm-1 or task:perm-1!).
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:perm-2", name: "Perm 2", enabled: true, cloudMode: "pinned" }],
+      triggers: [
+        {
+          taskId: "task:perm-2",
+          botId: "bot:perm-2",
+          title: "Perm Trigger 2",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+      ],
+    });
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [],
+      triggers: [],
+      deletedBotIds: ["bot:perm-2"],
+    });
+
+    const refuseNewBot = await (
+      await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        timeZone: "UTC",
+        bots: [{ botId: "bot:perm-3", name: "Perm 3", enabled: true, cloudMode: "pinned" }],
+        triggers: [],
+      })
+    ).json();
+    NodeAssert.deepEqual(refuseNewBot.rejectedBotIds, ["bot:perm-3"]);
+
+    // Existing bot:perm-1 tombstone was NOT evicted; Host B still rejected, while Host A can explicitly recreate!
+    const stillRejectedB = await (
+      await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+        timeZone: "UTC",
+        bots: [{ botId: "bot:perm-1", name: "Hijack", enabled: true, cloudMode: "any" }],
+        triggers: [],
+      })
+    ).json();
+    NodeAssert.deepEqual(stillRejectedB.rejectedBotIds, ["bot:perm-1"]);
+
+    const recreateA = await (
+      await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        timeZone: "UTC",
+        bots: [
+          {
+            botId: "bot:perm-1",
+            name: "Perm 1 v2",
+            enabled: true,
+            cloudMode: "any",
+            recreate: true,
+          },
+        ],
+        triggers: [
+          {
+            taskId: "task:perm-1",
+            botId: "bot:perm-1",
+            title: "Perm Trigger 1 v2",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            recreate: true,
+          },
+          // Brand-new 3rd trigger ID is refused at maxTriggerOwnershipPerOwner=2!
+          {
+            taskId: "task:perm-3",
+            botId: "bot:perm-1",
+            title: "Perm Trigger 3",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+          },
+        ],
+      })
+    ).json();
+    NodeAssert.equal(recreateA.rejectedBotIds, undefined);
+    NodeAssert.deepEqual(recreateA.rejectedTaskIds, ["task:perm-3"]);
+
+    // Verify legacy bot_tombstones / trigger_tombstones migration on startup.
+    const legacyDb = new NodeSqlite.DatabaseSync(":memory:");
+    t.after(() => legacyDb.close());
+    legacyDb.exec(`
+      CREATE TABLE bot_tombstones (
+        bot_id TEXT PRIMARY KEY,
+        owner_host_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        deleted_at INTEGER NOT NULL
+      );
+      INSERT INTO bot_tombstones VALUES ('bot:legacy', 'host-a', 3, 1000);
+      CREATE TABLE trigger_tombstones (
+        task_id TEXT PRIMARY KEY,
+        bot_id TEXT NOT NULL,
+        owner_host_id TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        deleted_at INTEGER NOT NULL
+      );
+      INSERT INTO trigger_tombstones VALUES ('task:legacy', 'bot:legacy', 'host-a', 4, 1000);
+    `);
+    const legacyStorage = {
+      sql: {
+        exec(query, ...args) {
+          const rows = legacyDb.prepare(query).all(...args);
+          return { toArray: () => rows, [Symbol.iterator]: () => rows.values() };
+        },
+      },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+    };
+    const legacyPlane = new BotControlPlane(
+      { storage: legacyStorage },
+      { ULTRA_BOTS_HOSTS_JSON: JSON.stringify({ "host-a": { secret: SECRET_A } }) },
+    );
+    NodeAssert.ok(legacyPlane);
+    const [migratedBot] = legacyDb
+      .prepare(
+        "SELECT owner_host_id, generation FROM bot_ownership_tombstones WHERE bot_id_hash = ?",
+      )
+      .all(sha256Hex("bot:legacy"));
+    const [migratedTrig] = legacyDb
+      .prepare(
+        "SELECT owner_host_id, generation FROM trigger_ownership_tombstones WHERE task_id_hash = ?",
+      )
+      .all(sha256Hex("task:legacy"));
+    NodeAssert.deepEqual({ ...migratedBot }, { owner_host_id: "host-a", generation: 3 });
+    NodeAssert.deepEqual({ ...migratedTrig }, { owner_host_id: "host-a", generation: 4 });
+    NodeAssert.equal(
+      legacyDb
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name IN ('bot_tombstones', 'trigger_tombstones')",
+        )
+        .all().length,
+      0,
+    );
+  },
+);
+
+NodeTest.test(
+  "authenticates legitimate idempotent completed ACK even after owner switches any -> pinned or revokes grant (Review 4)",
+  async (t) => {
+    const fx = fixture(t);
+
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:ack", name: "Ack Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:ack",
+          botId: "bot:ack",
+          title: "Ack Timer",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+      ],
+    });
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:ack", name: "Ack Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:ack",
+          botId: "bot:ack",
+          title: "Ack Timer",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+      ],
+    });
+
+    fx.advanceBy(60_000);
+    await fx.plane.alarm();
+
+    const claimB = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:ack"],
+          eligibleTaskIds: ["task:ack"],
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(claimB);
+
+    // Host B completes and ACKs the dispatch cleanly.
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+          dispatchId: claimB.dispatchId,
+          leaseToken: claimB.leaseToken,
+          outcome: "succeeded",
+        })
+      ).status,
+      200,
+    );
+
+    // Owner switches bot from any -> pinned AND revokes Host B's grant!
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:ack", name: "Ack Bot", enabled: true, cloudMode: "pinned" }],
+      triggers: [
+        {
+          taskId: "task:ack",
+          botId: "bot:ack",
+          title: "Ack Timer",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+        },
+      ],
+    });
+    fx.setHosts({
+      "host-a": { secret: SECRET_A },
+      "host-b": { secret: SECRET_B },
+      "host-c": { secret: SECRET_C },
+    });
+
+    // Host B retries its legitimate completed ACK (winning host + winning lease token) -> MUST return 200!
+    const retryAck = await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+      dispatchId: claimB.dispatchId,
+      leaseToken: claimB.leaseToken,
+      outcome: "succeeded",
+    });
+    NodeAssert.equal(retryAck.status, 200);
+    NodeAssert.deepEqual(await retryAck.json(), { ok: true, status: "acked" });
+
+    // Wrong lease token from Host B or winning token from Host C after any -> pinned fails closed with 404.
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+          dispatchId: claimB.dispatchId,
+          leaseToken: "f".repeat(48),
+          outcome: "succeeded",
+        })
+      ).status,
+      404,
+    );
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/ack", "host-c", SECRET_C, {
+          dispatchId: claimB.dispatchId,
+          leaseToken: claimB.leaseToken,
+          outcome: "succeeded",
+        })
+      ).status,
+      404,
+    );
+  },
+);
+
+NodeTest.test(
+  "invalidates pending and leased old webhook deliveries and replays on webhook token rotation (Review 5)",
+  async (t) => {
+    const fx = fixture(t);
+    const oldToken = "tok_" + "o".repeat(32);
+    const newToken = "tok_" + "n".repeat(32);
+    const schedule = {
+      type: "webhook",
+      signature: null,
+      dedupe: { replayKey: "{{body.eventId}}" },
+    };
+
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:rot", name: "Rot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:rot",
+          botId: "bot:rot",
+          title: "Rot Hook",
+          enabled: true,
+          schedule,
+          webhookToken: oldToken,
+        },
+      ],
+    });
+    await fx.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:rot", name: "Rot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:rot",
+          botId: "bot:rot",
+          title: "Rot Hook",
+          enabled: true,
+          schedule,
+        },
+      ],
+    });
+
+    // Accept 2 deliveries under oldToken; Host B claims 1 (leased), 1 stays pending.
+    NodeAssert.equal(
+      (await fx.webhookCall("task:rot", oldToken, { body: '{"eventId":"ev-1"}' })).status,
+      202,
+    );
+    NodeAssert.equal(
+      (await fx.webhookCall("task:rot", oldToken, { body: '{"eventId":"ev-2"}' })).status,
+      202,
+    );
+    const leasedOld = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:rot"],
+          eligibleTaskIds: ["task:rot"],
+          maxClaims: 1,
+        })
+      ).json()
+    ).dispatches[0];
+    NodeAssert.ok(leasedOld);
+
+    // Owner rotates webhook token -> BOTH pending AND leased old deliveries are invalidated immediately!
+    const rotRes = await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:rot", name: "Rot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:rot",
+          botId: "bot:rot",
+          title: "Rot Hook",
+          enabled: true,
+          schedule,
+          webhookToken: newToken,
+          webhookTokenRotated: true,
+        },
+      ],
+    });
+    NodeAssert.equal(rotRes.status, 200);
+
+    const activeOld = fx.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM dispatches WHERE task_id = ? AND status IN ('pending', 'leased')",
+      )
+      .all("task:rot")[0].count;
+    NodeAssert.equal(activeOld, 0);
+
+    // Host B cannot renew or ack its old lease, and cannot poll the old pending delivery.
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/renew", "host-b", SECRET_B, {
+          dispatchId: leasedOld.dispatchId,
+          leaseToken: leasedOld.leaseToken,
+        })
+      ).status,
+      409,
+    );
+    NodeAssert.equal(
+      (
+        await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+          dispatchId: leasedOld.dispatchId,
+          leaseToken: leasedOld.leaseToken,
+          outcome: "succeeded",
+        })
+      ).status,
+      409,
+    );
+    const pollAfterRotate = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:rot"],
+          eligibleTaskIds: ["task:rot"],
+        })
+      ).json()
+    ).dispatches;
+    NodeAssert.equal(pollAfterRotate.length, 0);
+
+    // Old token fails with 404; fresh event on newToken (even reusing ev-1 replayKey) succeeds and is claimable.
+    NodeAssert.equal(
+      (await fx.webhookCall("task:rot", oldToken, { body: '{"eventId":"ev-1"}' })).status,
+      404,
+    );
+    NodeAssert.equal(
+      (await fx.webhookCall("task:rot", newToken, { body: '{"eventId":"ev-1"}' })).status,
+      202,
+    );
+    const freshClaim = (
+      await (
+        await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:rot"],
+          eligibleTaskIds: ["task:rot"],
+        })
+      ).json()
+    ).dispatches;
+    NodeAssert.equal(freshClaim.length, 1);
+  },
+);
+
+NodeTest.test(
+  "enforces strict query allowlist stripping code/pass/sid and unlisted params while preserving safe templating (Review 6)",
+  async (t) => {
+    // Direct unit check on retainAllowedQuery.
+    const schedule = {
+      type: "webhook",
+      signature: null,
+      filters: [
+        { path: "query.workspace", op: "equals", value: "eng" },
+        // Sensitive names declared in filters are STILL blocked!
+        { path: "query.code", op: "exists" },
+      ],
+      dedupe: { replayKey: "{{query.event}}-{{query.delivery_ref}}-{{query.sid}}" },
+    };
+    const filteredQuery = retainAllowedQuery(
+      "source=gh&event=push&workspace=eng&delivery_ref=r1&code=oauth_code_1&pass=p1&sid=s1&auth_code=a1&userPass=up1&phpsessid=ps1&unlisted=drop",
+      schedule,
+    );
+    NodeAssert.equal(filteredQuery, "source=gh&event=push&workspace=eng&delivery_ref=r1");
+
+    // End-to-end check through worker + DO storage.
+    const fx = fixture(t);
+    const token = "tok_" + "q".repeat(32);
+    const tokenBlocked = "tok_" + "x".repeat(32);
+    await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:q", name: "Query Bot", enabled: true, cloudMode: "pinned" }],
+      triggers: [
+        {
+          taskId: "task:q-safe",
+          botId: "bot:q",
+          title: "Safe Query",
+          enabled: true,
+          schedule: {
+            type: "webhook",
+            signature: null,
+            filters: [{ path: "query.workspace", op: "equals", value: "eng" }],
+          },
+          webhookToken: token,
+        },
+        {
+          taskId: "task:q-sens",
+          botId: "bot:q",
+          title: "Sensitive Query Filter",
+          enabled: true,
+          schedule: {
+            type: "webhook",
+            signature: null,
+            filters: [{ path: "query.code", op: "equals", value: "oauth_123" }],
+          },
+          webhookToken: tokenBlocked,
+        },
+      ],
+    });
+
+    const res = await fx.webhookCall("task:q-safe", token, {
+      headers: { "content-type": "application/json" },
+      query:
+        "source=gh&workspace=eng&code=oauth_123&pass=secret_pw&sid=sess_xyz&user_pass=pw2&authCode=ac9&jsessionid=js1&random_extra=drop_me",
+      body: '{"ok":true}',
+    });
+    NodeAssert.equal(res.status, 202);
+
+    const [stored] = fx.db
+      .prepare("SELECT payload_json FROM dispatches WHERE task_id = ?")
+      .all("task:q-safe");
+    for (const leaked of [
+      "oauth_123",
+      "secret_pw",
+      "sess_xyz",
+      "pw2",
+      "ac9",
+      "js1",
+      "drop_me",
+      "random_extra",
+    ]) {
+      NodeAssert.ok(!stored.payload_json.includes(leaked), `unexpected query leak: ${leaked}`);
+    }
+    const parsedPayload = JSON.parse(stored.payload_json);
+    NodeAssert.equal(parsedPayload.query, "source=gh&workspace=eng");
+
+    // Sensitive query param referenced in filter is stripped before filtering (fails closed -> filtered).
+    const sensRes = await fx.webhookCall("task:q-sens", tokenBlocked, {
+      headers: { "content-type": "application/json" },
+      query: "code=oauth_123",
+      body: '{"ok":true}',
+    });
+    NodeAssert.equal(sensRes.status, 202);
+    NodeAssert.equal(sensRes.headers.get("x-t3-hook-outcome"), "filtered");
+  },
+);
+
+NodeTest.test(
+  "authenticates unknown webhooks in 1 SQL statement with 5000 due triggers, bounds due batches + alarms, enforces actual UTF-8 poll budget, bounds dedupe expansion, and enforces delivery age on claim (Review 7)",
+  async (t) => {
+    // 7a) 5,000 due triggers: unknown/wrong-token hook executes exactly 1 SQL statement,
+    // and alarm processes bounded batches with immediate continuation alarms.
+    const fx = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"), {
+      limits: { maxDueTriggersPerTick: 50 },
+    });
+    const now = fx.getNow();
+    fx.db
+      .prepare(
+        `INSERT INTO bots(bot_id, name, enabled, cloud_mode, pinned_host_id, owner_host_id, generation, updated_at)
+         VALUES ('bot:bulk', 'Bulk', 1, 'pinned', 'host-a', 'host-a', 1, ?)`,
+      )
+      .run(now);
+    const insertTrig = fx.db.prepare(
+      `INSERT INTO triggers(
+         task_id, bot_id, title, enabled, schedule_type, schedule_json, schedule_fingerprint,
+         time_zone, webhook_token_hash, webhook_secret, next_run_at, last_enqueued_slot,
+         generation, revision, updated_at
+       ) VALUES (?, 'bot:bulk', 'Bulk', 1, 'interval', '{"type":"interval","everyMs":60000}',
+                 '{"type":"interval","everyMs":60000}', 'UTC', NULL, NULL, ?, NULL, 1, 1, ?)`,
+    );
+    fx.db.exec("BEGIN");
+    for (let i = 0; i < 5000; i += 1) {
+      insertTrig.run(`task:bulk-${i}`, now - 1000, now);
+    }
+    fx.db.exec("COMMIT");
+
+    fx.resetSqlCount();
+    const unknownHookRes = await fx.webhookCall("task:does-not-exist", "tok_" + "z".repeat(32), {
+      body: "{}",
+    });
+    NodeAssert.equal(unknownHookRes.status, 404);
+    NodeAssert.equal(fx.getSqlCount(), 1);
+
+    // Bounded alarm batch: processes only 50 of 5000 due triggers and schedules immediate continuation alarm.
+    fx.resetSqlCount();
+    await fx.plane.alarm();
+    const alarmSqlCount = fx.getSqlCount();
+    NodeAssert.ok(
+      alarmSqlCount < 250,
+      `expected bounded SQL count (<250) for 50-trigger batch, got ${alarmSqlCount}`,
+    );
+    const [enqueuedAfterOneBatch] = fx.db
+      .prepare("SELECT COUNT(*) AS count FROM dispatches WHERE bot_id = 'bot:bulk'")
+      .all();
+    NodeAssert.equal(enqueuedAfterOneBatch.count, 50);
+    NodeAssert.equal(fx.getAlarm(), now + 100);
+
+    // Second continuation alarm drains the next 50 triggers cleanly.
+    await fx.plane.alarm();
+    const [enqueuedAfterTwoBatches] = fx.db
+      .prepare("SELECT COUNT(*) AS count FROM dispatches WHERE bot_id = 'bot:bulk'")
+      .all();
+    NodeAssert.equal(enqueuedAfterTwoBatches.count, 100);
+
+    // 7b) Actual UTF-8 poll byte budget even with 4-byte Unicode emoji IDs and multi-byte JSON strings.
+    const fxUni = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"), {
+      limits: { maxPollResponseBytes: 3000 },
+    });
+    const emojiBotId = "🚀".repeat(120); // 240 UTF-16 code units, 480 UTF-8 bytes!
+    const emojiTaskIds = Array.from({ length: 5 }, (_, i) => `🔥${i}_${"🎯".repeat(110)}`);
+    const uniSync = await fxUni.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: emojiBotId, name: "Unicode Bot", enabled: true, cloudMode: "pinned" }],
+      triggers: emojiTaskIds.map((taskId) => ({
+        taskId,
+        botId: emojiBotId,
+        title: "Unicode Trigger",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+      })),
+    });
+    NodeAssert.equal(uniSync.status, 200);
+    fxUni.advanceBy(60_000);
+    await fxUni.plane.alarm();
+
+    const uniPollRes = await fxUni.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+      eligibleBotIds: [emojiBotId],
+      eligibleTaskIds: emojiTaskIds,
+      maxClaims: 10,
+    });
+    const uniPollRawText = await uniPollRes.text();
+    const uniPollActualUtf8Bytes = NodeBuffer.Buffer.byteLength(uniPollRawText, "utf8");
+    const uniPollJson = JSON.parse(uniPollRawText);
+    NodeAssert.ok(uniPollJson.dispatches.length >= 2, "should claim multiple Unicode items");
+    NodeAssert.ok(
+      uniPollJson.dispatches.length < 5,
+      "should stop before exceeding actual UTF-8 response budget",
+    );
+    NodeAssert.ok(
+      uniPollActualUtf8Bytes <= 3000,
+      `actual UTF-8 response bytes (${uniPollActualUtf8Bytes}) exceeded budget (3000)`,
+    );
+    // Unclaimed items were NEVER bumped or leased before breaking!
+    const untouched = fxUni.db
+      .prepare("SELECT attempt_count FROM dispatches WHERE status = 'pending'")
+      .all();
+    NodeAssert.equal(untouched.length, 5 - uniPollJson.dispatches.length);
+    NodeAssert.ok(untouched.every((r) => r.attempt_count === 0));
+
+    // 7c) Bound dedupe template expansion (64 repeats of 1 MiB body must be rejected & never OOM).
+    NodeAssert.equal(
+      validateSchedule({
+        type: "webhook",
+        signature: null,
+        dedupe: { replayKey: "{{body}}".repeat(64) },
+      }),
+      false,
+    );
+    NodeAssert.equal(
+      validateSchedule({
+        type: "webhook",
+        signature: null,
+        dedupe: { replayKey: "{{body}}-{{body}}" },
+      }),
+      false,
+    );
+    const oneMiBBody = JSON.stringify({ big: "x".repeat(1024 * 1024 - 20) });
+    const hugeReq = {
+      method: "POST",
+      path: "/v1/hooks/t",
+      query: "",
+      headers: { "content-type": "application/json" },
+      bodyText: oneMiBBody,
+    };
+    NodeAssert.equal(resolveReplayKey("{{body}}".repeat(64), hugeReq), null);
+    NodeAssert.equal(resolveReplayKey("{{body.big}}".repeat(16), hugeReq), null);
+    // Single {{body}} within MAX_DEDUPE_EXPANSION_BYTES still hashes identically to sha256Hex.
+    NodeAssert.ok(NodeBuffer.Buffer.byteLength(oneMiBBody, "utf8") <= MAX_DEDUPE_EXPANSION_BYTES);
+    NodeAssert.equal(resolveReplayKey("{{body}}", hugeReq), sha256Hex(oneMiBBody));
+
+    // 7d) Delivery age applies on claim:
+    // - Claiming before maxDeliveryAgeMinutes succeeds, and renewing/acking within lease after age passes succeeds.
+    // - Polling at or after maxDeliveryAgeMinutes (even with NO alarm) expires and never claims.
+    // - Nacking/losing a lease past maxDeliveryAgeMinutes dead-letters as expired so no second claim occurs.
+    const fxAge = fixture(t, Date.parse("2026-07-01T12:00:00.000Z"));
+    const ageToken = "tok_" + "d".repeat(32);
+    await fxAge.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:age", name: "Age Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:age",
+          botId: "bot:age",
+          title: "Age Hook",
+          enabled: true,
+          schedule: { type: "webhook", signature: null, maxDeliveryAgeMinutes: 5 },
+          webhookToken: ageToken,
+        },
+      ],
+    });
+    await fxAge.hostPost("/v1/hosts/sync", "host-b", SECRET_B, {
+      timeZone: "UTC",
+      bots: [{ botId: "bot:age", name: "Age Bot", enabled: true, cloudMode: "any" }],
+      triggers: [
+        {
+          taskId: "task:age",
+          botId: "bot:age",
+          title: "Age Hook",
+          enabled: true,
+          schedule: { type: "webhook", signature: null, maxDeliveryAgeMinutes: 5 },
+        },
+      ],
+    });
+
+    // Enqueue 4 deliveries at T = 0.
+    for (let i = 1; i <= 4; i += 1) {
+      NodeAssert.equal(
+        (await fxAge.webhookCall("task:age", ageToken, { body: JSON.stringify({ n: i }) })).status,
+        202,
+      );
+    }
+
+    // At T = 4m50s (within 5m), claim 3 deliveries (leave 4th pending).
+    fxAge.advanceBy(4 * 60_000 + 50_000);
+    const claimed3 = (
+      await (
+        await fxAge.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+          eligibleBotIds: ["bot:age"],
+          eligibleTaskIds: ["task:age"],
+          maxClaims: 3,
+          leaseMs: 30_000,
+        })
+      ).json()
+    ).dispatches;
+    NodeAssert.equal(claimed3.length, 3);
+    const [dFinish, dNack, dTimeout] = claimed3;
+
+    // dNack retries at +15s (T = 5m05s >= expires_at = 5m00s) -> immediately dead/expired!
+    const nackExp = await fxAge.hostPost("/v1/hosts/nack", "host-a", SECRET_A, {
+      dispatchId: dNack.dispatchId,
+      leaseToken: dNack.leaseToken,
+      retryable: true,
+      retryAfterMs: 15_000,
+    });
+    NodeAssert.equal(nackExp.status, 200);
+    NodeAssert.deepEqual(await nackExp.json(), { ok: true, status: "dead" });
+
+    // Advance 15s to T = 5m05s (past maxDeliveryAgeMinutes=5m, NO alarm run, still inside dFinish's 30s lease).
+    fxAge.advanceBy(15_000);
+
+    // 4th pending delivery is expired on claim (0 dispatches for Host B).
+    const pollBExpired = (
+      await (
+        await fxAge.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:age"],
+          eligibleTaskIds: ["task:age"],
+        })
+      ).json()
+    ).dispatches;
+    NodeAssert.equal(pollBExpired.length, 0);
+
+    // dFinish was claimed in time -> renew and ack STILL succeed past 5m because delivery age applies on claim!
+    NodeAssert.equal(
+      (
+        await fxAge.hostPost("/v1/hosts/renew", "host-a", SECRET_A, {
+          dispatchId: dFinish.dispatchId,
+          leaseToken: dFinish.leaseToken,
+          leaseMs: 30_000,
+        })
+      ).status,
+      200,
+    );
+    NodeAssert.equal(
+      (
+        await fxAge.hostPost("/v1/hosts/ack", "host-a", SECRET_A, {
+          dispatchId: dFinish.dispatchId,
+          leaseToken: dFinish.leaseToken,
+          outcome: "succeeded",
+        })
+      ).status,
+      200,
+    );
+
+    // Advance past dTimeout's lease expiry -> reclaimed as dead/expired so Host B cannot claim it.
+    fxAge.advanceBy(20_000);
+    const pollBAfterTimeout = (
+      await (
+        await fxAge.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
+          eligibleBotIds: ["bot:age"],
+          eligibleTaskIds: ["task:age"],
+        })
+      ).json()
+    ).dispatches;
+    NodeAssert.equal(pollBAfterTimeout.length, 0);
+    const [timeoutRow] = fxAge.db
+      .prepare("SELECT status, ack_outcome FROM dispatches WHERE dispatch_id = ?")
+      .all(dTimeout.dispatchId);
+    NodeAssert.deepEqual({ ...timeoutRow }, { status: "dead", ack_outcome: "expired" });
   },
 );

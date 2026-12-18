@@ -2,6 +2,7 @@ import * as NodeBuffer from "node:buffer";
 import * as NodeCrypto from "node:crypto";
 
 export const WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
+export const MAX_DEDUPE_EXPANSION_BYTES = WEBHOOK_MAX_BODY_BYTES + 64 * 1024;
 const MAX_HEADER_COUNT = 64;
 const MAX_HEADER_VALUE_BYTES = 4096;
 const MAX_TOTAL_HEADER_BYTES = 32 * 1024;
@@ -77,11 +78,43 @@ const RETAINED_HEADER_ALLOWLIST = new Set([
   "x-webhook-timestamp",
 ]);
 
-// Matches native webhookTemplate.ts CREDENTIAL_NAME plus referrer/session/api-key patterns.
+const RETAINED_QUERY_ALLOWLIST = new Set([
+  "action",
+  "app",
+  "branch",
+  "category",
+  "channel",
+  "dry_run",
+  "env",
+  "environment",
+  "event",
+  "format",
+  "kind",
+  "lang",
+  "locale",
+  "mode",
+  "project",
+  "provider",
+  "ref",
+  "region",
+  "repo",
+  "repository",
+  "service",
+  "source",
+  "test",
+  "topic",
+  "type",
+  "v",
+  "version",
+]);
+
+// Matches native webhookTemplate.ts CREDENTIAL_NAME plus referrer/session/api-key/oauth/code/pass/sid patterns.
 const SENSITIVE_NAME_RE =
-  /^(authorization|proxy-authorization|cookie|set-cookie|referer|referrer|x-t3-relay-.*|apikey|api[_-]?key|x-api-key|sig)$/i;
+  /^(authorization|proxy-authorization|cookie|set-cookie|referer|referrer|x-t3-relay-.*|apikey|api[_-]?key|x-api-key|sig|code|pass|sid|sess|sessid|otp|pin|totp|mfa|ticket|grant|nonce|state|csrf|xsrf|oauth|sso|cred|creds|hash|digest|mac|private|priv|cert|pem|ssh|pgp|gpg)$/i;
 const SENSITIVE_SUBSTRING_RE =
-  /token|secret|signature|key|password|passwd|pwd|auth|credential|hmac|jwt|assertion|session|bearer|cookie|referer|referrer/i;
+  /token|secret|signature|key|password|passwd|pwd|passcode|passphrase|auth|credential|hmac|jwt|assertion|session|sessid|bearer|cookie|referer|referrer/i;
+const SENSITIVE_SEGMENT_RE =
+  /^(code|pass|sid|sess|sessid|sig|otp|pin|totp|mfa|ticket|grant|nonce|state|csrf|xsrf|oauth|sso|cred|creds|hash|digest|mac|private|priv|cert|pem|ssh|pgp|gpg)$/i;
 const NATIVE_CREDENTIAL_NAME_RE =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|key|password|auth|credential|hmac|jwt|assertion/i;
 const REDACTED = "[redacted]";
@@ -91,7 +124,13 @@ function isHardBlockedHeader(name) {
 }
 
 function isSensitiveName(name) {
-  return SENSITIVE_NAME_RE.test(name) || SENSITIVE_SUBSTRING_RE.test(name);
+  if (SENSITIVE_NAME_RE.test(name) || SENSITIVE_SUBSTRING_RE.test(name)) return true;
+  const segments = name
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return segments.some((segment) => SENSITIVE_SEGMENT_RE.test(segment));
 }
 
 export function sha256Hex(value) {
@@ -197,9 +236,36 @@ export function retainAllowedHeaders(headers, schedule) {
   return out;
 }
 
+function extractDeclaredSafeQueryParams(schedule) {
+  const declared = new Set();
+  if (!schedule || typeof schedule !== "object") return declared;
+  const considerExpression = (expr) => {
+    const trimmed = expr.trim();
+    if (!trimmed.startsWith("query.")) return;
+    const paramName = trimmed.slice("query.".length).trim();
+    if (paramName.length > 0 && paramName.length <= 128 && !isSensitiveName(paramName)) {
+      declared.add(paramName);
+    }
+  };
+  if (Array.isArray(schedule.filters)) {
+    for (const filter of schedule.filters) {
+      if (typeof filter?.path === "string") considerExpression(filter.path);
+    }
+  }
+  if (schedule.dedupe && typeof schedule.dedupe === "object") {
+    for (const tpl of [schedule.dedupe.replayKey, schedule.dedupe.coalesceKey]) {
+      if (typeof tpl !== "string") continue;
+      for (const match of tpl.matchAll(PLACEHOLDER)) {
+        considerExpression(match[1] ?? "");
+      }
+    }
+  }
+  return declared;
+}
+
 /**
- * Strips API keys, auth tokens, secrets, referrers, and other credential-like parameters
- * from incoming webhook query strings before filtering, dedupe, or durable storage.
+ * Edge ingress query filter: strips sensitive credential/code/pass/session parameters and
+ * enforces strict count/byte bounds before forwarding to the Durable Object.
  */
 export function sanitizeIncomingQuery(rawQuery) {
   if (typeof rawQuery !== "string" || rawQuery.length === 0) return "";
@@ -213,6 +279,39 @@ export function sanitizeIncomingQuery(rawQuery) {
     if (count >= MAX_QUERY_PARAMS) break;
     if (name.length === 0 || name.length > 128) continue;
     if (isSensitiveName(name)) continue;
+    const valueBytes = encoder.encode(value).length;
+    if (valueBytes > MAX_QUERY_VALUE_BYTES) continue;
+    const pairBytes = encoder.encode(name).length + valueBytes + 2;
+    if (totalBytes + pairBytes > MAX_TOTAL_QUERY_BYTES) break;
+    out.append(name, value);
+    count += 1;
+    totalBytes += pairBytes;
+  }
+  return out.toString();
+}
+
+/**
+ * Strict storage/dispatch query allowlist: retains ONLY non-secret static webhook routing
+ * query parameters and non-sensitive query parameters explicitly referenced by the trigger's
+ * filters or dedupe templates. Drops sensitive parameters (code, pass, sid, token, etc.) and
+ * arbitrary unlisted query parameters by default.
+ */
+export function retainAllowedQuery(rawQuery, schedule) {
+  if (typeof rawQuery !== "string" || rawQuery.length === 0) return "";
+  const cleaned = rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery;
+  if (cleaned.length === 0) return "";
+  const declaredSafe = extractDeclaredSafeQueryParams(schedule);
+  const params = new URLSearchParams(`?${cleaned}`);
+  const out = new URLSearchParams();
+  let count = 0;
+  let totalBytes = 0;
+  for (const [name, value] of params) {
+    if (count >= MAX_QUERY_PARAMS) break;
+    if (name.length === 0 || name.length > 128) continue;
+    if (isSensitiveName(name)) continue;
+    const allowedByStatic = RETAINED_QUERY_ALLOWLIST.has(name.toLowerCase());
+    const allowedByRule = declaredSafe.has(name);
+    if (!allowedByStatic && !allowedByRule) continue;
     const valueBytes = encoder.encode(value).length;
     if (valueBytes > MAX_QUERY_VALUE_BYTES) continue;
     const pairBytes = encoder.encode(name).length + valueBytes + 2;
@@ -441,21 +540,59 @@ export function findFailedWebhookFilter(filters, request) {
   return null;
 }
 
-export function resolveReplayKey(template, request) {
+export function resolveReplayKey(template, request, options) {
   if (typeof template !== "string" || template.length === 0) return null;
+  const maxBytes = options?.maxBytes ?? MAX_DEDUPE_EXPANSION_BYTES;
   const resolve = createResolver(request);
-  let missing = false;
-  const rendered = template.replace(PLACEHOLDER, (_match, expr) => {
-    const value = resolve(expr);
-    if (value === undefined || value === null) {
-      missing = true;
-      return "";
+  const resolvedCache = new Map();
+  const hash = NodeCrypto.createHash("sha256");
+  let totalBytes = 0;
+  let hasNonWhitespace = false;
+  let lastIndex = 0;
+
+  const feed = (chunk) => {
+    if (chunk.length === 0) return true;
+    const chunkBytes = NodeBuffer.Buffer.byteLength(chunk, "utf8");
+    if (totalBytes + chunkBytes > maxBytes) return false;
+    totalBytes += chunkBytes;
+    if (!hasNonWhitespace && chunk.trim().length > 0) hasNonWhitespace = true;
+    hash.update(chunk, "utf8");
+    return true;
+  };
+
+  for (const match of template.matchAll(PLACEHOLDER)) {
+    const matchIndex = match.index ?? 0;
+    if (matchIndex > lastIndex) {
+      if (!feed(template.slice(lastIndex, matchIndex))) return null;
     }
-    if (typeof value === "string") return value;
-    if (typeof value === "number" || typeof value === "boolean") return String(value);
-    if (isRawNumber(value)) return value.rawJSON;
-    return JSON.stringify(value);
-  });
-  if (missing || rendered.trim().length === 0) return null;
-  return sha256Hex(rendered);
+    const expr = (match[1] ?? "").trim();
+    let text;
+    if (resolvedCache.has(expr)) {
+      text = resolvedCache.get(expr);
+    } else {
+      const value = resolve(expr);
+      if (value === undefined || value === null) {
+        resolvedCache.set(expr, null);
+        return null;
+      }
+      if (typeof value === "string") {
+        text = value;
+      } else if (typeof value === "number" || typeof value === "boolean") {
+        text = String(value);
+      } else if (isRawNumber(value)) {
+        text = value.rawJSON;
+      } else {
+        text = JSON.stringify(value);
+      }
+      resolvedCache.set(expr, text);
+    }
+    if (text === null || !feed(text)) return null;
+    lastIndex = matchIndex + match[0].length;
+  }
+
+  if (lastIndex < template.length) {
+    if (!feed(template.slice(lastIndex))) return null;
+  }
+  if (!hasNonWhitespace) return null;
+  return hash.digest("hex");
 }

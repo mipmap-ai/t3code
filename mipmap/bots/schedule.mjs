@@ -255,6 +255,7 @@ export function isSameSchedule(a, tzA, b, tzB) {
 const VALID_FILTER_OPS = new Set(["equals", "notEquals", "startsWith", "in", "exists"]);
 const FILTER_PATH = /^(body|headers|query)(\.|$)/;
 const DEDUPE_PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
+export const MAX_DEDUPE_PLACEHOLDERS = 16;
 const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,128}$/;
 const FORBIDDEN_SIGNATURE_HEADERS = new Set([
   "api-key",
@@ -271,15 +272,18 @@ const FORBIDDEN_SIGNATURE_HEADERS = new Set([
 function isValidDedupeTemplate(template) {
   if (typeof template !== "string" || template.length === 0 || template.length > 512) return false;
   const matches = [...template.matchAll(DEDUPE_PLACEHOLDER)];
+  if (matches.length === 0 || matches.length > MAX_DEDUPE_PLACEHOLDERS) return false;
+  let wholePayloadCount = 0;
+  for (const [, expression] of matches) {
+    const trimmed = expression.trim();
+    if (!/^(?:(?:body|headers|query)(?:\.\s*[^.\s][^.]*)*|request)$/.test(trimmed)) return false;
+    if (trimmed === "body" || trimmed === "request") {
+      wholePayloadCount += 1;
+      if (wholePayloadCount > 1) return false;
+    }
+  }
   const remainder = template.replace(DEDUPE_PLACEHOLDER, "");
-  return (
-    matches.length > 0 &&
-    matches.every(([, expression]) =>
-      /^(?:(?:body|headers|query)(?:\.\s*[^.\s][^.]*)*|request)$/.test(expression.trim()),
-    ) &&
-    !remainder.includes("{{") &&
-    !remainder.includes("}}")
-  );
+  return !remainder.includes("{{") && !remainder.includes("}}");
 }
 
 export function validateSchedule(schedule) {
