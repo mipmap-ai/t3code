@@ -389,3 +389,122 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "merges partial Bot save patchFields against the live record under lock/tx, honors explicit clears, and preserves ordinary full Settings saves",
+  () => {
+    const { layer } = makeTestLayer();
+    const OTHER_PROJECT = ProjectId.make("proj-ultrabots-settings");
+    const NEW_MODEL = {
+      instanceId: ProviderInstanceId.make("claude"),
+      model: "claude-settings",
+    } as const;
+
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const noopResume = () => Effect.void;
+      const initial = makeBot("bot-patch-merge", {
+        name: "Original Bot",
+        description: "Original description",
+        instructions: "Original instructions",
+        enabled: true,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: 15,
+        skills: ["skill-a"],
+      });
+      yield* bots.command({ type: "save", create: true, bot: initial }, noopResume);
+
+      // Concurrent Settings save edits instructions, description, project, model, modes, limitMinutes, skills, and enabled.
+      const settingsSaved: UltraBot = {
+        ...initial,
+        description: "Settings description",
+        instructions: "Standing instructions saved in Settings",
+        enabled: false,
+        projectId: OTHER_PROJECT,
+        modelSelection: NEW_MODEL,
+        runtimeMode: "auto",
+        interactionMode: "default",
+        threadMode: "continue",
+        scheduling: "self",
+        limitMinutes: 45,
+        skills: ["skill-b", "skill-c"],
+      };
+      yield* bots.command({ type: "save", create: false, bot: settingsSaved }, noopResume);
+
+      // Stale snapshot rename with patchFields: only `name` changes; every omitted live field survives.
+      yield* bots.command(
+        {
+          type: "save",
+          create: false,
+          bot: { ...initial, name: "Conversational Rename" },
+        },
+        noopResume,
+        {
+          grant: {
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
+            allowElevatedScheduling: true,
+            preserveEnabled: true,
+          },
+          patchFields: new Set(["name"]),
+        },
+      );
+
+      const afterRename = (yield* bots.load(initial.id)).bot;
+      expect(afterRename).toEqual({
+        ...settingsSaved,
+        name: "Conversational Rename",
+      });
+
+      // Explicit clears on limitMinutes (null) and skills (omitted/cleared) honor clears while retaining live name/instructions/model.
+      const { skills: _omittedSkills, ...withoutSkills } = initial;
+      yield* bots.command(
+        {
+          type: "save",
+          create: false,
+          bot: { ...withoutSkills, limitMinutes: null },
+        },
+        noopResume,
+        {
+          grant: {
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
+            allowElevatedScheduling: true,
+            preserveEnabled: true,
+          },
+          patchFields: new Set(["limitMinutes", "skills"]),
+        },
+      );
+
+      const afterClear = (yield* bots.load(initial.id)).bot;
+      expect(afterClear.name).toBe("Conversational Rename");
+      expect(afterClear.instructions).toBe("Standing instructions saved in Settings");
+      expect(afterClear.modelSelection).toEqual(NEW_MODEL);
+      expect(afterClear.limitMinutes).toBeNull();
+      expect(afterClear.skills).toBeUndefined();
+
+      // Ordinary full Settings save (no patchFields) still replaces every field cleanly.
+      yield* bots.command(
+        {
+          type: "save",
+          create: false,
+          bot: {
+            ...initial,
+            name: "Full Settings Save",
+            instructions: "Replaced via Settings",
+          },
+        },
+        noopResume,
+      );
+      const afterFullSave = (yield* bots.load(initial.id)).bot;
+      expect(afterFullSave).toEqual({
+        ...initial,
+        name: "Full Settings Save",
+        instructions: "Replaced via Settings",
+      });
+    }).pipe(Effect.provide(layer));
+  },
+);

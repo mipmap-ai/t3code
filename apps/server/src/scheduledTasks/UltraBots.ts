@@ -56,6 +56,36 @@ function normalizeBot(bot: UltraBot): UltraBot {
   return { ...bot, skills: uniqueSkills };
 }
 
+function applyBotPatch(
+  live: UltraBot,
+  incoming: UltraBot,
+  patchFields: ReadonlySet<BotSavePatchField> | undefined,
+  preserveEnabled: boolean,
+): UltraBot {
+  if (patchFields === undefined) {
+    return preserveEnabled ? { ...incoming, enabled: live.enabled } : incoming;
+  }
+  const has = (field: BotSavePatchField) => patchFields.has(field);
+  const nextSkills = has("skills") ? incoming.skills : live.skills;
+  const nextCloudMode = has("cloudMode") ? incoming.cloudMode : live.cloudMode;
+  return normalizeBot({
+    id: live.id,
+    name: has("name") ? incoming.name : live.name,
+    description: has("description") ? incoming.description : live.description,
+    instructions: has("instructions") ? incoming.instructions : live.instructions,
+    enabled: has("enabled") && !preserveEnabled ? incoming.enabled : live.enabled,
+    projectId: has("projectId") ? incoming.projectId : live.projectId,
+    modelSelection: has("modelSelection") ? incoming.modelSelection : live.modelSelection,
+    runtimeMode: has("runtimeMode") ? incoming.runtimeMode : live.runtimeMode,
+    interactionMode: has("interactionMode") ? incoming.interactionMode : live.interactionMode,
+    threadMode: has("threadMode") ? incoming.threadMode : live.threadMode,
+    scheduling: has("scheduling") ? incoming.scheduling : live.scheduling,
+    limitMinutes: has("limitMinutes") ? incoming.limitMinutes : live.limitMinutes,
+    ...(nextSkills === undefined ? {} : { skills: nextSkills }),
+    ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
+  });
+}
+
 export interface BotCallerGrant {
   readonly maxRuntimeMode: RuntimeMode;
   readonly maxInteractionMode: ProviderInteractionMode;
@@ -73,8 +103,16 @@ export interface BotCallerGrant {
 /** Compatibility alias matching `/tmp/ultra-bot-cloud-lock.md`. */
 export type BotRunGrant = BotCallerGrant;
 
+export type BotSavePatchField = Exclude<keyof UltraBot, "id">;
+
 export interface BotCommandOptions {
   readonly grant?: BotCallerGrant;
+  /**
+   * For `save` (`create: false`): only the listed fields are applied from `input.bot`;
+   * omitted fields are retained from the live persisted Bot inside the write lock and
+   * SQL transaction. When omitted, `save` performs a full replacement (Settings save).
+   */
+  readonly patchFields?: ReadonlySet<BotSavePatchField>;
 }
 
 export interface ScheduledTaskUpsertOptions {
@@ -86,6 +124,10 @@ export interface ScheduledTaskUpsertOptions {
   readonly expectedBotId?: string;
   /** When invoked by an autonomous Bot, enforce `canManageTrigger` on the live task/Bot. */
   readonly callingBotId?: string;
+  /** For updates where caller omitted `title`, preserve the live persisted `title`. */
+  readonly preserveTitle?: boolean;
+  /** For updates where caller omitted `prompt`, preserve the live persisted `prompt`. */
+  readonly preservePrompt?: boolean;
   /** For updates where caller omitted `enabled`, preserve the persisted `enabled` flag. */
   readonly preserveEnabled?: boolean;
   /** For updates where caller omitted `schedule`, preserve the live persisted schedule and webhook credentials. */
@@ -462,8 +504,16 @@ export const makeBots = Effect.gen(function* () {
             if (options?.grant) yield* assertGrant(bot, options.grant, { checkTriggers: false });
             const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
             if (denial) return yield* error(denial);
-            if (bot.cloudMode !== undefined && !cloudConfigured)
-              return yield* error("Cloud Bots are not configured on this host.");
+            if (bot.cloudMode !== undefined) {
+              if (!cloudConfigured)
+                return yield* error("Cloud Bots are not configured on this host.");
+              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+                botId: bot.id,
+                name: bot.name,
+                cloudMode: bot.cloudMode,
+              });
+              if (cloudBotError !== null) return yield* error(cloudBotError);
+            }
             if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id=${bot.id} LIMIT 1`).length)
               return yield* error("Bot already exists.");
             if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
@@ -472,21 +522,32 @@ export const makeBots = Effect.gen(function* () {
             yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
           } else {
             const old = yield* load(bot.id);
+            const effectiveBot = applyBotPatch(
+              old.bot,
+              bot,
+              options?.patchFields,
+              options?.grant?.preserveEnabled === true,
+            );
             if (options?.grant) {
               yield* assertGrant(old.bot, options.grant);
-              yield* assertGrant(bot, options.grant, { checkTriggers: false });
+              yield* assertGrant(effectiveBot, options.grant, { checkTriggers: false });
             }
-            const effectiveBot = options?.grant?.preserveEnabled
-              ? { ...bot, enabled: old.bot.enabled }
-              : bot;
             const denial = managedRuntimeModeDenial(policy.summary, effectiveBot.runtimeMode);
             if (denial) return yield* error(denial);
             if (
               effectiveBot.cloudMode !== undefined &&
-              !cloudConfigured &&
               (effectiveBot.enabled || old.bot.cloudMode === undefined)
-            )
-              return yield* error("Cloud Bots are not configured on this host.");
+            ) {
+              if (!cloudConfigured) {
+                return yield* error("Cloud Bots are not configured on this host.");
+              }
+              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+                botId: effectiveBot.id,
+                name: effectiveBot.name,
+                cloudMode: effectiveBot.cloudMode,
+              });
+              if (cloudBotError !== null) return yield* error(cloudBotError);
+            }
             const definition = yield* encodeBot(effectiveBot);
             const encodedModel = yield* encodeModel(effectiveBot.modelSelection);
             const binding =

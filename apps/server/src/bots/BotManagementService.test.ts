@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
@@ -23,15 +22,17 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -1678,7 +1679,9 @@ it.effect(
       readonly id: ScheduledTaskId;
       readonly options: ScheduledTaskDeleteOptions | undefined;
     }> = [];
-    let pendingUpsertRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+    let pendingUpsertRace:
+      | ((input: ScheduledTaskUpsertInput) => Effect.Effect<void, ScheduledTaskError>)
+      | undefined;
 
     const { fullLayer, callTool } = createHarness({
       wrapScheduledTaskService: (base) => {
@@ -1696,7 +1699,7 @@ it.effect(
               if (options !== undefined && pendingUpsertRace !== undefined) {
                 const race = pendingUpsertRace;
                 pendingUpsertRace = undefined;
-                yield* race;
+                yield* race(input);
               }
               return yield* (
                 base.upsert as (
@@ -1742,25 +1745,26 @@ it.effect(
 
       // 1. Explicit stable taskId with create:true races with concurrent UI create (disabled).
       const stableId = ScheduledTaskId.make("scheduled-task:stable-race-1");
-      pendingUpsertRace = schedules
-        .upsert({
-          id: stableId,
-          botId: "bot-trig-race",
-          title: "UI Created Disabled",
-          prompt: "UI prompt",
-          enabled: false,
-          schedule: { type: "interval", everyMs: 600_000 },
-          projectId: PROJECT_ID,
-          threadId: null,
-          threadMode: "new_thread",
-          workspaceStrategy: { type: "root" },
-          modelSelection: DEFAULT_MODEL,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.asVoid);
+      pendingUpsertRace = () =>
+        schedules
+          .upsert({
+            id: stableId,
+            botId: "bot-trig-race",
+            title: "UI Created Disabled",
+            prompt: "UI prompt",
+            enabled: false,
+            schedule: { type: "interval", everyMs: 600_000 },
+            projectId: PROJECT_ID,
+            threadId: null,
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: DEFAULT_MODEL,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.asVoid);
 
       const stableCreate = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
         action: "upsert_trigger",
@@ -1782,44 +1786,38 @@ it.effect(
       expect(persistedStable?.enabled).toBe(false);
 
       // 2. Self-Bot clientRequestId create races with concurrent UI signed webhook at same deterministic id.
-      const selfCmdId = CommandId.make(
-        [
-          "command",
-          "mcp",
-          encodeURIComponent(selfBotScope.requestNamespace),
-          "bot-trigger",
-          encodeURIComponent("bot-trig-race"),
-          encodeURIComponent("race-webhook-key"),
-        ].join(":"),
-      );
-      const selfDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(selfCmdId);
-      pendingUpsertRace = schedules
-        .upsert({
-          id: selfDetTaskId,
-          botId: "bot-trig-race",
-          title: "UI Signed Webhook",
-          prompt: "Webhook prompt",
-          enabled: false,
-          schedule: {
-            type: "webhook",
-            signature: {
-              header: "x-hub-signature-256",
-              encoding: "hex",
-              prefix: "sha256=",
-              secret: "ui-secret-value",
+      let selfDetTaskId: ScheduledTaskId | undefined;
+      pendingUpsertRace = (mcpInput) => {
+        expect(mcpInput.commandId).toBeDefined();
+        selfDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(mcpInput.commandId!);
+        return schedules
+          .upsert({
+            id: selfDetTaskId,
+            botId: "bot-trig-race",
+            title: "UI Signed Webhook",
+            prompt: "Webhook prompt",
+            enabled: false,
+            schedule: {
+              type: "webhook",
+              signature: {
+                header: "x-hub-signature-256",
+                encoding: "hex",
+                prefix: "sha256=",
+                secret: "ui-secret-value",
+              },
             },
-          },
-          projectId: PROJECT_ID,
-          threadId: null,
-          threadMode: "new_thread",
-          workspaceStrategy: { type: "root" },
-          modelSelection: DEFAULT_MODEL,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.asVoid);
+            projectId: PROJECT_ID,
+            threadId: null,
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: DEFAULT_MODEL,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.asVoid);
+      };
 
       const selfRaceCreate = yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
         action: "upsert_trigger",
@@ -1833,42 +1831,36 @@ it.effect(
       if (!selfRaceCreate.ok) {
         expect(selfRaceCreate.error.code).toBe("capability_denied");
       }
-      const persistedWebhook = yield* schedules.find(selfDetTaskId);
+      expect(selfDetTaskId).toBeDefined();
+      const persistedWebhook = yield* schedules.find(selfDetTaskId!);
       expect(persistedWebhook?.schedule.type).toBe("webhook");
       expect(persistedWebhook?.enabled).toBe(false);
 
       // 3. User clientRequestId create races with concurrent paused trigger -> returns paused trigger without re-enabling or retrying upsert.
-      const userCmdId = CommandId.make(
-        [
-          "command",
-          "mcp",
-          encodeURIComponent(userScope.requestNamespace),
-          "bot-trigger",
-          encodeURIComponent("bot-trig-race"),
-          encodeURIComponent("race-paused-key"),
-        ].join(":"),
-      );
-      const userDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(userCmdId);
       const upsertsBeforePausedRace = observedUpserts.length;
-      pendingUpsertRace = schedules
-        .upsert({
-          id: userDetTaskId,
-          botId: "bot-trig-race",
-          title: "Paused Concurrent Trigger",
-          prompt: "Keep paused",
-          enabled: false,
-          schedule: { type: "interval", everyMs: 900_000 },
-          projectId: PROJECT_ID,
-          threadId: null,
-          threadMode: "new_thread",
-          workspaceStrategy: { type: "root" },
-          modelSelection: DEFAULT_MODEL,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          createdBy: "user",
-          creationSource: "web",
-        })
-        .pipe(Effect.asVoid);
+      pendingUpsertRace = (mcpInput) => {
+        expect(mcpInput.commandId).toBeDefined();
+        const userDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(mcpInput.commandId!);
+        return schedules
+          .upsert({
+            id: userDetTaskId,
+            botId: "bot-trig-race",
+            title: "Paused Concurrent Trigger",
+            prompt: "Keep paused",
+            enabled: false,
+            schedule: { type: "interval", everyMs: 900_000 },
+            projectId: PROJECT_ID,
+            threadId: null,
+            threadMode: "new_thread",
+            workspaceStrategy: { type: "root" },
+            modelSelection: DEFAULT_MODEL,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.asVoid);
+      };
 
       const userRaceCreate = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
         action: "upsert_trigger",
@@ -2663,6 +2655,491 @@ it.effect(
       if (history.ok) {
         expect(history.value.runs).toEqual([]);
       }
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "preserves concurrent Settings instructions, title, assignment, signing, settings, and model on partial Bot and trigger edits while honoring explicit clears",
+  () => {
+    let pendingBotRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+    let pendingUpsertRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+    const observedBotOptions: Array<BotCommandOptions | undefined> = [];
+    const observedUpsertOptions: Array<ScheduledTaskUpsertOptions | undefined> = [];
+    const UPDATED_MODEL = { instanceId: PROVIDER_ID, model: "gpt-settings-v2" } as const;
+
+    const { fullLayer, callTool } = createHarness({
+      cloudEnabled: true,
+      wrapScheduledTaskService: (base) => {
+        const wrapped: ScheduledTaskService.ScheduledTaskService["Service"] = {
+          ...base,
+          botCommand: ((input: BotCommand, options?: BotCommandOptions) =>
+            Effect.gen(function* () {
+              if (options !== undefined) {
+                observedBotOptions.push(options);
+              }
+              if (options !== undefined && pendingBotRace !== undefined) {
+                const race = pendingBotRace;
+                pendingBotRace = undefined;
+                yield* race;
+              }
+              return yield* (
+                base.botCommand as (
+                  input: BotCommand,
+                  options?: BotCommandOptions,
+                ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["botCommand"]>
+              )(input, options);
+            })) as ScheduledTaskService.ScheduledTaskService["Service"]["botCommand"],
+          upsert: ((
+            input: ScheduledTaskUpsertInput,
+            creatorBotId?: string,
+            options?: ScheduledTaskUpsertOptions,
+          ) =>
+            Effect.gen(function* () {
+              if (options !== undefined) {
+                observedUpsertOptions.push(options);
+              }
+              if (options !== undefined && pendingUpsertRace !== undefined) {
+                const race = pendingUpsertRace;
+                pendingUpsertRace = undefined;
+                yield* race;
+              }
+              return yield* (
+                base.upsert as (
+                  input: ScheduledTaskUpsertInput,
+                  creatorBotId?: string,
+                  options?: ScheduledTaskUpsertOptions,
+                ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["upsert"]>
+              )(input, creatorBotId, options);
+            })) as ScheduledTaskService.ScheduledTaskService["Service"]["upsert"],
+        };
+        return wrapped;
+      },
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const userScope = makeThreadScope(USER_THREAD_ID);
+
+      const initialBot = makeBot("bot-settings-race", "Original Name", {
+        description: "Legacy wire description",
+        instructions: "Original standing instructions",
+        enabled: true,
+        modelSelection: DEFAULT_MODEL,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: 10,
+        skills: ["old-skill"],
+      });
+      yield* schedules.botCommand({ type: "save", create: true, bot: initialBot });
+
+      const initialTrigger = yield* schedules.upsert({
+        botId: initialBot.id,
+        title: "Original Trigger",
+        prompt: "Original trigger assignment",
+        enabled: true,
+        schedule: {
+          type: "webhook",
+          signature: {
+            header: "x-sig-v1",
+            encoding: "hex",
+            prefix: "sha256=",
+            secret: "original-secret",
+          },
+          maxDeliveryAgeMinutes: 5,
+          filters: [{ path: "body.kind", op: "equals", value: "v1" }],
+        },
+        projectId: PROJECT_ID,
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+        modelSelection: DEFAULT_MODEL,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const taskId = initialTrigger.task.id;
+
+      // 1. Conversational Bot rename races with Settings saving new instructions, model, modes, limitMinutes, skills, cloudMode, and enabled:false.
+      const settingsBot: UltraBot = {
+        ...initialBot,
+        instructions: "Standing instructions freshly saved in Settings",
+        enabled: false,
+        modelSelection: UPDATED_MODEL,
+        runtimeMode: "auto",
+        interactionMode: "plan",
+        threadMode: "continue",
+        scheduling: "self",
+        limitMinutes: 45,
+        skills: ["settings-skill"],
+        cloudMode: "pinned",
+      };
+      pendingBotRace = schedules
+        .botCommand({ type: "save", create: false, bot: settingsBot })
+        .pipe(Effect.asVoid);
+
+      const renamed = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "update",
+        botId: initialBot.id,
+        name: "Conversational Name",
+      });
+      expect(renamed.ok).toBe(true);
+      expect(observedBotOptions.at(-1)?.patchFields).toEqual(new Set(["name"]));
+      const afterRenameBot = (yield* schedules.list()).bots?.find((b) => b.id === initialBot.id);
+      expect(afterRenameBot).toEqual({
+        ...settingsBot,
+        name: "Conversational Name",
+      });
+      // Propagated trigger settings also kept Settings's model and modes rather than reverting to stale snapshot.
+      const triggerAfterBotRename = yield* schedules.find(taskId);
+      expect(triggerAfterBotRename?.modelSelection).toEqual(UPDATED_MODEL);
+      expect(triggerAfterBotRename?.runtimeMode).toBe("auto");
+      expect(triggerAfterBotRename?.interactionMode).toBe("plan");
+
+      // 2. Explicit clears (limitMinutes:null, skills:[], cloudMode:null) race with Settings editing name & instructions.
+      pendingBotRace = schedules
+        .botCommand({
+          type: "save",
+          create: false,
+          bot: {
+            ...afterRenameBot!,
+            name: "Settings Edited Name",
+            instructions: "Settings edited instructions v2",
+          },
+        })
+        .pipe(Effect.asVoid);
+
+      const clearedBot = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "update",
+        botId: initialBot.id,
+        limitMinutes: null,
+        skills: [],
+        cloudMode: null,
+      });
+      expect(clearedBot.ok).toBe(true);
+      const afterClearBot = (yield* schedules.list()).bots?.find((b) => b.id === initialBot.id);
+      expect(afterClearBot?.name).toBe("Settings Edited Name");
+      expect(afterClearBot?.instructions).toBe("Settings edited instructions v2");
+      expect(afterClearBot?.modelSelection).toEqual(UPDATED_MODEL);
+      expect(afterClearBot?.limitMinutes).toBeNull();
+      expect(afterClearBot?.skills).toBeUndefined();
+      expect(afterClearBot?.cloudMode).toBeUndefined();
+
+      // 3. Trigger rename races with Settings saving new trigger assignment, signing header/secret, filters, enabled:false, and a newer Bot model.
+      const MODEL_V3 = { instanceId: PROVIDER_ID, model: "gpt-settings-v3" } as const;
+      pendingUpsertRace = Effect.gen(function* () {
+        yield* schedules.botCommand({
+          type: "save",
+          create: false,
+          bot: { ...afterClearBot!, modelSelection: MODEL_V3 },
+        });
+        yield* schedules.upsert({
+          id: taskId,
+          requireExisting: true,
+          botId: initialBot.id,
+          title: "Original Trigger",
+          prompt: "Newer trigger assignment saved in Settings",
+          enabled: false,
+          schedule: {
+            type: "webhook",
+            signature: {
+              header: "x-sig-v2",
+              encoding: "base64",
+              prefix: "v2=",
+              secret: "rotated-settings-secret",
+            },
+            maxDeliveryAgeMinutes: 20,
+            filters: [{ path: "body.kind", op: "equals", value: "v2" }],
+          },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: MODEL_V3,
+          runtimeMode: "auto",
+          interactionMode: "plan",
+        });
+      });
+
+      const triggerRenamed = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: initialBot.id,
+        taskId,
+        triggerTitle: "Renamed Trigger",
+      });
+      expect(triggerRenamed.ok).toBe(true);
+      expect(observedUpsertOptions.at(-1)?.preserveTitle).toBe(false);
+      expect(observedUpsertOptions.at(-1)?.preservePrompt).toBe(true);
+      expect(observedUpsertOptions.at(-1)?.preserveEnabled).toBe(true);
+      expect(observedUpsertOptions.at(-1)?.preserveSchedule).toBe(true);
+
+      const afterTriggerRename = yield* schedules.find(taskId);
+      expect(afterTriggerRename?.title).toBe("Renamed Trigger");
+      expect(afterTriggerRename?.prompt).toBe("Newer trigger assignment saved in Settings");
+      expect(afterTriggerRename?.enabled).toBe(false);
+      expect(afterTriggerRename?.modelSelection).toEqual(MODEL_V3);
+      expect(afterTriggerRename?.webhook?.hasSecret).toBe(true);
+      expect(afterTriggerRename?.schedule).toEqual({
+        type: "webhook",
+        signature: {
+          header: "x-sig-v2",
+          encoding: "base64",
+          prefix: "v2=",
+        },
+        maxDeliveryAgeMinutes: 20,
+        filters: [{ path: "body.kind", op: "equals", value: "v2" }],
+      });
+
+      // 4. Trigger assignment explicit clear (triggerPrompt: "") races with Settings renaming the trigger -> retains Settings title & signing, clears prompt.
+      pendingUpsertRace = schedules
+        .upsert({
+          id: taskId,
+          requireExisting: true,
+          botId: initialBot.id,
+          title: "Settings Trigger Title",
+          prompt: "Still should be cleared by explicit empty triggerPrompt",
+          enabled: false,
+          schedule: {
+            type: "webhook",
+            maxDeliveryAgeMinutes: 30,
+          },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: MODEL_V3,
+          runtimeMode: "auto",
+          interactionMode: "plan",
+        })
+        .pipe(Effect.asVoid);
+
+      const triggerClearedPrompt = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: initialBot.id,
+        taskId,
+        triggerPrompt: "",
+      });
+      expect(triggerClearedPrompt.ok).toBe(true);
+      expect(observedUpsertOptions.at(-1)?.preserveTitle).toBe(true);
+      expect(observedUpsertOptions.at(-1)?.preservePrompt).toBe(false);
+      const afterTriggerClear = yield* schedules.find(taskId);
+      expect(afterTriggerClear?.title).toBe("Settings Trigger Title");
+      expect(afterTriggerClear?.prompt).toBe("");
+      expect(afterTriggerClear?.webhook?.hasSecret).toBe(true);
+      expect(afterTriggerClear?.schedule).toEqual({
+        type: "webhook",
+        signature: {
+          header: "x-sig-v2",
+          encoding: "base64",
+          prefix: "v2=",
+        },
+        maxDeliveryAgeMinutes: 30,
+        filters: [{ path: "body.kind", op: "equals", value: "v2" }],
+      });
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "retries Bot and trigger creation idempotently across same-thread MCP session replacements while isolating different threads, environments, and outside client sessions",
+  () => {
+    const OTHER_USER_THREAD_ID = ThreadId.make("thread-user-2");
+    const { fullLayer, callTool } = createHarness({
+      extraThreads: [makeThreadShell(OTHER_USER_THREAD_ID)],
+    });
+
+    const fakeHttpServer = HttpServer.HttpServer.of({
+      address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43123),
+      serve: (() => Effect.void) as HttpServer.HttpServer["Service"]["serve"],
+    });
+
+    const issueResolvedScope = (
+      registry: McpSessionRegistry.McpSessionRegistryShape,
+      threadId: ThreadId,
+    ) =>
+      Effect.gen(function* () {
+        const issued = yield* registry.issue({
+          threadId,
+          providerInstanceId: PROVIDER_ID,
+        });
+        const token = issued.config.authorizationHeader.replace(/^Bearer\s+/, "");
+        const resolved = yield* registry.resolve(token);
+        expect(resolved).toBeDefined();
+        return resolved!;
+      });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const registry = yield* McpSessionRegistry.__testing
+        .make({ now: () => 1_000 })
+        .pipe(Effect.provideService(HttpServer.HttpServer, fakeHttpServer));
+
+      // Two fresh real MCP session credentials for the SAME thread -> distinct rotating requestNamespace & providerSessionId.
+      const thread1Session1 = yield* issueResolvedScope(registry, USER_THREAD_ID);
+      const thread1Session2 = yield* issueResolvedScope(registry, USER_THREAD_ID);
+      expect(thread1Session2.requestNamespace).not.toBe(thread1Session1.requestNamespace);
+      expect(thread1Session2.thread.providerSessionId).not.toBe(
+        thread1Session1.thread.providerSessionId,
+      );
+
+      // Fresh real MCP session credential for a DIFFERENT thread.
+      const thread2Session = yield* issueResolvedScope(registry, OTHER_USER_THREAD_ID);
+
+      // 1. Same-thread Bot creation retry across session replacement returns the exact same Bot.
+      const botAttempt1 = yield* callTool<BotManageResult>(thread1Session1, "t3_bots_manage", {
+        action: "create",
+        name: "Session Stable Bot",
+        instructions: "Handle nightly triage.",
+        scheduling: "self",
+        clientRequestId: "shared-bot-key",
+      });
+      const botAttempt2 = yield* callTool<BotManageResult>(thread1Session2, "t3_bots_manage", {
+        action: "create",
+        name: "Session Stable Bot Retry",
+        instructions: "Should not overwrite on replay.",
+        clientRequestId: "shared-bot-key",
+      });
+      expect(botAttempt1.ok).toBe(true);
+      expect(botAttempt2.ok).toBe(true);
+      if (!botAttempt1.ok || !botAttempt2.ok) return;
+      expect(botAttempt2.value.botId).toBe(botAttempt1.value.botId);
+      expect(botAttempt2.value.bot?.name).toBe("Session Stable Bot");
+      const thread1BotId = botAttempt1.value.botId!;
+
+      // 2. Different thread using the exact same clientRequestId creates an independent Bot.
+      const otherThreadBot = yield* callTool<BotManageResult>(thread2Session, "t3_bots_manage", {
+        action: "create",
+        name: "Other Thread Bot",
+        instructions: "Independent thread Bot.",
+        clientRequestId: "shared-bot-key",
+      });
+      expect(otherThreadBot.ok).toBe(true);
+      if (!otherThreadBot.ok) return;
+      expect(otherThreadBot.value.botId).not.toBe(thread1BotId);
+
+      // 3. Same-thread trigger creation retry across session replacement returns the exact same trigger.
+      const trigAttempt1 = yield* callTool<BotManageResult>(thread1Session1, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: thread1BotId,
+        triggerTitle: "Hourly Check",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        clientRequestId: "shared-trigger-key",
+      });
+      const trigAttempt2 = yield* callTool<BotManageResult>(thread1Session2, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: thread1BotId,
+        triggerTitle: "Hourly Check Retry",
+        schedule: { type: "interval", everyMs: 7_200_000 },
+        clientRequestId: "shared-trigger-key",
+      });
+      expect(trigAttempt1.ok).toBe(true);
+      expect(trigAttempt2.ok).toBe(true);
+      if (!trigAttempt1.ok || !trigAttempt2.ok) return;
+      expect(trigAttempt2.value.trigger?.taskId).toBe(trigAttempt1.value.trigger?.taskId);
+      expect(trigAttempt2.value.trigger?.title).toBe("Hourly Check");
+
+      // 4. Different thread using the same clientRequestId on the same Bot creates an independent trigger.
+      const otherThreadTrig = yield* callTool<BotManageResult>(thread2Session, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: thread1BotId,
+        triggerTitle: "Other Thread Trigger",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        clientRequestId: "shared-trigger-key",
+      });
+      expect(otherThreadTrig.ok).toBe(true);
+      if (!otherThreadTrig.ok) return;
+      expect(otherThreadTrig.value.trigger?.taskId).not.toBe(trigAttempt1.value.trigger?.taskId);
+
+      // 5. Autonomous self-Bot thread also retries its own trigger creation across fresh MCP sessions without broadening permissions.
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make("msg-self-sess")}, ${thread1BotId}, ${BOT_SELF_THREAD_ID}, ${RunId.make("run:self-sess")}, '', NULL, NULL, ${now}, 'new_thread', NULL)`;
+      const selfSession1 = yield* issueResolvedScope(registry, BOT_SELF_THREAD_ID);
+      const selfSession2 = yield* issueResolvedScope(registry, BOT_SELF_THREAD_ID);
+      expect(selfSession2.requestNamespace).not.toBe(selfSession1.requestNamespace);
+      const selfTrig1 = yield* callTool<BotManageResult>(selfSession1, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: thread1BotId,
+        triggerTitle: "Self Personal Check",
+        schedule: { type: "interval", everyMs: 1_800_000 },
+        clientRequestId: "self-trigger-key",
+      });
+      const selfTrig2 = yield* callTool<BotManageResult>(selfSession2, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: thread1BotId,
+        triggerTitle: "Self Personal Check Retry",
+        schedule: { type: "interval", everyMs: 900_000 },
+        clientRequestId: "self-trigger-key",
+      });
+      expect(selfTrig1.ok).toBe(true);
+      expect(selfTrig2.ok).toBe(true);
+      if (!selfTrig1.ok || !selfTrig2.ok) return;
+      expect(selfTrig2.value.trigger?.taskId).toBe(selfTrig1.value.trigger?.taskId);
+      // Self-Bot still cannot create Bots even with a fresh session credential.
+      expect(
+        (yield* callTool<BotManageResult>(selfSession2, "t3_bots_manage", {
+          action: "create",
+          name: "Disallowed",
+          instructions: "No",
+          clientRequestId: "shared-bot-key",
+        })).ok,
+      ).toBe(false);
+
+      // 6. Outside OAuth clients without stable thread identity keep per-session isolation while retrying within their own session.
+      const outsideClientA: McpInvocationContext.McpInvocationScope = {
+        environmentId: ENV_LOCAL,
+        requestNamespace: "client:oauth-sess-a",
+        thread: undefined,
+        client: { sessionId: "oauth-sess-a", label: "CLI A", access: "full-access" },
+        issuedAt: 1,
+        capabilities: new Set(["orchestration"]),
+      };
+      const outsideClientB: McpInvocationContext.McpInvocationScope = {
+        environmentId: ENV_LOCAL,
+        requestNamespace: "client:oauth-sess-b",
+        thread: undefined,
+        client: { sessionId: "oauth-sess-b", label: "CLI B", access: "full-access" },
+        issuedAt: 2,
+        capabilities: new Set(["orchestration"]),
+      };
+      const clientBotA1 = yield* callTool<BotManageResult>(outsideClientA, "t3_bots_manage", {
+        action: "create",
+        name: "Client A Bot",
+        instructions: "From CLI A.",
+        projectId: PROJECT_ID,
+        clientRequestId: "shared-bot-key",
+      });
+      const clientBotA2 = yield* callTool<BotManageResult>(outsideClientA, "t3_bots_manage", {
+        action: "create",
+        name: "Client A Bot Retry",
+        instructions: "From CLI A.",
+        projectId: PROJECT_ID,
+        clientRequestId: "shared-bot-key",
+      });
+      const clientBotB = yield* callTool<BotManageResult>(outsideClientB, "t3_bots_manage", {
+        action: "create",
+        name: "Client B Bot",
+        instructions: "From CLI B.",
+        projectId: PROJECT_ID,
+        clientRequestId: "shared-bot-key",
+      });
+      expect(clientBotA1.ok).toBe(true);
+      expect(clientBotA2.ok).toBe(true);
+      expect(clientBotB.ok).toBe(true);
+      if (!clientBotA1.ok || !clientBotA2.ok || !clientBotB.ok) return;
+      expect(clientBotA2.value.botId).toBe(clientBotA1.value.botId);
+      expect(clientBotB.value.botId).not.toBe(clientBotA1.value.botId);
+      expect(clientBotA1.value.botId).not.toBe(thread1BotId);
+
+      // Total Bots: thread1 + thread2 + outsideClientA + outsideClientB = 4 (zero duplicates from retries).
+      const listed = yield* schedules.list();
+      expect(listed.bots).toHaveLength(4);
+      // Total triggers on thread1Bot: thread1 + thread2 + selfBot = 3 (zero duplicates from retries).
+      expect(listed.tasks.filter((task) => task.botId === thread1BotId)).toHaveLength(3);
     }).pipe(Effect.provide(fullLayer));
   },
 );

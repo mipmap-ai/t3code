@@ -59,6 +59,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import {
   type BotCallerGrant,
   type BotCommandOptions,
+  type BotSavePatchField,
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions,
   canManageTrigger,
@@ -867,14 +868,34 @@ const make = Effect.gen(function* () {
     scope: McpInvocationContext.McpInvocationScope,
     clientRequestId: string,
   ) {
+    const callerIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
     const hash = yield* digest
       .digest(
         Digest.sha256,
-        new TextEncoder().encode(`bot-create\n${scope.requestNamespace}\n${clientRequestId}`),
+        new TextEncoder().encode(`bot-create\n${callerIdentity}\n${clientRequestId}`),
       )
       .pipe(Effect.orDie);
     const hex = Hex.encode(hash).slice(0, 32);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  });
+
+  const stableCreateTriggerCommandId = Effect.fn(
+    "BotManagementService.stableCreateTriggerCommandId",
+  )(function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    botId: string,
+    clientRequestId: string,
+  ) {
+    const callerIdentity = McpInvocationContext.stableRequestCallerIdentity(scope);
+    const hash = yield* digest
+      .digest(
+        Digest.sha256,
+        new TextEncoder().encode(
+          `bot-trigger-create\n${callerIdentity}\n${encodeURIComponent(botId)}\n${clientRequestId}`,
+        ),
+      )
+      .pipe(Effect.orDie);
+    return CommandId.make(`command:mcp:bot-trigger:${Hex.encode(hash)}`);
   });
 
   /**
@@ -1329,11 +1350,26 @@ const make = Effect.gen(function* () {
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
             };
 
+            const patchFields = new Set<BotSavePatchField>();
+            if (input.name !== undefined) patchFields.add("name");
+            if (input.instructions !== undefined) patchFields.add("instructions");
+            if (input.enabled !== undefined) patchFields.add("enabled");
+            if (input.projectId !== undefined) patchFields.add("projectId");
+            if (input.modelSelection !== undefined) patchFields.add("modelSelection");
+            if (input.runtimeMode !== undefined) patchFields.add("runtimeMode");
+            if (input.interactionMode !== undefined) patchFields.add("interactionMode");
+            if (input.threadMode !== undefined) patchFields.add("threadMode");
+            if (input.scheduling !== undefined) patchFields.add("scheduling");
+            if (input.limitMinutes !== undefined) patchFields.add("limitMinutes");
+            if (input.skills !== undefined) patchFields.add("skills");
+            if (input.cloudMode !== undefined) patchFields.add("cloudMode");
+
             yield* scheduledTasksInternal
               .botCommand(
                 { type: "save", create: false, bot: merged },
                 {
                   grant: callerGrant(provenance, { preserveEnabled: input.enabled === undefined }),
+                  patchFields,
                 },
               )
               .pipe(
@@ -1518,16 +1554,7 @@ const make = Effect.gen(function* () {
         const targetBotId = input.botId;
         const createCommandId =
           input.taskId === undefined && input.clientRequestId !== undefined
-            ? CommandId.make(
-                [
-                  "command",
-                  "mcp",
-                  encodeURIComponent(scope.requestNamespace),
-                  "bot-trigger",
-                  encodeURIComponent(targetBotId),
-                  encodeURIComponent(input.clientRequestId),
-                ].join(":"),
-              )
+            ? yield* stableCreateTriggerCommandId(scope, targetBotId, input.clientRequestId)
             : undefined;
         const deterministicTaskId =
           createCommandId === undefined
@@ -1726,6 +1753,8 @@ const make = Effect.gen(function* () {
             const updateOptions: ScheduledTaskUpsertOptions = {
               grant: callerGrant(provenance),
               expectedBotId: bot.id,
+              preserveTitle: input.triggerTitle === undefined,
+              preservePrompt: input.triggerPrompt === undefined,
               preserveEnabled: input.enabled === undefined,
               preserveSchedule: input.schedule === undefined,
               ...(provenance.callingBot ? { callingBotId: provenance.callingBot.id } : {}),

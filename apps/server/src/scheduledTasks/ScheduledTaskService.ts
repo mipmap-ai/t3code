@@ -2207,6 +2207,14 @@ export const layer = Layer.effect(
             if (denial !== undefined) return yield* taskError(denial, { taskId: id });
           }
         }
+        const preserveTitle = options?.preserveTitle === true;
+        const preservePrompt = options?.preservePrompt === true;
+        const preserveSchedule = options?.preserveSchedule === true;
+        const preEnabled =
+          options?.preserveEnabled === true && preTask !== null ? preTask.enabled : input.enabled;
+        const preScheduleType =
+          preserveSchedule && preTask !== null ? preTask.schedule.type : input.schedule.type;
+        const prePrompt = preservePrompt && preTask !== null ? preTask.prompt : input.prompt;
         if (options?.callingBotId !== undefined) {
           const callingBot = (yield* bots.load(options.callingBotId)).bot;
           if (callingBot.scheduling === "disabled") {
@@ -2216,25 +2224,18 @@ export const layer = Layer.effect(
             return yield* taskError("Bot scheduling permission denied.", { taskId: id });
           }
           if (
-            preTask === null &&
             callingBot.scheduling === "self" &&
-            (preBotId !== callingBot.id || input.schedule.type === "webhook")
+            (preBotId !== callingBot.id || preScheduleType === "webhook")
           ) {
             return yield* taskError("Bot scheduling permission denied.", { taskId: id });
           }
         }
-        if (!preBot && !input.prompt.trim()) {
+        if (!preBot && !prePrompt.trim()) {
           return yield* taskError("A scheduled task needs a prompt.");
         }
         if (preBot && input.gateScript) {
           return yield* taskError("Bot triggers cannot run gate scripts.");
         }
-
-        const preserveSchedule = options?.preserveSchedule === true;
-        const preEnabled =
-          options?.preserveEnabled === true && preTask !== null ? preTask.enabled : input.enabled;
-        const preScheduleType =
-          preserveSchedule && preTask !== null ? preTask.schedule.type : input.schedule.type;
         // A webhook task the policy blocks can still be edited while it is off.
         if (preEnabled && preScheduleType === "webhook" && webhookPolicyBlock !== undefined) {
           return yield* taskError(
@@ -2341,6 +2342,19 @@ export const layer = Layer.effect(
                   if (denial !== undefined) return yield* taskError(denial, { taskId: id });
                 }
               }
+              const preserveLiveSchedule = preserveSchedule && latestTask !== null;
+              const effectiveScheduleType = preserveLiveSchedule
+                ? latestTask.schedule.type
+                : input.schedule.type;
+              const effectiveTitle =
+                preserveTitle && latestTask !== null ? latestTask.title : input.title;
+              const effectivePrompt =
+                preservePrompt && latestTask !== null ? latestTask.prompt : input.prompt;
+              const effectiveEnabled =
+                options?.preserveEnabled === true && latestTask !== null
+                  ? latestTask.enabled
+                  : input.enabled;
+
               if (options?.callingBotId !== undefined) {
                 const callingBot = (yield* bots.load(options.callingBotId)).bot;
                 if (callingBot.scheduling === "disabled") {
@@ -2350,28 +2364,24 @@ export const layer = Layer.effect(
                   return yield* taskError("Bot scheduling permission denied.", { taskId: id });
                 }
                 if (
-                  latestTask === null &&
                   callingBot.scheduling === "self" &&
-                  (botId !== callingBot.id || input.schedule.type === "webhook")
+                  (botId !== callingBot.id || effectiveScheduleType === "webhook")
                 ) {
                   return yield* taskError("Bot scheduling permission denied.", { taskId: id });
                 }
               }
-              if (!bot && !input.prompt.trim()) {
+              if (!bot && !effectivePrompt.trim()) {
                 return yield* taskError("A scheduled task needs a prompt.");
               }
               if (bot && input.gateScript) {
                 return yield* taskError("Bot triggers cannot run gate scripts.");
               }
 
-              const effectiveEnabled =
-                options?.preserveEnabled === true && latestTask !== null
-                  ? latestTask.enabled
-                  : input.enabled;
-
               const effectiveInput = bot
                 ? {
                     ...input,
+                    title: effectiveTitle,
+                    prompt: effectivePrompt,
                     enabled: effectiveEnabled,
                     projectId: bot.projectId,
                     modelSelection: bot.modelSelection,
@@ -2381,12 +2391,12 @@ export const layer = Layer.effect(
                     threadMode: "new_thread" as const,
                     workspaceStrategy: { type: "root" as const },
                   }
-                : { ...input, enabled: effectiveEnabled };
-
-              const preserveLiveSchedule = preserveSchedule && latestTask !== null;
-              const effectiveScheduleType = preserveLiveSchedule
-                ? latestTask.schedule.type
-                : effectiveInput.schedule.type;
+                : {
+                    ...input,
+                    title: effectiveTitle,
+                    prompt: effectivePrompt,
+                    enabled: effectiveEnabled,
+                  };
 
               if (
                 effectiveInput.enabled &&
@@ -5740,26 +5750,6 @@ export const layer = Layer.effect(
             ? yield* bots.load(input.bot.id).pipe(Effect.orElseSucceed(() => null))
             : null;
 
-      // Reject invalid cloud Bot names/IDs when creating, enabling, or linking to cloud
-      // while preserving legacy local Bots and always allowing pause/unlink/delete.
-      if (input.type === "save" && input.bot.cloudMode !== undefined) {
-        const cloudMode = input.bot.cloudMode;
-        const effectiveEnabled =
-          !input.create && options?.grant?.preserveEnabled === true && previous !== null
-            ? previous.bot.enabled
-            : input.bot.enabled;
-        if (input.create || effectiveEnabled || previous?.bot.cloudMode === undefined) {
-          const cloudBotError = UltraBotCloud.validateCloudSyncBot({
-            botId: input.bot.id,
-            name: input.bot.name,
-            cloudMode,
-          });
-          if (cloudBotError !== null) {
-            return yield* taskError(cloudBotError);
-          }
-        }
-      }
-
       const result = yield* bots.command(input, resumeTriggers, options);
 
       let cloudRelevant = false;
@@ -5768,14 +5758,18 @@ export const layer = Layer.effect(
       } else if (input.type === "setEnabled" && previous?.bot.cloudMode !== undefined) {
         cloudRelevant = true;
       } else if (input.type === "save") {
-        if (previous?.bot.cloudMode !== undefined && input.bot.cloudMode === undefined) {
-          // Reload persisted Bot so preserveEnabled is respected before resuming local triggers.
-          const saved = yield* bots.load(input.bot.id).pipe(Effect.orElseSucceed(() => null));
+        // Reload the committed Bot so concurrent cloudMode/enabled edits preserved under lock are observed.
+        const saved = yield* bots.load(input.bot.id).pipe(Effect.orElseSucceed(() => null));
+        const unlinkedFromCloud =
+          saved?.bot.cloudMode === undefined &&
+          (previous?.bot.cloudMode !== undefined ||
+            (options?.patchFields?.has("cloudMode") === true && input.bot.cloudMode === undefined));
+        if (unlinkedFromCloud) {
           if (saved?.bot.enabled === true) {
             yield* resumeTriggers(saved.bot).pipe(Effect.ignore);
           }
           cloudRelevant = true;
-        } else if (input.bot.cloudMode !== undefined) {
+        } else if (saved?.bot.cloudMode !== undefined || input.bot.cloudMode !== undefined) {
           cloudRelevant = true;
         }
       }
