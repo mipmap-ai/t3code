@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import * as BotManagementService from "../../../bots/BotManagementService.ts";
-import { BOT_MANAGE_READ_ACTIONS } from "../../../bots/BotSchemas.ts";
+import { BOT_MANAGE_READ_ACTIONS, type BotManageInput } from "../../../bots/BotSchemas.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { BotsToolkit } from "./tools.ts";
@@ -12,9 +12,10 @@ const isReadAction = (action: string): action is (typeof BOT_MANAGE_READ_ACTIONS
 const preflight = (
   service: BotManagementService.BotManagementService["Service"],
   kind: "find" | "manage",
+  input?: BotManageInput,
 ) =>
   McpInvocationContext.McpInvocationContext.pipe(
-    Effect.flatMap((scope) => service.preflightRemote(scope, kind)),
+    Effect.flatMap((scope) => service.preflightRemote(scope, kind, input)),
   );
 
 export const layer = McpToolAccess.toLayer(
@@ -31,23 +32,31 @@ export const layer = McpToolAccess.toLayer(
         ),
         () => preflight(service, "find"),
       ),
-      t3_bots_manage: McpToolAccess.beforeForwarding(
-        McpToolAccess.either(
-          (input) => isReadAction(input.action),
-          McpToolAccess.reads((input) =>
-            Effect.gen(function* () {
-              const scope = yield* McpInvocationContext.McpInvocationContext;
-              return yield* service.manage(scope, input);
-            }),
+      t3_bots_manage: McpToolAccess.afterForwarding(
+        McpToolAccess.beforeForwarding(
+          McpToolAccess.either(
+            (input) => isReadAction(input.action),
+            McpToolAccess.reads((input) =>
+              Effect.gen(function* () {
+                const scope = yield* McpInvocationContext.McpInvocationContext;
+                return yield* service.manage(scope, input);
+              }),
+            ),
+            McpToolAccess.writes((input) =>
+              Effect.gen(function* () {
+                const scope = yield* McpInvocationContext.McpInvocationContext;
+                return yield* service.manage(scope, input);
+              }),
+            ),
           ),
-          McpToolAccess.writes((input) =>
-            Effect.gen(function* () {
-              const scope = yield* McpInvocationContext.McpInvocationContext;
-              return yield* service.manage(scope, input);
-            }),
-          ),
+          (input) => preflight(service, "manage", input),
         ),
-        () => preflight(service, "manage"),
+        (input, targetEnvironmentId, result) =>
+          McpInvocationContext.McpInvocationContext.pipe(
+            Effect.flatMap((scope) =>
+              service.completeForwardedManage(scope, input, targetEnvironmentId, result),
+            ),
+          ),
       ),
     } satisfies McpToolAccess.Handlers<typeof BotsToolkit.tools>;
   }),

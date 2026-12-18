@@ -247,7 +247,9 @@ const make = Effect.gen(function* () {
             // That includes an event type from a newer peer, which cannot be encoded again.
             Stream.filterMap((event) => {
               const item = decodeStreamItem(event.data);
-              return Option.isSome(item) && item.value.kind !== "unknown-event"
+              return Option.isSome(item) &&
+                item.value.kind !== "unknown-event" &&
+                item.value.kind !== "bot-settings-request"
                 ? Result.succeed(item.value)
                 : Result.failVoid;
             }),

@@ -24,7 +24,7 @@ import * as Schema from "effect/Schema";
 export const BOT_FIND_TOOL_NAME = "t3_bots_find" as const;
 export const BOT_MANAGE_TOOL_NAME = "t3_bots_manage" as const;
 
-export const BOT_MANAGE_READ_ACTIONS = ["inspect", "history"] as const;
+export const BOT_MANAGE_READ_ACTIONS = ["inspect", "history", "open_settings"] as const;
 const BOT_MANAGE_WRITE_ACTIONS = [
   "create",
   "update",
@@ -220,6 +220,13 @@ export const BotManageInput = Schema.Struct({
 });
 export type BotManageInput = typeof BotManageInput.Type;
 
+const BotSettingsNavigationOutcomeSchema = Schema.Struct({
+  status: Schema.Literals(["requested", "no_active_client", "target_validated"]),
+  botName: TrimmedNonEmptyString,
+  deliveredClients: NonNegativeInt,
+  message: Schema.String,
+});
+
 export const BotManageResult = Schema.Struct({
   environmentId: EnvironmentId,
   environmentLabel: Schema.String,
@@ -235,5 +242,6 @@ export const BotManageResult = Schema.Struct({
   runs: Schema.optional(Schema.Array(BotHistoryRunSchema)),
   offset: Schema.optional(NonNegativeInt),
   hasMore: Schema.optional(Schema.Boolean),
+  navigation: Schema.optional(BotSettingsNavigationOutcomeSchema),
 });
 export type BotManageResult = typeof BotManageResult.Type;

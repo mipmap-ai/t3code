@@ -3,7 +3,10 @@ import {
   type BotResult,
   CommandId,
   type EnvironmentId,
+  type MessageId,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   OrchestratorMcpFailure,
   type ProjectId,
   type ProviderInteractionMode,
@@ -16,6 +19,7 @@ import {
   type ScheduledTaskMutationResult,
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
+  type ThreadId,
   type UltraBot,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -52,6 +56,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { type Caller, readCaller, resolveProjectId, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -349,10 +354,37 @@ function deriveBotName(
   return base;
 }
 
+const ACTIVE_UI_NAVIGATION_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
+  "starting",
+  "running",
+  "waiting",
+]);
+
+function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.createdBy === "user" &&
+    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.notification === undefined &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    message.idleCompaction === undefined &&
+    message.workflowScript !== true &&
+    message.delegatedCompletion === undefined &&
+    message.context?.guest === undefined
+  );
+}
+
 interface CallerProvenance {
   readonly caller: Caller;
   readonly isSubagent: boolean;
   readonly callingBot: UltraBot | undefined;
+}
+
+interface ActiveUserNavigationCaller {
+  readonly threadId: ThreadId;
+  readonly messageId: MessageId;
 }
 
 export class BotManagementService extends Context.Service<
@@ -361,7 +393,14 @@ export class BotManagementService extends Context.Service<
     readonly preflightRemote: (
       scope: McpInvocationContext.McpInvocationScope,
       kind: "find" | "manage",
+      input?: BotManageInput,
     ) => Effect.Effect<void, OrchestratorMcpFailure>;
+    readonly completeForwardedManage: (
+      scope: McpInvocationContext.McpInvocationScope,
+      input: BotManageInput,
+      targetEnvironmentId: EnvironmentId,
+      result: BotManageResult,
+    ) => Effect.Effect<BotManageResult, OrchestratorMcpFailure>;
     readonly find: (
       scope: McpInvocationContext.McpInvocationScope,
       input: BotFindInput,
@@ -384,6 +423,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const peerForwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const threadViewers = yield* Effect.serviceOption(ThreadViewers.ThreadViewers);
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathService = yield* Effect.serviceOption(Path.Path);
@@ -898,13 +938,129 @@ const make = Effect.gen(function* () {
     return CommandId.make(`command:mcp:bot-trigger:${Hex.encode(hash)}`);
   });
 
+  const resolveOpenSettingsCaller = Effect.fn("BotManagementService.resolveOpenSettingsCaller")(
+    function* (
+      scope: McpInvocationContext.McpInvocationScope,
+      provenance: CallerProvenance,
+    ): Effect.fn.Return<ActiveUserNavigationCaller, OrchestratorMcpFailure> {
+      if (scope.thread === undefined) {
+        return yield* fail(
+          "thread_credential_required",
+          "Opening Bot settings requires an active user thread inside T3 Code, not an outside MCP client.",
+        );
+      }
+      if (provenance.callingBot !== undefined) {
+        return yield* fail(
+          "capability_denied",
+          "Autonomous Bots cannot open Bot settings in the UI.",
+        );
+      }
+      if (provenance.isSubagent) {
+        return yield* fail(
+          "capability_denied",
+          "Subagents and delegated children cannot open Bot settings in the UI.",
+        );
+      }
+      yield* assertNotLinked(provenance.caller, "open Bot settings");
+
+      const shell = provenance.caller.caller;
+      if (shell === undefined || shell.deletedAt !== null) {
+        return yield* fail("thread_not_found", "The calling thread was not found.");
+      }
+      if (shell.workflowRun !== undefined) {
+        return yield* fail(
+          "capability_denied",
+          "Workflow runs cannot open Bot settings in the UI.",
+        );
+      }
+      if (
+        shell.archivedAt !== null ||
+        shell.providerInstanceId !== scope.thread.providerInstanceId ||
+        shell.activeRunId === null
+      ) {
+        return yield* fail(
+          "parent_not_active",
+          "Opening Bot settings requires an active user turn in an unarchived thread.",
+        );
+      }
+
+      const { runs } = yield* threads
+        .getThreadRecords(shell.id, ["runs"], { runIds: [shell.activeRunId] })
+        .pipe(Effect.mapError(unavailable));
+      const activeRun = runs.find((run) => run.id === shell.activeRunId);
+      if (activeRun === undefined || !ACTIVE_UI_NAVIGATION_RUN_STATUSES.has(activeRun.status)) {
+        return yield* fail(
+          "parent_not_active",
+          "Opening Bot settings requires an active user turn in this thread.",
+        );
+      }
+      if (activeRun.delegatedCompletion !== undefined || activeRun.delegatedTaskId !== undefined) {
+        return yield* fail(
+          "capability_denied",
+          "Opening Bot settings is not allowed during delegated or background wakes.",
+        );
+      }
+
+      const messages = yield* threads
+        .getMessagesById(shell.id, [activeRun.userMessageId])
+        .pipe(Effect.mapError(unavailable));
+      const userMessage = messages.get(activeRun.userMessageId);
+      if (userMessage === undefined || !isDirectUserInitiatedMessage(userMessage)) {
+        return yield* fail(
+          "capability_denied",
+          "Opening Bot settings is only allowed during a turn initiated directly by the user in T3 Code.",
+        );
+      }
+
+      return { threadId: shell.id, messageId: activeRun.userMessageId };
+    },
+  );
+
+  const dispatchOpenSettings = Effect.fn("BotManagementService.dispatchOpenSettings")(function* (
+    caller: ActiveUserNavigationCaller,
+    target: {
+      readonly environmentId: EnvironmentId;
+      readonly environmentLabel: string;
+      readonly botId: string;
+      readonly botName: string;
+    },
+  ): Effect.fn.Return<BotManageResult> {
+    const { delivered } = Option.isSome(threadViewers)
+      ? yield* threadViewers.value.requestBotSettingsNavigation(caller.threadId, {
+          messageId: caller.messageId,
+          environmentId: target.environmentId,
+          botId: target.botId,
+        })
+      : { delivered: 0 };
+
+    return {
+      environmentId: target.environmentId,
+      environmentLabel: target.environmentLabel,
+      botId: target.botId,
+      navigation:
+        delivered > 0
+          ? {
+              status: "requested",
+              botName: target.botName,
+              deliveredClients: delivered,
+              message: `Requested opening settings for Bot "${target.botName}" (${target.botId}) on ${target.environmentLabel} (${target.environmentId}) in the active T3 Code client for this thread. No Bot settings were changed or run. Navigation happens only if the originating client still has this thread focused; if it did not open, open Bots -> "${target.botName}" on ${target.environmentLabel}.`,
+            }
+          : {
+              status: "no_active_client",
+              botName: target.botName,
+              deliveredClients: 0,
+              message: `Verified Bot "${target.botName}" (${target.botId}) on ${target.environmentLabel} (${target.environmentId}), but no active client supporting Bot settings navigation is currently viewing this thread from the requesting session. No UI change occurred and no Bot settings were modified or run. Open Bots -> "${target.botName}" on ${target.environmentLabel}.`,
+            },
+    };
+  });
+
   /**
    * Enforces origin-side Bot, subagent, and fenced-link restrictions before
    * `McpToolAccess.routed` forwards a call to a remote linked environment.
    */
   const preflightRemote: BotManagementService["Service"]["preflightRemote"] = Effect.fn(
     "BotManagementService.preflightRemote",
-  )(function* (scope, kind) {
+  )(function* (scope, kind, input) {
     const provenance = yield* resolveProvenance(scope);
     if (provenance.callingBot !== undefined) {
       return yield* fail(
@@ -922,7 +1078,43 @@ const make = Effect.gen(function* () {
       provenance.caller,
       kind === "find" ? "search Bots on linked environments" : "manage Bots on linked environments",
     );
+    if (kind === "manage" && input?.action === "open_settings") {
+      if (!input.botId) {
+        return yield* fail(
+          "invalid_request",
+          "action:'open_settings' requires exact `environmentId` and `botId` from `t3_bots_find`.",
+        );
+      }
+      yield* resolveOpenSettingsCaller(scope, provenance);
+    }
   });
+
+  const completeForwardedManage: BotManagementService["Service"]["completeForwardedManage"] =
+    Effect.fn("BotManagementService.completeForwardedManage")(
+      function* (scope, input, targetEnvironmentId, result) {
+        if (input.action !== "open_settings") return result;
+        const provenance = yield* resolveProvenance(scope);
+        const caller = yield* resolveOpenSettingsCaller(scope, provenance);
+        const botName = result.navigation?.botName;
+        if (
+          !input.botId ||
+          result.environmentId !== targetEnvironmentId ||
+          result.botId !== input.botId ||
+          !botName
+        ) {
+          return yield* fail(
+            "orchestration_error",
+            "Linked environment returned an invalid Bot settings target response.",
+          );
+        }
+        return yield* dispatchOpenSettings(caller, {
+          environmentId: targetEnvironmentId,
+          environmentLabel: result.environmentLabel,
+          botId: result.botId,
+          botName,
+        });
+      },
+    );
 
   const find: BotManagementService["Service"]["find"] = Effect.fn("BotManagementService.find")(
     function* (scope, input) {
@@ -1044,6 +1236,60 @@ const make = Effect.gen(function* () {
           bot: yield* buildBotDetails(scope, provenance, bot, listed.tasks),
           features: readBotFeatures(listed),
         };
+      }
+
+      case "open_settings": {
+        if (!input.botId) {
+          return yield* fail(
+            "invalid_request",
+            "action:'open_settings' requires exact `environmentId` and `botId` from `t3_bots_find`.",
+          );
+        }
+        // Forwarded calls from a linked host validate the target here without activating peer UI.
+        if (scope.client?.linked === true && scope.thread === undefined) {
+          const listed = yield* listTasksAndBots();
+          const bot = (listed.bots ?? []).find((candidate) => candidate.id === input.botId);
+          if (bot === undefined || !assertVisibleForRead(provenance, bot)) {
+            return yield* fail("invalid_request", `Bot "${input.botId}" was not found.`);
+          }
+          return {
+            environmentId: scope.environmentId,
+            environmentLabel: envLabel,
+            botId: bot.id,
+            navigation: {
+              status: "target_validated",
+              botName: bot.name,
+              deliveredClients: 0,
+              message: `Validated target Bot "${bot.name}" (${bot.id}) on ${envLabel} (${scope.environmentId}) for requesting host navigation; did not activate peer UI.`,
+            },
+          };
+        }
+
+        const caller = yield* resolveOpenSettingsCaller(scope, provenance);
+        const pinnedLocal = yield* McpToolAccess.LocalEnvironmentPinned;
+        if (!pinnedLocal && input.environmentId === undefined) {
+          return yield* fail(
+            "invalid_request",
+            "action:'open_settings' requires exact `environmentId` and `botId` from `t3_bots_find`.",
+          );
+        }
+        if (input.environmentId !== undefined && input.environmentId !== scope.environmentId) {
+          return yield* fail(
+            "invalid_request",
+            `Bot settings target "${input.environmentId}" does not match local environment "${scope.environmentId}".`,
+          );
+        }
+        const listed = yield* listTasksAndBots();
+        const bot = (listed.bots ?? []).find((candidate) => candidate.id === input.botId);
+        if (bot === undefined || !assertVisibleForRead(provenance, bot)) {
+          return yield* fail("invalid_request", `Bot "${input.botId}" was not found.`);
+        }
+        return yield* dispatchOpenSettings(caller, {
+          environmentId: scope.environmentId,
+          environmentLabel: envLabel,
+          botId: bot.id,
+          botName: bot.name,
+        });
       }
 
       case "history": {
@@ -1849,7 +2095,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  return BotManagementService.of({ preflightRemote, find, manage });
+  return BotManagementService.of({ preflightRemote, completeForwardedManage, find, manage });
 });
 
 export const layer = Layer.effect(BotManagementService, make);

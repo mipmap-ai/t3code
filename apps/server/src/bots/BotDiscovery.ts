@@ -628,9 +628,41 @@ function tokenMatches(queryToken: string, haystackTokens: ReadonlySet<string>): 
   return false;
 }
 
+function stripPossessiveSuffix(text: string): string {
+  return text.replace(/['’]s\b/giu, "");
+}
+
+function containsTokenSequence(
+  haystack: ReadonlyArray<string>,
+  needle: ReadonlyArray<string>,
+): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) return false;
+  for (let start = 0; start <= haystack.length - needle.length; start += 1) {
+    let allMatch = true;
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (haystack[start + offset] !== needle[offset]) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return true;
+  }
+  return false;
+}
+
+function queryNamesCandidate(query: string, candidateName: string): boolean {
+  const trimmedName = candidateName.trim();
+  if (trimmedName.length < 2) return false;
+  const nameTokens = tokenize(stripPossessiveSuffix(trimmedName));
+  if (nameTokens.length === 0 || !nameTokens.some((token) => !STOPWORDS.has(token))) {
+    return false;
+  }
+  return containsTokenSequence(tokenize(stripPossessiveSuffix(query)), nameTokens);
+}
+
 function meaningfulQueryTokens(query: string): ReadonlyArray<string> {
   const unique = new Set<string>();
-  for (const token of tokenize(query)) {
+  for (const token of tokenize(stripPossessiveSuffix(query))) {
     if (!STOPWORDS.has(token)) unique.add(token);
   }
   return [...unique];
@@ -704,6 +736,8 @@ function rankBotsLexically(
     let score = 0;
     if (nameLower.includes(normalized)) {
       score = nameLower.startsWith(normalized) ? 0.9 : 0.85;
+    } else if (queryNamesCandidate(normalized, publicCandidate.name)) {
+      score = 0.86;
     } else if (
       profileLower.includes(normalized) ||
       skillsText.toLowerCase().includes(normalized) ||
