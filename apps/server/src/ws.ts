@@ -82,6 +82,7 @@ import {
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
   CLIENT_CAPABILITIES_QUERY_PARAM,
   HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
@@ -1291,11 +1292,16 @@ function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   );
 }
 
-function readSettingsClient(url: URL) {
+export interface WsClientCapabilities extends ServerSettings.SettingsClient {
+  readonly botSettingsRequests?: boolean;
+}
+
+export function readWsClientCapabilities(url: URL): WsClientCapabilities {
   const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
   return {
     secretReferences: capabilities.includes(SETTINGS_SECRET_REFERENCES_CAPABILITY),
     httpUsageLimitSources: capabilities.includes(HTTP_USAGE_LIMIT_SOURCES_CAPABILITY),
+    botSettingsRequests: capabilities.includes(BOT_SETTINGS_REQUESTS_CAPABILITY),
   };
 }
 
@@ -1415,15 +1421,15 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       readonly acceptTextDeltas?: boolean;
       readonly acceptCompactItemBodies?: boolean;
       readonly acceptPrunedOffWindowMessages?: boolean;
-      readonly acceptBotSettingsRequests?: boolean;
     },
     options?: {
       readonly sessionId?: AuthSessionId;
+      readonly clientCapabilities?: Pick<WsClientCapabilities, "botSettingsRequests">;
     },
   ) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const botSettingsSessionId =
-      input.acceptBotSettingsRequests === true ? options?.sessionId : undefined;
+      options?.clientCapabilities?.botSettingsRequests === true ? options.sessionId : undefined;
     const botSettingsViewers =
       botSettingsSessionId === undefined
         ? undefined
@@ -2056,7 +2062,7 @@ export const layerWsRpc = (
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsClient: WsClientCapabilities,
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -3217,7 +3223,10 @@ export const layerWsRpc = (
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadViewers.view(input.threadId)),
               Effect.andThen(
-                subscribeOrchestrationV2Thread(input, { sessionId: currentSessionId }),
+                subscribeOrchestrationV2Thread(input, {
+                  sessionId: currentSessionId,
+                  clientCapabilities: settingsClient,
+                }),
               ),
             ),
           ),
@@ -4962,7 +4971,7 @@ export const layer = Layer.unwrap(
               clientAnalyticsProps,
               serverBrowser,
               reportProfiles,
-              readSettingsClient(url.value),
+              readWsClientCapabilities(url.value),
               isDirectRouteRequest(request)
                 ? {
                     maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,

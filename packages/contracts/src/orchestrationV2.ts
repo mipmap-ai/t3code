@@ -4987,8 +4987,6 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptCompactItemBodies: Schema.optionalKey(Schema.Boolean),
   /** The client accepts bounded snapshots that omit off-window completed assistant messages. */
   acceptPrunedOffWindowMessages: Schema.optionalKey(Schema.Boolean),
-  /** The client accepts live transient requests to open a saved Bot's settings editor. */
-  acceptBotSettingsRequests: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 

@@ -3,10 +3,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   GuestMessageId,
   GuestShareId,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   MessageId,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadStreamItem,
@@ -15,6 +18,7 @@ import {
   RunId,
   type ScheduledTaskError,
   ScheduledTaskId,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
   type BotCommand,
   type ManagedPolicyDocument,
@@ -49,7 +53,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
-import { subscribeOrchestrationV2Thread } from "../ws.ts";
+import { readWsClientCapabilities, subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -3388,12 +3392,33 @@ it.effect(
 
     return Effect.scoped(
       Effect.gen(function* () {
-        // 1. Wire contract schema & codec roundtrip.
+        // 1. Wire contract schema, connection capability handshake & codec roundtrip.
         const decodedSub = yield* decodeSubscribeThreadInput({
           threadId: USER_THREAD_ID,
-          acceptBotSettingsRequests: true,
         });
-        expect(decodedSub.acceptBotSettingsRequests).toBe(true);
+        expect(decodedSub).toEqual({ threadId: USER_THREAD_ID });
+        const capableClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${SETTINGS_SECRET_REFERENCES_CAPABILITY},${HTTP_USAGE_LIMIT_SOURCES_CAPABILITY},${BOT_SETTINGS_REQUESTS_CAPABILITY}`,
+          ),
+        );
+        const legacyClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${SETTINGS_SECRET_REFERENCES_CAPABILITY},${HTTP_USAGE_LIMIT_SOURCES_CAPABILITY}`,
+          ),
+        );
+        const bareClient = readWsClientCapabilities(
+          new URL("ws://127.0.0.1:3777/ws?orchestrationProtocol=2"),
+        );
+        const mismatchedTokenClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${BOT_SETTINGS_REQUESTS_CAPABILITY}Extra`,
+          ),
+        );
+        expect(capableClient.botSettingsRequests).toBe(true);
+        expect(legacyClient.botSettingsRequests).toBe(false);
+        expect(bareClient.botSettingsRequests).toBe(false);
+        expect(mismatchedTokenClient.botSettingsRequests).toBe(false);
         const encodedNav = yield* encodeThreadStreamItem({
           kind: "bot-settings-request",
           messageId: userMsgId,
@@ -3525,36 +3550,42 @@ it.effect(
             [ENV_LOCAL, sharedBotId, "Joker"],
           ]);
 
-          // 3. Subscribe live thread streams: originating opted-in, other-device opted-in, and non-opted-in.
+          // 3. Subscribe live thread streams: originating capable, other-device capable, legacy non-capable, and unauthenticated capable.
           const viewers = yield* ThreadViewers.ThreadViewers;
           viewers.recordUserMessageSession(USER_THREAD_ID, userMsgId, originSession);
 
           const originReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
           const otherReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
           const unoptedReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const unauthenticatedReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
 
           const originStream = yield* subscribeOrchestrationV2Thread(
             {
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
-              acceptBotSettingsRequests: true,
             },
-            { sessionId: originSession },
+            { sessionId: originSession, clientCapabilities: capableClient },
           );
           const otherStream = yield* subscribeOrchestrationV2Thread(
             {
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
-              acceptBotSettingsRequests: true,
             },
-            { sessionId: otherSession },
+            { sessionId: otherSession, clientCapabilities: capableClient },
           );
           const unoptedStream = yield* subscribeOrchestrationV2Thread(
             {
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
-            { sessionId: originSession },
+            { sessionId: originSession, clientCapabilities: legacyClient },
+          );
+          const unauthenticatedStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { clientCapabilities: capableClient },
           );
 
           const originFiber = yield* originStream.pipe(
@@ -3569,9 +3600,18 @@ it.effect(
             Stream.runForEach((item) => Queue.offer(unoptedReceived, item)),
             Effect.forkScoped,
           );
+          yield* unauthenticatedStream.pipe(
+            Stream.runForEach((item) => Queue.offer(unauthenticatedReceived, item)),
+            Effect.forkScoped,
+          );
 
           // Drain initial [snapshot, synchronized] on each subscriber before issuing navigation.
-          for (const q of [originReceived, otherReceived, unoptedReceived]) {
+          for (const q of [
+            originReceived,
+            otherReceived,
+            unoptedReceived,
+            unauthenticatedReceived,
+          ]) {
             const first = yield* Queue.take(q);
             expect(first.kind).toBe("snapshot");
             const second = yield* Queue.take(q);
@@ -3636,6 +3676,7 @@ it.effect(
           expect(peerBotSettingsEvents).toEqual([]);
           expect(yield* Queue.clear(otherReceived)).toEqual([]);
           expect(yield* Queue.clear(unoptedReceived)).toEqual([]);
+          expect(yield* Queue.clear(unauthenticatedReceived)).toEqual([]);
 
           // Late subscriber receives no replayed bot-settings-request.
           const lateReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
@@ -3643,9 +3684,8 @@ it.effect(
             {
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
-              acceptBotSettingsRequests: true,
             },
-            { sessionId: originSession },
+            { sessionId: originSession, clientCapabilities: capableClient },
           );
           const lateFiber = yield* lateStream.pipe(
             Stream.runForEach((item) => Queue.offer(lateReceived, item)),

@@ -1,8 +1,11 @@
 import {
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
   CommandId,
   EnvironmentAuthorizationError,
   EnvironmentId,
   EventId,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -13,6 +16,7 @@ import {
   ProviderInstanceId,
   RuntimeRequestId,
   RunId,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
   TurnItemId,
   type OrchestrationV2Subagent,
@@ -41,6 +45,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { appendOrchestrationProtocol } from "../connection/compatibility.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
@@ -177,7 +182,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
-  const lastAcceptBotSettingsRequests = yield* Ref.make(false);
+  const lastSubscribeInput = yield* Ref.make<Readonly<Record<string, unknown>> | undefined>(
+    undefined,
+  );
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
@@ -200,7 +207,6 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
       readonly acceptCompactTurnItems?: true;
-      readonly acceptBotSettingsRequests?: true;
     }) =>
       Stream.unwrap(
         Effect.all([
@@ -208,7 +214,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
           Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
           Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
-          Ref.set(lastAcceptBotSettingsRequests, input.acceptBotSettingsRequests === true),
+          Ref.set(lastSubscribeInput, input as Readonly<Record<string, unknown>>),
         ]).pipe(
           Effect.andThen(SubscriptionRef.updateAndGet(subscriptionCount, (count) => count + 1)),
           Effect.map(
@@ -356,7 +362,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
-    lastAcceptBotSettingsRequests,
+    lastSubscribeInput,
     supervisor,
     supervisorState,
     supervisorSession,
@@ -2535,7 +2541,17 @@ describe("EnvironmentThreads", () => {
         yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe()));
 
         yield* awaitSubscriptionCount(harness, 1);
-        expect(yield* Ref.get(harness.lastAcceptBotSettingsRequests)).toBe(true);
+        const handshakeUrl = new URL(appendOrchestrationProtocol(TARGET.wsBaseUrl));
+        expect(
+          handshakeUrl.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [],
+        ).toEqual([
+          SETTINGS_SECRET_REFERENCES_CAPABILITY,
+          HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+          BOT_SETTINGS_REQUESTS_CAPABILITY,
+        ]);
+        const subscribeInput = yield* Ref.get(harness.lastSubscribeInput);
+        expect(subscribeInput).toBeDefined();
+        expect(Object.hasOwn(subscribeInput ?? {}, "acceptBotSettingsRequests")).toBe(false);
 
         // Pre-sync items arriving before `synchronized` are ignored without changing sequence.
         yield* sendTurn(preSyncMessageId);
