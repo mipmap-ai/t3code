@@ -48,12 +48,18 @@ export interface ServerThreadTitleGenerationInput extends ThreadTitleGenerationI
   readonly disableFallback?: boolean | undefined;
   /** Optional observer called with the final resolved selection right before provider dispatch. */
   readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
+  /** Optional check run after installationGate grants permission, immediately before invoking the provider. */
+  readonly beforeDispatch?: (() => Effect.Effect<void, TextGenerationError>) | undefined;
 }
 
 export const DisableModelFallback = Context.Reference<boolean>(
   "t3/textGeneration/DisableModelFallback",
   { defaultValue: () => false },
 );
+
+export const ReportResolvedModelSelection = Context.Reference<
+  ((selection: ModelSelection) => void) | undefined
+>("t3/textGeneration/ReportResolvedModelSelection", { defaultValue: () => undefined });
 
 export interface ServerTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
   readonly generateThreadTitle: (
@@ -98,64 +104,36 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
-  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
-    operation: TextGenerationOp,
-    selection: ModelSelection,
-    projectId: ProjectId | null | undefined,
-    invoke: (
-      service: ProviderTextGeneration,
-      modelSelection: ModelSelection,
-    ) => Effect.Effect<A, TextGenerationError>,
-    options?: {
-      readonly disableFallback?: boolean | undefined;
-      readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
-    },
-  ) {
-    const textGenerator = yield* textGenerators.runner(selection.instanceId);
-    const rejectedId = selection.instanceId;
-    if (
-      options?.disableFallback !== true &&
-      textGenerator !== undefined &&
-      operation !== "generateReviewGuide"
+  const assertStrictSelectionEligible = Effect.fn("TextGeneration.assertStrictSelectionEligible")(
+    function* (
+      operation: TextGenerationOp,
+      selection: ModelSelection,
+      projectId: ProjectId | null | undefined,
     ) {
-      options?.onResolvedModelSelection?.(selection);
-      return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
-        selection,
+      const textGenerator = yield* textGenerators.runner(selection.instanceId);
+      if (textGenerator !== undefined) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+        });
+      }
+      const instances = yield* registry.listInstances;
+      const snapshots = yield* Effect.forEach(
+        instances,
+        (instance) => instance.snapshot.getSnapshot,
       );
-    }
-    if (options?.disableFallback === true && textGenerator !== undefined) {
-      return yield* new TextGenerationError({
-        operation,
-        detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
-      });
-    }
-    const instances = yield* registry.listInstances;
-    const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
-    const investigates = (instanceId: string) =>
-      instances.some(
-        (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,
-      );
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
-    const selectedDisabled = selected?.enabled === false;
-    // A review guide reaches a text generator or non-investigating agent only through a fallback.
-    const cannotInvestigate =
-      operation === "generateReviewGuide" &&
-      (textGenerator !== undefined ||
-        (selected !== undefined && !investigates(selected.instanceId)));
-    // Only a failed probe counts: a pending one is also not installed yet.
-    const unusable =
-      cannotInvestigate ||
-      selectedDisabled ||
-      (selected?.enabled === true &&
-        (!isProviderTextGenerationCapable(selected) ||
-          selected.models.find((model) => model.slug === selection.model)
-            ?.supportsTextGeneration === false ||
-          (selected.status === "error" &&
-            (!selected.installed || selected.auth.status === "unauthenticated"))));
-    const exhausted = exhaustedUsageWindow(selected, now, selection.model);
-    if (options?.disableFallback === true) {
+      const investigates = (instanceId: string) =>
+        instances.some(
+          (instance) =>
+            instance.instanceId === instanceId && instance.investigatesCheckout === true,
+        );
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+      const cannotInvestigate =
+        operation === "generateReviewGuide" &&
+        selected !== undefined &&
+        !investigates(selected.instanceId);
+      const exhausted = exhaustedUsageWindow(selected, now, selection.model);
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -182,7 +160,7 @@ export const make = Effect.gen(function* () {
           ? advertisedModel.supportsTextGeneration !== false
           : isExplicitCustomModel;
       if (
-        unusable ||
+        cannotInvestigate ||
         exhausted ||
         selected === undefined ||
         selected.enabled !== true ||
@@ -200,7 +178,83 @@ export const make = Effect.gen(function* () {
           detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
         });
       }
-    } else if (unusable || exhausted) {
+    },
+  );
+
+  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
+    operation: TextGenerationOp,
+    selection: ModelSelection,
+    projectId: ProjectId | null | undefined,
+    invoke: (
+      service: ProviderTextGeneration,
+      modelSelection: ModelSelection,
+    ) => Effect.Effect<A, TextGenerationError>,
+    options?: {
+      readonly disableFallback?: boolean | undefined;
+      readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
+      readonly beforeDispatch?: (() => Effect.Effect<void, TextGenerationError>) | undefined;
+    },
+  ) {
+    if (options?.disableFallback === true) {
+      yield* assertStrictSelectionEligible(operation, selection, projectId);
+      const dispatch = installationGate.execute(
+        selection.instanceId,
+        Effect.gen(function* () {
+          yield* assertStrictSelectionEligible(operation, selection, projectId);
+          if (options.beforeDispatch) {
+            yield* options.beforeDispatch();
+          }
+          options.onResolvedModelSelection?.(selection);
+          const service = yield* resolveInstance(registry, operation, selection.instanceId);
+          return yield* invoke(service, selection);
+        }),
+      );
+      let guarded = Effect.provideService(dispatch, DisableModelFallback, true);
+      if (options.onResolvedModelSelection) {
+        guarded = Effect.provideService(
+          guarded,
+          ReportResolvedModelSelection,
+          options.onResolvedModelSelection,
+        );
+      }
+      return yield* guarded;
+    }
+
+    const textGenerator = yield* textGenerators.runner(selection.instanceId);
+    const rejectedId = selection.instanceId;
+    if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+      options?.onResolvedModelSelection?.(selection);
+      return yield* invoke(
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        selection,
+      );
+    }
+    const instances = yield* registry.listInstances;
+    const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
+    const investigates = (instanceId: string) =>
+      instances.some(
+        (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,
+      );
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+    const selectedDisabled = selected?.enabled === false;
+    // A review guide reaches a text generator or non-investigating agent only through a fallback.
+    const cannotInvestigate =
+      operation === "generateReviewGuide" &&
+      (textGenerator !== undefined ||
+        (selected !== undefined && !investigates(selected.instanceId)));
+    // Only a failed probe counts: a pending one is also not installed yet.
+    const unusable =
+      cannotInvestigate ||
+      selectedDisabled ||
+      (selected?.enabled === true &&
+        (!isProviderTextGenerationCapable(selected) ||
+          selected.models.find((model) => model.slug === selection.model)
+            ?.supportsTextGeneration === false ||
+          (selected.status === "error" &&
+            (!selected.installed || selected.auth.status === "unauthenticated"))));
+    const exhausted = exhaustedUsageWindow(selected, now, selection.model);
+    if (unusable || exhausted) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -258,8 +312,12 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((service) => invoke(service, selection)),
       ),
     );
-    return yield* options?.disableFallback === true
-      ? Effect.provideService(dispatch, DisableModelFallback, true)
+    return yield* options?.onResolvedModelSelection
+      ? Effect.provideService(
+          dispatch,
+          ReportResolvedModelSelection,
+          options.onResolvedModelSelection,
+        )
       : dispatch;
   });
   return TextGeneration.of({
@@ -307,7 +365,7 @@ export const make = Effect.gen(function* () {
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
-      const { disableFallback, onResolvedModelSelection, ...providerInput } = input;
+      const { disableFallback, onResolvedModelSelection, beforeDispatch, ...providerInput } = input;
       return generate(
         "generateThreadTitle",
         providerInput.modelSelection,
@@ -328,7 +386,7 @@ export const make = Effect.gen(function* () {
               modelSelection,
             });
           }),
-        { disableFallback, onResolvedModelSelection },
+        { disableFallback, onResolvedModelSelection, beforeDispatch },
       );
     }),
   });

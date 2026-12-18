@@ -36,7 +36,7 @@ import {
   readCustomModelEntries,
 } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
-import { DisableModelFallback } from "./TextGeneration.ts";
+import { DisableModelFallback, ReportResolvedModelSelection } from "./TextGeneration.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const CODEX_TIMEOUT_MS = 180_000;
@@ -295,12 +295,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const effectiveConfig = resolved?.config ?? codexConfig;
       const effectiveEnvironment = resolved?.environment ?? resolvedEnvironment;
       const disableModelFallback = yield* DisableModelFallback;
+      const reportResolvedModelSelection = yield* ReportResolvedModelSelection;
       const snapshot = yield* getSnapshot;
       const models = snapshot.models;
       const requestedModel = modelSelection.model;
       const listed = models.filter((candidate) => !candidate.isCustom);
       const exactAdvertisedModel = models.find((candidate) => candidate.slug === requestedModel);
-      const exactCustomModel = readCustomModelEntries(effectiveConfig.customModels).find(
+      // Managed CodexManagedRuntime resolves a config omitting customModels; preserve the instance's original list.
+      const exactCustomModel = readCustomModelEntries(codexConfig.customModels).find(
         (entry) => entry.slug === requestedModel,
       );
       if (disableModelFallback) {
@@ -331,6 +333,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           listed.find((candidate) => !candidate.isLegacy)?.slug ??
           listed[0]?.slug ??
           requestedModel);
+      reportResolvedModelSelection?.(
+        model === requestedModel ? modelSelection : { ...modelSelection, model },
+      );
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);

@@ -52,34 +52,50 @@ const ApiErrorBody = Schema.Struct({
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
-const isInsufficientQuotaApiError = (
+const classifyPermanentApiErrorReason = (
   error:
     | {
         readonly code?: string | null | undefined;
         readonly type?: string | null | undefined;
       }
     | undefined,
-): boolean => {
+): string | undefined => {
   const code = error?.code?.trim().toLowerCase();
   const type = error?.type?.trim().toLowerCase();
-  return code === "insufficient_quota" || type === "insufficient_quota";
+  if (code === "insufficient_quota" || type === "insufficient_quota") {
+    return "reported insufficient quota";
+  }
+  if (code === "insufficient_credits" || type === "insufficient_credits") {
+    return "reported insufficient credits";
+  }
+  if (
+    code === "billing_error" ||
+    type === "billing_error" ||
+    code === "billing_hard_limit_reached" ||
+    type === "billing_hard_limit_reached" ||
+    code === "billing_not_active" ||
+    type === "billing_not_active"
+  ) {
+    return "reported a billing error";
+  }
+  return undefined;
 };
 
 const describeStatus = (
   label: string,
   status: number,
   message: string | undefined,
-  insufficientQuota = false,
+  permanentReason?: string | undefined,
 ) => {
-  const reason = insufficientQuota
-    ? "reported insufficient quota"
-    : status === 401 || status === 403
+  const reason =
+    permanentReason ??
+    (status === 401 || status === 403
       ? "rejected the API key"
       : status === 404
         ? "couldn't find that model or endpoint"
         : status === 429
           ? "is rate-limiting requests"
-          : `returned HTTP ${status}`;
+          : `returned HTTP ${status}`);
   const trimmed = message?.trim();
   const end =
     (trimmed?.codePointAt(MAX_ERROR_DETAIL_LENGTH - 1) ?? 0) > 0xffff
@@ -128,7 +144,7 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
         label,
         response.status,
         message,
-        isInsufficientQuotaApiError(apiError),
+        classifyPermanentApiErrorReason(apiError),
       ),
     });
   }
