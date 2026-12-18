@@ -380,6 +380,162 @@ const STOPWORDS: ReadonlySet<string> = new Set([
   "you",
 ]);
 
+/**
+ * Additional generic request/UI/Bot-management words that must not trigger explicit
+ * name-mention protection or spurious lexical matches when paired with a distinctive term.
+ */
+const GENERIC_NAME_STOPWORDS: ReadonlySet<string> = new Set([
+  "am",
+  "as",
+  "assistant",
+  "assistants",
+  "at",
+  "been",
+  "but",
+  "by",
+  "change",
+  "check",
+  "config",
+  "configuration",
+  "configure",
+  "create",
+  "delete",
+  "detail",
+  "details",
+  "did",
+  "disable",
+  "disabled",
+  "does",
+  "edit",
+  "editor",
+  "enable",
+  "enabled",
+  "go",
+  "going",
+  "has",
+  "he",
+  "helper",
+  "helpers",
+  "her",
+  "here",
+  "his",
+  "history",
+  "how",
+  "if",
+  "info",
+  "inspect",
+  "instruction",
+  "instructions",
+  "into",
+  "its",
+  "job",
+  "jobs",
+  "just",
+  "let",
+  "like",
+  "manage",
+  "menu",
+  "modify",
+  "no",
+  "not",
+  "now",
+  "off",
+  "onto",
+  "open",
+  "option",
+  "options",
+  "our",
+  "out",
+  "over",
+  "page",
+  "panel",
+  "pause",
+  "paused",
+  "preference",
+  "preferences",
+  "prompt",
+  "prompts",
+  "remove",
+  "resume",
+  "run",
+  "runs",
+  "schedule",
+  "scheduled",
+  "schedules",
+  "screen",
+  "see",
+  "setting",
+  "settings",
+  "setup",
+  "she",
+  "should",
+  "so",
+  "start",
+  "status",
+  "stop",
+  "tab",
+  "take",
+  "task",
+  "tasks",
+  "their",
+  "them",
+  "then",
+  "they",
+  "trigger",
+  "triggers",
+  "turn",
+  "update",
+  "us",
+  "view",
+  "want",
+  "was",
+  "we",
+  "were",
+  "when",
+  "why",
+  "will",
+  "window",
+  "would",
+  "yes",
+  "your",
+]);
+
+/**
+ * Property/UI nouns that can immediately follow an apostrophe-less possessive Bot name
+ * (e.g. "take me to jokers settings page") without stripping trailing "s" globally.
+ */
+const POSSESSIVE_FOLLOW_WORDS: ReadonlySet<string> = new Set([
+  "bot",
+  "config",
+  "configuration",
+  "detail",
+  "details",
+  "editor",
+  "history",
+  "info",
+  "instruction",
+  "instructions",
+  "option",
+  "options",
+  "page",
+  "panel",
+  "preference",
+  "preferences",
+  "prompt",
+  "prompts",
+  "run",
+  "runs",
+  "schedule",
+  "schedules",
+  "screen",
+  "setting",
+  "settings",
+  "setup",
+  "status",
+  "trigger",
+  "triggers",
+]);
+
 function candidateKey(candidate: Pick<BotDiscoveryCandidate, "environmentId" | "botId">): string {
   return `${candidate.environmentId}\u0000${candidate.botId}`;
 }
@@ -534,6 +690,30 @@ function isExactCandidateMatch(query: string, candidate: BotDiscoveryCandidate):
 }
 
 /**
+ * Protects exact botId/name matches as well as distinctive explicit name mentions inside longer
+ * phrases (e.g. "Joker's settings" / "Take me to Joker’s settings") across both semantic and
+ * lexical discovery, while refusing spurious matches on generic stopwords/UI nouns.
+ */
+function explicitCandidateMatchScore(
+  query: string,
+  candidate: BotDiscoveryCandidate,
+): number | null {
+  const exactScore = isExactCandidateMatch(query, candidate);
+  if (exactScore !== null) return exactScore;
+
+  const strippedQuery = stripPossessiveSuffix(query).trim().toLowerCase();
+  const strippedName = stripPossessiveSuffix(candidate.name).trim().toLowerCase();
+  if (strippedQuery.length >= 2 && strippedName === strippedQuery) {
+    return 0.98;
+  }
+
+  if (queryNamesCandidate(query, candidate.name)) {
+    return 0.86;
+  }
+  return null;
+}
+
+/**
  * Evaluates a single Jev batch response. Missing or malformed per-item answers are returned
  * in `unanswered` so callers treat them as partial/fallback rather than false negatives.
  * Ambiguous scores in [nearMissMinScore, minScore) are returned in `nearMisses` sorted descending.
@@ -563,7 +743,7 @@ export function evaluateJevBotBatch(
       Number.isFinite(raw) &&
       raw >= 0 &&
       raw <= 1;
-    const exactScore = isExactCandidateMatch(query, publicCandidate);
+    const exactScore = explicitCandidateMatchScore(query, publicCandidate);
 
     if (hasNumericScore) {
       validCount += 1;
@@ -603,7 +783,7 @@ export function evaluateJevBotBatch(
 function tokenize(text: string): ReadonlyArray<string> {
   return text
     .toLowerCase()
-    .split(/[^a-z0-9]+/u)
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((token) => token.length > 0);
 }
 
@@ -629,23 +809,42 @@ function tokenMatches(queryToken: string, haystackTokens: ReadonlySet<string>): 
 }
 
 function stripPossessiveSuffix(text: string): string {
-  return text.replace(/['’]s\b/giu, "");
+  return text.replace(/['’ʼ]s(?![\p{L}\p{N}])/giu, "");
 }
 
-function containsTokenSequence(
+function isDistinctiveNameToken(token: string): boolean {
+  return token.length >= 2 && !STOPWORDS.has(token) && !GENERIC_NAME_STOPWORDS.has(token);
+}
+
+function containsExplicitNameSequence(
   haystack: ReadonlyArray<string>,
   needle: ReadonlyArray<string>,
 ): boolean {
   if (needle.length === 0 || needle.length > haystack.length) return false;
+  const lastOffset = needle.length - 1;
+  const lastNeedle = needle[lastOffset]!;
   for (let start = 0; start <= haystack.length - needle.length; start += 1) {
-    let allMatch = true;
-    for (let offset = 0; offset < needle.length; offset += 1) {
+    let prefixMatch = true;
+    for (let offset = 0; offset < lastOffset; offset += 1) {
       if (haystack[start + offset] !== needle[offset]) {
-        allMatch = false;
+        prefixMatch = false;
         break;
       }
     }
-    if (allMatch) return true;
+    if (!prefixMatch) continue;
+    const candidateLast = haystack[start + lastOffset]!;
+    if (candidateLast === lastNeedle) return true;
+    const nextToken = haystack[start + needle.length];
+    if (
+      nextToken !== undefined &&
+      POSSESSIVE_FOLLOW_WORDS.has(nextToken) &&
+      lastNeedle.length >= 3 &&
+      !lastNeedle.endsWith("s") &&
+      candidateLast === `${lastNeedle}s` &&
+      (needle.length > 1 || isDistinctiveNameToken(lastNeedle))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -654,10 +853,10 @@ function queryNamesCandidate(query: string, candidateName: string): boolean {
   const trimmedName = candidateName.trim();
   if (trimmedName.length < 2) return false;
   const nameTokens = tokenize(stripPossessiveSuffix(trimmedName));
-  if (nameTokens.length === 0 || !nameTokens.some((token) => !STOPWORDS.has(token))) {
+  if (nameTokens.length === 0 || !nameTokens.some(isDistinctiveNameToken)) {
     return false;
   }
-  return containsTokenSequence(tokenize(stripPossessiveSuffix(query)), nameTokens);
+  return containsExplicitNameSequence(tokenize(stripPossessiveSuffix(query)), nameTokens);
 }
 
 function meaningfulQueryTokens(query: string): ReadonlyArray<string> {
@@ -689,8 +888,8 @@ function rankBotsLexically(
     };
   }
 
-  const queryTokens = meaningfulQueryTokens(normalized);
-  if (queryTokens.length === 0) {
+  const broadQueryTokens = meaningfulQueryTokens(normalized);
+  if (broadQueryTokens.length === 0) {
     return {
       broadCatalog: true,
       matches: [...entries]
@@ -701,11 +900,15 @@ function rankBotsLexically(
         })),
     };
   }
+  const distinctiveQueryTokens = broadQueryTokens.filter(
+    (token) => !GENERIC_NAME_STOPWORDS.has(token),
+  );
+  const queryTokens = distinctiveQueryTokens.length > 0 ? distinctiveQueryTokens : broadQueryTokens;
 
   const ranked: Array<BotDiscoveryMatch> = [];
   for (const entry of entries) {
     const publicCandidate = toPublicCandidate(entry.candidate);
-    const exactScore = isExactCandidateMatch(normalized, publicCandidate);
+    const exactScore = explicitCandidateMatchScore(normalized, publicCandidate);
     if (exactScore !== null) {
       ranked.push({ ...publicCandidate, score: exactScore, matchReason: "lexical" });
       continue;
@@ -736,8 +939,6 @@ function rankBotsLexically(
     let score = 0;
     if (nameLower.includes(normalized)) {
       score = nameLower.startsWith(normalized) ? 0.9 : 0.85;
-    } else if (queryNamesCandidate(normalized, publicCandidate.name)) {
-      score = 0.86;
     } else if (
       profileLower.includes(normalized) ||
       skillsText.toLowerCase().includes(normalized) ||
@@ -869,12 +1070,12 @@ export const evaluateBotDiscovery = Effect.fn("BotDiscovery.evaluate")(function*
 
   const connection = yield* resolveBotDiscoveryConnection();
   if (connection !== null) {
-    // Always evaluate exact ID/name matches across the full catalog before any batch cap.
+    // Always evaluate exact ID/name and distinctive explicit name matches across the full catalog before any batch cap.
     const exactMatches = new Map<string, BotDiscoveryMatch>();
     const remainingForJev: Array<BotDiscoveryIndexedCandidate> = [];
     for (const entry of orderedAll) {
       const publicCandidate = toPublicCandidate(entry.candidate);
-      const exactScore = isExactCandidateMatch(trimmedQuery, publicCandidate);
+      const exactScore = explicitCandidateMatchScore(trimmedQuery, publicCandidate);
       if (exactScore !== null) {
         exactMatches.set(candidateKey(publicCandidate), {
           ...publicCandidate,
@@ -952,7 +1153,15 @@ export const evaluateBotDiscovery = Effect.fn("BotDiscovery.evaluate")(function*
         const key = candidateKey(match);
         mergedNearMisses.delete(key);
         const existing = mergedMatches.get(key);
-        if (existing === undefined || (match.score ?? 0) > (existing.score ?? 0)) {
+        const matchScore = match.score ?? 0;
+        const existingScore = existing?.score ?? 0;
+        if (
+          existing === undefined ||
+          matchScore > existingScore ||
+          (matchScore === existingScore &&
+            match.matchReason === "semantic" &&
+            existing.matchReason !== "semantic")
+        ) {
           mergedMatches.set(key, match);
         }
       }

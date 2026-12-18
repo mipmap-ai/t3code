@@ -51,10 +51,16 @@ export const layer = McpToolAccess.toLayer(
           ),
           (input) => preflight(service, "manage", input),
         ),
-        (input, targetEnvironmentId, result) =>
+        (input, targetEnvironmentId, result, preflightState) =>
           McpInvocationContext.McpInvocationContext.pipe(
             Effect.flatMap((scope) =>
-              service.completeForwardedManage(scope, input, targetEnvironmentId, result),
+              service.completeForwardedManage(
+                scope,
+                input,
+                targetEnvironmentId,
+                result,
+                preflightState,
+              ),
             ),
           ),
       ),

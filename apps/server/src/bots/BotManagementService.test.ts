@@ -20,17 +20,20 @@ import {
   ScheduledTaskId,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
+  TurnItemId,
   type BotCommand,
   type ManagedPolicyDocument,
   type ManagedPolicySummary,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -188,6 +191,7 @@ function createHarness(options?: {
   readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
   readonly extraThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly runsByThread?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2Run>>;
+  readonly turnItemsByThread?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>;
   readonly messagesByThread?: ReadonlyMap<
     ThreadId,
     ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>
@@ -289,6 +293,7 @@ function createHarness(options?: {
       getThreadRecords: (id: ThreadId) =>
         Effect.succeed({
           runs: options?.runsByThread?.get(id) ?? [],
+          turnItems: options?.turnItemsByThread?.get(id) ?? [],
         }),
       getMessagesById: (id: ThreadId, messageIds: ReadonlyArray<MessageId>) => {
         const stored = options?.messagesByThread?.get(id);
@@ -3223,6 +3228,9 @@ it.effect(
     const now = DateTime.nowUnsafe();
     const sharedBotId = "bot-joker-shared";
     const userMsgId = MessageId.make("msg-user-open-settings");
+    const mobileSteerMsgId = MessageId.make("msg-mobile-steer-open-settings");
+    const unreadSteerMsgId = MessageId.make("msg-mobile-unread-steer");
+    const agentSteerMsgId = MessageId.make("msg-agent-midturn-steer");
     const agentMsgId = MessageId.make("msg-agent-mcp");
     const guestMsgId = MessageId.make("msg-guest");
     const scheduledMsgId = MessageId.make("msg-scheduled");
@@ -3309,7 +3317,27 @@ it.effect(
       ThreadId,
       ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>
     >([
-      [USER_THREAD_ID, new Map([[userMsgId, makeUserMessage(USER_THREAD_ID, userMsgId)]])],
+      [
+        USER_THREAD_ID,
+        new Map([
+          [userMsgId, makeUserMessage(USER_THREAD_ID, userMsgId)],
+          [
+            mobileSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, mobileSteerMsgId, { creationSource: "mobile" }),
+          ],
+          [
+            unreadSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, unreadSteerMsgId, { creationSource: "mobile" }),
+          ],
+          [
+            agentSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, agentSteerMsgId, {
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ],
+        ]),
+      ],
       [
         LOW_MODE_THREAD_ID,
         new Map([
@@ -3461,6 +3489,9 @@ it.effect(
           );
         }).pipe(Effect.provide(peerCtx));
 
+        const turnItemsByThread = new Map<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>();
+        let peerEntered: Deferred.Deferred<void> | undefined;
+        let peerGate: Deferred.Deferred<void> | undefined;
         const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
           call: (_scope, tool, environmentId, params) => {
             if (environmentId !== ENV_REMOTE) {
@@ -3472,6 +3503,8 @@ it.effect(
             }
             const { environmentId: _ignored, ...forwardedArgs } = params as Record<string, unknown>;
             return Effect.gen(function* () {
+              if (peerEntered !== undefined) yield* Deferred.succeed(peerEntered, undefined);
+              if (peerGate !== undefined) yield* Deferred.await(peerGate);
               const outcome = yield* remoteHarness.callTool<unknown>(
                 remoteScope,
                 tool.name as "t3_bots_find" | "t3_bots_manage",
@@ -3519,6 +3552,7 @@ it.effect(
             makeThreadShell(scheduledRunThreadId),
           ],
           runsByThread,
+          turnItemsByThread,
           messagesByThread,
         });
         const localCtx = yield* Layer.build(localHarness.fullLayer);
@@ -3677,6 +3711,103 @@ it.effect(
           expect(yield* Queue.clear(otherReceived)).toEqual([]);
           expect(yield* Queue.clear(unoptedReceived)).toEqual([]);
           expect(yield* Queue.clear(unauthenticatedReceived)).toEqual([]);
+
+          // 4b. Mid-turn direct mobile steer routes only to the steering device; pending/automated steers never misattribute; delayed linked reply rejects stale turn/message identity.
+          const userRunId = RunId.make(`run:${USER_THREAD_ID}`);
+          const makeSteerItem = (
+            messageId: MessageId,
+            ordinal: number,
+            overrides: Partial<
+              Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>
+            > = {},
+          ): OrchestrationV2TurnItem =>
+            ({
+              id: TurnItemId.make(`turn-item:${messageId}:${ordinal}`),
+              threadId: USER_THREAD_ID,
+              runId: userRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              text: "Take me to Joker's settings",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "mobile",
+              ...overrides,
+            }) as OrchestrationV2TurnItem;
+          viewers.recordUserMessageSession(USER_THREAD_ID, mobileSteerMsgId, otherSession);
+          viewers.recordUserMessageSession(USER_THREAD_ID, unreadSteerMsgId, otherSession);
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(mobileSteerMsgId, 105),
+            makeSteerItem(unreadSteerMsgId, 106, { status: "pending" }),
+          ]);
+          const steerNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(steerNav.ok).toBe(true);
+          expect(yield* Queue.take(otherReceived)).toEqual({
+            kind: "bot-settings-request",
+            messageId: mobileSteerMsgId,
+            environmentId: ENV_LOCAL,
+            botId: sharedBotId,
+          });
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(agentSteerMsgId, 107, { createdBy: "agent", creationSource: "mcp" }),
+          ]);
+          const automatedSteerDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(automatedSteerDenied.ok).toBe(false);
+          if (!automatedSteerDenied.ok) {
+            expect(automatedSteerDenied.error.code).toBe("capability_denied");
+          }
+
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+          ]);
+          peerEntered = yield* Deferred.make<void>();
+          peerGate = yield* Deferred.make<void>();
+          const delayedRemoteFiber = yield* Effect.forkScoped(
+            localHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
+              action: "open_settings",
+              environmentId: ENV_REMOTE,
+              botId: sharedBotId,
+            }),
+          );
+          yield* Deferred.await(peerEntered);
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(mobileSteerMsgId, 108),
+          ]);
+          yield* Deferred.succeed(peerGate, undefined);
+          const delayedRemoteResult = yield* Fiber.join(delayedRemoteFiber);
+          expect(delayedRemoteResult.ok).toBe(false);
+          if (!delayedRemoteResult.ok) {
+            expect(delayedRemoteResult.error.code).toBe("parent_not_active");
+          }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          peerEntered = undefined;
+          peerGate = undefined;
+          turnItemsByThread.delete(USER_THREAD_ID);
 
           // Late subscriber receives no replayed bot-settings-request.
           const lateReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
