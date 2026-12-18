@@ -341,6 +341,7 @@ export type SettingsRoutes = {
     readonly tracker: string;
     readonly accountId?: string;
   };
+  Bots: undefined;
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;

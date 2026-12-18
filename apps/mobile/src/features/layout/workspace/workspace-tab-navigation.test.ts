@@ -62,6 +62,19 @@ describe("opening a workspace tab", () => {
       "SettingsEnvironments",
     ]);
     expect(
+      names(workspaceTabNavigationState(state, "settings", { settings: "SettingsBots" }, columns)),
+    ).toEqual(["Home", "Settings", "SettingsBots"]);
+    expect(
+      names(
+        workspaceTabNavigationState(
+          state,
+          "settings",
+          { settings: "SettingsScheduledTasks" },
+          columns,
+        ),
+      ),
+    ).toEqual(["Home", "Settings", "SettingsScheduledTasks"]);
+    expect(
       names(
         workspaceTabNavigationState(state, "settings", { settings: "SettingsMicrophone" }, columns),
       ),

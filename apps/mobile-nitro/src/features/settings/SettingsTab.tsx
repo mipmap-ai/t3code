@@ -39,7 +39,7 @@ import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
 import { ProvidersScreen } from "./ProvidersScreen.tsx";
 import { ScheduledTaskTriggerScreen } from "./BotTriggerScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
-import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
+import { BotsScreen, ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
@@ -85,6 +85,7 @@ const StandardCloudVoiceScreen = standardSettings(CloudVoiceScreen);
 const StandardProvidersScreen = standardSettings(ProvidersScreen);
 const StandardSourceControlProviderScreen = standardSettings(SourceControlProviderScreen);
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
+const StandardBotsScreen = standardSettings(BotsScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
@@ -237,10 +238,16 @@ export function SettingsTab() {
         options={{ title: m(msg("Issue tracker")) }}
       />
       <SettingsStack.Screen
+        name="Bots"
+        component={StandardBotsScreen}
+        getId={() => "Bots"}
+        options={{ title: m(msg("Bots")) }}
+      />
+      <SettingsStack.Screen
         name="ScheduledTasks"
         component={StandardScheduledTasksScreen}
         getId={() => "ScheduledTasks"}
-        options={{ title: m(msg("Bots and scheduled tasks")) }}
+        options={{ title: m(msg("Scheduled tasks")) }}
       />
       <SettingsStack.Screen
         name="ScheduledTask"

@@ -22,6 +22,14 @@ const SECTIONS = [
   },
   { title: "Code", rows: [{ id: "SettingsProjectOverview", label: "Projects" }] },
   {
+    title: "Agents",
+    rows: [
+      { id: "SettingsProviderAccounts", label: "Providers" },
+      { id: "SettingsBots", label: "Bots" },
+      { id: "SettingsScheduledTasks", label: "Scheduled tasks" },
+    ],
+  },
+  {
     title: "Server settings",
     rows: [
       { id: "SettingsProviderAccounts", label: "Provider accounts" },
@@ -51,6 +59,10 @@ describe("filterSettingsSections", () => {
     { query: "vibration", expected: [["Interface", ["Chat"]]] },
     { query: "haptics", expected: [["Interface", ["Chat"]]] },
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
+    { query: "bots", expected: [["Agents", ["Bots"]]] },
+    { query: "triggers", expected: [["Agents", ["Bots"]]] },
+    { query: "cron", expected: [["Agents", ["Scheduled tasks"]]] },
+    { query: "automations", expected: [["Agents", ["Bots", "Scheduled tasks"]]] },
     {
       query: "server settings",
       expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],

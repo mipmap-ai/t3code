@@ -1886,7 +1886,8 @@ function ThreadAutomationMessageRow(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
       : null,
   );
-  const taskTitle = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId)?.title;
+  const scheduledTask = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId);
+  const taskTitle = scheduledTask?.title;
   const summary = taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
 
   return (
@@ -1957,7 +1958,12 @@ function ThreadAutomationMessageRow(props: {
             <Pressable
               accessibilityRole="link"
               hitSlop={6}
-              onPress={() => openSettings(navigation, "SettingsScheduledTasks")}
+              onPress={() =>
+                openSettings(
+                  navigation,
+                  scheduledTask?.botId ? "SettingsBots" : "SettingsScheduledTasks",
+                )
+              }
             >
               <Text className="font-t3-medium text-xs text-foreground-secondary">
                 <T>Open automation</T>

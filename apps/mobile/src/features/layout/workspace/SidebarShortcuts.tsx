@@ -77,7 +77,7 @@ export function ShortcutSheet({
           label={gt`Bots`}
           onPress={() => {
             close();
-            openSettings(navigation, "SettingsScheduledTasks");
+            openSettings(navigation, "SettingsBots");
           }}
         />
         <ListRow

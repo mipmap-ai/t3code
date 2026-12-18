@@ -505,7 +505,17 @@ function PickerRow(props: {
   );
 }
 
+type AutomationListMode = "bots" | "scheduledTasks";
+
+export function SettingsBotsRouteScreen() {
+  return <SettingsAutomationListRouteScreen mode="bots" />;
+}
+
 export function SettingsScheduledTasksRouteScreen() {
+  return <SettingsAutomationListRouteScreen mode="scheduledTasks" />;
+}
+
+function SettingsAutomationListRouteScreen({ mode }: { readonly mode: AutomationListMode }) {
   const gt = useGT();
   const [now, setNow] = useState(Date.now);
   useFocusEffect(() => {
@@ -531,8 +541,9 @@ export function SettingsScheduledTasksRouteScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
+  const title = mode === "bots" ? gt`Bots` : gt`Scheduled tasks`;
   return (
-    <SettingsScreen title={gt`Bots and scheduled tasks`} menus={[environmentMenu]}>
+    <SettingsScreen title={title} menus={[environmentMenu]}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -546,6 +557,7 @@ export function SettingsScheduledTasksRouteScreen() {
           visibleEnvironments.map((environment) => (
             <EnvironmentTasks
               key={environment.environmentId}
+              mode={mode}
               environment={environment}
               now={now}
               projectIds={
@@ -617,7 +629,9 @@ export function SettingsScheduledTasksRouteScreen() {
         ) : (
           <Text className="px-2 text-base text-foreground-muted">
             {availableTargets.length === 0
-              ? gt`Connect an environment to view and create scheduled tasks.`
+              ? mode === "bots"
+                ? gt`Connect an environment to view and create Bots.`
+                : gt`Connect an environment to view and create scheduled tasks.`
               : gt`No environments match these filters. Change the filter above.`}
           </Text>
         )}
@@ -3148,12 +3162,14 @@ function MobileBot({
   );
 }
 function EnvironmentTasks({
+  mode,
   environment,
   now,
   projectIds,
   onCreate,
   onEdit,
 }: {
+  readonly mode: AutomationListMode;
   readonly environment: SettingsTarget;
   readonly now: number;
   readonly projectIds: readonly ProjectId[] | null;
@@ -3171,6 +3187,9 @@ function EnvironmentTasks({
   const { standalone, triggers } = groupBotTasks(tasks.data?.tasks ?? []);
   const visibleTasks = standalone.filter(
     (task) => !projectIds || projectIds.includes(task.projectId),
+  );
+  const visibleBots = (tasks.data?.bots ?? []).filter(
+    (bot) => !projectIds || projectIds.includes(bot.projectId),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -3316,7 +3335,7 @@ function EnvironmentTasks({
   );
   return (
     <SettingsSection
-      title={m(msg("Bots")) + " · " + environment.label}
+      title={environment.label}
       titleIcon={
         <EnvironmentMachineSymbol
           kind={resolveEnvironmentMachineKind(environment.serverConfig)}
@@ -3327,53 +3346,76 @@ function EnvironmentTasks({
         />
       }
     >
-      <View className="p-3">
-        {outdated ? (
-          <Text className="text-base text-danger-foreground">{m(botHostWarning)}</Text>
-        ) : null}
-        <BotActionButton
-          label={gt`New Bot`}
-          icon="plus"
-          tone="primary"
-          disabled={!canOperate || outdated}
-          onPress={() => onCreate({ kind: "new" })}
-        />
-      </View>
-      {tasks.data?.bots
-        ?.filter((bot) => !projectIds || projectIds.includes(bot.projectId))
-        .map((bot) => (
-          <View key={bot.id} className="border-t border-border-subtle">
-            <MobileBot
-              bot={bot}
-              environmentId={environmentId}
-              allowed={canOperate}
-              onEdit={() => onCreate({ kind: "edit", bot }, triggers.get(bot.id) ?? [])}
-              onTrigger={() => onCreate({ kind: "trigger", bot })}
+      {mode === "bots" ? (
+        <>
+          <View className="gap-2 p-3">
+            {outdated ? (
+              <Text className="text-base text-danger-foreground">{m(botHostWarning)}</Text>
+            ) : null}
+            <BotActionButton
+              label={gt`New Bot`}
+              icon="plus"
+              tone="primary"
+              disabled={!canOperate || outdated}
+              onPress={() => onCreate({ kind: "new" })}
             />
-            <View className="pl-4">{triggers.get(bot.id)?.map(renderTask)}</View>
           </View>
-        ))}
-      <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle p-3">
-        <Text className="shrink font-t3-medium text-foreground">{m(msg("Standalone tasks"))}</Text>
-        <BotActionButton
-          label={gt`New task`}
-          icon="plus"
-          disabled={!canOperate}
-          onPress={() => onCreate()}
-        />
-      </View>
-      {tasks.error ? (
-        <Text className="p-4 text-base text-danger-foreground">{tasks.error}</Text>
-      ) : !tasks.data ? (
-        <Text className="p-4 text-base text-foreground-muted">
-          <T>Loading tasks…</T>
-        </Text>
-      ) : visibleTasks.length === 0 ? (
-        <Text className="p-4 text-base text-foreground-muted">
-          {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
-        </Text>
+          {tasks.error ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-danger-foreground">
+              {tasks.error}
+            </Text>
+          ) : !tasks.data ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              <T>Loading…</T>
+            </Text>
+          ) : visibleBots.length === 0 ? (
+            outdated ? null : (
+              <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+                {gt`No Bots found`}
+              </Text>
+            )
+          ) : (
+            visibleBots.map((bot) => (
+              <View key={bot.id} className="border-t border-border-subtle">
+                <MobileBot
+                  bot={bot}
+                  environmentId={environmentId}
+                  allowed={canOperate}
+                  onEdit={() => onCreate({ kind: "edit", bot }, triggers.get(bot.id) ?? [])}
+                  onTrigger={() => onCreate({ kind: "trigger", bot })}
+                />
+                <View className="pl-4">{triggers.get(bot.id)?.map(renderTask)}</View>
+              </View>
+            ))
+          )}
+        </>
       ) : (
-        visibleTasks.map(renderTask)
+        <>
+          <View className="p-3">
+            <BotActionButton
+              label={gt`New task`}
+              icon="plus"
+              tone="primary"
+              disabled={!canOperate}
+              onPress={() => onCreate()}
+            />
+          </View>
+          {tasks.error ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-danger-foreground">
+              {tasks.error}
+            </Text>
+          ) : !tasks.data ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              <T>Loading tasks…</T>
+            </Text>
+          ) : visibleTasks.length === 0 ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
+            </Text>
+          ) : (
+            <View className="border-t border-border-subtle">{visibleTasks.map(renderTask)}</View>
+          )}
+        </>
       )}
     </SettingsSection>
   );

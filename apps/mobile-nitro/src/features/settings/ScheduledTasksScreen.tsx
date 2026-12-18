@@ -8,7 +8,6 @@ import {
   incompleteBot,
   incompleteTrigger,
   botColor,
-  groupBotTasks,
   normalizeBotSkills,
   readBotCloudMode,
   readBotFeatures,
@@ -108,6 +107,7 @@ import {
   toggleBotSkill,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers.ts";
+import { selectAutomationPageData, type AutomationListMode } from "./automationPages.ts";
 import { BotTriggerForm, WebhookScheduleDetails } from "./BotTriggerScreen.tsx";
 import { ActionRow, Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
@@ -177,7 +177,15 @@ function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>
   }
 }
 
+export function BotsScreen() {
+  return <AutomationListScreen mode="bots" />;
+}
+
 export function ScheduledTasksScreen() {
+  return <AutomationListScreen mode="scheduledTasks" />;
+}
+
+function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
   const [now, setNow] = useState(Date.now);
@@ -188,10 +196,14 @@ export function ScheduledTasksScreen() {
   return (
     <SettingsPage>
       {targets.length === 0 ? (
-        <Note>{m(msg("Connect an environment to view and create scheduled tasks."))}</Note>
+        <Note>
+          {props.mode === "bots"
+            ? m(msg("Connect an environment to view and create Bots."))
+            : m(msg("Connect an environment to view and create scheduled tasks."))}
+        </Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks key={target.environmentId} target={target} now={now} />
+        <EnvironmentTasks key={target.environmentId} mode={props.mode} target={target} now={now} />
       ))}
     </SettingsPage>
   );
@@ -402,7 +414,11 @@ function MobileBot({
     </View>
   );
 }
-function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
+function EnvironmentTasks(props: {
+  readonly mode: AutomationListMode;
+  readonly target: SettingsTarget;
+  readonly now: number;
+}) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
@@ -412,16 +428,32 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const data = AsyncResult.getOrElse(result, () => null);
-  const { standalone: tasks, triggers } = groupBotTasks(data?.tasks ?? []);
-  const status =
+  const {
+    bots,
+    triggersByBotId: triggers,
+    standaloneTasks: tasks,
+  } = selectAutomationPageData(props.mode, data);
+  const loadError =
     result._tag === "Failure"
       ? Cause.hasInterruptsOnly(result.cause)
         ? m(msg("The connection dropped before the tasks loaded."))
         : m(msg("Could not load scheduled tasks."))
+      : null;
+  const status =
+    loadError !== null
+      ? loadError
       : data === null
         ? m(msg("Loading tasks…"))
         : tasks.length === 0
           ? m(msg("No scheduled tasks yet."))
+          : null;
+  const botStatus =
+    loadError !== null
+      ? loadError
+      : data === null
+        ? m(msg("Loading…"))
+        : !outdated && bots.length === 0
+          ? m(msg("No Bots found"))
           : null;
 
   const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
@@ -517,9 +549,9 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
       />
     </View>
   );
-  return (
-    <>
-      <GroupedSection title={m(msg("Bots")) + " · " + props.target.label}>
+  if (props.mode === "bots") {
+    return (
+      <GroupedSection title={props.target.label}>
         {outdated ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
         <ActionRow
           icon="plus"
@@ -529,7 +561,14 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
             navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" })
           }
         />
-        {data?.bots?.map((bot) => (
+        {botStatus === null ? null : (
+          <TextBlock
+            key="status"
+            lines={[botStatus]}
+            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+          />
+        )}
+        {bots.map((bot) => (
           <View key={bot.id}>
             <MobileBot
               bot={bot}
@@ -556,25 +595,27 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           </View>
         ))}
       </GroupedSection>
-      <GroupedSection title={m(msg("Standalone tasks")) + " · " + props.target.label}>
-        {status === null ? null : (
-          <TextBlock
-            key="status"
-            lines={[status]}
-            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
-          />
-        )}
-        {tasks.map(renderTask)}
-        {canOperate ? (
-          <ActionRow
-            key="new"
-            icon="plus"
-            title={m(msg("New scheduled task"))}
-            onPress={() => navigation.push("ScheduledTask", { environmentId, taskId: null })}
-          />
-        ) : null}
-      </GroupedSection>
-    </>
+    );
+  }
+  return (
+    <GroupedSection title={props.target.label}>
+      {status === null ? null : (
+        <TextBlock
+          key="status"
+          lines={[status]}
+          {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+        />
+      )}
+      {tasks.map(renderTask)}
+      {canOperate ? (
+        <ActionRow
+          key="new"
+          icon="plus"
+          title={m(msg("New scheduled task"))}
+          onPress={() => navigation.push("ScheduledTask", { environmentId, taskId: null })}
+        />
+      ) : null}
+    </GroupedSection>
   );
 }
 

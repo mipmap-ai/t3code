@@ -48,7 +48,6 @@
   "2f8c7afff475f9fa": "Auslöser",
   "3079611f0353811f": "Minuten",
   "3245c3d5a462059a": [["name"], " bearbeiten"],
-  "37da2e6f9d244b80": "Bots und geplante Aufgaben",
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Neuer Bot",
   "3d4100a88648be13": [["count"], " ausgewählt"],
@@ -98,6 +97,7 @@
   "6e2456239deaa882": "Tag",
   "6e52cfa66c825645": "Läuft immer, wenn ein externer Dienst diese Webhook-URL aufruft.",
   "7230018479b32834": "Webhook",
+  "734b9ece40a93306": "Verbinde eine Umgebung, um Bots anzusehen und zu erstellen.",
   "745b9753b4448ed8": [
     [
       "count",
@@ -181,7 +181,6 @@
   "c5b512f2a90f45a2": "Alle verwalten",
   "c63db68d0720062d": "Planungsberechtigung",
   "c6bdb0d383aa94ac": "Nächste 3 Ausführungen",
-  "c7ccc06a8ee652a7": "Eigenständige Aufgaben",
   "c8d73c720bb8b924": "Diese Berechtigungen bestimmen, was der Bot planen darf. Seine Auslöser kannst du hier jederzeit festlegen.",
   "c9011f4eb2a164ff": "Optionaler Auftrag und Kontext",
   "cc84de5aae856d4e": "Unbegrenzt",

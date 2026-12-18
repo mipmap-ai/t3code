@@ -264,6 +264,7 @@ import {
   startScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
 import {
+  SettingsBotsRouteScreen,
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
@@ -391,7 +392,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -482,7 +483,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -753,7 +754,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -881,7 +882,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -1255,7 +1256,7 @@ describe("scheduled task batched edits", () => {
       act(() =>
         root.render(
           <RegistryContext.Provider value={appAtomRegistry}>
-            <SettingsScheduledTasksRouteScreen />
+            <SettingsBotsRouteScreen />
           </RegistryContext.Provider>,
         ),
       );
@@ -1347,7 +1348,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -1416,5 +1417,94 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+
+  it("separates Bots and Scheduled tasks into dedicated pages with positive and negative coverage", () => {
+    const bot = {
+      id: "bot:release",
+      name: "Release Bot",
+      instructions: "Coordinate releases.",
+      description: "Hidden legacy text",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const ownedTrigger: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-release"),
+      botId: bot.id,
+      title: "Release trigger",
+      prompt: "Check release tags",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      projectId: bot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: bot.modelSelection,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const standaloneTask: ScheduledTask = {
+      ...ownedTrigger,
+      id: ScheduledTaskId.make("task-standalone"),
+      botId: undefined,
+      title: "Nightly cleanup",
+      prompt: "Prune stale caches",
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [ownedTrigger, standaloneTask];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Bots");
+    expect(container.textContent).toContain("New Bot");
+    expect(container.textContent).toContain("Release Bot");
+    expect(container.textContent).toContain("Release trigger");
+    expect(container.textContent).not.toContain("Nightly cleanup");
+    expect(container.textContent).not.toContain("New task");
+    expect(container.textContent).not.toContain("Scheduled tasks");
+    expect(container.textContent).not.toContain("Hidden legacy text");
+
+    act(() => button("New Bot").click());
+    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.bot).toBeNull();
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Scheduled tasks");
+    expect(container.textContent).toContain("New task");
+    expect(container.textContent).toContain("Nightly cleanup");
+    expect(container.textContent).not.toContain("Release Bot");
+    expect(container.textContent).not.toContain("Release trigger");
+    expect(container.textContent).not.toContain("New Bot");
+    expect(container.textContent).not.toContain("Add trigger");
+    expect(container.textContent).not.toContain("Hidden legacy text");
+
+    act(() => button("New task").click());
+    const taskDraft = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
+    expect(taskDraft?.task).toBeNull();
+    expect(taskDraft?.bot).toBeUndefined();
   });
 });
