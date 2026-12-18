@@ -13,6 +13,7 @@ import {
   botChoices,
   botPreset,
   botSettings,
+  groupScopedBots,
   matchingBots,
   mobileBotPicker,
   normalizeBotSkills,
@@ -89,6 +90,50 @@ describe("Bot composer", () => {
     const source = { id: "t", environmentId: first, title: "Release" };
     const text = "  Review @file\n\nSource thread: my own words  ";
     expect(botMessage(bot.id, text, source)).toEqual({ type: "message", id: bot.id, text, source });
+  });
+  it("groups mirrored and same-name bots across environments while keeping duplicates on one environment distinct", () => {
+    const grouped = groupScopedBots(
+      [
+        {
+          environmentId: first,
+          environment: "first",
+          bot,
+          triggers: [],
+          timeZone: undefined,
+          allowed: true,
+        },
+        {
+          environmentId: second,
+          environment: "second",
+          bot: { ...bot, id: "other-id", name: "  scout " },
+          triggers: [],
+          timeZone: undefined,
+          allowed: true,
+        },
+        {
+          environmentId: first,
+          environment: "first",
+          bot: { ...bot, id: "dup-1", name: "Dup" },
+          triggers: [],
+          timeZone: undefined,
+          allowed: true,
+        },
+        {
+          environmentId: first,
+          environment: "first",
+          bot: { ...bot, id: "dup-2", name: "Dup" },
+          triggers: [],
+          timeZone: undefined,
+          allowed: true,
+        },
+      ],
+      second,
+    );
+    expect(grouped).toHaveLength(3);
+    expect(grouped[0]?.entries.map((entry) => entry.environmentId)).toEqual([first, second]);
+    expect(grouped[0]?.representative.environmentId).toBe(second);
+    expect(grouped[1]?.entries).toHaveLength(1);
+    expect(grouped[2]?.entries).toHaveLength(1);
   });
 });
 

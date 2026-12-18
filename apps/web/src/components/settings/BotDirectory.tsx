@@ -5,9 +5,13 @@ import {
   botHostWarning,
   botRunLabels,
   groupBotTasks,
+  groupScopedBots,
   needsBotHostUpdate,
   readBotCloudMode,
   readBotSkills,
+  type BotSaveTarget,
+  type GroupedBot,
+  type ScopedBotEntry,
 } from "@t3tools/client-runtime/bot-editor";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -36,8 +40,9 @@ import {
 import { type ReactNode, useState } from "react";
 
 import { useProjects, useQuietThreadShell } from "../../state/entities";
+import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import type { EnvironmentPresentation } from "../../state/environments";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQueryList } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -48,47 +53,127 @@ import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { matchesScheduledTaskScope } from "./scheduledTasksSettings.logic";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { SettingsGroup } from "./SettingsGroup";
+import { SettingsRow } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
+export const botDirectoryPermissionsAtom = environmentAtomList(
+  "web-bot-directory-permissions",
+  serverEnvironment.botCommand.permissionAtom,
+);
+
+const botDirectoryTasksAtom = environmentAtomList("web-bot-directory-tasks", (environmentId) =>
+  serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+);
+
 export function BotDirectory({
-  environment,
   renderTrigger,
-  onNewBot,
   onEditBot,
   onAddTrigger,
 }: {
-  readonly environment: EnvironmentPresentation;
   readonly renderTrigger: (
+    environmentId: EnvironmentId,
     task: ScheduledTask,
     owner: UltraBot,
     timeZone: string | undefined,
   ) => ReactNode;
-  readonly onNewBot: () => void;
-  readonly onEditBot: (bot: UltraBot, triggers: ReadonlyArray<ScheduledTask>) => void;
-  readonly onAddTrigger: (bot: UltraBot) => void;
+  readonly onEditBot: (
+    environmentId: EnvironmentId,
+    bot: UltraBot,
+    triggers: ReadonlyArray<ScheduledTask>,
+    targets: ReadonlyArray<BotSaveTarget>,
+  ) => void;
+  readonly onAddTrigger: (environmentId: EnvironmentId, bot: UltraBot) => void;
 }) {
-  const { environmentId } = environment;
   const gt = useGT();
   const messages = useMessages();
-  const outdated = needsBotHostUpdate(environment.serverConfig?.environment.databaseMigration);
-  const { scope } = useSettingsScope();
-  const { data, error, refresh } = useEnvironmentQuery(
+  const {
+    scope,
+    environments,
+    connectedEnvironments,
+    environment: primaryEnvironment,
+  } = useSettingsScope();
+  const connectedIds = connectedEnvironments.map((entry) => entry.environmentId);
+  const idsKey = environmentIdsKey(connectedIds);
+  const taskAtoms = connectedIds.map((environmentId) =>
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
-    messages,
   );
-  const allowed = useAtomValue(serverEnvironment.botCommand.permissionAtom(environmentId));
+  const taskQueries = useEnvironmentQueryList(botDirectoryTasksAtom(idsKey), taskAtoms, messages);
+  const permissions = useAtomValue(botDirectoryPermissionsAtom(idsKey));
   const allProjects = useProjects();
-  if (!data || error) {
+
+  if (scope.kind === "unavailable" || environments.length === 0) return null;
+
+  if (connectedEnvironments.length === 0) {
+    const label = environments.map((entry) => entry.label).join(", ");
     return (
-      <SettingsSection title={gt`Bots` + " · " + environment.label}>
-        {error ? (
+      <SettingsGroup>
+        <SettingsRow
+          title={gt`Environment disconnected`}
+          description={gt`Reconnect ${{ label }} to view its Bots.`}
+        />
+      </SettingsGroup>
+    );
+  }
+
+  let hasLoaded = false;
+  const loadErrors: Array<{
+    readonly label: string;
+    readonly error: string;
+    readonly refresh: () => void;
+  }> = [];
+  const entries: ScopedBotEntry<EnvironmentPresentation>[] = [];
+  for (let index = 0; index < connectedEnvironments.length; index += 1) {
+    const environment = connectedEnvironments[index]!;
+    const query = taskQueries[index];
+    if (!query) continue;
+    if (query.error) {
+      loadErrors.push({
+        label: environment.label,
+        error: query.error,
+        refresh: query.refresh,
+      });
+      continue;
+    }
+    const { data } = query;
+    if (!data) continue;
+    hasLoaded = true;
+    const { triggers } = groupBotTasks(data.tasks);
+    const allowed = permissions[index] === true;
+    for (const bot of data.bots ?? []) {
+      if (!matchesScheduledTaskScope(scope, environment.environmentId, bot.projectId)) continue;
+      entries.push({
+        environmentId: environment.environmentId,
+        environment,
+        bot,
+        triggers: triggers.get(bot.id) ?? [],
+        timeZone: data.timeZone,
+        allowed,
+      });
+    }
+  }
+
+  const allOutdated = connectedEnvironments.every((entry) =>
+    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+  );
+  const anyOutdated = connectedEnvironments.some((entry) =>
+    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+  );
+
+  const retryLoadErrors = () => {
+    for (const entry of loadErrors) entry.refresh();
+  };
+
+  if (!hasLoaded) {
+    return (
+      <SettingsGroup>
+        {loadErrors.length > 0 ? (
           <SettingsRow
             role="alert"
             title={gt`Could not load Bots`}
-            description={error}
+            description={loadErrors.map((entry) => entry.error).join(" · ")}
             control={
-              <Button size="xs" variant="outline" onClick={() => refresh()}>
+              <Button size="xs" variant="outline" onClick={retryLoadErrors}>
                 <T>Try again</T>
               </Button>
             }
@@ -96,38 +181,44 @@ export function BotDirectory({
         ) : (
           <SettingsRow role="status" title={gt`Loading Bots…`} />
         )}
-      </SettingsSection>
+      </SettingsGroup>
     );
   }
-  const { triggers } = groupBotTasks(data.tasks);
-  const visibleBots = (data.bots ?? []).filter((bot) =>
-    matchesScheduledTaskScope(scope, environmentId, bot.projectId),
-  );
-  const projectLabelFor = (projectId: UltraBot["projectId"]) => {
+
+  const grouped = groupScopedBots(entries, primaryEnvironment?.environmentId);
+  const projectLabelFor = (environmentId: EnvironmentId, projectId: UltraBot["projectId"]) => {
     const project = allProjects.find(
       (entry) => entry.environmentId === environmentId && entry.id === projectId,
     );
     if (!project) return undefined;
     return project.isScratch ? gt`No project` : project.title;
   };
+  const disconnectedLabels = environments
+    .filter((entry) => !(entry.connection.phase === "connected" && entry.serverConfig !== null))
+    .map((entry) => entry.label);
+
   return (
-    <SettingsSection
-      title={gt`Bots` + " · " + environment.label}
-      headerAction={
-        <Button size="xs" variant="default" disabled={!allowed || outdated} onClick={onNewBot}>
-          <PlusIcon className="size-3" />
-          <T>New Bot</T>
-        </Button>
-      }
-    >
-      {outdated ? (
+    <SettingsGroup>
+      {anyOutdated ? (
         <div className="px-4 py-3">
           <Alert variant="warning" size="compact">
             <AlertDescription>{messages(botHostWarning)}</AlertDescription>
           </Alert>
         </div>
       ) : null}
-      {!outdated && visibleBots.length === 0 ? (
+      {loadErrors.length > 0 ? (
+        <SettingsRow
+          role="alert"
+          title={gt`Could not load Bots`}
+          description={loadErrors.map((entry) => `${entry.label}: ${entry.error}`).join(" · ")}
+          control={
+            <Button size="xs" variant="outline" onClick={retryLoadErrors}>
+              <T>Try again</T>
+            </Button>
+          }
+        />
+      ) : null}
+      {!allOutdated && grouped.length === 0 && loadErrors.length === 0 ? (
         <div className="px-4 py-4 text-sm text-muted-foreground">
           <T>
             No Bots yet. Create a Bot with standing instructions, run it on demand from the
@@ -135,56 +226,93 @@ export function BotDirectory({
           </T>
         </div>
       ) : null}
-      {visibleBots.map((bot) => {
-        const botTriggers = triggers.get(bot.id) ?? [];
+      {grouped.map((group) => {
+        const allTriggers = group.entries.flatMap((entry) =>
+          entry.triggers.map((task) => ({
+            environmentId: entry.environmentId,
+            bot: entry.bot,
+            task,
+            timeZone: entry.timeZone,
+          })),
+        );
+        const permittedTargets: BotSaveTarget[] = group.entries
+          .filter((entry) => entry.allowed)
+          .map((entry) => ({ environmentId: entry.environmentId, bot: entry.bot }));
         return (
-          <div key={bot.id} className="min-w-0">
+          <div key={group.key} className="min-w-0">
             <BotRow
-              bot={bot}
-              environmentId={environmentId}
-              projectLabel={projectLabelFor(bot.projectId)}
-              triggerCount={botTriggers.length}
-              allowed={allowed}
-              onEdit={() => onEditBot(bot, botTriggers)}
-              onAddTrigger={() => onAddTrigger(bot)}
+              group={group}
+              totalEnvironments={connectedEnvironments.length}
+              projectLabel={projectLabelFor(
+                group.representative.environmentId,
+                group.representative.bot.projectId,
+              )}
+              triggerCount={allTriggers.length}
+              onEdit={() =>
+                onEditBot(
+                  group.representative.environmentId,
+                  group.representative.bot,
+                  group.representative.triggers,
+                  permittedTargets,
+                )
+              }
+              onAddTrigger={() =>
+                onAddTrigger(group.representative.environmentId, group.representative.bot)
+              }
             />
-            {botTriggers.length > 0 ? (
+            {allTriggers.length > 0 ? (
               <div
                 className="ms-5 divide-y divide-border/50 border-s-2"
-                style={{ borderColor: botColor(bot.id) }}
+                style={{ borderColor: botColor(group.representative.bot.id) }}
               >
-                {botTriggers.map((task) => renderTrigger(task, bot, data.timeZone))}
+                {allTriggers.map(({ environmentId, bot, task, timeZone }) => (
+                  <div key={`${environmentId}:${task.id}`}>
+                    {renderTrigger(environmentId, task, bot, timeZone)}
+                  </div>
+                ))}
               </div>
             ) : null}
           </div>
         );
       })}
-    </SettingsSection>
+      {disconnectedLabels.length > 0 ? (
+        <p className="truncate px-3 py-2.5 text-xs text-muted-foreground sm:px-4" role="status">
+          {gt`Reconnect ${{ label: disconnectedLabels.join(", ") }} to view its Bots.`}
+        </p>
+      ) : null}
+    </SettingsGroup>
   );
 }
 
+type ScopedBotRun = BotRun & { readonly environmentId: EnvironmentId };
+
 function BotRow({
-  environmentId,
-  bot,
+  group,
+  totalEnvironments,
   projectLabel,
   triggerCount,
-  allowed,
   onEdit,
   onAddTrigger,
 }: {
-  readonly environmentId: EnvironmentId;
-  readonly bot: UltraBot;
+  readonly group: GroupedBot<EnvironmentPresentation>;
+  readonly totalEnvironments: number;
   readonly projectLabel: string | undefined;
   readonly triggerCount: number;
-  readonly allowed: boolean;
   readonly onEdit: () => void;
   readonly onAddTrigger: () => void;
 }) {
+  const { representative, entries } = group;
+  const { bot, environmentId } = representative;
+  const permittedEntries = entries.filter((entry) => entry.allowed);
+  const allowed = permittedEntries.length > 0;
+  const enabledCount = entries.filter((entry) => entry.bot.enabled).length;
+  const allEnabled = enabledCount === entries.length;
+  const allPaused = enabledCount === 0;
   const gt = useGT();
   const messages = useMessages();
   const command = useAtomCommand(serverEnvironment.botCommand);
   const [assignment, setAssignment] = useState("");
-  const [runs, setRuns] = useState<readonly BotRun[] | null>(null);
+  const [runs, setRuns] = useState<readonly ScopedBotRun[] | null>(null);
   const [runOpen, setRunOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -193,23 +321,72 @@ function BotRow({
   const skills = readBotSkills(bot);
   const cloudMode = readBotCloudMode(bot);
 
+  const reportError = (result: { readonly _tag: "Failure"; readonly cause: unknown }) => {
+    if (!isAtomCommandInterrupted(result as never))
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Bots`,
+          description: String(squashAtomCommandFailure(result as never)),
+        }),
+      );
+  };
+
   const act = async (input: BotCommand) => {
     setBusy(true);
-    const result = await command({ environmentId, input });
-    setBusy(false);
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result))
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Bots`,
-            description: String(squashAtomCommandFailure(result)),
+    if (input.type === "setEnabled" || input.type === "delete") {
+      const results = await Promise.all(
+        permittedEntries.map((entry) =>
+          command({
+            environmentId: entry.environmentId,
+            input: { ...input, id: entry.bot.id },
           }),
-        );
+        ),
+      );
+      setBusy(false);
+      for (const result of results) {
+        if (result._tag === "Failure") {
+          reportError(result);
+          break;
+        }
+      }
       return;
     }
     if (input.type === "history") {
-      setRuns(input.offset && runs ? [...runs, ...result.value.runs] : result.value.runs);
+      const targets = input.offset ? [representative] : entries;
+      const results = await Promise.all(
+        targets.map(async (entry) => ({
+          environmentId: entry.environmentId,
+          result: await command({
+            environmentId: entry.environmentId,
+            input: { ...input, id: entry.bot.id },
+          }),
+        })),
+      );
+      setBusy(false);
+      const nextRuns: ScopedBotRun[] = [];
+      let failed = false;
+      for (const { environmentId: targetId, result } of results) {
+        if (result._tag === "Failure") {
+          if (!failed) {
+            failed = true;
+            reportError(result);
+          }
+          continue;
+        }
+        for (const run of result.value.runs) {
+          nextRuns.push({ ...run, environmentId: targetId });
+        }
+      }
+      nextRuns.sort((a, b) => Date.parse(b.requestedAt) - Date.parse(a.requestedAt));
+      setRuns(input.offset && runs ? [...runs, ...nextRuns] : nextRuns);
+      return;
+    }
+    const result = await command({ environmentId, input });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      reportError(result);
+      return;
     }
     if (input.type === "run") {
       setAssignment("");
@@ -237,9 +414,20 @@ function BotRow({
         )}`
       : gt`On demand only`;
 
-  const metaLine = [projectLabel, bot.modelSelection.model, triggerSummary]
+  const environmentSubset =
+    totalEnvironments > 1 && entries.length < totalEnvironments
+      ? entries.map((entry) => entry.environment.label).join(", ")
+      : undefined;
+
+  const metaLine = [projectLabel, bot.modelSelection.model, triggerSummary, environmentSubset]
     .filter(Boolean)
     .join(" · ");
+
+  const statusLabel = allEnabled
+    ? gt`Enabled`
+    : allPaused
+      ? gt`Paused`
+      : `${enabledCount}/${entries.length} ${gt`Enabled`}`;
 
   return (
     <div className="min-w-0 space-y-2.5 px-4 py-3.5 text-sm">
@@ -254,9 +442,7 @@ function BotRow({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <p className="break-words font-semibold text-foreground">{bot.name}</p>
-              <Badge variant={bot.enabled ? "success" : "outline"}>
-                {bot.enabled ? gt`Enabled` : gt`Paused`}
-              </Badge>
+              <Badge variant={allEnabled ? "success" : "outline"}>{statusLabel}</Badge>
               {cloudMode ? (
                 <Badge variant="info">
                   <CloudIcon className="size-3" />
@@ -305,9 +491,9 @@ function BotRow({
           <Button
             size="xs"
             variant="ghost"
-            onClick={() => void act({ type: "setEnabled", id: bot.id, enabled: !bot.enabled })}
+            onClick={() => void act({ type: "setEnabled", id: bot.id, enabled: !allEnabled })}
           >
-            {bot.enabled ? gt`Pause` : gt`Enable`}
+            {allEnabled ? gt`Pause` : gt`Enable`}
           </Button>
           <Button
             size="xs"
@@ -367,7 +553,10 @@ function BotRow({
             ) : (
               <div className="divide-y divide-border/60">
                 {runs.map((run) => (
-                  <div className="space-y-1 py-2 text-xs first:pt-0 last:pb-0" key={run.messageId}>
+                  <div
+                    className="space-y-1 py-2 text-xs first:pt-0 last:pb-0"
+                    key={`${run.environmentId}:${run.messageId}`}
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-muted-foreground">
                         {new Date(run.requestedAt).toLocaleString()} ·{" "}
@@ -379,7 +568,7 @@ function BotRow({
                             : gt`Unavailable`}
                       </p>
                       <ScheduledTaskThreadLink
-                        environmentId={environmentId}
+                        environmentId={run.environmentId}
                         threadId={run.threadId}
                         messageId={run.messageId}
                       />
