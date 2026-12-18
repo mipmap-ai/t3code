@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ScheduledTaskUpsertSchedule } from "./scheduledTask.ts";
+import { ScheduledTaskListResult, ScheduledTaskUpsertSchedule, UltraBot } from "./scheduledTask.ts";
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+const decodeBot = Schema.decodeUnknownSync(UltraBot);
+const decodeListResult = Schema.decodeUnknownSync(ScheduledTaskListResult);
 
 describe("ScheduledTaskSchedule", () => {
   it("accepts a one-time run only with an offset", () => {
@@ -31,3 +33,45 @@ it.each(["literal", "{{body.bad", "{{unknown.field}}"])(
     ).toThrow();
   },
 );
+
+describe("UltraBot cloud and skills contract", () => {
+  const baseBot = {
+    id: "bot:1",
+    name: "Reviewer",
+    description: "",
+    instructions: "Review changes.",
+    enabled: true,
+    projectId: "project:1",
+    modelSelection: { instanceId: "codex", model: "default" },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    threadMode: "new_thread",
+    scheduling: "disabled",
+    limitMinutes: null,
+  };
+
+  it("preserves legacy bots and accepts optional skills and cloudMode", () => {
+    expect(decodeBot(baseBot)).toMatchObject({ id: "bot:1" });
+    const withOptions = decodeBot({
+      ...baseBot,
+      skills: ["file-pr", "anthropic-skills:review"],
+      cloudMode: "pinned",
+    });
+    expect(withOptions.skills).toEqual(["file-pr", "anthropic-skills:review"]);
+    expect(withOptions.cloudMode).toBe("pinned");
+    expect(decodeBot({ ...baseBot, cloudMode: "any" }).cloudMode).toBe("any");
+  });
+
+  it("rejects invalid cloudMode or control characters in skill names", () => {
+    expect(() => decodeBot({ ...baseBot, cloudMode: "global" })).toThrow();
+    expect(() => decodeBot({ ...baseBot, skills: ["ok", "bad\nline"] })).toThrow();
+    expect(() => decodeBot({ ...baseBot, skills: ["   "] })).toThrow();
+  });
+
+  it("decodes ScheduledTaskListResult with and without botFeatures", () => {
+    expect(decodeListResult({ tasks: [] }).botFeatures).toBeUndefined();
+    expect(
+      decodeListResult({ tasks: [], botFeatures: { skills: true, cloud: false } }).botFeatures,
+    ).toEqual({ skills: true, cloud: false });
+  });
+});

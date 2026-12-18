@@ -22,6 +22,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
+import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
@@ -32,6 +33,26 @@ const wrap = (cause: unknown) =>
   isTaskError(cause)
     ? cause
     : new ScheduledTaskError({ message: "Could not process Bot request.", cause });
+
+export function formatBotWakeText(
+  bot: Pick<UltraBot, "instructions" | "skills">,
+  assignment: string,
+): string {
+  const uniqueSkills = [
+    ...new Set((bot.skills ?? []).map((skill) => skill.trim()).filter(Boolean)),
+  ];
+  const skillContext =
+    uniqueSkills.length > 0
+      ? `Assigned skills (apply when relevant if available in this environment; no extra permissions granted): ${uniqueSkills.join(", ")}`
+      : "";
+  return [bot.instructions, skillContext, assignment.trim()].filter(Boolean).join("\n\n");
+}
+
+function normalizeBot(bot: UltraBot): UltraBot {
+  if (bot.skills === undefined) return bot;
+  const uniqueSkills = [...new Set(bot.skills.map((skill) => skill.trim()).filter(Boolean))];
+  return { ...bot, skills: uniqueSkills };
+}
 
 export const canManageTrigger = (bot: UltraBot, task: ScheduledTask) =>
   bot.scheduling === "all" ||
@@ -46,6 +67,8 @@ export const makeBots = Effect.gen(function* () {
   const threads = yield* ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   const policy = yield* ManagedPolicy;
+  const cloud = yield* UltraBotCloud.UltraBotCloud;
+  const cloudConfigured = cloud !== null;
   const locks = yield* RcMap.make({ lookup: (_id: string) => Semaphore.make(1) });
   const serialized = <A, E>(id: string, work: Effect.Effect<A, E>) =>
     RcMap.get(locks, id).pipe(
@@ -113,7 +136,7 @@ export const makeBots = Effect.gen(function* () {
       const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
       if (denial) return yield* error(denial);
       const requestedAt = DateTime.formatIso(yield* DateTime.now);
-      const text = [bot.instructions, assignment.trim()].filter(Boolean).join("\n\n");
+      const text = formatBotWakeText(bot, assignment);
       const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
       const message = {
         messageId,
@@ -284,22 +307,33 @@ export const makeBots = Effect.gen(function* () {
           }
           if (input.type === "setEnabled") {
             const { bot } = yield* load(input.id);
+            if (input.enabled && bot.cloudMode !== undefined && !cloudConfigured)
+              return yield* error("Cloud Bots are not configured on this host.");
             if (!bot.enabled && input.enabled) yield* resume(bot);
             const definition = yield* encodeBot({ ...bot, enabled: input.enabled });
             yield* sql`UPDATE ultra_bots SET definition=${definition} WHERE id=${input.id}`;
             return;
           }
-          const { bot } = input;
+          const bot = normalizeBot(input.bot);
           const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
           if (denial) return yield* error(denial);
-          const definition = yield* encodeBot(bot);
           if (input.create) {
+            if (bot.cloudMode !== undefined && !cloudConfigured)
+              return yield* error("Cloud Bots are not configured on this host.");
             if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
               return yield* error("Bot ID already used.");
+            const definition = yield* encodeBot(bot);
             yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
           } else {
             const old = yield* load(bot.id);
+            if (
+              bot.cloudMode !== undefined &&
+              !cloudConfigured &&
+              (bot.enabled || old.bot.cloudMode === undefined)
+            )
+              return yield* error("Cloud Bots are not configured on this host.");
             if (!old.bot.enabled && bot.enabled) yield* resume(bot);
+            const definition = yield* encodeBot(bot);
             const binding =
               bot.threadMode === "new_thread" || bot.projectId !== old.bot.projectId
                 ? null
