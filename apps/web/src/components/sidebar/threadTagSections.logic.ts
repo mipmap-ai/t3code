@@ -19,7 +19,7 @@ export interface SidebarStatusGroup<Thread extends TaggableSidebarThread> {
 
 export interface SidebarTagSectionRow<Thread extends TaggableSidebarThread> {
   readonly thread: Thread;
-  /** The status section the thread sits in, which sets its row size in Normal mode. */
+  /** The status section the thread sits in. */
   readonly section: SidebarStatusSection;
 }
 
@@ -35,21 +35,15 @@ export interface SidebarTagLayout<Thread extends TaggableSidebarThread> {
   readonly tags: ReadonlyArray<SidebarTagSection<Thread>>;
 }
 
-/** Card rows in status sections; Settled and Snoozed rows are one line. */
-function statusSectionUsesCards(section: SidebarStatusSection): boolean {
-  return section === "pinned" || section === "active" || section === "working";
-}
-
 export type SidebarTagRowSize = "card" | "slim";
 
-/** Normal mode keeps the status section's size; Compact makes every row one line until expanded. */
+/** Normal mode shows every tag row as a full card; Compact makes every row one line until expanded. */
 export function tagSectionRowSize(input: {
   readonly mode: "normal" | "compact";
-  readonly section: SidebarStatusSection;
   readonly expanded: boolean;
 }): SidebarTagRowSize {
   if (input.mode === "compact") return input.expanded ? "card" : "slim";
-  return statusSectionUsesCards(input.section) ? "card" : "slim";
+  return "card";
 }
 
 function compareCodePoints(left: string, right: string): number {

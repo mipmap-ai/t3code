@@ -1082,8 +1082,8 @@ export function GeneralSettingsPanel() {
             {...setting("tag-section-rows")}
             description={
               <T>
-                Row size under tag sections. Normal matches each thread's status section; Compact
-                shows one line per thread with a chevron that opens the full card.
+                Row size under tag sections. Normal shows full cards; Compact shows one line per
+                thread with a chevron that opens the full card.
               </T>
             }
             resetAction={

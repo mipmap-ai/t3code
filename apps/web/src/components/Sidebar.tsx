@@ -3666,7 +3666,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const tagRowExpanded = expandedTagRowKeys.has(threadKey);
     const rowVariant = tagSectionRowSize({
       mode: tagSectionRows,
-      section,
       expanded: tagRowExpanded,
     });
     return (

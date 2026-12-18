@@ -277,8 +277,8 @@ try {
       expectEqual(await statusRow(page, INSTALLER_TITLE).count(), 1, "installer in Active");
       expectEqual(
         initial.sections[1].rows.map(({ size }) => size),
-        ["sidebar-row-card", "sidebar-row-card", "sidebar-row-slim"],
-        "Normal mode row sizes follow the status sections",
+        ["sidebar-row-card", "sidebar-row-card", "sidebar-row-card"],
+        "Normal mode renders all tag rows as cards",
       );
       await screenshot("01-tag-sections");
 

@@ -34,6 +34,7 @@ export function useSupernovaThreadFilter(
       threads: matches,
       isFavorite: filter === "all" || filter === "favorites" ? isFavorite : undefined,
       flattenShelves: shouldFlattenSupernovaThreadList(filter, tag),
+      expandAllRows: tag !== null,
     },
   };
 }

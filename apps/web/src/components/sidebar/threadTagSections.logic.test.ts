@@ -183,44 +183,12 @@ describe("a new tag's color before its environment pushes it back", () => {
 });
 
 describe("tagSectionRowSize", () => {
-  it("follows the status section in Normal mode and the expansion in Compact mode", () => {
-    const sections: ReadonlyArray<SidebarStatusSection> = [
-      "pinned",
-      "active",
-      "working",
-      "snoozed",
-      "settled",
-    ];
+  it("uses full cards in Normal mode and follows expansion in Compact mode", () => {
     expect(
-      sections.flatMap((section) =>
-        [false, true].flatMap((expanded) =>
-          (["normal", "compact"] as const).map((mode) =>
-            tagSectionRowSize({ mode, section, expanded }),
-          ),
-        ),
+      [false, true].flatMap((expanded) =>
+        (["normal", "compact"] as const).map((mode) => tagSectionRowSize({ mode, expanded })),
       ),
-    ).toEqual([
-      "card",
-      "slim",
-      "card",
-      "card",
-      "card",
-      "slim",
-      "card",
-      "card",
-      "card",
-      "slim",
-      "card",
-      "card",
-      "slim",
-      "slim",
-      "slim",
-      "card",
-      "slim",
-      "slim",
-      "slim",
-      "card",
-    ]);
+    ).toEqual(["card", "slim", "card", "card"]);
   });
 });
 
