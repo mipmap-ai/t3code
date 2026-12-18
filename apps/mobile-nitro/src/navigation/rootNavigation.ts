@@ -651,8 +651,9 @@ export function openAppLink(link: AppLink): void {
               return;
             case "update-top-bots":
               container.navigate("Tabs", { screen: "SettingsTab" });
+              // Replace the whole target so an old taskId or host cannot leak into this request.
               container.dispatch({
-                type: "SET_PARAMS",
+                type: "REPLACE_PARAMS",
                 payload: { params: plan.params },
                 source: plan.routeKey,
                 target: plan.stackKey,

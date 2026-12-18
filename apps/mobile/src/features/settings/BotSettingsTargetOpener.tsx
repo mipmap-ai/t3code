@@ -98,7 +98,8 @@ function BotSettingsTargetCoordinator(props: {
         targetEnvironment,
         canOperateBot,
         accessDenied,
-        queryData: query.data,
+        // A failed refresh can retain the old list while Try again is in flight.
+        queryData: query.isSuccess ? query.data : null,
         queryError: query.isPending ? null : query.error,
       });
   const focusedRequestKeyRef = useRef<string | null>(null);

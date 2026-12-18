@@ -247,7 +247,8 @@ function BotSettingsTargetCoordinator(props: {
   const tasksResult = useAtomValue(
     canQueryTarget ? tasksAtom(targetEnvironment.environmentId) : IDLE_TASKS_RESULT,
   );
-  const queryData = canQueryTarget ? AsyncResult.getOrElse(tasksResult, () => null) : null;
+  // Failure may still carry the previous list. Opening needs a successful subscription.
+  const queryData = canQueryTarget && tasksResult._tag === "Success" ? tasksResult.value : null;
   const queryError =
     canQueryTarget && tasksResult._tag === "Failure" && !tasksResult.waiting
       ? Cause.hasInterruptsOnly(tasksResult.cause)
