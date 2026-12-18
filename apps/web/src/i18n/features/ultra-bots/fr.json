@@ -24,6 +24,7 @@
       }
     ]
   ],
+  "1004ba0541754f52": "Connectez un environnement pour gérer les Bots.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
   "11844da873754be1": "When a request arrives",
@@ -36,6 +37,7 @@
   "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c1ddbbd4567f2ab": "Désactivé",
   "20a99d0f692d28eb": "Saisissez un entier positif.",
+  "21a5bd702763f5e9": "Déclencheur indisponible",
   "23459c89930265db": "Gérer ses propres tâches",
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
@@ -49,7 +51,6 @@
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "Nouveau bot",
-  "37da2e6f9d244b80": "Bots et tâches planifiées",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "Nouveau bot",
   "3b5fe28ca00911ad": [["title"], ": ", ["error"]],
@@ -62,6 +63,7 @@
   "483d9a5447ce30f9": "Les instructions permanentes s’appliquent à chaque exécution.",
   "48b51ccbd68ac426": "Modifier le déclencheur",
   "499f5e0160bec5ab": "Branche actuelle",
+  "4bf971de5d4b9391": "Ce déclencheur a été supprimé ou appartient à un autre projet. Vérifiez votre filtre de projet.",
   "4fbd3406ce57b057": "Historique des exécutions",
   "50acf4ce052eb6a5": "Enregistrer le bot",
   "5156afbd9f703716": "Trigger name",
@@ -153,6 +155,7 @@
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
   "a76df78aea78955b": "Un autre appareil a activé la vérification de signature pour ce déclencheur. Ses paramètres de signature actuels seront conservés à moins que vous ne le rouvriez.",
+  "a85ec449b632dc9f": ["Reconnectez ", ["label"], " pour voir ses Bots."],
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Mode d’approbation",
@@ -171,6 +174,7 @@
   "b281a5aa18035817": "Le déclencheur est en pause. Il restera enregistré sans lancer d’exécution.",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "Bots",
+  "b6c0ae20b6f0f5b6": "Gérer les Bots",
   "b721bd58f0342841": "Ajouter un déclencheur",
   "b89b6b3934300496": "Remove trigger",
   "bde7d50ae33cc3c3": "Supprimer le bot et ses déclencheurs",
@@ -179,7 +183,6 @@
   "c5b512f2a90f45a2": "Tout gérer",
   "c63db68d0720062d": "Droit de planification",
   "c6bdb0d383aa94ac": "3 prochaines exécutions",
-  "c7ccc06a8ee652a7": "Tâches indépendantes",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "Mission et contexte facultatifs",
   "cc84de5aae856d4e": "Sans limite",
@@ -212,6 +215,7 @@
   "d602018a3f5fd4ae": "Le bot impose ce réglage. Sélectionnez « Aucun bot » pour le modifier.",
   "d7b9408b1362c085": "Envoyé",
   "dc23e15f4c6a4acb": "Could not save trigger",
+  "dd8ad7131ca34290": "Historique des exécutions",
   "de7f446026fe37da": [
     [
       "count",
@@ -242,6 +246,7 @@
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",
+  "fd347e202d7cafbb": "Gérer les Bots",
   "fde19a5afa6ba80f": "Interval",
   "ffaf0677bed122d5": "Retry remaining trigger changes"
 }

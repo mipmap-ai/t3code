@@ -29,7 +29,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -73,8 +73,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
 import { useEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import { useProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { BotDirectory, ScheduledTaskThreadLink } from "./BotDirectory";
-import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
+import { ScheduledTaskThreadLink } from "./BotDirectory";
 import { WebhookEndpointField, WebhookFiltersField } from "./ScheduledTaskWebhookFields";
 import { projectEnvironment } from "../../state/projects";
 import { randomUUID } from "../../lib/utils";
@@ -323,21 +322,6 @@ export function ScheduledTasksSettings(target: {
     task: ScheduledTask | null;
     template?: Partial<DraftState>;
   } | null>(null);
-  const [botModal, setBotModal] = useState<
-    | {
-        readonly kind: "bot";
-        readonly environmentId: EnvironmentId;
-        readonly bot: UltraBot | null;
-        readonly triggers: ReadonlyArray<ScheduledTask>;
-      }
-    | {
-        readonly kind: "trigger";
-        readonly environmentId: EnvironmentId;
-        readonly bot: UltraBot;
-        readonly task: ScheduledTask | null;
-      }
-    | null
-  >(null);
   const openForEdit = (environmentId: EnvironmentId, task: ScheduledTask) => {
     setEditor({ environmentId, task });
   };
@@ -354,12 +338,30 @@ export function ScheduledTasksSettings(target: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: linkedEnvironmentId, input: {} })
       : null,
   );
-  const linkedTask = linkedTasksQuery.data?.tasks.find(
-    (task) =>
-      task.id === target.taskId &&
-      linkedEnvironmentId !== undefined &&
-      matchesScheduledTaskScope(scope, linkedEnvironmentId, task.projectId),
-  );
+  const rawLinkedTask = linkedTasksQuery.data?.tasks.find((task) => task.id === target.taskId);
+  const linkedTask =
+    rawLinkedTask &&
+    !rawLinkedTask.botId &&
+    linkedEnvironmentId !== undefined &&
+    matchesScheduledTaskScope(scope, linkedEnvironmentId, rawLinkedTask.projectId)
+      ? rawLinkedTask
+      : undefined;
+  const redirectBotTaskId =
+    rawLinkedTask?.botId && linkedEnvironmentId !== undefined ? rawLinkedTask.id : undefined;
+  const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects saved or legacy Bot-trigger taskId URLs from /settings/scheduled-tasks to /settings/bots
+  useEffect(() => {
+    if (redirectBotTaskId === undefined || linkedEnvironmentId === undefined) return;
+    void navigate({
+      to: "/settings/bots",
+      search: (prev) => ({
+        ...prev,
+        environmentId: linkedEnvironmentId,
+        taskId: redirectBotTaskId,
+      }),
+      replace: true,
+    });
+  }, [linkedEnvironmentId, navigate, redirectBotTaskId]);
   // A `taskId` link opens its editor once, the first time the task loads. The editor then owns
   // the session until close, so a disconnect that disables the query cannot drop unsaved edits.
   // An editor the user already opened wins: a late-loading link must not replace its draft.
@@ -369,26 +371,12 @@ export function ScheduledTasksSettings(target: {
   }
   if (linkedTask && linkedEnvironmentId !== undefined && openedLinkTaskId !== target.taskId) {
     setOpenedLinkTaskId(target.taskId);
-    if (editor === null && botModal === null) {
-      const linkedOwner = linkedTask.botId
-        ? linkedTasksQuery.data?.bots?.find((bot) => bot.id === linkedTask.botId)
-        : undefined;
-      if (linkedOwner) {
-        setBotModal({
-          kind: "trigger",
-          environmentId: linkedEnvironmentId,
-          bot: linkedOwner,
-          task: linkedTask,
-        });
-      } else {
-        setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
-      }
+    if (editor === null) {
+      setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
     }
   }
-  const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
   const closeEditor = () => {
     setEditor(null);
-    setBotModal(null);
     if (target.taskId === undefined) return;
     void navigate({
       to: "/settings/scheduled-tasks",
@@ -414,112 +402,68 @@ export function ScheduledTasksSettings(target: {
     : undefined;
   return (
     <SettingsPageContainer>
-      <SettingsSection {...setting("scheduled-tasks")} variant="plain">
-        {connectedEnvironments.map((entry) => (
-          <BotDirectory
-            key={entry.environmentId}
-            environment={entry}
-            renderTrigger={(task, owner, timeZone) => (
-              <ScheduledTaskRow
-                key={task.id}
-                task={task}
-                timeZone={timeZone}
-                environmentId={entry.environmentId}
-                onEdit={() =>
-                  setBotModal({
-                    kind: "trigger",
-                    environmentId: entry.environmentId,
-                    bot: owner,
-                    task,
-                  })
+      <SettingsSection
+        {...setting("scheduled-tasks")}
+        variant="plain"
+        headerAction={
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!creationEnvironment}
+            onClick={() =>
+              creationEnvironment &&
+              setEditor({ environmentId: creationEnvironment.environmentId, task: null })
+            }
+          >
+            <PlusIcon className="size-3" />
+            <T>New task</T>
+          </Button>
+        }
+      >
+        {scope.kind === "unavailable" ? (
+          <SettingsSection title={gt`Unavailable selection`}>
+            <SettingsRow title={scope.message} />
+          </SettingsSection>
+        ) : environments.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Clock3Icon />
+              </EmptyMedia>
+              <EmptyTitle>
+                <T>No environments available</T>
+              </EmptyTitle>
+              <EmptyDescription>
+                <T>Connect an environment to manage scheduled tasks.</T>
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : environments.length > 1 ? (
+          <div className="space-y-8">
+            <ScheduledTaskEnvironmentList
+              environmentId={linkedEnvironmentId}
+              taskId={redirectBotTaskId ? undefined : target.taskId}
+              onEdit={openForEdit}
+              onUseTemplate={openCreationTemplate}
+            />
+          </div>
+        ) : (
+          <div className="space-y-8">
+            {environments.map((entry) => (
+              <ScheduledTaskEnvironmentSection
+                key={entry.environmentId}
+                environment={entry}
+                taskId={
+                  !redirectBotTaskId && linkedEnvironmentId === entry.environmentId
+                    ? target.taskId
+                    : undefined
                 }
-              />
-            )}
-            onNewBot={() =>
-              setBotModal({
-                kind: "bot",
-                environmentId: entry.environmentId,
-                bot: null,
-                triggers: [],
-              })
-            }
-            onEditBot={(bot, triggers) =>
-              setBotModal({
-                kind: "bot",
-                environmentId: entry.environmentId,
-                bot,
-                triggers,
-              })
-            }
-            onAddTrigger={(bot) =>
-              setBotModal({
-                kind: "trigger",
-                environmentId: entry.environmentId,
-                bot,
-                task: null,
-              })
-            }
-          />
-        ))}
-        <SettingsSection
-          title={gt`Standalone tasks`}
-          variant="plain"
-          headerAction={
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={!creationEnvironment}
-              onClick={() =>
-                creationEnvironment &&
-                setEditor({ environmentId: creationEnvironment.environmentId, task: null })
-              }
-            >
-              <PlusIcon className="size-3" />
-              <T>New task</T>
-            </Button>
-          }
-        >
-          {scope.kind === "unavailable" ? (
-            <SettingsSection title={gt`Unavailable selection`}>
-              <SettingsRow title={scope.message} />
-            </SettingsSection>
-          ) : environments.length === 0 ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Clock3Icon />
-                </EmptyMedia>
-                <EmptyTitle>
-                  <T>No environments available</T>
-                </EmptyTitle>
-                <EmptyDescription>
-                  <T>Connect an environment to manage scheduled tasks.</T>
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : environments.length > 1 ? (
-            <div className="space-y-8">
-              <ScheduledTaskEnvironmentList
-                environmentId={linkedEnvironmentId}
-                taskId={target.taskId}
                 onEdit={openForEdit}
                 onUseTemplate={openCreationTemplate}
               />
-            </div>
-          ) : (
-            <div className="space-y-8">
-              {environments.map((entry) => (
-                <ScheduledTaskEnvironmentSection
-                  key={entry.environmentId}
-                  environment={entry}
-                  taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
-                  onEdit={openForEdit}
-                  onUseTemplate={openCreationTemplate}
-                />
-              ))}
-            </div>
-          )}
-        </SettingsSection>
+            ))}
+          </div>
+        )}
       </SettingsSection>
       {editor ? (
         <ScheduledTaskEditorDialog
@@ -527,24 +471,6 @@ export function ScheduledTasksSettings(target: {
           initialEnvironmentId={editor.environmentId}
           task={editor.task}
           template={editor.template}
-          onClose={closeEditor}
-        />
-      ) : null}
-      {botModal?.kind === "bot" ? (
-        <BotEditorDialog
-          key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}`}
-          initialEnvironmentId={botModal.environmentId}
-          bot={botModal.bot}
-          initialTriggers={botModal.triggers}
-          onClose={closeEditor}
-        />
-      ) : null}
-      {botModal?.kind === "trigger" ? (
-        <BotTriggerDialog
-          key={`bot-trigger:${botModal.environmentId}:${botModal.bot.id}:${botModal.task?.id ?? "new"}`}
-          environmentId={botModal.environmentId}
-          bot={botModal.bot}
-          task={botModal.task}
           onClose={closeEditor}
         />
       ) : null}
@@ -914,7 +840,7 @@ function ScheduledTaskRowsSkeleton() {
   );
 }
 
-function ScheduledTaskRow({
+export function ScheduledTaskRow({
   environmentId,
   task,
   timeZone,

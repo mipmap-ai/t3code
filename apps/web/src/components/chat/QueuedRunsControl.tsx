@@ -62,7 +62,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
 import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
-import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
+import { FoldedMessageHeader, useScheduledTask } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 
 export interface EditQueuedRunRequest {
@@ -599,7 +599,8 @@ function QueuedMessage(props: {
     props.message?.linkedSender ??
     (senderThreadId === undefined ? null : scopeThreadRef(props.environmentId, senderThreadId));
   const [expanded, setExpanded] = useState(false);
-  const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
+  const scheduledTask = useScheduledTask(props.environmentId, scheduledTaskId);
+  const taskTitle = scheduledTask?.title;
   const senderShell = useQuietThreadShell(attribution === "agent" ? senderRef : null);
   const linkedSenderEnvironment = useEnvironment(
     props.message?.linkedSender?.environmentId ?? null,
@@ -721,7 +722,7 @@ function QueuedMessage(props: {
                 tone="muted"
                 render={
                   <Link
-                    to="/settings/scheduled-tasks"
+                    to={scheduledTask?.botId ? "/settings/bots" : "/settings/scheduled-tasks"}
                     search={{ environmentId: props.environmentId, taskId: scheduledTaskId }}
                   />
                 }

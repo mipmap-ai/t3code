@@ -1,7 +1,13 @@
 import { EnvironmentId, ThreadId, ScheduledTaskId, type ScheduledTask } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
-const state = vi.hoisted(() => ({ allowed: true, toggle: vi.fn(), run: vi.fn() }));
+const state = vi.hoisted(() => ({
+  allowed: true,
+  toggle: vi.fn(),
+  run: vi.fn(),
+  navigate: vi.fn(),
+  tasks: [] as ScheduledTask[],
+}));
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentScope: () => state.allowed,
@@ -13,7 +19,7 @@ vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
 }));
 vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => state.navigate,
 }));
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
   const { serverEnvironment } = await import("../../state/server");
@@ -25,7 +31,7 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
 });
 vi.mock(import("../../state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useEnvironmentQuery: (() => ({ data: { tasks: [task] }, error: null })) as never,
+  useEnvironmentQuery: (() => ({ data: { tasks: state.tasks }, error: null })) as never,
 }));
 
 import { act, render as renderUi } from "../../../test/render";
@@ -41,10 +47,12 @@ const task = {
   lastRunStatus: "never",
 } as ScheduledTask;
 
-async function setup() {
+async function setup(tasks: ScheduledTask[] = [task]) {
   state.allowed = true;
+  state.tasks = tasks;
   state.toggle.mockReset().mockResolvedValue({ _tag: "Success" });
   state.run.mockReset().mockResolvedValue({ _tag: "Success" });
+  state.navigate.mockReset();
 
   await using stack = new AsyncDisposableStack();
   const screen = stack.use(await renderUi(null));
@@ -71,4 +79,41 @@ it.each([true, false])("runs scheduled work only with task permission (%s)", asy
   await renderPanel();
   await act(async () => byLabel("Run Daily review now").click());
   expect(state.run).toHaveBeenCalledTimes(allowed ? 1 : 0);
+});
+
+it("routes standalone automation clicks to Scheduled tasks and Bot-owned triggers to Bots", async () => {
+  const botTrigger: ScheduledTask = {
+    ...task,
+    id: ScheduledTaskId.make("bot-trigger"),
+    title: "Bot wake-up",
+    botId: "bot-1",
+  };
+  await using mixed = await setup([task, botTrigger]);
+  await mixed.renderPanel();
+
+  await act(async () => mixed.byLabel("Edit Daily review").click());
+  expect(state.navigate).toHaveBeenLastCalledWith({
+    to: "/settings/scheduled-tasks",
+    search: { environmentId, taskId: task.id },
+  });
+
+  await act(async () => mixed.byLabel("Edit Bot wake-up").click());
+  expect(state.navigate).toHaveBeenLastCalledWith({
+    to: "/settings/bots",
+    search: { environmentId, taskId: botTrigger.id },
+  });
+
+  await act(async () => mixed.byLabel("Manage scheduled tasks").click());
+  expect(state.navigate).toHaveBeenLastCalledWith({
+    to: "/settings/scheduled-tasks",
+    search: { environmentId },
+  });
+
+  await using botOnly = await setup([botTrigger]);
+  await botOnly.renderPanel();
+  await act(async () => botOnly.byLabel("Manage Bots").click());
+  expect(state.navigate).toHaveBeenLastCalledWith({
+    to: "/settings/bots",
+    search: { environmentId },
+  });
 });

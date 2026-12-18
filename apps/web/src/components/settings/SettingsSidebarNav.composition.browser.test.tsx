@@ -167,3 +167,21 @@ it("navigates from a section label in the compact search overlay and closes on b
   await userEvent.keyboard("{Escape}");
   expect(documentEscapes).toBe(1);
 });
+
+it("navigates separately to Settings > Bots and Settings > Scheduled tasks from the sidebar", async () => {
+  setup();
+  await using screen = await render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/bots"));
+
+  await page.getByRole("button", { name: "Scheduled tasks", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/scheduled-tasks"),
+  );
+});

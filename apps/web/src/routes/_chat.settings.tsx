@@ -113,10 +113,11 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
       </SettingsScopeNotice>
     );
   }
-  // Scheduled tasks shows disconnected machines itself and must keep an open editor's draft.
+  // Bots and scheduled tasks show disconnected machines themselves and must keep an open editor's draft.
   if (
     SETTINGS_DEVICE_ONLY_PATHS.has(pathname) ||
     pathname === "/settings/projects" ||
+    pathname === "/settings/bots" ||
     pathname === "/settings/scheduled-tasks"
   ) {
     return children;

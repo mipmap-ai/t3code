@@ -24,6 +24,7 @@
       }
     ]
   ],
+  "1004ba0541754f52": "봇을 관리하려면 환경을 연결하세요.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
   "11844da873754be1": "When a request arrives",
@@ -36,6 +37,7 @@
   "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c1ddbbd4567f2ab": "비활성화",
   "20a99d0f692d28eb": "양의 정수를 입력하세요.",
+  "21a5bd702763f5e9": "트리거를 사용할 수 없음",
   "23459c89930265db": "본인 일정만 관리",
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
@@ -49,7 +51,6 @@
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "새 봇",
-  "37da2e6f9d244b80": "봇 및 예약 작업",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "새 봇",
   "3b5fe28ca00911ad": [["title"], ": ", ["error"]],
@@ -62,6 +63,7 @@
   "483d9a5447ce30f9": "상시 지침은 실행할 때마다 적용됩니다.",
   "48b51ccbd68ac426": "트리거 편집",
   "499f5e0160bec5ab": "현재 브랜치",
+  "4bf971de5d4b9391": "이 트리거는 삭제되었거나 다른 프로젝트에 속해 있습니다. 프로젝트 필터를 확인하세요.",
   "4fbd3406ce57b057": "실행 기록",
   "50acf4ce052eb6a5": "봇 저장",
   "5156afbd9f703716": "Trigger name",
@@ -153,6 +155,7 @@
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
   "a76df78aea78955b": "다른 기기에서 이 트리거의 서명 검증을 활성화했습니다. 다시 열지 않으면 현재 서명 설정이 유지됩니다.",
+  "a85ec449b632dc9f": ["봇을 보려면 ", ["label"], "을(를) 다시 연결하세요."],
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "승인 모드",
@@ -170,6 +173,7 @@
   "b281a5aa18035817": "트리거가 일시 중지되었습니다. 실행을 시작하지 않고 저장된 상태로 유지됩니다.",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "봇",
+  "b6c0ae20b6f0f5b6": "봇 관리",
   "b721bd58f0342841": "트리거 추가",
   "b89b6b3934300496": "Remove trigger",
   "bde7d50ae33cc3c3": "봇과 트리거 삭제",
@@ -178,7 +182,6 @@
   "c5b512f2a90f45a2": "모두 관리",
   "c63db68d0720062d": "예약 권한",
   "c6bdb0d383aa94ac": "다음 3회 실행",
-  "c7ccc06a8ee652a7": "독립 작업",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "선택 사항인 작업 및 배경 정보",
   "cc84de5aae856d4e": "제한 없음",
@@ -211,6 +214,7 @@
   "d602018a3f5fd4ae": "봇이 이 설정을 고정합니다. 변경하려면 ‘봇 없음’을 선택하세요.",
   "d7b9408b1362c085": "전송됨",
   "dc23e15f4c6a4acb": "Could not save trigger",
+  "dd8ad7131ca34290": "실행 기록",
   "de7f446026fe37da": [
     [
       "count",
@@ -241,6 +245,7 @@
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",
+  "fd347e202d7cafbb": "봇 관리",
   "fde19a5afa6ba80f": "Interval",
   "ffaf0677bed122d5": "Retry remaining trigger changes"
 }

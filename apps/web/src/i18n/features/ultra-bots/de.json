@@ -24,6 +24,7 @@
       }
     ]
   ],
+  "1004ba0541754f52": "Verbinde eine Umgebung, um Bots zu verwalten.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
   "11844da873754be1": "When a request arrives",
@@ -36,6 +37,7 @@
   "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c1ddbbd4567f2ab": "Deaktiviert",
   "20a99d0f692d28eb": "Gib eine positive ganze Zahl ein.",
+  "21a5bd702763f5e9": "Auslöser nicht verfügbar",
   "23459c89930265db": "Nur eigene verwalten",
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
@@ -49,7 +51,6 @@
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "Neuer Bot",
-  "37da2e6f9d244b80": "Bots und geplante Aufgaben",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "Neuer Bot",
   "3b5fe28ca00911ad": [["title"], ": ", ["error"]],
@@ -62,6 +63,7 @@
   "483d9a5447ce30f9": "Die dauerhaften Anweisungen gelten für jede Ausführung.",
   "48b51ccbd68ac426": "Auslöser bearbeiten",
   "499f5e0160bec5ab": "Aktueller Branch",
+  "4bf971de5d4b9391": "Dieser Auslöser wurde gelöscht oder gehört zu einem anderen Projekt. Prüfe deinen Projektfilter.",
   "4fbd3406ce57b057": "Ausführungsverlauf",
   "50acf4ce052eb6a5": "Bot speichern",
   "5156afbd9f703716": "Trigger name",
@@ -153,6 +155,7 @@
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
   "a76df78aea78955b": "Ein anderes Gerät hat die Signaturprüfung für diesen Auslöser aktiviert. Die aktuellen Signatureinstellungen bleiben erhalten, bis du ihn erneut öffnest.",
+  "a85ec449b632dc9f": ["Verbinde ", ["label"], " erneut, um seine Bots zu sehen."],
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Genehmigungsmodus",
@@ -171,6 +174,7 @@
   "b281a5aa18035817": "Auslöser ist pausiert. Er bleibt gespeichert, ohne Ausführungen zu starten.",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "Bots",
+  "b6c0ae20b6f0f5b6": "Bots verwalten",
   "b721bd58f0342841": "Auslöser hinzufügen",
   "b89b6b3934300496": "Remove trigger",
   "bde7d50ae33cc3c3": "Bot und Auslöser entfernen",
@@ -179,7 +183,6 @@
   "c5b512f2a90f45a2": "Alle verwalten",
   "c63db68d0720062d": "Planungsberechtigung",
   "c6bdb0d383aa94ac": "Nächste 3 Ausführungen",
-  "c7ccc06a8ee652a7": "Eigenständige Aufgaben",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "Optionaler Auftrag und Kontext",
   "cc84de5aae856d4e": "Unbegrenzt",
@@ -212,6 +215,7 @@
   "d602018a3f5fd4ae": "Der Bot legt diese Einstellung fest. Wähle „Kein Bot“, um sie zu ändern.",
   "d7b9408b1362c085": "Übermittelt",
   "dc23e15f4c6a4acb": "Could not save trigger",
+  "dd8ad7131ca34290": "Ausführungsverlauf",
   "de7f446026fe37da": [
     [
       "count",
@@ -242,6 +246,7 @@
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",
+  "fd347e202d7cafbb": "Bots verwalten",
   "fde19a5afa6ba80f": "Interval",
   "ffaf0677bed122d5": "Retry remaining trigger changes"
 }

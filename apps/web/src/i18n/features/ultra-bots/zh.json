@@ -24,6 +24,7 @@
       }
     ]
   ],
+  "1004ba0541754f52": "连接一个环境以管理机器人。",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
   "11844da873754be1": "When a request arrives",
@@ -36,6 +37,7 @@
   "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c1ddbbd4567f2ab": "已禁用",
   "20a99d0f692d28eb": "请输入正整数。",
+  "21a5bd702763f5e9": "触发器不可用",
   "23459c89930265db": "仅管理自己的计划",
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
@@ -49,7 +51,6 @@
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "新建机器人",
-  "37da2e6f9d244b80": "机器人和计划任务",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "新建机器人",
   "3b5fe28ca00911ad": [["title"], ": ", ["error"]],
@@ -62,6 +63,7 @@
   "483d9a5447ce30f9": "常驻指令适用于每次运行。",
   "48b51ccbd68ac426": "编辑触发器",
   "499f5e0160bec5ab": "当前分支",
+  "4bf971de5d4b9391": "此触发器已删除或属于其他项目。请检查项目筛选条件。",
   "4fbd3406ce57b057": "运行历史",
   "50acf4ce052eb6a5": "保存机器人",
   "5156afbd9f703716": "Trigger name",
@@ -149,6 +151,7 @@
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
   "a76df78aea78955b": "另一台设备已为此触发器启用签名验证。除非重新打开，否则将保留其当前签名设置。",
+  "a85ec449b632dc9f": ["重新连接 ", ["label"], " 以查看其机器人。"],
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "审批模式",
@@ -166,6 +169,7 @@
   "b281a5aa18035817": "触发器已暂停。它将保持保存状态，但不会启动任何运行。",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "机器人",
+  "b6c0ae20b6f0f5b6": "管理机器人",
   "b721bd58f0342841": "添加触发器",
   "b89b6b3934300496": "Remove trigger",
   "bde7d50ae33cc3c3": "移除机器人和触发器",
@@ -174,7 +178,6 @@
   "c5b512f2a90f45a2": "管理全部",
   "c63db68d0720062d": "调度权限",
   "c6bdb0d383aa94ac": "接下来 3 次运行",
-  "c7ccc06a8ee652a7": "独立任务",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "可选任务和背景信息",
   "cc84de5aae856d4e": "无限制",
@@ -207,6 +210,7 @@
   "d602018a3f5fd4ae": "此设置由机器人固定。选择“无机器人”即可更改。",
   "d7b9408b1362c085": "已发送",
   "dc23e15f4c6a4acb": "Could not save trigger",
+  "dd8ad7131ca34290": "运行历史",
   "de7f446026fe37da": [
     [
       "count",
@@ -237,6 +241,7 @@
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",
+  "fd347e202d7cafbb": "管理机器人",
   "fde19a5afa6ba80f": "Interval",
   "ffaf0677bed122d5": "Retry remaining trigger changes"
 }
