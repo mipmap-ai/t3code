@@ -305,7 +305,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           <SidebarMenuButton
             onClick={() => {
               closeMobileSidebar();
-              void navigate({ to: "/settings/scheduled-tasks" });
+              void navigate({ to: "/settings/bots" });
             }}
           >
             <BotIcon />

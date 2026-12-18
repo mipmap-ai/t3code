@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
@@ -52,7 +53,9 @@ function taskScheduleLine(
 ) {
   return (
     <>
-      {scheduleLabel(task.schedule, timestampFormat, timeZone, task.nextRunAt, resolve)}
+      {task.botId && task.schedule.type === "interval"
+        ? formatBotIntervalSummary(task.schedule.everyMs, resolve)
+        : scheduleLabel(task.schedule, timestampFormat, timeZone, task.nextRunAt, resolve)}
       {task.blockedByPolicy !== undefined ? (
         ` · ${task.blockedByPolicy}`
       ) : task.enabled && task.nextRunAt !== null ? (
@@ -100,6 +103,7 @@ export function ThreadAutomationsPanel(props: {
   const boundTasks = (tasksQuery.data?.tasks ?? []).filter(
     (task) => task.threadId === props.threadId,
   );
+  const allBotOwned = boundTasks.length > 0 && boundTasks.every((task) => Boolean(task.botId));
 
   if (tasksQuery.error === null && boundTasks.length === 0) return null;
 
@@ -159,10 +163,10 @@ export function ThreadAutomationsPanel(props: {
               size="icon-xs"
               variant="ghost"
               part="icon"
-              aria-label={gt`Manage scheduled tasks`}
+              aria-label={allBotOwned ? gt`Manage Bots` : gt`Manage scheduled tasks`}
               onClick={() =>
                 void navigate({
-                  to: "/settings/scheduled-tasks",
+                  to: allBotOwned ? "/settings/bots" : "/settings/scheduled-tasks",
                   search: { environmentId: props.environmentId },
                 })
               }
@@ -171,9 +175,13 @@ export function ThreadAutomationsPanel(props: {
             </ThreadDetailsControl>
           }
           label={
-            <>
-              <T>Manage scheduled tasks</T>
-            </>
+            allBotOwned ? (
+              <T>Manage Bots</T>
+            ) : (
+              <>
+                <T>Manage scheduled tasks</T>
+              </>
+            )
           }
         />
       }
@@ -228,7 +236,7 @@ export function ThreadAutomationsPanel(props: {
                   aria-label={gt`Edit ${{ title: task.title }}`}
                   onClick={() =>
                     void navigate({
-                      to: "/settings/scheduled-tasks",
+                      to: task.botId ? "/settings/bots" : "/settings/scheduled-tasks",
                       search: { environmentId: props.environmentId, taskId: task.id },
                     })
                   }

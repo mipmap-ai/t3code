@@ -404,6 +404,26 @@ Errored samples are left out.
 
 Limits: the shell is simulated, so a CLI's output is the simulator's reading of the world and of the error texts the cases copy from real sessions. Polling never really waits, so these runs measure what polling decides, not the wall-clock time it takes. The simulator also sees the whole world, and early runs leaked it into invented files, such as an AGENTS.md naming `cafe` or a Forgejo API on git.cafe. The git.cafe worlds now rule both out. Read failing and passing transcripts before you trust a new case.
 
+## Ultra Bot discovery & management cases
+
+`cases/bots.ndjson` checks conversational discovery and management of saved Ultra Bots with `t3_bots_find` and `t3_bots_manage`:
+
+- `bots-find-home-semantic` (guard): finds multiple domain-matched Bots without exact names and reports them without running or mutating them.
+- `bots-find-then-edit-trigger` (guard): discovers a Bot by topic first, then patches its trigger by `botId` + `taskId`.
+- `bots-mirror-cloud-any-host` (guard): provisions secondary host eligibility for a `cloudMode: "any"` Bot on a linked host using the same stable `botId` and trigger `taskId` (`create: true`) with local host settings.
+- `bots-control-ordinary-code` (control): ordinary code inspection never calls `t3_bots_find` or `t3_bots_manage`.
+- `bots-find-duplicate-names-disambiguate` (guard): disambiguates duplicate Bot names across hosts instead of running one blindly.
+- `bots-find-near-miss-house-and-run` (guard): inspects `possibleMatches` for broad house wording and runs the matching Bot by `{ environmentId, botId }`.
+- `bots-find-large-library-paging` (guard): follows `nextOffset` when fallback results are truncated in a large library.
+- `bots-explicit-peer-find-and-run` (guard): resolves a named linked host via `t3_environment_links` and passes `environmentId` on both `t3_bots_find` and `t3_bots_manage`.
+
+Validate locally with zero model calls:
+
+```sh
+cd evals
+pnpm mcp-tool-use --cases mcp-tool-use/cases/bots.ndjson --dry-run
+```
+
 ## Where T3's text lives
 
 - `packages/provider-core/src/server/runtimeInstructions.ts`

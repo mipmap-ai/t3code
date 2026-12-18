@@ -19,6 +19,9 @@ import {
   webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
+import type { UltraBot } from "@t3tools/contracts";
+import { botTriggerDraftSignature, type RemovedBotTrigger } from "./botFormHelpers";
 import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
@@ -215,6 +218,13 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
   readonly startFromOrigin: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly gateScript: string;
+  readonly botDraftId?: string | undefined;
+  readonly botBaseline?: UltraBot | null | undefined;
+  readonly botTriggers?: ReadonlyArray<BotTriggerDraft> | undefined;
+  readonly botTriggerBaselines?: Readonly<Record<string, BotTriggerDraft>> | undefined;
+  readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
+  readonly botSaveFailure?: string | null | undefined;
+  readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;
 };
 
 function draftSignature(draft: ScheduledTaskDraft): string {
@@ -251,7 +261,10 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.triggerBotId,
     draft.scheduling,
     draft.limit,
-    draft.description,
+    draft.skills ?? [],
+    draft.cloudMode ?? null,
+    (draft.botTriggers ?? []).map(botTriggerDraftSignature),
+    (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
   ]);
 }
 

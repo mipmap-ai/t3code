@@ -1,0 +1,20 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "ultra-bots-control-plane",
+  "main": "tailnet-entry.mjs",
+  "compatibility_date": "2025-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [
+      { "name": "BOT_CONTROL_PLANE", "class_name": "BotControlPlane" },
+      { "name": "TAILNET_REPLAY_GUARD", "class_name": "TailnetReplayGuard" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BotControlPlane"] },
+    { "tag": "v2", "new_sqlite_classes": ["TailnetReplayGuard"] },
+  ],
+}

@@ -341,6 +341,7 @@ export type SettingsRoutes = {
     readonly tracker: string;
     readonly accountId?: string;
   };
+  Bots: undefined;
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;
@@ -350,6 +351,11 @@ export type SettingsRoutes = {
   };
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
+  ScheduledTaskTrigger: {
+    readonly index: number;
+    readonly botName: string;
+    readonly environmentLabel: string;
+  };
   Projects: undefined;
   Project: { readonly groupKey: string };
   About: undefined;

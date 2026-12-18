@@ -101,6 +101,7 @@ export type SettingsLinkScreen =
         | "ScheduledTask"
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"
+        | "ScheduledTaskTrigger"
         | "Project"
         | "LicenseDetail"
         | "OverflowChats"
@@ -136,6 +137,7 @@ const SETTINGS_PAGES: Readonly<Record<string, SettingsLinkScreen>> = {
   "source-control": { name: "ServerSettings", page: "source-control" },
   worktrees: { name: "ServerSettings", page: "worktrees" },
   maintenance: { name: "ServerSettings", page: "maintenance" },
+  bots: { name: "Bots" },
   "scheduled-tasks": { name: "ScheduledTasks" },
   project: { name: "Projects" },
   about: { name: "About" },

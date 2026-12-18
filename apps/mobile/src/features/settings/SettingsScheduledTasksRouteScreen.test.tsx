@@ -6,8 +6,9 @@ import {
   ScheduledTaskId,
   type ScheduledTask,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, isValidElement, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -15,8 +16,28 @@ const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   mocks: {
     upsert: vi.fn(),
+    botCommand: vi.fn(),
+    deleteTask: vi.fn(),
+    setEnabled: vi.fn(),
+    runNow: vi.fn(),
     alert: vi.fn(),
+    menus: [] as Array<{
+      readonly accessible?: boolean;
+      readonly accessibilityRole?: string;
+      readonly accessibilityLabel?: string;
+      readonly className?: string;
+      readonly actions: readonly { id: string; title: string }[];
+      readonly children?: ReactNode;
+    }>,
     tasks: [] as ScheduledTask[],
+    bots: [] as import("@t3tools/contracts").UltraBot[],
+    botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
+    providers: [] as unknown[],
+    uuidSeq: 0,
+    preventRemove: {
+      enabled: false,
+      callback: null as ((arg: { data: { action: unknown } }) => void) | null,
+    },
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -26,15 +47,58 @@ const { Children, mocks } = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   View: Children,
-  TextInput: () => null,
-  Pressable: ({ children, onPress }: { children?: ReactNode; onPress: () => void }) => (
-    <button onClick={onPress}>{children}</button>
+  TextInput: ({
+    accessibilityLabel,
+    placeholder,
+    value,
+    onChangeText,
+  }: {
+    accessibilityLabel?: string;
+    placeholder?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      placeholder={placeholder}
+      value={value ?? ""}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+    className,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    className?: string;
+  }) => (
+    <button
+      aria-label={accessibilityLabel}
+      className={className}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {children}
+    </button>
   ),
 }));
 vi.mock("@react-navigation/native", () => ({
   useFocusEffect: () => {},
-  useNavigation: () => ({ isFocused: () => false, navigate: vi.fn() }),
-  usePreventRemove: () => {},
+  useNavigation: () => ({
+    isFocused: () => false,
+    navigate: vi.fn(),
+    goBack: vi.fn(),
+    dispatch: vi.fn(),
+  }),
+  usePreventRemove: (enabled: boolean, callback: (arg: { data: { action: unknown } }) => void) => {
+    mocks.preventRemove = { enabled, callback };
+  },
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("@expo/ui/community/datetime-picker", () => ({
@@ -51,18 +115,29 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   ENVIRONMENT_MACHINE_SYMBOLS: {},
 }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({
-    actions,
-    onPressAction,
-  }: {
+  Menu: (props: {
+    accessible?: boolean;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    className?: string;
     actions: readonly { id: string; title: string }[];
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
-  }) =>
-    actions.map(({ id, title }) => (
-      <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
+    children?: ReactNode;
+  }) => {
+    mocks.menus.push({
+      accessible: props.accessible,
+      accessibilityRole: props.accessibilityRole,
+      accessibilityLabel: props.accessibilityLabel,
+      className: props.className,
+      actions: props.actions,
+      children: props.children,
+    });
+    return props.actions.map(({ id, title }) => (
+      <button key={id} onClick={() => props.onPressAction({ nativeEvent: { event: id } })}>
         Select {title}
       </button>
-    )),
+    ));
+  },
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./components/SettingsScreen", () => ({
@@ -86,11 +161,23 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
 vi.mock("../../state/threads", () => ({ threadFamilies: {} }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../voice-input/useVoiceInputController", () => ({
-  useVoiceInputController: () => ({ blocksSubmission: false }),
+  useVoiceInputController: () => ({ blocksSubmission: false, isBusy: false, discard: vi.fn() }),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  Button: ({
+    label,
+    accessibilityLabel,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    accessibilityLabel?: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button aria-label={accessibilityLabel ?? label} disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/SegmentedControl", () => ({
@@ -117,18 +204,27 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
   }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
 }));
 const migrationAtom = Atom.make(136);
+const botFeaturesAtom = Atom.make<
+  { readonly skills: boolean; readonly cloud: boolean } | undefined
+>(undefined);
 vi.mock("../../state/entities", () => ({
   useProjects: () => [
-    { environmentId: "environment", id: "project", title: "Project" },
-    { environmentId: "target", id: "target-project", title: "Target project" },
+    { environmentId: "environment", id: "project", title: "Project", workspaceRoot: "/repo" },
+    {
+      environmentId: "target",
+      id: "target-project",
+      title: "Target project",
+      workspaceRoot: "/target",
+    },
   ],
   useServerConfigs: () => new Map(),
   useEnvironmentServerConfig: () => ({
     environment: {
       databaseMigration: useAtomValue(migrationAtom),
-      capabilities: {},
+      capabilities: { oneTimeSchedules: true, scheduledTaskThreadModes: true },
       platform: { machine: "desktop" },
     },
+    providers: mocks.providers,
   }),
   useThreadShell: () => null,
 }));
@@ -144,7 +240,9 @@ vi.mock("./settings-environment-filter", () => ({
   }),
 }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
-vi.mock("../../lib/uuid", () => ({ uuidv4: () => "bot:fixture" }));
+vi.mock("../../lib/uuid", () => ({
+  uuidv4: () => `bot:fixture:${++mocks.uuidSeq}`,
+}));
 vi.mock("../../lib/modelOptions", () => ({
   buildModelOptions: () => [],
   resolveDefaultableModelSelection: () => null,
@@ -157,13 +255,38 @@ vi.mock("../../state/session", () => ({
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     scheduledTasksLive: () => ({}),
-    upsertScheduledTask: { permissionAtom: () => Atom.make(true) },
+    upsertScheduledTask: { permissionAtom: () => Atom.make(true), __kind: "upsert" },
+    setScheduledTaskEnabled: { __kind: "setEnabled" },
+    runScheduledTaskNow: { __kind: "runNow" },
+    deleteScheduledTask: { __kind: "delete" },
+    botCommand: { __kind: "bot" },
   },
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: { tasks: mocks.tasks, threads: [] } }),
+  useEnvironmentQuery: () => {
+    const botFeatures = useAtomValue(botFeaturesAtom);
+    return {
+      data: {
+        tasks: mocks.tasks,
+        bots: mocks.bots,
+        ...(botFeatures ? { botFeatures } : {}),
+        threads: [],
+      },
+    };
+  },
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.upsert }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (atom?: { readonly __kind?: string }) =>
+    atom?.__kind === "bot"
+      ? mocks.botCommand
+      : atom?.__kind === "delete"
+        ? mocks.deleteTask
+        : atom?.__kind === "setEnabled"
+          ? mocks.setEnabled
+          : atom?.__kind === "runNow"
+            ? mocks.runNow
+            : mocks.upsert,
+}));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
 }));
@@ -175,6 +298,7 @@ import {
   startScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
 import {
+  SettingsBotsRouteScreen,
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
@@ -187,10 +311,25 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   appAtomRegistry.set(migrationAtom, 136);
+  appAtomRegistry.set(botFeaturesAtom, undefined);
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
+  mocks.botCommand.mockReset();
+  mocks.deleteTask.mockReset();
+  mocks.setEnabled.mockReset();
+  mocks.runNow.mockReset();
+  mocks.menus = [];
+  mocks.bots = [];
+  mocks.botFeatures = undefined;
+  mocks.providers = [];
+  mocks.uuidSeq = 0;
+  mocks.preventRemove = { enabled: false, callback: null };
   mocks.timePicker = null;
   mocks.upsert.mockResolvedValue({ _tag: "Success" });
+  mocks.botCommand.mockResolvedValue({ _tag: "Success", value: { runs: [] } });
+  mocks.deleteTask.mockResolvedValue({ _tag: "Success" });
+  mocks.setEnabled.mockResolvedValue({ _tag: "Success" });
+  mocks.runNow.mockResolvedValue({ _tag: "Success" });
   const task: ScheduledTask = {
     id: ScheduledTaskId.make("task"),
     title: "Task",
@@ -270,13 +409,13 @@ describe("scheduled task batched edits", () => {
     await act(async () => {
       button("Save Bot").click();
     });
-    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.botCommand).not.toHaveBeenCalled();
     act(() => appAtomRegistry.set(migrationAtom, 136));
     expect(container.textContent).not.toContain("Update the host");
     await act(async () => {
       button("Save Bot").click();
     });
-    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         input: expect.objectContaining({
           type: "save",
@@ -292,7 +431,7 @@ describe("scheduled task batched edits", () => {
     act(() =>
       root.render(
         <RegistryContext.Provider value={appAtomRegistry}>
-          <SettingsScheduledTasksRouteScreen />
+          <SettingsBotsRouteScreen />
         </RegistryContext.Provider>,
       ),
     );
@@ -320,17 +459,39 @@ describe("scheduled task batched edits", () => {
     );
     expect(container.querySelector("h1")?.textContent).toBe("New Bot");
     expect(container.textContent).toContain("Standing instructions");
+    expect(container.textContent).toContain("On demand only");
+    const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
+    const promptLabel = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "Standing instructions",
+    );
+    expect(nameInput).not.toBeNull();
+    expect(container.querySelector('input[aria-label="Description"]')).toBeNull();
+    expect(container.textContent).not.toContain("Description");
+    expect(container.textContent).not.toContain("Helps you find this Bot");
+    expect(promptLabel).not.toBeUndefined();
+    expect(
+      Boolean(nameInput!.compareDocumentPosition(promptLabel!) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+    expect(button("Add trigger")).toBeDefined();
+    const runSettingsBtn = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Run settings"),
+    );
+    if (!runSettingsBtn) throw new Error("Missing Run settings button");
+    act(() => runSettingsBtn.click());
+    expect(container.querySelectorAll('input[aria-label="Description"]')).toHaveLength(0);
     act(() => button("Select Manage Self").click());
     await act(async () => {
       button("Save Bot").click();
     });
-    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith({
       environmentId: "environment",
       input: {
         type: "save",
         create: true,
         bot: expect.objectContaining({
           name: "Task",
+          description: "",
           instructions: "Prompt",
           scheduling: "self",
           limitMinutes: null,
@@ -338,6 +499,900 @@ describe("scheduled task batched edits", () => {
         }),
       },
     });
+  });
+
+  it("hides legacy Bot description in the list and editor while preserving it opaquely on edit", async () => {
+    const legacyBot = {
+      id: "bot:legacy-desc",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "Legacy hidden summary",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    mocks.bots = [legacyBot];
+    mocks.tasks = [];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.textContent).toContain("Monitor");
+    expect(container.textContent).not.toContain("Legacy hidden summary");
+
+    act(() => button("Edit").click());
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+    expect(container.querySelector('input[aria-label="Description"]')).toBeNull();
+    expect(container.textContent).not.toContain("Description");
+    expect(container.textContent).not.toContain("Legacy hidden summary");
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
+    if (!nameInput) throw new Error("Missing Name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Monitor v2");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: {
+        type: "save",
+        create: false,
+        bot: expect.objectContaining({
+          id: "bot:legacy-desc",
+          name: "Monitor v2",
+          instructions: "Watch alerts.",
+          description: "Legacy hidden summary",
+        }),
+      },
+    });
+  });
+
+  it("supports adding triggers with presets and fallback names, editing with cancel, partial failure and retry without duplicating the Bot", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() => {
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: null,
+          botDraftId: "bot:stable-id",
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          title: "Joker",
+          prompt: "Tell a joke.",
+          runtimeMode: "approval-required",
+        },
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+
+    // Add first unnamed trigger with 6 hr preset -> fallback title "Every 6 hours"
+    act(() => button("Add trigger").click());
+    expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+    act(() => button("6 hr").click());
+    act(() => button("Add trigger").click());
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+    expect(container.textContent).toContain("Every 6 hours");
+
+    // Edit trigger, change to 15 min, then Cancel -> original "Every 6 hours" stays intact
+    const editFirst = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Every 6 hours",
+    );
+    if (!editFirst) throw new Error("Missing Edit Every 6 hours button");
+    act(() => editFirst.click());
+    expect(container.querySelector("h1")?.textContent).toBe("Edit trigger");
+    act(() => button("15 min").click());
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    act(() => button("Cancel").click());
+    expect(container.textContent).toContain("Every 6 hours");
+    expect(container.textContent).not.toContain("Every 15 minutes");
+
+    // Add second unnamed 6 hr trigger -> unique fallback "Every 6 hours (2)"
+    act(() => button("Add trigger").click());
+    act(() => button("6 hr").click());
+    act(() => button("Add trigger").click());
+    expect(container.textContent).toContain("Every 6 hours (2)");
+
+    // First Save Bot: Bot succeeds, trigger 1 succeeds, trigger 2 fails
+    mocks.upsert
+      .mockResolvedValueOnce({ _tag: "Success" })
+      .mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error("disk full")) });
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledTimes(1);
+    expect(mocks.botCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          type: "save",
+          create: true,
+          bot: expect.objectContaining({ id: "bot:stable-id" }),
+        }),
+      }),
+    );
+    expect(mocks.upsert).toHaveBeenCalledTimes(2);
+    const failedCall = mocks.upsert.mock.calls[1]?.[0] as { input: { id: string } } | undefined;
+    if (!failedCall) throw new Error("Missing failed trigger call");
+    const failedTriggerId = failedCall.input.id;
+    expect(container.textContent).toContain("without duplicating the Bot");
+
+    // Retry Save Bot: Bot is NOT duplicated, trigger 1 is NOT re-upserted, only trigger 2 retries with same ID
+    mocks.upsert.mockResolvedValueOnce({ _tag: "Success" });
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledTimes(1);
+    expect(mocks.upsert).toHaveBeenCalledTimes(3);
+    expect(mocks.upsert).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          id: failedTriggerId,
+          botId: "bot:stable-id",
+          title: "Every 6 hours (2)",
+        }),
+      }),
+    );
+  });
+
+  it("gates skills and cloud mode on botFeatures and blocks enabled cloud Bots when cloud is unavailable", async () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    mocks.providers = [
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        models: [],
+        skills: [{ name: "code-review", path: "/skills/code-review", enabled: true }],
+      },
+    ];
+    act(() => {
+      appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: true });
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: null,
+          botDraftId: "bot:cloud-1",
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          skills: [],
+          cloudMode: undefined,
+          title: "Reviewer",
+          prompt: "Review PRs.",
+          runtimeMode: "approval-required",
+        },
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+    act(() => button("Select code-review").click());
+    act(() => button("Select Cloud · Pinned host").click());
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          type: "save",
+          create: true,
+          bot: expect.objectContaining({
+            skills: ["code-review"],
+            cloudMode: "pinned",
+          }),
+        }),
+      }),
+    );
+
+    // Fail-closed when cloud becomes unavailable on an enabled cloud Bot
+    mocks.botCommand.mockClear();
+    act(() => appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: false }));
+    expect(container.textContent).toContain("Cloud Bots are not configured on this host");
+    expect(button("Save Bot").disabled).toBe(true);
+  });
+
+  it("edits a Bot with persisted triggers: upserts only edited triggers with requireExisting, preserves webhook signature/filters, and deletes only explicit removals", async () => {
+    const existingBot = {
+      id: "bot:existing",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const intervalTask: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-interval"),
+      botId: existingBot.id,
+      title: "Heartbeat",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 30 * 60_000 },
+      projectId: existingBot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: existingBot.modelSelection,
+      runtimeMode: existingBot.runtimeMode,
+      interactionMode: existingBot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const webhookTask: ScheduledTask = {
+      ...intervalTask,
+      id: ScheduledTaskId.make("trig-webhook"),
+      title: "Disk alert",
+      prompt: "Check disk usage",
+      schedule: {
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+        },
+        maxDeliveryAgeMinutes: 60,
+        dedupe: { replayKey: "{{headers.delivery-id}}" },
+        filters: [{ path: "body.severity", op: "equals", value: "critical" }],
+      },
+      webhook: { path: "/hooks/trig-webhook", url: null, hasSecret: true },
+    };
+    mocks.bots = [existingBot];
+    mocks.tasks = [intervalTask, webhookTask];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    act(() => button("Edit").click());
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+    expect(container.textContent).toContain("Heartbeat");
+    expect(container.textContent).toContain("Disk alert");
+
+    // Remove the persisted interval trigger via confirmation dialog
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    const editHeartbeat = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Heartbeat",
+    );
+    if (!editHeartbeat) throw new Error("Missing Edit Heartbeat button");
+    act(() => editHeartbeat.click());
+    act(() => button("Remove trigger").click());
+    expect(container.textContent).not.toContain("Heartbeat");
+    expect(container.textContent).toContain("Disk alert");
+
+    // Edit the webhook trigger's name without touching signature/filters
+    const editWebhook = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Disk alert",
+    );
+    if (!editWebhook) throw new Error("Missing Edit Disk alert button");
+    act(() => editWebhook.click());
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Low disk alert");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button("Done").click());
+
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).not.toHaveBeenCalled();
+    expect(mocks.deleteTask).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-interval" },
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        id: "trig-webhook",
+        requireExisting: true,
+        botId: "bot:existing",
+        title: "Low disk alert",
+        prompt: "Check disk usage",
+        schedule: { type: "webhook" },
+      }),
+    });
+    const firstUpsert = mocks.upsert.mock.calls[0]?.[0] as
+      | { input: { schedule: Record<string, unknown> } }
+      | undefined;
+    if (!firstUpsert) throw new Error("Missing webhook upsert call");
+    const sentSchedule = firstUpsert.input.schedule;
+    expect(sentSchedule).not.toHaveProperty("signature");
+    expect(sentSchedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(sentSchedule).not.toHaveProperty("dedupe");
+    expect(sentSchedule).not.toHaveProperty("filters");
+  });
+
+  it("omits untouched webhook fields even when desktop concurrently enables HMAC signing and dedupe", async () => {
+    const existingBot = {
+      id: "bot:wh",
+      name: "Alerts",
+      instructions: "Handle webhooks.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const unsignedTask: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-wh"),
+      botId: existingBot.id,
+      title: "Unsigned hook",
+      prompt: "",
+      enabled: true,
+      schedule: {
+        type: "webhook",
+        signature: null,
+        maxDeliveryAgeMinutes: null,
+        dedupe: {},
+      },
+      projectId: existingBot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: existingBot.modelSelection,
+      runtimeMode: existingBot.runtimeMode,
+      interactionMode: existingBot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      webhook: { path: "/hooks/trig-wh", url: null, hasSecret: false },
+    };
+    mocks.bots = [existingBot];
+    mocks.tasks = [unsignedTask];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    act(() => button("Edit").click());
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+
+    // Desktop concurrently enables HMAC signing and replay dedupe on the server
+    mocks.tasks = [
+      {
+        ...unsignedTask,
+        schedule: {
+          type: "webhook",
+          signature: {
+            header: "x-hub-signature-256",
+            encoding: "hex",
+            prefix: "sha256=",
+          },
+          maxDeliveryAgeMinutes: 45,
+          dedupe: { replayKey: "{{headers.x-delivery}}" },
+        },
+        webhook: { path: "/hooks/trig-wh", url: null, hasSecret: true },
+      },
+    ];
+
+    // Mobile only renames the trigger and saves
+    const editHook = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Unsigned hook",
+    );
+    if (!editHook) throw new Error("Missing Edit Unsigned hook button");
+    act(() => editHook.click());
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Renamed hook");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button("Done").click());
+
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          id: "trig-wh",
+          requireExisting: true,
+          title: "Renamed hook",
+          schedule: { type: "webhook" },
+        }),
+      }),
+    );
+    const call = mocks.upsert.mock.calls[0]?.[0] as
+      | { input: { schedule: Record<string, unknown> } }
+      | undefined;
+    expect(call?.input.schedule).not.toHaveProperty("signature");
+    expect(call?.input.schedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(call?.input.schedule).not.toHaveProperty("dedupe");
+    expect(call?.input.schedule).not.toHaveProperty("filters");
+  });
+
+  it("retries a failed sibling trigger after a persisted once trigger's time has passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T09:00:00Z"));
+    try {
+      const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+      if (!editor) throw new Error("Missing editor");
+      const onceRunAtLocal = (() => {
+        const d = new Date("2026-12-17T09:05:00Z");
+        const pad = (v: number) => String(v).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      })();
+      act(() => {
+        startScheduledTaskEditor({
+          ...editor,
+          draft: {
+            ...editor.draft,
+            task: null,
+            bot: null,
+            botDraftId: "bot:once-retry",
+            botBaseline: null,
+            botTriggers: [
+              {
+                id: ScheduledTaskId.make("trig-once"),
+                persisted: false,
+                dirty: true,
+                name: "One-off",
+                assignment: "",
+                enabled: true,
+                mode: "once",
+                intervalAmount: "30",
+                intervalUnit: "minutes",
+                legacySubMinuteInterval: false,
+                timeOfDay: "10:00",
+                weekdays: [1, 2, 3, 4, 5],
+                runAt: onceRunAtLocal,
+                savedRunAt: "",
+                signatureEnabled: false,
+                signatureHeader: "x-hub-signature-256",
+                signatureEncoding: "hex",
+                signaturePrefix: "sha256=",
+                signatureSecret: "",
+                hasStoredSecret: false,
+                maxDeliveryAgeMinutes: "",
+                replayKey: "",
+                coalesceKey: "",
+                coalesceWindowSeconds: "",
+                filters: [],
+                savedFilters: [],
+              },
+              {
+                id: ScheduledTaskId.make("trig-360"),
+                persisted: false,
+                dirty: true,
+                name: "",
+                assignment: "",
+                enabled: true,
+                mode: "interval",
+                intervalAmount: "360",
+                intervalUnit: "minutes",
+                legacySubMinuteInterval: false,
+                timeOfDay: "10:00",
+                weekdays: [1, 2, 3, 4, 5],
+                runAt: "",
+                savedRunAt: "",
+                signatureEnabled: false,
+                signatureHeader: "x-hub-signature-256",
+                signatureEncoding: "hex",
+                signaturePrefix: "sha256=",
+                signatureSecret: "",
+                hasStoredSecret: false,
+                maxDeliveryAgeMinutes: "",
+                replayKey: "",
+                coalesceKey: "",
+                coalesceWindowSeconds: "",
+                filters: [],
+                savedFilters: [],
+              },
+            ],
+            removedBotTriggerIds: [],
+            title: "Notifier",
+            prompt: "Send update.",
+            runtimeMode: "approval-required",
+          },
+        });
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTaskNewRouteScreen />
+          </RegistryContext.Provider>,
+        );
+      });
+
+      // Friendly interval summary: 360 minutes displays as Every 6 hours, never Every 360 minutes
+      expect(container.textContent).toContain("Every 6 hours");
+      expect(container.textContent).not.toContain("360");
+
+      // Attempt 1: Bot + once trigger succeed, interval trigger fails
+      mocks.upsert
+        .mockResolvedValueOnce({ _tag: "Success" })
+        .mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error("transient")) });
+      await act(async () => {
+        button("Save Bot").click();
+      });
+      expect(mocks.botCommand).toHaveBeenCalledTimes(1);
+      expect(mocks.upsert).toHaveBeenCalledTimes(2);
+      const persistedOnce = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft
+        .botTriggers?.[0];
+      expect(persistedOnce?.persisted).toBe(true);
+      expect(persistedOnce?.dirty).toBe(false);
+      expect(persistedOnce?.savedRunAt).toBe("2026-12-17T09:05:00.000Z");
+
+      // Advance clock past the once trigger's scheduled time and retry
+      vi.setSystemTime(new Date("2026-12-17T09:10:00Z"));
+      expect(button("Save Bot").disabled).toBe(false);
+      mocks.upsert.mockResolvedValueOnce({ _tag: "Success" });
+      await act(async () => {
+        button("Save Bot").click();
+      });
+      expect(mocks.botCommand).toHaveBeenCalledTimes(1);
+      expect(mocks.upsert).toHaveBeenCalledTimes(3);
+      expect(mocks.upsert).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            id: "trig-360",
+            title: "Every 6 hours",
+            schedule: { type: "interval", everyMs: 360 * 60_000 },
+          }),
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("guards Back with unsaved-changes confirmation when editing a standalone Bot trigger", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() => {
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: undefined,
+          triggerBotId: "bot:standalone",
+          title: "Standalone Bot",
+          prompt: "",
+        },
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+    expect(mocks.preventRemove.enabled).toBe(false);
+
+    // Edit trigger name -> parent removal guard becomes active
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Unsaved name");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(mocks.preventRemove.enabled).toBe(true);
+
+    // Triggering Back shows standard discard confirmation instead of silently dropping edits
+    act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Discard changes?",
+      "Your unsaved changes will be lost.",
+      expect.any(Array),
+    );
+  });
+
+  it("guards Back and Cancel on a dirty nested trigger, closes cleanly when untouched, and applies on Done", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() => {
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: null,
+          botDraftId: "bot:nested-guard",
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          title: "Watcher",
+          prompt: "Watch logs.",
+          runtimeMode: "approval-required",
+        },
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+
+    // Open nested trigger and immediately press Back while untouched -> closes without alert
+    act(() => button("Add trigger").click());
+    expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+    act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+
+    // Reopen nested trigger, type a name, and press Back -> prompts Discard changes?
+    act(() => button("Add trigger").click());
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Dirty nested");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Discard changes?",
+      "Your unsaved changes will be lost.",
+      expect.any(Array),
+    );
+    // Keep editing leaves the nested trigger open
+    expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+
+    // Cancel also prompts; choosing Discard closes the nested trigger and drops its draft
+    mocks.alert.mockClear();
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    act(() => button("Cancel").click());
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Discard changes?",
+      "Your unsaved changes will be lost.",
+      expect.any(Array),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+    expect(container.textContent).not.toContain("Dirty nested");
+  });
+
+  it("shows live seconds on 90s legacy intervals, avoids empty Next 3 runs on elapsed one-time triggers, and sets Bot-scoped accessible action names", () => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "UTC";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T10:00:00Z"));
+    try {
+      const botA = {
+        id: "bot:alpha",
+        name: "Alpha Bot",
+        instructions: "Check Alpha.",
+        description: "",
+        enabled: true,
+        projectId: ProjectId.make("project"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        threadMode: "new_thread" as const,
+        scheduling: "disabled" as const,
+        limitMinutes: null,
+      };
+      const botB = { ...botA, id: "bot:beta", name: "Beta Bot" };
+      const task90s: ScheduledTask = {
+        id: ScheduledTaskId.make("trig-90s"),
+        botId: botA.id,
+        title: "Fast poll",
+        prompt: "",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 90_000 },
+        projectId: botA.projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: botA.modelSelection,
+        runtimeMode: botA.runtimeMode,
+        interactionMode: botA.interactionMode,
+        createdBy: "user",
+        creationSource: "mobile",
+        createdAt: "2026-12-17T09:00:00.000Z",
+        updatedAt: "2026-12-17T09:00:00.000Z",
+        nextRunAt: "2026-12-17T10:01:30.000Z",
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+      };
+      const elapsedOnce: ScheduledTask = {
+        ...task90s,
+        id: ScheduledTaskId.make("trig-elapsed"),
+        title: "Past release",
+        schedule: { type: "once", runAt: "2026-12-17T09:00:00.000Z" },
+        nextRunAt: null,
+      };
+      mocks.bots = [botA, botB];
+      mocks.tasks = [task90s, elapsedOnce];
+
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsBotsRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      const editAlpha = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Alpha Bot",
+      );
+      const addBeta = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Add trigger for Beta Bot",
+      );
+      expect(editAlpha?.textContent).toBe("Edit");
+      expect(addBeta?.textContent).toBe("Add trigger");
+
+      // Open Alpha Bot editor -> inspect 90s trigger preview with updated live nextRunAt & seconds
+      if (!editAlpha) throw new Error("Missing Edit Alpha Bot button");
+      act(() => editAlpha.click());
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTaskEditRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      mocks.tasks = [{ ...task90s, nextRunAt: "2026-12-17T10:04:30.000Z" }, elapsedOnce];
+      const editFast = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Fast poll",
+      );
+      if (!editFast) throw new Error("Missing Edit Fast poll button");
+      act(() => editFast.click());
+      expect(container.textContent).toContain("Keeping existing interval (Every 90 seconds)");
+      expect(container.textContent).toContain("10:04:30");
+
+      // Close 90s trigger, open elapsed one-time trigger -> must NOT render empty Next 3 runs
+      act(() => button("Cancel").click());
+      const editElapsed = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Past release",
+      );
+      if (!editElapsed) throw new Error("Missing Edit Past release button");
+      act(() => editElapsed.click());
+      expect(container.textContent).not.toContain("Next 3 runs");
+      expect(container.textContent).toContain("Scheduled time has passed.");
+    } finally {
+      vi.useRealTimers();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  });
+
+  it("displays friendly 6-hour interval summaries in the Bots list", () => {
+    const bot = {
+      id: "bot:list",
+      name: "Digest",
+      instructions: "Summarize.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [
+      {
+        id: ScheduledTaskId.make("trig-6h"),
+        botId: bot.id,
+        title: "Digest check",
+        prompt: "",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 360 * 60_000 },
+        projectId: bot.projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: bot.modelSelection,
+        runtimeMode: bot.runtimeMode,
+        interactionMode: bot.interactionMode,
+        createdBy: "user",
+        creationSource: "mobile",
+        createdAt: "2026-10-22T00:00:00.000Z",
+        updatedAt: "2026-10-22T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+      },
+    ];
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.textContent).toContain("Every 6 hours");
+    expect(container.textContent).not.toContain("360");
   });
 
   it("submits the selected interval when saved before React commits", async () => {
@@ -400,6 +1455,359 @@ describe("scheduled task batched edits", () => {
       vi.useRealTimers();
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
+    }
+  });
+
+  it("separates Bots and Scheduled tasks into dedicated pages with positive and negative coverage", () => {
+    const bot = {
+      id: "bot:release",
+      name: "Release Bot",
+      instructions: "Coordinate releases.",
+      description: "Hidden legacy text",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const ownedTrigger: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-release"),
+      botId: bot.id,
+      title: "Release trigger",
+      prompt: "Check release tags",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      projectId: bot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: bot.modelSelection,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const standaloneTask: ScheduledTask = {
+      ...ownedTrigger,
+      id: ScheduledTaskId.make("task-standalone"),
+      botId: undefined,
+      title: "Nightly cleanup",
+      prompt: "Prune stale caches",
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [ownedTrigger, standaloneTask];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Bots");
+    expect(container.textContent).toContain("New Bot");
+    expect(container.textContent).toContain("Release Bot");
+    expect(container.textContent).toContain("Release trigger");
+    expect(container.textContent).not.toContain("Nightly cleanup");
+    expect(container.textContent).not.toContain("New task");
+    expect(container.textContent).not.toContain("Scheduled tasks");
+    expect(container.textContent).not.toContain("Hidden legacy text");
+
+    act(() => button("New Bot").click());
+    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.bot).toBeNull();
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Scheduled tasks");
+    expect(container.textContent).toContain("New task");
+    expect(container.textContent).toContain("Nightly cleanup");
+    expect(container.textContent).not.toContain("Release Bot");
+    expect(container.textContent).not.toContain("Release trigger");
+    expect(container.textContent).not.toContain("New Bot");
+    expect(container.textContent).not.toContain("Add trigger");
+    expect(container.textContent).not.toContain("Hidden legacy text");
+
+    act(() => button("New task").click());
+    const taskDraft = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
+    expect(taskDraft?.task).toBeNull();
+    expect(taskDraft?.bot).toBeUndefined();
+  });
+
+  it("renders single >=48dp Android / >=44pt iOS accessible Menu targets for Bot triggers and ordinary tasks, plus Bot-scoped expanded actions", async () => {
+    const bot = {
+      id: "bot:light",
+      name: "Home lights",
+      instructions: "Check lights.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const botTrigger: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-light"),
+      botId: bot.id,
+      title: "Light check",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      projectId: bot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: bot.modelSelection,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const standaloneTask: ScheduledTask = {
+      ...botTrigger,
+      id: ScheduledTaskId.make("task-nightly"),
+      botId: undefined,
+      title: "Nightly check",
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [botTrigger, standaloneTask];
+
+    mocks.menus = [];
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+
+    const botTriggerMenu = mocks.menus.find(
+      (menu) => menu.accessibilityLabel === "Actions for Light check · Home lights",
+    );
+    expect(botTriggerMenu).toBeDefined();
+    expect(botTriggerMenu?.accessible).toBe(true);
+    expect(botTriggerMenu?.accessibilityRole).toBe("button");
+    expect(botTriggerMenu?.className).toContain("min-h-[44px]");
+    expect(botTriggerMenu?.className).toContain("min-w-[44px]");
+    expect(botTriggerMenu?.className).toContain("android:min-h-[48px]");
+    expect(botTriggerMenu?.className).toContain("android:min-w-[48px]");
+    expect(isValidElement(botTriggerMenu?.children)).toBe(true);
+    const botTriggerChild = botTriggerMenu?.children as ReactElement<{
+      accessible?: boolean;
+      importantForAccessibility?: string;
+      className?: string;
+    }>;
+    // Plain View child (not Pressable) prevents Android's overlapping unnamed native clickable.
+    expect(botTriggerChild.type).toBe(Children);
+    expect(botTriggerChild.props.accessible).toBe(false);
+    expect(botTriggerChild.props.importantForAccessibility).toBe("no-hide-descendants");
+    expect(botTriggerChild.props.className).toContain("min-h-[44px]");
+    expect(botTriggerChild.props.className).toContain("min-w-[44px]");
+    expect(botTriggerChild.props.className).toContain("android:min-h-[48px]");
+    expect(botTriggerChild.props.className).toContain("android:min-w-[48px]");
+
+    const editTriggerBtn = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Light check · Home lights",
+    );
+    expect(editTriggerBtn?.className).toContain("min-h-[44px]");
+    expect(editTriggerBtn?.className).toContain("android:min-h-[48px]");
+
+    // Trigger menu actions still dispatch normally
+    await act(async () => {
+      button("Select Pause").click();
+      button("Select Run now").click();
+    });
+    expect(mocks.setEnabled).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-light", enabled: false },
+    });
+    expect(mocks.runNow).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-light" },
+    });
+
+    // Expanding the Bot card exposes Bot-scoped accessible names for all analogous actions
+    const botCardHeader = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Home lightsEnabled"),
+    );
+    if (!botCardHeader) throw new Error("Missing Bot card header button");
+    act(() => botCardHeader.click());
+    expect(container.querySelector('button[aria-label="Run now, Home lights"]')?.textContent).toBe(
+      "Run now",
+    );
+    expect(container.querySelector('button[aria-label="Pause, Home lights"]')?.textContent).toBe(
+      "Pause",
+    );
+    expect(container.querySelector('button[aria-label="Remove, Home lights"]')?.textContent).toBe(
+      "Remove",
+    );
+    expect(
+      container.querySelector('button[aria-label="Run history, Home lights"]')?.textContent,
+    ).toBe("Run history");
+
+    // Ordinary scheduled task page keeps the same accessible Menu wrapper and actions
+    mocks.menus = [];
+    mocks.setEnabled.mockClear();
+    mocks.runNow.mockClear();
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    const taskMenu = mocks.menus.find(
+      (menu) => menu.accessibilityLabel === "Actions for Nightly check",
+    );
+    if (!taskMenu || !isValidElement(taskMenu.children)) {
+      throw new Error("Missing task menu");
+    }
+    expect(taskMenu.accessible).toBe(true);
+    expect(taskMenu.accessibilityRole).toBe("button");
+    expect(taskMenu.className).toContain("android:min-h-[48px]");
+    expect(taskMenu.className).toContain("android:min-w-[48px]");
+    expect(taskMenu.children.type).toBe(Children);
+    await act(async () => {
+      button("Select Pause").click();
+    });
+    expect(mocks.setEnabled).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "task-nightly", enabled: false },
+    });
+  });
+
+  it("suppresses promised next run for triggers of a paused Bot while distinguishing independently paused triggers", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-22T20:12:00.000Z"));
+    try {
+      const nextRunAt = "2026-10-23T02:12:00.000Z";
+      const pausedBot = {
+        id: "bot:joker",
+        name: "Joker",
+        instructions: "Tell a joke.",
+        description: "",
+        enabled: false,
+        projectId: ProjectId.make("project"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        threadMode: "new_thread" as const,
+        scheduling: "disabled" as const,
+        limitMinutes: null,
+      };
+      const enabledTrigger: ScheduledTask = {
+        id: ScheduledTaskId.make("trig-joker-enabled"),
+        botId: pausedBot.id,
+        title: "Joke cadence",
+        prompt: "",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        projectId: pausedBot.projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: pausedBot.modelSelection,
+        runtimeMode: pausedBot.runtimeMode,
+        interactionMode: pausedBot.interactionMode,
+        createdBy: "user",
+        creationSource: "mobile",
+        createdAt: "2026-10-22T00:00:00.000Z",
+        updatedAt: "2026-10-22T00:00:00.000Z",
+        nextRunAt,
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+      };
+      const pausedTrigger: ScheduledTask = {
+        ...enabledTrigger,
+        id: ScheduledTaskId.make("trig-joker-paused"),
+        title: "Muted joke",
+        enabled: false,
+        nextRunAt: null,
+      };
+      const standaloneTask: ScheduledTask = {
+        ...enabledTrigger,
+        id: ScheduledTaskId.make("task-standalone"),
+        botId: undefined,
+        title: "Standalone cadence",
+      };
+      mocks.bots = [pausedBot];
+      mocks.tasks = [enabledTrigger, pausedTrigger, standaloneTask];
+
+      mocks.menus = [];
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsBotsRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+
+      const enabledRow = container.querySelector('button[aria-label="Edit Joke cadence · Joker"]');
+      const pausedRow = container.querySelector('button[aria-label="Edit Muted joke · Joker"]');
+      expect(enabledRow?.textContent).toBe("Trigger · Joke cadenceEvery 6 hours");
+      expect(enabledRow?.textContent).not.toContain("Next run");
+      expect(enabledRow?.textContent).not.toContain("Paused");
+      expect(pausedRow?.textContent).toBe("Trigger · Muted jokeEvery 6 hours · Paused");
+      expect(
+        mocks.menus
+          .find((menu) => menu.accessibilityLabel === "Actions for Joke cadence · Joker")
+          ?.actions.find((action) => action.id === "toggle")?.title,
+      ).toBe("Pause");
+      expect(
+        mocks.menus
+          .find((menu) => menu.accessibilityLabel === "Actions for Muted joke · Joker")
+          ?.actions.find((action) => action.id === "toggle")?.title,
+      ).toBe("Resume");
+
+      // Re-enabling the parent Bot restores the next run display.
+      mocks.bots = [{ ...pausedBot, enabled: true }];
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsBotsRouteScreen key="enabled" />
+          </RegistryContext.Provider>,
+        ),
+      );
+      expect(
+        container.querySelector('button[aria-label="Edit Joke cadence · Joker"]')?.textContent,
+      ).toContain("Every 6 hours · Next run");
+
+      // Standalone tasks keep showing their next run unaffected.
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTasksRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      expect(
+        container.querySelector('button[aria-label="Edit Standalone cadence"]')?.textContent,
+      ).toContain("Every 6 hours · Next run");
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

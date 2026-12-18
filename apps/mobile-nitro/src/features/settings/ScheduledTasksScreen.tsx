@@ -1,17 +1,36 @@
 import { projectEnvironment } from "../../state/projects.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import {
+  botCloudModeLabels,
   botRunLabels,
   botHostWarning,
   needsBotHostUpdate,
   incompleteBot,
   incompleteTrigger,
   botColor,
-  groupBotTasks,
+  normalizeBotSkills,
+  readBotCloudMode,
+  readBotFeatures,
+  readBotSkills,
+  type BotCloudMode,
   botPreset,
   saveBot,
   schedulingLabels,
 } from "@t3tools/client-runtime/bot-editor";
+import {
+  botTriggerNeedsSecondPrecision,
+  buildBotTriggerUpsertInput,
+  computeBotTriggerForecast,
+  createEmptyBotTriggerDraft,
+  executeBotSave,
+  resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
+  taskToBotTriggerDraft,
+  validateBotTriggerDraft,
+  type BotTriggerDraft,
+  type BotTriggerMode,
+} from "@t3tools/client-runtime/bot-trigger-draft";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import type { UltraBot, BotCommand, BotRun } from "@t3tools/contracts";
 import { randomUUID } from "../../platform/native.ts";
 import { useAtomValue } from "@effect/atom-react";
@@ -34,7 +53,6 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import {
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
@@ -52,17 +70,18 @@ import {
 } from "@t3tools/contracts";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
-import { msg } from "gt-i18n";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { msg, part, plural } from "gt-i18n";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
-import { type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useLocale, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { providerWorkspaceSnapshotRefresh } from "../../state/providerWorkspace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { environmentProjects } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -71,20 +90,38 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { copyText, pickDate, showAlert } from "../../ui/uikit.ts";
+import { pickDate, showAlert } from "../../ui/uikit.ts";
 import { openModelPickerForDraft, RUNTIME_MODE_CHOICES } from "../modelPicker/ModelPicker.tsx";
 import { buildModelOptions, findModelOption } from "../modelPicker/modelOptions.ts";
+import {
+  addBotSkill,
+  applyBotSaveResult,
+  availableBotSkills,
+  botRecapText,
+  botTriggerDraftSignature,
+  countInvalidBotTriggers,
+  formatBotPartialSaveError,
+  formatBotTriggerDetail,
+  isBotFieldsDirty,
+  normalizeFriendlyBotTrigger,
+  toggleBotSkill,
+  type SavedBotTriggerMeta,
+} from "./botFormHelpers.ts";
+import { selectAutomationPageData, type AutomationListMode } from "./automationPages.ts";
+import { BotTriggerForm, WebhookScheduleDetails } from "./BotTriggerScreen.tsx";
 import { ActionRow, Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
 import {
   changeDraftProject,
+  clearScheduledTaskEditorSession,
   createDraft,
   editDraft,
   readScheduledTaskEditorSession,
   resolveWorktreeBranchLabel,
   scheduledTaskDefaultModel,
   scheduledTaskEditorAtom,
+  scheduledTaskEditorHasChanges,
   setScheduledTaskEditorSession,
   unbindDraftFromThread,
   updateScheduledTaskEditorDraft,
@@ -93,12 +130,11 @@ import {
 } from "./scheduledTaskDraft.ts";
 import {
   DAYS,
-  describeSchedule,
-  formatNextScheduledTaskRun,
   formatRunAtDate,
   formatRunAtTime,
   parseIntervalMinutes,
   scheduleFromDraft,
+  taskSummary,
   type ScheduleDraft,
   toggleWeekday,
   weekdayLabel,
@@ -117,6 +153,19 @@ const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
   fresh_session: msg("Fresh session in one thread"),
 };
 
+const IDLE_REFRESH = Atom.make(null);
+
+function currentTimeMs(): number {
+  return Date.now();
+}
+
+function triggerModeIcon(mode: BotTriggerMode): string {
+  if (mode === "fixed") return "calendar.badge.clock";
+  if (mode === "once") return "alarm";
+  if (mode === "webhook") return "link";
+  return "clock";
+}
+
 const tasksAtom = (environmentId: EnvironmentId) =>
   serverEnvironment.scheduledTasksLive({ environmentId, input: {} });
 
@@ -127,7 +176,15 @@ function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>
   }
 }
 
+export function BotsScreen() {
+  return <AutomationListScreen mode="bots" />;
+}
+
 export function ScheduledTasksScreen() {
+  return <AutomationListScreen mode="scheduledTasks" />;
+}
+
+function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
   const [now, setNow] = useState(Date.now);
@@ -138,29 +195,17 @@ export function ScheduledTasksScreen() {
   return (
     <SettingsPage>
       {targets.length === 0 ? (
-        <Note>{m(msg("Connect an environment to view and create scheduled tasks."))}</Note>
+        <Note>
+          {props.mode === "bots"
+            ? m(msg("Connect an environment to view and create Bots."))
+            : m(msg("Connect an environment to view and create scheduled tasks."))}
+        </Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks key={target.environmentId} target={target} now={now} />
+        <EnvironmentTasks key={target.environmentId} mode={props.mode} target={target} now={now} />
       ))}
     </SettingsPage>
   );
-}
-
-function taskSummary(
-  task: ScheduledTask,
-  timeZone: string | undefined,
-  now: number,
-  resolve: MessageResolver,
-  locale: string,
-): string {
-  const schedule = describeSchedule(task, timeZone, resolve, locale);
-  if (!task.enabled) return resolve(msg`${{ schedule }} · Paused`);
-  return task.nextRunAt
-    ? resolve(
-        msg`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, resolve) }}`,
-      )
-    : schedule;
 }
 
 function MobileBot({
@@ -227,13 +272,25 @@ function MobileBot({
             {bot.name}
           </Text>
           <Text fontSize={14} color={theme.secondary} numberOfLines={1}>
-            {bot.enabled ? m(msg("Enabled")) : m(msg("Paused"))} · {bot.modelSelection.model}
+            {[
+              bot.enabled ? m(msg("Enabled")) : m(msg("Paused")),
+              bot.modelSelection.model,
+              ...(readBotCloudMode(bot) ? [m(botCloudModeLabels[readBotCloudMode(bot)!])] : []),
+              ...(readBotSkills(bot).length > 0
+                ? [
+                    m(
+                      msg`${plural(
+                        { count: readBotSkills(bot).length },
+                        {
+                          one: part`${{ count: readBotSkills(bot).length }} skill`,
+                          other: part`${{ count: readBotSkills(bot).length }} skills`,
+                        },
+                      )}`,
+                    ),
+                  ]
+                : []),
+            ].join(" · ")}
           </Text>
-          {bot.description ? (
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-              {bot.description}
-            </Text>
-          ) : null}
         </View>
         <Icon name={expanded ? "chevron.up" : "chevron.down"} size={15} color={theme.secondary} />
       </Pressable>
@@ -340,7 +397,11 @@ function MobileBot({
     </View>
   );
 }
-function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
+function EnvironmentTasks(props: {
+  readonly mode: AutomationListMode;
+  readonly target: SettingsTarget;
+  readonly now: number;
+}) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
@@ -350,16 +411,32 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const data = AsyncResult.getOrElse(result, () => null);
-  const { standalone: tasks, triggers } = groupBotTasks(data?.tasks ?? []);
-  const status =
+  const {
+    bots,
+    triggersByBotId: triggers,
+    standaloneTasks: tasks,
+  } = selectAutomationPageData(props.mode, data);
+  const loadError =
     result._tag === "Failure"
       ? Cause.hasInterruptsOnly(result.cause)
         ? m(msg("The connection dropped before the tasks loaded."))
         : m(msg("Could not load scheduled tasks."))
+      : null;
+  const status =
+    loadError !== null
+      ? loadError
       : data === null
         ? m(msg("Loading tasks…"))
         : tasks.length === 0
           ? m(msg("No scheduled tasks yet."))
+          : null;
+  const botStatus =
+    loadError !== null
+      ? loadError
+      : data === null
+        ? m(msg("Loading…"))
+        : !outdated && bots.length === 0
+          ? m(msg("No Bots found"))
           : null;
 
   const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
@@ -395,7 +472,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
       ...(task.botId ? { botId: task.botId } : {}),
     });
 
-  const renderTask = (task: ScheduledTask) => (
+  const renderTask = (task: ScheduledTask, ownerPaused = false) => (
     <View
       key={task.id}
       layout={{
@@ -414,7 +491,7 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           {task.title}
         </Text>
         <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-          {taskSummary(task, data?.timeZone, props.now, m, locale)}
+          {taskSummary(task, data?.timeZone, props.now, m, locale, ownerPaused)}
         </Text>
         {task.blockedByPolicy ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
@@ -455,9 +532,9 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
       />
     </View>
   );
-  return (
-    <>
-      <GroupedSection title={m(msg("Bots")) + " · " + props.target.label}>
+  if (props.mode === "bots") {
+    return (
+      <GroupedSection title={props.target.label}>
         {outdated ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
         <ActionRow
           icon="plus"
@@ -467,7 +544,14 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
             navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" })
           }
         />
-        {data?.bots?.map((bot) => (
+        {botStatus === null ? null : (
+          <TextBlock
+            key="status"
+            lines={[botStatus]}
+            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+          />
+        )}
+        {bots.map((bot) => (
           <View key={bot.id}>
             <MobileBot
               bot={bot}
@@ -490,36 +574,41 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
                 })
               }
             />
-            <View layout={{ paddingLeft: 18 }}>{triggers.get(bot.id)?.map(renderTask)}</View>
+            <View layout={{ paddingLeft: 18 }}>
+              {triggers.get(bot.id)?.map((task) => renderTask(task, !bot.enabled))}
+            </View>
           </View>
         ))}
       </GroupedSection>
-      <GroupedSection title={m(msg("Standalone tasks")) + " · " + props.target.label}>
-        {status === null ? null : (
-          <TextBlock
-            key="status"
-            lines={[status]}
-            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
-          />
-        )}
-        {tasks.map(renderTask)}
-        {canOperate ? (
-          <ActionRow
-            key="new"
-            icon="plus"
-            title={m(msg("New scheduled task"))}
-            onPress={() => navigation.push("ScheduledTask", { environmentId, taskId: null })}
-          />
-        ) : null}
-      </GroupedSection>
-    </>
+    );
+  }
+  return (
+    <GroupedSection title={props.target.label}>
+      {status === null ? null : (
+        <TextBlock
+          key="status"
+          lines={[status]}
+          {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+        />
+      )}
+      {tasks.map((task) => renderTask(task))}
+      {canOperate ? (
+        <ActionRow
+          key="new"
+          icon="plus"
+          title={m(msg("New scheduled task"))}
+          onPress={() => navigation.push("ScheduledTask", { environmentId, taskId: null })}
+        />
+      ) : null}
+    </GroupedSection>
   );
 }
 
 export function ScheduledTaskScreen() {
   const m = useMessages();
-  const { environmentId, taskId, botAction, botId } = useRoute()
-    .params as SettingsRoutes["ScheduledTask"];
+  const route = useRoute();
+  const { environmentId, taskId, botAction, botId } =
+    route.params as SettingsRoutes["ScheduledTask"];
   const result = useAtomValue(tasksAtom(environmentId));
   const data = AsyncResult.getOrElse(result, () => null);
   if (data === null) {
@@ -542,16 +631,45 @@ export function ScheduledTaskScreen() {
       </SettingsPage>
     );
   }
-  const sessionKey = `${environmentId}:${botAction ?? "task"}:${taskId ?? botId ?? "new"}`;
+  const sessionKey = `${route.key}:${environmentId}:${botAction ?? "task"}:${taskId ?? botId ?? "new"}`;
+  const botExtras: Partial<ScheduledTaskDraft> =
+    botAction === "new"
+      ? {
+          botDraftId: randomUUID(),
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          botSaveFailure: null,
+          botTriggerErrors: undefined,
+        }
+      : botAction === "edit" && bot
+        ? (() => {
+            const loadedTriggers = data.tasks
+              .filter((entry) => entry.botId === bot.id)
+              .map(taskToBotTriggerDraft);
+            const botTriggerBaselines = Object.fromEntries(
+              loadedTriggers.map((entry) => [entry.id, entry]),
+            );
+            return {
+              botDraftId: bot.id,
+              botBaseline: bot,
+              botTriggers: loadedTriggers,
+              botTriggerBaselines,
+              removedBotTriggerIds: [],
+              botSaveFailure: null,
+              botTriggerErrors: undefined,
+            };
+          })()
+        : {};
   return (
     <ScheduledTaskEditor
       key={sessionKey}
       sessionKey={sessionKey}
       preset={
         botAction === "new"
-          ? botPreset({ kind: "new" })
+          ? { ...botPreset({ kind: "new" }), ...botExtras }
           : botAction && bot
-            ? botPreset({ kind: botAction, bot })
+            ? { ...botPreset({ kind: botAction, bot }), ...botExtras }
             : {}
       }
       initialEnvironmentId={environmentId}
@@ -662,6 +780,8 @@ function defaultProjectForEnvironment(
   return envProjects.find((project) => project.pinnedAt != null) ?? envProjects[0] ?? null;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
 function ScheduledTaskEditor(props: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly sessionKey: string;
@@ -687,20 +807,18 @@ function ScheduledTaskEditor(props: {
       ...props.preset,
     };
   });
-  // Picker screens share the draft. Live updates to the task or Bot must not reset it.
+  // Picker and trigger screens share the draft. Keep the session alive across temporary
+  // unmounts/restores; clear it only on explicit save, discard, or clean back navigation.
   useEffect(() => {
     const existing = readScheduledTaskEditorSession();
     if (existing !== null && existing.key === sessionKey) return;
     setScheduledTaskEditorSession({
       key: sessionKey,
+      initialEnvironmentId: props.initialEnvironmentId,
+      initialDraft,
       environmentId: props.initialEnvironmentId,
       draft: initialDraft,
     });
-    return () => {
-      if (readScheduledTaskEditorSession()?.key === sessionKey) {
-        setScheduledTaskEditorSession(null);
-      }
-    };
   }, [props.initialEnvironmentId, initialDraft, sessionKey]);
 
   const activeSession = session !== null && session.key === sessionKey ? session : null;
@@ -774,12 +892,14 @@ function ScheduledTaskEditor(props: {
     updateDraft((current) => ({ ...current, schedule: { ...current.schedule, ...patch } }));
 
   const switchEnvironment = (nextEnvironmentId: EnvironmentId) => {
-    if (task !== null || nextEnvironmentId === environmentId) return;
+    if (task !== null || draft.bot !== null || nextEnvironmentId === environmentId) return;
     const nextConfig = appAtomRegistry.get(serverEnvironment.configValueAtom(nextEnvironmentId));
     const nextProject = defaultProjectForEnvironment(allProjects, nextEnvironmentId);
     const nextModel = scheduledTaskDefaultModel(nextConfig, nextProject);
     setScheduledTaskEditorSession({
       key: sessionKey,
+      initialEnvironmentId: activeSession?.initialEnvironmentId ?? props.initialEnvironmentId,
+      initialDraft: activeSession?.initialDraft ?? initialDraft,
       environmentId: nextEnvironmentId,
       draft: {
         ...draft,
@@ -789,18 +909,131 @@ function ScheduledTaskEditor(props: {
         modelSelectionIsExplicit: false,
         baseRef: "",
         checkoutPath: "",
+        botSaveFailure: null,
+        botTriggerErrors: undefined,
       },
     });
     setCheckoutPathRevision((revision) => revision + 1);
   };
 
-  const bots =
-    AsyncResult.getOrElse(useAtomValue(tasksAtom(environmentId)), () => null)?.bots ?? [];
+  const tasksData = AsyncResult.getOrElse(useAtomValue(tasksAtom(environmentId)), () => null);
+  const bots = tasksData?.bots ?? [];
+  const botFeatures = readBotFeatures(tasksData);
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
   const botBlocked =
     (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
+  const [runSettingsOpen, setRunSettingsOpen] = useState(false);
+  const [customSkillInput, setCustomSkillInput] = useState("");
+  const [skillInputRevision, setSkillInputRevision] = useState(0);
+  const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
+  const allowRemoveRef = useRef(false);
+  const confirmingDiscardRef = useRef(false);
+
+  const botTriggers = draft.botTriggers ?? [];
+  const needsSecondPrecision =
+    isBot &&
+    botTriggers.some((trigger) =>
+      botTriggerNeedsSecondPrecision(
+        trigger,
+        tasksData?.tasks.find((entry) => entry.id === trigger.id)?.nextRunAt,
+      ),
+    );
+  const nowMinute = useSyncExternalStore(
+    !needsSecondPrecision ? minuteTick.subscribe : NOOP_SUBSCRIBE,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const nowSecondMs = useSyncExternalStore(
+    needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const nowMs = needsSecondPrecision ? nowSecondMs : Date.parse(`${nowMinute}:00.000Z`);
+
+  const hasChanges =
+    scheduledTaskEditorHasChanges(activeSession) ||
+    standaloneTriggerDirty ||
+    Boolean(draft.botSaveFailure);
+
+  useEffect(() => {
+    const guardBack = hasChanges || saving;
+    navigation.setOptions({
+      onAndroidBackPress: guardBack ? () => navigation.goBack() : undefined,
+    });
+    return () => {
+      navigation.setOptions({ onAndroidBackPress: undefined });
+    };
+  }, [hasChanges, navigation, saving]);
+
+  useEffect(() => {
+    return navigation.addListener("beforeRemove", (event) => {
+      if (allowRemoveRef.current) {
+        clearScheduledTaskEditorSession(sessionKey);
+        return;
+      }
+      if (saving) {
+        event.preventDefault();
+        void showAlert(
+          m(msg("Saving task")),
+          m(msg("Wait for the task to finish saving before leaving.")),
+        );
+        return;
+      }
+      if (!hasChanges) {
+        clearScheduledTaskEditorSession(sessionKey);
+        return;
+      }
+      event.preventDefault();
+      if (confirmingDiscardRef.current) return;
+      confirmingDiscardRef.current = true;
+      void showAlert(m(msg("Discard changes?")), m(msg("Your unsaved changes will be lost.")), [
+        { title: m(msg("Keep editing")), style: "cancel" },
+        { title: m(msg("Discard changes")), style: "destructive" },
+      ]).then((choice) => {
+        confirmingDiscardRef.current = false;
+        if (choice === 1) {
+          allowRemoveRef.current = true;
+          clearScheduledTaskEditorSession(sessionKey);
+          navigation.dispatch(event.data.action);
+        }
+      });
+    });
+  }, [hasChanges, m, navigation, saving, sessionKey]);
+
+  const finishSaveAndClose = () => {
+    allowRemoveRef.current = true;
+    setStandaloneTriggerDirty(false);
+    clearScheduledTaskEditorSession(sessionKey);
+    navigation.goBack();
+  };
+
+  const selectedProvider =
+    config?.providers?.find(
+      (provider) => provider.instanceId === draft.modelSelection?.instanceId,
+    ) ?? null;
+  useAtomValue(
+    isBot && botFeatures.skills && selectedProvider && selectedProject?.workspaceRoot
+      ? providerWorkspaceSnapshotRefresh({
+          environmentId,
+          instanceId: selectedProvider.instanceId,
+          cwd: selectedProject.workspaceRoot,
+        })
+      : IDLE_REFRESH,
+  );
+  const botSkills = normalizeBotSkills(draft.skills);
+  const discoveredSkills = isBot
+    ? availableBotSkills(config, selectedProject?.workspaceRoot, draft.modelSelection)
+    : [];
+  const cloudBlocked =
+    isBot && !botFeatures.cloud && draft.cloudMode !== undefined && draft.enabled;
+  const [standaloneTriggerInitial] = useState<BotTriggerDraft | null>(() => {
+    if (!triggerBotId || isBot) return null;
+    return draft.task
+      ? taskToBotTriggerDraft(draft.task)
+      : createEmptyBotTriggerDraft(randomUUID, { nowMs });
+  });
 
   const chooseScratch = async () => {
     const result = await runAtomCommand(appAtomRegistry, projectEnvironment.openScratch, {
@@ -814,6 +1047,109 @@ function ScheduledTaskEditor(props: {
       }));
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
+
+  const saveStandaloneTrigger = async (triggerDraft: BotTriggerDraft) => {
+    if (
+      !triggerBotId ||
+      !canOperate ||
+      submissionPending.current ||
+      saving ||
+      environmentUnavailable ||
+      botBlocked
+    )
+      return;
+    const ownerBot = owner;
+    const projectId = ownerBot?.projectId ?? draft.projectId;
+    const modelSelection =
+      ownerBot?.modelSelection ??
+      (draft.modelSelection
+        ? withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? [])
+        : null);
+    if (!projectId || !modelSelection) {
+      void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    const liveTask = tasksData?.tasks.find((entry) => entry.id === triggerDraft.id);
+    const triggerToBuild = normalizeFriendlyBotTrigger(triggerDraft);
+    const validationError = validateBotTriggerDraft(triggerToBuild, {
+      offersOnce,
+      webhookDenial,
+      nowMs: currentTimeMs(),
+      resolve: m,
+    });
+    if (validationError) {
+      void showAlert(m(msg("Trigger")), validationError);
+      return;
+    }
+    const existingBotTasks = (tasksData?.tasks ?? [])
+      .filter((entry) => entry.botId === triggerBotId)
+      .map(taskToBotTriggerDraft);
+    const siblings = existingBotTasks.some((entry) => entry.id === triggerToBuild.id)
+      ? existingBotTasks.map((entry) => (entry.id === triggerToBuild.id ? triggerToBuild : entry))
+      : [...existingBotTasks, triggerToBuild];
+    const resolvedTitle = resolveBotTriggerTitle(triggerToBuild, siblings, {
+      nowMs: currentTimeMs(),
+      timeZone: tasksData?.timeZone,
+      locale,
+      resolve: m,
+    });
+    const signatureResolution = resolveBotTriggerWebhookSignatureConflict(triggerToBuild, liveTask);
+    if (signatureResolution.kind === "conflict") {
+      void showAlert(
+        m(msg("Trigger")),
+        m(
+          msg`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+        ),
+      );
+      return;
+    }
+    const clampedRuntime =
+      clampManagedRuntimeMode(config?.managedPolicy, ownerBot?.runtimeMode ?? draft.runtimeMode) ??
+      ownerBot?.runtimeMode ??
+      draft.runtimeMode;
+    const syntheticBot: UltraBot = ownerBot ?? {
+      id: triggerBotId,
+      name: draft.title || m(msg("Bots")),
+      instructions: "",
+      description: "",
+      enabled: true,
+      projectId,
+      modelSelection,
+      runtimeMode: clampedRuntime,
+      interactionMode: draft.task?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+      threadMode: draft.threadMode,
+      scheduling: "disabled",
+      limitMinutes: null,
+    };
+    const triggerInput = buildBotTriggerUpsertInput({
+      bot: syntheticBot,
+      draft: triggerToBuild,
+      title: resolvedTitle,
+      creationSource: draft.task?.creationSource ?? "mobile",
+      offersThreadModes,
+      runtimeMode: clampedRuntime,
+      liveTask,
+    });
+    if (!triggerInput) {
+      void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    submissionPending.current = true;
+    setSaving(true);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.upsertScheduledTask,
+      { environmentId, input: triggerInput },
+      { reportFailure: false },
+    );
+    setSaving(false);
+    if (result._tag === "Failure") {
+      submissionPending.current = false;
+      alertFailure(m(msg("Could not save task")), result);
+      return;
+    }
+    finishSaveAndClose();
+  };
 
   const save = async () => {
     const currentSession = readScheduledTaskEditorSession();
@@ -829,6 +1165,195 @@ function ScheduledTaskEditor(props: {
       automaticBaseRefLoading
     )
       return;
+    if (isBot) {
+      if (
+        !currentDraft.title.trim() ||
+        !currentDraft.prompt.trim() ||
+        currentDraft.projectId === null ||
+        !currentDraft.modelSelection
+      ) {
+        void showAlert(m(msg("Bots")), m(incompleteBot));
+        return;
+      }
+      if (!projects.some((project) => project.id === currentDraft.projectId)) {
+        void showAlert(
+          m(msg("Project unavailable")),
+          m(msg("Choose a project in this environment.")),
+        );
+        return;
+      }
+      if (!botFeatures.cloud && currentDraft.cloudMode !== undefined && currentDraft.enabled) {
+        void showAlert(
+          m(msg("Cloud mode unavailable")),
+          m(
+            msg(
+              "This environment is not configured for Cloud Bots. Switch to Local or pause this Bot to save.",
+            ),
+          ),
+        );
+        return;
+      }
+      const clampedRuntime =
+        clampManagedRuntimeMode(config?.managedPolicy, currentDraft.runtimeMode) ??
+        currentDraft.runtimeMode;
+      const baseInput: ScheduledTaskUpsertInput = {
+        title: currentDraft.title.trim(),
+        prompt: currentDraft.prompt.trim(),
+        enabled: currentDraft.enabled,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make(currentDraft.projectId),
+        modelSelection: withImplicitFastModeSelection(
+          currentDraft.modelSelection,
+          config?.providers ?? [],
+        ),
+        threadId: null,
+        ...(offersThreadModes ? { threadMode: currentDraft.threadMode } : {}),
+        workspaceStrategy: { type: "root" },
+        runtimeMode: clampedRuntime,
+        interactionMode: currentDraft.bot?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
+        creationSource: "mobile",
+      };
+      const stableBotId = currentDraft.bot?.id ?? currentDraft.botDraftId ?? randomUUID();
+      const request = saveBot(currentDraft, baseInput, () => stableBotId, botFeatures);
+      if (!request) {
+        void showAlert(
+          m(msg("Maximum run time (minutes)")),
+          m(msg("Enter a positive whole number.")),
+        );
+        return;
+      }
+      const saveNowMs = currentTimeMs();
+      const currentTriggers = currentDraft.botTriggers ?? [];
+      const preparedTriggers: Array<{
+        readonly draft: BotTriggerDraft;
+        readonly title: string;
+        readonly input: ScheduledTaskUpsertInput;
+      }> = [];
+      const savedTriggerMeta: Record<string, SavedBotTriggerMeta> = {};
+      for (const trigger of currentTriggers) {
+        if (!trigger.dirty) continue;
+        const liveTrigger = tasksData?.tasks.find((entry) => entry.id === trigger.id);
+        const triggerToBuild = normalizeFriendlyBotTrigger(trigger);
+        const validationError = validateBotTriggerDraft(triggerToBuild, {
+          offersOnce,
+          webhookDenial,
+          nowMs: saveNowMs,
+          resolve: m,
+        });
+        if (validationError) {
+          void showAlert(m(msg("Trigger")), validationError);
+          return;
+        }
+        const resolvedTitle = resolveBotTriggerTitle(triggerToBuild, currentTriggers, {
+          nowMs: saveNowMs,
+          timeZone: tasksData?.timeZone,
+          locale,
+          resolve: m,
+        });
+        const signatureResolution = resolveBotTriggerWebhookSignatureConflict(
+          triggerToBuild,
+          liveTrigger,
+        );
+        if (signatureResolution.kind === "conflict") {
+          void showAlert(
+            m(msg("Trigger")),
+            m(
+              msg`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+            ),
+          );
+          return;
+        }
+        const triggerInput = buildBotTriggerUpsertInput({
+          bot: request.bot,
+          draft: triggerToBuild,
+          title: resolvedTitle,
+          creationSource: liveTrigger?.creationSource ?? "mobile",
+          offersThreadModes,
+          runtimeMode: clampedRuntime,
+          liveTask: liveTrigger,
+        });
+        if (!triggerInput) {
+          void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+          return;
+        }
+        savedTriggerMeta[trigger.id] = {
+          savedRunAt:
+            triggerInput.schedule.type === "once" ? triggerInput.schedule.runAt : undefined,
+          savedSchedule: triggerInput.schedule,
+          savedTitle: resolvedTitle,
+          trigger: triggerToBuild,
+        };
+        preparedTriggers.push({
+          draft: triggerToBuild,
+          title: resolvedTitle,
+          input: triggerInput,
+        });
+      }
+      submissionPending.current = true;
+      setSaving(true);
+      const outcome = await executeBotSave({
+        botPersisted: currentDraft.bot !== null,
+        botDirty: isBotFieldsDirty(currentDraft.botBaseline, request.bot),
+        saveBot: async (create) => {
+          const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+            environmentId: currentEnvId,
+            input: { type: "save", create, bot: request.bot },
+          });
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+        triggers: preparedTriggers,
+        removedTriggers: currentDraft.removedBotTriggerIds ?? [],
+        upsertTrigger: async (triggerInput) => {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.upsertScheduledTask,
+            { environmentId: currentEnvId, input: triggerInput },
+            { reportFailure: false },
+          );
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+        deleteTrigger: async (id) => {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.deleteScheduledTask,
+            { environmentId: currentEnvId, input: { id } },
+            { reportFailure: false },
+          );
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+      });
+      submissionPending.current = false;
+      setSaving(false);
+      if (outcome.botError !== null) {
+        void showAlert(m(msg("Bots")), outcome.botError);
+        return;
+      }
+      if (outcome.failures.length > 0) {
+        updateDraft((prev) => applyBotSaveResult(prev, request.bot, outcome, m, savedTriggerMeta));
+        void showAlert(m(msg("Partial save")), formatBotPartialSaveError(outcome, m));
+        return;
+      }
+      finishSaveAndClose();
+      return;
+    }
     // Preserve signatures edited on other clients by sending the task's current value.
     const planned = scheduleFromDraft(
       currentDraft.schedule.mode === "webhook" && task?.schedule.type === "webhook"
@@ -880,8 +1405,7 @@ function ScheduledTaskEditor(props: {
       !planned ||
       (currentDraft.workspace === "existing_worktree" && !currentDraft.checkoutPath.trim())
     ) {
-      if (isBot) void showAlert(m(msg("Bots")), m(incompleteBot));
-      else if (triggerBotId) void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      if (triggerBotId) void showAlert(m(msg("Trigger")), m(incompleteTrigger));
       else
         void showAlert(
           m(msg("Incomplete task")),
@@ -929,30 +1453,6 @@ function ScheduledTaskEditor(props: {
       ...(offersGateScripts ? { gateScript: currentDraft.gateScript.trim() || null } : {}),
       creationSource: task?.creationSource ?? "mobile",
     };
-    if (isBot) {
-      const request = saveBot(currentDraft, input, randomUUID);
-      if (!request) {
-        void showAlert(
-          m(msg("Maximum run time (minutes)")),
-          m(msg("Enter a positive whole number.")),
-        );
-        return;
-      }
-      submissionPending.current = true;
-      setSaving(true);
-      const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
-        environmentId,
-        input: request,
-      });
-      submissionPending.current = false;
-      setSaving(false);
-      if (result._tag === "Failure") {
-        alertFailure(m(msg("Bots")), result);
-        return;
-      }
-      navigation.goBack();
-      return;
-    }
     submissionPending.current = true;
     setSaving(true);
     const result = await runAtomCommand(
@@ -967,8 +1467,694 @@ function ScheduledTaskEditor(props: {
       alertFailure(m(msg("Could not save task")), result);
       return;
     }
-    navigation.goBack();
+    finishSaveAndClose();
   };
+
+  if (triggerBotId && !isBot && standaloneTriggerInitial !== null) {
+    const liveTask = tasksData
+      ? (tasksData.tasks.find((entry) => entry.id === draft.task?.id) ?? null)
+      : draft.task;
+    return (
+      <SettingsPage>
+        {canOperate ? null : (
+          <Note>{m(msg("This connection can view scheduled tasks but can't change them."))}</Note>
+        )}
+        {botBlocked ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
+        {environmentUnavailable ? (
+          <Note tone="danger">
+            {m(msg("This environment is disconnected. Reconnect before saving."))}
+          </Note>
+        ) : null}
+        <BotTriggerForm
+          botName={owner?.name ?? draft.title}
+          environmentLabel={environmentLabel}
+          botEnabled={owner?.enabled ?? true}
+          isCloudBot={readBotCloudMode(owner) !== undefined}
+          isNew={draft.task === null}
+          initialDraft={standaloneTriggerInitial}
+          liveTask={liveTask}
+          timeZone={tasksData?.timeZone}
+          offersOnce={offersOnce}
+          webhookDenial={webhookDenial}
+          disabled={disabled || botBlocked}
+          saving={saving}
+          submitLabel={m(msg("Save trigger"))}
+          renderWebhookDetails={({
+            task: webhookTask,
+            signatureConfigured,
+            disabled: isDisabled,
+          }) => (
+            <WebhookScheduleDetails
+              environmentId={environmentId}
+              task={webhookTask}
+              signatureConfigured={signatureConfigured}
+              disabled={isDisabled}
+            />
+          )}
+          onChangeDraft={(next) =>
+            setStandaloneTriggerDirty(
+              botTriggerDraftSignature(next) !== botTriggerDraftSignature(standaloneTriggerInitial),
+            )
+          }
+          onApply={(updated) => void saveStandaloneTrigger(updated)}
+          onCancel={() => navigation.goBack()}
+        />
+      </SettingsPage>
+    );
+  }
+
+  if (isBot) {
+    const projectLabel = selectedProject?.isScratch
+      ? m(msg("No project"))
+      : (selectedProject?.title ??
+        (projects.length > 0 ? m(msg("Choose project")) : m(msg("No projects available"))));
+    const runSettingsSummary = [modelLabel, m(runtimeModeLabel), projectLabel].join(" · ");
+    const limitNumber = draft.limit?.trim() ? Number(draft.limit) : null;
+    const invalidLimit =
+      limitNumber !== null && (!Number.isSafeInteger(limitNumber) || limitNumber < 1);
+    const missingRequired =
+      !draft.title.trim() ||
+      !draft.prompt.trim() ||
+      draft.projectId === null ||
+      !draft.modelSelection;
+    const invalidTriggersCount = countInvalidBotTriggers(botTriggers, {
+      nowMs,
+      timeZone: tasksData?.timeZone,
+      offersOnce,
+      webhookDenial,
+    });
+    const recap = botRecapText(
+      {
+        botBlocked,
+        environmentUnavailable,
+        missingRequired,
+        invalidLimit,
+        cloudBlocked,
+        invalidTriggersCount,
+        enabled: draft.enabled,
+        triggerCount: botTriggers.length,
+        hasPartialFailure: Boolean(draft.botSaveFailure),
+      },
+      m,
+    );
+    const showSkillsSection = botFeatures.skills || botSkills.length > 0;
+    const showCloudSection = botFeatures.cloud || draft.cloudMode !== undefined;
+    const cloudModeKey = draft.cloudMode ?? "local";
+    const cloudOptions: ReadonlyArray<{ readonly id: string; readonly title: string }> = [
+      { id: "local", title: m(botCloudModeLabels.local) },
+      ...(botFeatures.cloud || draft.cloudMode === "pinned"
+        ? [{ id: "pinned", title: m(botCloudModeLabels.pinned) }]
+        : []),
+      ...(botFeatures.cloud || draft.cloudMode === "any"
+        ? [{ id: "any", title: m(botCloudModeLabels.any) }]
+        : []),
+    ];
+
+    return (
+      <SettingsPage>
+        {canOperate ? null : (
+          <Note>{m(msg("This connection can view scheduled tasks but can't change them."))}</Note>
+        )}
+        {botBlocked ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
+        {environmentUnavailable ? (
+          <Note tone="danger">
+            {m(msg("This environment is disconnected. Reconnect before saving."))}
+          </Note>
+        ) : null}
+        {cloudBlocked ? (
+          <Note tone="danger">
+            {m(
+              msg(
+                "Cloud Bots are not configured on this host. Switch to Local or pause this Bot to save.",
+              ),
+            )}
+          </Note>
+        ) : null}
+        {draft.botSaveFailure ? <Note tone="danger">{draft.botSaveFailure}</Note> : null}
+
+        <GroupedSection>
+          <ValueRow
+            label={m(msg("Runs on"))}
+            value={environmentLabel}
+            chevron="down"
+            disabled={!!draft.bot || saving || targets.length <= 1}
+            menu={
+              draft.bot || targets.length <= 1 ? undefined : (
+                <MenuOverlay
+                  items={targets.map((target) => ({
+                    id: target.environmentId,
+                    title: target.label,
+                    group: "env",
+                    on: target.environmentId === environmentId,
+                  }))}
+                  onSelect={(id) => {
+                    const target = targets.find((entry) => entry.environmentId === id);
+                    if (target) switchEnvironment(target.environmentId);
+                  }}
+                />
+              )
+            }
+          />
+          <View
+            key="bot-enabled"
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              minHeight: 52,
+              paddingLeft: 18,
+              paddingRight: 18,
+            }}
+          >
+            <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+              {draft.enabled
+                ? m(msg({ context: "switch label, whether the Bot runs" })`Enabled`)
+                : m(msg({ context: "switch label, Bot is paused" })`Paused`)}
+            </Text>
+            <Switch
+              value={draft.enabled}
+              disabled={disabled}
+              onChange={(enabled) => updateDraft((current) => ({ ...current, enabled }))}
+            />
+          </View>
+        </GroupedSection>
+
+        <GroupedSection key={draft.bot?.id ?? draft.botDraftId ?? "new-bot"} title={m(msg("Bots"))}>
+          <FormField
+            label={m(msg("Name"))}
+            placeholder={m(msg("Give your Bot a name"))}
+            defaultValue={draft.title}
+            disabled={disabled}
+            onChange={(title) => updateDraft((current) => ({ ...current, title }))}
+          />
+          <FormField
+            key={`prompt:${promptRevision}`}
+            label={m(msg("Standing instructions"))}
+            placeholder={m(msg("What should this Bot do every time it wakes up?"))}
+            defaultValue={draft.prompt}
+            disabled={disabled}
+            multiline
+            onChange={(prompt) => updateDraft((current) => ({ ...current, prompt }))}
+          />
+        </GroupedSection>
+
+        <GroupedSection
+          title={
+            botTriggers.length > 0
+              ? m(msg`Triggers (${{ count: botTriggers.length }})`)
+              : m(msg("Triggers"))
+          }
+          footer={
+            botTriggers.length > 0
+              ? m(msg("Each trigger runs the Bot independently. You can also run it on demand."))
+              : m(msg("On demand only. Add a trigger to run this Bot automatically."))
+          }
+        >
+          {botTriggers.map((rawTrigger, index) => {
+            const trigger = normalizeFriendlyBotTrigger(rawTrigger);
+            const liveTriggerTask = tasksData?.tasks.find((entry) => entry.id === trigger.id);
+            const forecast = computeBotTriggerForecast(trigger, {
+              nowMs,
+              timeZone: tasksData?.timeZone,
+              locale,
+              offersOnce: offersOnce || trigger.persisted,
+              webhookDenial,
+              persistedNextRunAt: liveTriggerTask?.nextRunAt,
+              resolve: m,
+            });
+            const resolvedTitle = resolveBotTriggerTitle(trigger, botTriggers, {
+              nowMs,
+              timeZone: tasksData?.timeZone,
+              locale,
+              resolve: m,
+            });
+            const detail = formatBotTriggerDetail({
+              trigger,
+              forecast,
+              botEnabled: draft.enabled,
+              nowMs,
+              locale,
+              timeZone: tasksData?.timeZone,
+              resolve: m,
+            });
+            const triggerError = draft.botTriggerErrors?.[trigger.id];
+            return (
+              <Pressable
+                key={trigger.id}
+                onPress={() => {
+                  if (disabled) return;
+                  navigation.push("ScheduledTaskTrigger", {
+                    index,
+                    botName: draft.title,
+                    environmentLabel,
+                  });
+                }}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  minHeight: 58,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                  paddingTop: 10,
+                  paddingBottom: 10,
+                }}
+              >
+                <Icon name={triggerModeIcon(trigger.mode)} size={18} color={theme.primary} />
+                <View layout={{ flex: 1, gap: 2 }}>
+                  <Text
+                    fontSize={16}
+                    fontWeight="medium"
+                    color={theme.foreground}
+                    numberOfLines={1}
+                  >
+                    {resolvedTitle}
+                  </Text>
+                  <Text
+                    fontSize={13}
+                    color={forecast.error ? theme.danger : theme.secondary}
+                    numberOfLines={2}
+                  >
+                    {detail}
+                  </Text>
+                  {trigger.assignment.trim() ? (
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                      {trigger.assignment.trim()}
+                    </Text>
+                  ) : null}
+                  {triggerError ? (
+                    <Text fontSize={12} color={theme.danger} numberOfLines={2}>
+                      {triggerError}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text fontSize={14} color={theme.primary}>
+                  {m(msg("Edit"))}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <ActionRow
+            key="add-trigger"
+            icon="plus"
+            title={m(msg("Add trigger"))}
+            disabled={disabled}
+            onPress={() =>
+              navigation.push("ScheduledTaskTrigger", {
+                index: -1,
+                botName: draft.title,
+                environmentLabel,
+              })
+            }
+          />
+        </GroupedSection>
+
+        {showSkillsSection ? (
+          <GroupedSection
+            title={m(msg("Skills (optional)"))}
+            footer={m(
+              msg("Requested explicitly when this Bot wakes up. Does not change permissions."),
+            )}
+          >
+            {discoveredSkills.length > 0 ? (
+              <ValueRow
+                key="available-skills"
+                label={m(msg("Available skills"))}
+                value={
+                  botSkills.length > 0
+                    ? m(msg`${{ count: botSkills.length }} selected`)
+                    : m(msg("None"))
+                }
+                chevron="down"
+                disabled={disabled || !botFeatures.skills}
+                menu={
+                  <MenuOverlay
+                    items={discoveredSkills.map((skill) => ({
+                      id: skill.name,
+                      title: skill.name,
+                      group: "skills",
+                      on: botSkills.some(
+                        (selected) => selected.toLowerCase() === skill.name.toLowerCase(),
+                      ),
+                    }))}
+                    onSelect={(skillName) =>
+                      updateDraft((current) => ({
+                        ...current,
+                        skills: toggleBotSkill(current.skills, skillName),
+                      }))
+                    }
+                  />
+                }
+              />
+            ) : null}
+            {botSkills.map((skillName) => (
+              <View
+                key={`skill:${skillName}`}
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  minHeight: 46,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                }}
+              >
+                <Text fontSize={16} color={theme.foreground} numberOfLines={1} layout={{ flex: 1 }}>
+                  {skillName}
+                </Text>
+                {botFeatures.skills ? (
+                  <Pressable
+                    onPress={() => {
+                      if (!disabled) {
+                        updateDraft((current) => ({
+                          ...current,
+                          skills: toggleBotSkill(current.skills, skillName),
+                        }));
+                      }
+                    }}
+                  >
+                    <Icon name="xmark" size={14} color={theme.secondary} />
+                  </Pressable>
+                ) : null}
+              </View>
+            ))}
+            {botFeatures.skills ? (
+              <View
+                key="custom-skill"
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  paddingLeft: 18,
+                  paddingRight: 14,
+                  paddingTop: 10,
+                  paddingBottom: 10,
+                }}
+              >
+                <View layout={{ flex: 1 }}>
+                  <TextInput
+                    key={`custom-skill-input:${skillInputRevision}`}
+                    defaultValue={customSkillInput}
+                    placeholder={m(msg("Add skill by name"))}
+                    onTextChanged={(change) => setCustomSkillInput(change.text)}
+                    onBeforeTextChange={(edit) => (disabled ? edit.text : edit.proposedText)}
+                    layout={{ minHeight: 32 }}
+                  />
+                </View>
+                <Button
+                  label={m(msg("Add"))}
+                  compact
+                  disabled={disabled || !customSkillInput.trim()}
+                  onPress={() => {
+                    const trimmed = customSkillInput.trim();
+                    if (!trimmed) return;
+                    updateDraft((current) => ({
+                      ...current,
+                      skills: addBotSkill(current.skills, trimmed),
+                    }));
+                    setCustomSkillInput("");
+                    setSkillInputRevision((rev) => rev + 1);
+                  }}
+                />
+              </View>
+            ) : null}
+          </GroupedSection>
+        ) : null}
+
+        {showCloudSection ? (
+          <GroupedSection
+            title={m(msg("Cloud scheduling"))}
+            footer={
+              !botFeatures.cloud
+                ? m(msg("Cloud Bots are not configured on this host."))
+                : draft.cloudMode === "pinned"
+                  ? m(
+                      msg(
+                        "Cloud queues scheduled runs and webhooks for this host. Cloud webhooks require the sender to be connected to Tailscale.",
+                      ),
+                    )
+                  : draft.cloudMode === "any"
+                    ? m(
+                        msg(
+                          "Cloud queues runs for any eligible online host. Another host needs a matching copy of this Bot. Ask Ultra to set one up. Cloud webhooks require the sender to be connected to Tailscale.",
+                        ),
+                      )
+                    : m(msg("Runs locally on this host only."))
+            }
+          >
+            <ValueRow
+              label={m(msg("Run mode"))}
+              value={m(botCloudModeLabels[cloudModeKey])}
+              chevron="down"
+              disabled={disabled}
+              menu={
+                <MenuOverlay
+                  items={cloudOptions.map((option) => ({
+                    id: option.id,
+                    title: option.title,
+                    group: "cloud-mode",
+                    on: cloudModeKey === option.id,
+                  }))}
+                  onSelect={(id) =>
+                    updateDraft((current) => ({
+                      ...current,
+                      cloudMode: id === "local" ? undefined : (id as BotCloudMode),
+                    }))
+                  }
+                />
+              }
+            />
+          </GroupedSection>
+        ) : null}
+
+        <GroupedSection>
+          <Pressable
+            key="run-settings-toggle"
+            onPress={() => setRunSettingsOpen((open) => !open)}
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              minHeight: 56,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 10,
+              paddingBottom: 10,
+            }}
+          >
+            <Icon name="slider.horizontal.3" size={18} color={theme.secondary} />
+            <View layout={{ flex: 1, gap: 2 }}>
+              <Text fontSize={17} color={theme.foreground}>
+                {m(msg("Run settings"))}
+              </Text>
+              <Text fontSize={13} color={theme.secondary} numberOfLines={1}>
+                {runSettingsSummary}
+              </Text>
+            </View>
+            <Icon
+              name={runSettingsOpen ? "chevron.up" : "chevron.down"}
+              size={14}
+              color={theme.tertiary}
+            />
+          </Pressable>
+          {runSettingsOpen ? (
+            <>
+              <ValueRow
+                key="project"
+                label={m(msg("Project"))}
+                value={projectLabel}
+                chevron="down"
+                disabled={disabled || (!offerScratch && projects.length === 0)}
+                menu={
+                  !offerScratch && projects.length === 0 ? undefined : (
+                    <MenuOverlay
+                      items={[
+                        ...(offerScratch
+                          ? [
+                              {
+                                id: "__scratch__",
+                                title: m(msg("No project")),
+                                group: "project",
+                                on: false,
+                              },
+                            ]
+                          : []),
+                        ...projects.map((project) => ({
+                          id: project.id,
+                          title: project.isScratch ? m(msg("No project")) : project.title,
+                          group: "project",
+                          on: project.id === draft.projectId,
+                        })),
+                      ]}
+                      onSelect={(id) => {
+                        if (id === "__scratch__") {
+                          void chooseScratch();
+                          return;
+                        }
+                        const project = projects.find((item) => item.id === id);
+                        if (!project) return;
+                        updateDraft((current) => {
+                          const keepsExplicitModel =
+                            current.modelSelectionIsExplicit &&
+                            (current.modelSelection === null ||
+                              !config?.settings ||
+                              resolveProjectProviderInstanceEnabled(
+                                config.settings,
+                                project.id,
+                                current.modelSelection.instanceId,
+                              ));
+                          return {
+                            ...changeDraftProject(current, project.id),
+                            modelSelection: keepsExplicitModel
+                              ? current.modelSelection
+                              : scheduledTaskDefaultModel(config, project),
+                            modelSelectionIsExplicit: keepsExplicitModel,
+                          };
+                        });
+                      }}
+                    />
+                  )
+                }
+              />
+              <ValueRow
+                key="model"
+                label={m(msg("Model"))}
+                value={modelLabel}
+                chevron="right"
+                disabled={disabled}
+                onPress={() =>
+                  openModelPickerForDraft({
+                    environmentId,
+                    projectId: draft.projectId,
+                    selection: draft.modelSelection,
+                    runtimeMode: effectiveRuntimeMode,
+                    onSelectModel: (modelSelection) =>
+                      updateDraft((current) => ({
+                        ...current,
+                        modelSelection,
+                        modelSelectionIsExplicit: true,
+                      })),
+                    onUpdateRuntimeMode: (runtimeMode) =>
+                      updateDraft((current) => ({ ...current, runtimeMode })),
+                  })
+                }
+              />
+              <ValueRow
+                key="permissions"
+                label={m(msg("Approval mode"))}
+                value={m(runtimeModeLabel)}
+                chevron="down"
+                disabled={disabled || allowedRuntimeModes.length <= 1}
+                menu={
+                  <MenuOverlay
+                    items={allowedRuntimeModes.map((choice) => ({
+                      id: choice.mode,
+                      title: m(choice.label),
+                      group: "runtime",
+                      on: choice.mode === effectiveRuntimeMode,
+                    }))}
+                    onSelect={(id) => {
+                      const match = allowedRuntimeModes.find((choice) => choice.mode === id);
+                      if (match)
+                        updateDraft((current) => ({ ...current, runtimeMode: match.mode }));
+                    }}
+                  />
+                }
+              />
+              {offersThreadModes || draft.threadMode !== "new_thread" ? (
+                <ValueRow
+                  key="thread-mode"
+                  label={m(msg("Conversation"))}
+                  value={m(THREAD_MODE_LABELS[draft.threadMode])}
+                  chevron="down"
+                  disabled={disabled || !offersThreadModes}
+                  menu={
+                    offersThreadModes ? (
+                      <MenuOverlay
+                        items={(Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map(
+                          (mode) => ({
+                            id: mode,
+                            title: m(THREAD_MODE_LABELS[mode]),
+                            group: "thread-mode",
+                            on: draft.threadMode === mode,
+                          }),
+                        )}
+                        onSelect={(id) => {
+                          if (id === "new_thread" || id === "continue" || id === "fresh_session") {
+                            updateDraft((current) => ({ ...current, threadMode: id }));
+                          }
+                        }}
+                      />
+                    ) : undefined
+                  }
+                />
+              ) : null}
+              <FormField
+                key="limit"
+                label={m(msg("Maximum run time (minutes)"))}
+                placeholder={m(msg("No limit"))}
+                defaultValue={draft.limit ?? ""}
+                disabled={saving}
+                onChange={(limit) => updateDraft((current) => ({ ...current, limit }))}
+              />
+              <View key="scheduling">
+                <ValueRow
+                  label={m(msg("Scheduling permission"))}
+                  value={m(schedulingLabels[draft.scheduling ?? "disabled"])}
+                  chevron="down"
+                  disabled={disabled}
+                  menu={
+                    <MenuOverlay
+                      items={Object.entries(schedulingLabels).map(([id, label]) => ({
+                        group: "scheduling",
+                        on: id === (draft.scheduling ?? "disabled"),
+                        id,
+                        title: m(label),
+                      }))}
+                      onSelect={(id) =>
+                        updateDraft((current) => ({
+                          ...current,
+                          scheduling: id as UltraBot["scheduling"],
+                        }))
+                      }
+                    />
+                  }
+                />
+                <Caption>
+                  {m(
+                    msg(
+                      "These permissions control what the Bot can schedule. You can always set its triggers here.",
+                    ),
+                  )}
+                </Caption>
+              </View>
+            </>
+          ) : null}
+        </GroupedSection>
+
+        <Note>{recap}</Note>
+
+        <GroupedSection>
+          <ActionRow
+            key="save-bot"
+            icon="checkmark.circle"
+            title={m(msg("Save Bot"))}
+            busyTitle={m(msg("Saving…"))}
+            busy={saving}
+            disabled={disabled || botBlocked || cloudBlocked || invalidTriggersCount > 0}
+            onPress={() => void save()}
+          />
+          <ActionRow
+            key="cancel-bot"
+            icon="xmark"
+            title={m(msg("Cancel"))}
+            disabled={saving}
+            onPress={() => navigation.goBack()}
+          />
+        </GroupedSection>
+      </SettingsPage>
+    );
+  }
 
   const scheduleOptions = [
     { value: "fixed_time" as const, label: m(msg("At a time")) },
@@ -1051,14 +2237,8 @@ function ScheduledTaskEditor(props: {
         </GroupedSection>
       ) : null}
       <GroupedSection
-        key={draft.bot?.id ?? draft.triggerBotId ?? "new-task"}
-        title={
-          isBot
-            ? m(msg("Bots"))
-            : triggerBotId
-              ? (owner?.name ?? m(msg("Trigger")))
-              : m(msg({ context: "section heading for a scheduled task" })`Task`)
-        }
+        key={draft.task?.id ?? "new-task"}
+        title={m(msg({ context: "section heading for a scheduled task" })`Task`)}
       >
         <FormField
           label={m(msg("Name"))}
@@ -1091,13 +2271,6 @@ function ScheduledTaskEditor(props: {
       </GroupedSection>
       {isBot ? (
         <GroupedSection>
-          <FormField
-            label={m(msg("Description"))}
-            placeholder={m(msg("Description"))}
-            defaultValue={draft.description ?? ""}
-            disabled={saving}
-            onChange={(description) => updateDraft((current) => ({ ...current, description }))}
-          />
           <FormField
             label={m(msg("Maximum run time (minutes)"))}
             placeholder={m(msg("No limit"))}
@@ -1655,92 +2828,6 @@ function ScheduledTaskEditor(props: {
         />
       </GroupedSection>
     </SettingsPage>
-  );
-}
-
-function WebhookScheduleDetails(props: {
-  readonly environmentId: EnvironmentId;
-  readonly task: ScheduledTask | null;
-  readonly signatureConfigured: boolean;
-  readonly disabled: boolean;
-}) {
-  const { environmentId, task } = props;
-  const m = useMessages();
-  const theme = useTheme();
-  const [rotating, setRotating] = useState(false);
-  const connection = useAtomValue(environmentSession.preparedConnectionValueAtom(environmentId));
-  const httpBaseUrl = connection._tag === "Some" ? connection.value.httpBaseUrl : null;
-  const webhook = task?.schedule.type === "webhook" ? task.webhook : undefined;
-  const resolved = webhook ? webhookAddress(webhook, httpBaseUrl, m) : null;
-  const rotate = async (id: ScheduledTask["id"]) => {
-    const choice = await showAlert(
-      m(msg("Rotate URL?")),
-      m(msg("The current URL stops working immediately.")),
-      [
-        { title: m(msg("Cancel")), style: "cancel" },
-        {
-          title: m(msg({ context: "verb, replace the webhook URL" })`Rotate`),
-          style: "destructive",
-        },
-      ],
-    );
-    if (choice !== 1) return;
-    setRotating(true);
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.rotateScheduledTaskWebhookToken,
-      { environmentId, input: { id } },
-      { reportFailure: false },
-    );
-    setRotating(false);
-    alertFailure(m(msg("Could not rotate URL")), result);
-  };
-  return (
-    <View layout={{ gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 12 }}>
-      <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-        {m(
-          msg`The prompt can use ${{ body: "{{body.a.b}}" }}, ${{ headers: "{{headers.name}}" }}, ${{ query: "{{query.name}}" }}, ${{ wholeBody: "{{body}}" }} and ${{ request: "{{request}}" }}. The filled-in prompt is all the agent sees.`,
-        )}
-      </Text>
-      {task === null || resolved === null ? (
-        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-          {m(msg("Save the task to get its webhook URL."))}
-        </Text>
-      ) : (
-        <>
-          <Pressable
-            onPress={() => {
-              if (resolved.copyable) copyText(resolved.address);
-            }}
-            layout={{ gap: 4 }}
-          >
-            <Text fontSize={17} color={theme.foreground}>
-              {resolved.copyable ? m(msg("Webhook URL")) : m(msg("Webhook path"))}
-            </Text>
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-              {resolved.address}
-            </Text>
-          </Pressable>
-          {resolved.note !== null ? (
-            <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-              {resolved.note}
-            </Text>
-          ) : null}
-          <Button
-            label={rotating ? m(msg("Rotating…")) : m(msg("Rotate URL"))}
-            tone="danger"
-            compact
-            disabled={props.disabled || rotating}
-            onPress={() => void rotate(task.id)}
-          />
-        </>
-      )}
-      {props.signatureConfigured ? (
-        <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-          {m(msg("Signature check configured on desktop/web."))}
-        </Text>
-      ) : null}
-    </View>
   );
 }
 

@@ -1,3 +1,4 @@
+import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
@@ -219,7 +220,7 @@ export function formatRunAtTime(value: Date): string {
 }
 
 export function describeSchedule(
-  task: Pick<ScheduledTask, "schedule" | "nextRunAt">,
+  task: Pick<ScheduledTask, "schedule" | "nextRunAt" | "botId">,
   timeZone: string | undefined,
   resolve: MessageResolver,
   locale: string,
@@ -232,7 +233,9 @@ export function describeSchedule(
     );
   }
   if (task.schedule.type === "interval")
-    return formatScheduledTaskInterval(task.schedule.everyMs, resolve);
+    return task.botId
+      ? formatBotIntervalSummary(task.schedule.everyMs, resolve)
+      : formatScheduledTaskInterval(task.schedule.everyMs, resolve);
   const days = task.schedule.weekdays?.length
     ? repeatLabel(task.schedule.weekdays, resolve, locale)
     : resolve(msg("Every day"));
@@ -352,4 +355,21 @@ export function formatNextScheduledTaskRun(
     ...(next.getFullYear() !== current.getFullYear() ? { year: "numeric" as const } : {}),
   });
   return resolve(msg`Next run ${{ date }} at ${{ time }}`);
+}
+
+export function taskSummary(
+  task: Pick<ScheduledTask, "enabled" | "schedule" | "nextRunAt" | "botId">,
+  timeZone: string | undefined,
+  now: number,
+  resolve: MessageResolver,
+  locale: string,
+  ownerPaused = false,
+): string {
+  const schedule = describeSchedule(task, timeZone, resolve, locale);
+  if (!task.enabled) return resolve(msg`${{ schedule }} · Paused`);
+  return !ownerPaused && task.nextRunAt
+    ? resolve(
+        msg`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, resolve) }}`,
+      )
+    : schedule;
 }

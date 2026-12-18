@@ -1,13 +1,25 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId, type UltraBot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type ScheduledTaskUpsertInput,
+  type UltraBot,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   needsBotHostUpdate,
   activeBotPicker,
   botAssignment,
   botChoices,
+  botPreset,
   botSettings,
   matchingBots,
   mobileBotPicker,
+  normalizeBotSkills,
+  readBotCloudMode,
+  readBotFeatures,
+  readBotSkills,
+  saveBot,
 } from "./botEditor.ts";
 
 const first = EnvironmentId.make("first");
@@ -42,9 +54,12 @@ const entries = targets.map(({ environmentId }) => ({
 const projects = [{ environmentId: first, id: bot.projectId, title: "Workshop" }];
 const choices = botChoices(entries, targets, projects);
 describe("Bot composer", () => {
-  it("resolves project access on the owning machine and never borrows a matching id", () => {
+  it("resolves project access on the owning machine, never borrows a matching id, and ignores hidden legacy description in picker search", () => {
     expect(choices.map((c) => c.project)).toEqual(["Workshop", undefined]);
-    expect(matchingBots(choices, "release")).toHaveLength(2);
+    expect(matchingBots(choices, "release")).toEqual([]);
+    expect(matchingBots(choices, "scout")).toHaveLength(2);
+    expect(matchingBots(choices, "workshop")).toEqual([choices[0]]);
+    expect(matchingBots(choices, "second")).toEqual([choices[1]]);
     expect(matchingBots(choices, "sc", true)).toEqual([choices[0]]);
     expect(botSettings(bot)).toContain("reasoning high");
   });
@@ -82,4 +97,133 @@ it("distinguishes pre-Bot hosts from supported and unreported migrations", () =>
   expect(needsBotHostUpdate(136)).toBe(false);
   expect(needsBotHostUpdate(137)).toBe(false);
   expect(needsBotHostUpdate(undefined)).toBe(false);
+});
+
+describe("Bot skills, cloudMode, and old-host capability handling", () => {
+  const baseUpsert: ScheduledTaskUpsertInput = {
+    title: "Scout",
+    prompt: "Review releases",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 60_000 },
+    projectId: bot.projectId,
+    threadId: null,
+    threadMode: "continue",
+    workspaceStrategy: { type: "root" },
+    modelSelection: bot.modelSelection,
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+  };
+
+  it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
+    expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
+    expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });
+    expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: false } })).toEqual({
+      skills: true,
+      cloud: false,
+    });
+    expect(readBotFeatures({ tasks: [], botFeatures: { skills: true, cloud: true } })).toEqual({
+      skills: true,
+      cloud: true,
+    });
+  });
+
+  it("normalizes skill names by trimming, deduplicating, and dropping invalid entries", () => {
+    expect(
+      normalizeBotSkills([
+        "  file-pr  ",
+        "",
+        "FILE-PR",
+        "bad\u0007name",
+        "a".repeat(129),
+        "research",
+      ]),
+    ).toEqual(["file-pr", "research"]);
+  });
+
+  it("round-trips skills and cloudMode in botPreset and saveBot while staying clean for old hosts", () => {
+    const extended = {
+      ...bot,
+      skills: ["file-pr", "research"],
+      cloudMode: "pinned" as const,
+    };
+    const preset = botPreset({ kind: "edit", bot: extended });
+    expect(preset).not.toHaveProperty("description");
+    expect(preset.skills).toEqual(["file-pr", "research"]);
+    expect(preset.cloudMode).toBe("pinned");
+    expect(readBotSkills(extended)).toEqual(["file-pr", "research"]);
+    expect(readBotCloudMode(extended)).toBe("pinned");
+
+    const savedNewHost = saveBot(
+      { bot: null, skills: [" file-pr ", "FILE-PR"], cloudMode: "any" },
+      baseUpsert,
+      () => "bot-uuid",
+      { skills: true, cloud: true },
+    );
+    expect(savedNewHost?.bot).toMatchObject({
+      id: "bot-uuid",
+      skills: ["file-pr"],
+      cloudMode: "any",
+    });
+
+    const savedOldHost = saveBot(
+      { bot: null, skills: ["file-pr"], cloudMode: undefined },
+      baseUpsert,
+      () => "bot-old",
+      { skills: false, cloud: false },
+    );
+    expect(savedOldHost?.bot).not.toHaveProperty("skills");
+    expect(savedOldHost?.bot).not.toHaveProperty("cloudMode");
+
+    const clearedOnNewHost = saveBot(
+      { bot: extended, skills: [], cloudMode: undefined },
+      baseUpsert,
+      () => "unused",
+      { skills: true, cloud: true },
+    );
+    expect(clearedOnNewHost?.bot).not.toHaveProperty("skills");
+    expect(clearedOnNewHost?.bot).not.toHaveProperty("cloudMode");
+  });
+
+  it("never derives automatic name or description from standing instructions on new Bots", () => {
+    const secretInstructions = "Use internal token alpha-99 to audit private repo.";
+    const saved = saveBot(
+      { bot: null },
+      {
+        ...baseUpsert,
+        title: "   " as ScheduledTaskUpsertInput["title"],
+        prompt: secretInstructions,
+      },
+      () => "bot-neutral",
+      { skills: true, cloud: true },
+    );
+    expect(saved?.bot.name).toBe("Bot");
+    expect(saved?.bot.description).toBe("");
+    expect(saved?.bot.name).not.toContain("alpha-99");
+    expect(saved?.bot.description).not.toContain("alpha-99");
+    expect(saved?.bot.instructions).toBe(secretInstructions);
+  });
+
+  it("preserves legacy wire description opaquely on existing-Bot edits without exposing it in botPreset", () => {
+    const legacyBot: UltraBot = {
+      ...bot,
+      description: "Legacy old-host description",
+    };
+    const preset = botPreset({ kind: "edit", bot: legacyBot });
+    expect(preset).not.toHaveProperty("description");
+
+    const saved = saveBot(
+      { bot: legacyBot, scheduling: "self" },
+      {
+        ...baseUpsert,
+        title: "Scout Updated",
+        prompt: "Updated standing instructions",
+      },
+      () => "unused-id",
+      { skills: false, cloud: false },
+    );
+    expect(saved?.create).toBe(false);
+    expect(saved?.bot.name).toBe("Scout Updated");
+    expect(saved?.bot.instructions).toBe("Updated standing instructions");
+    expect(saved?.bot.description).toBe("Legacy old-host description");
+  });
 });

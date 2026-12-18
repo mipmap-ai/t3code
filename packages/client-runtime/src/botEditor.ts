@@ -1,15 +1,93 @@
 import { Atom } from "effect/reactivity";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type {
+  BotRun,
+  EnvironmentId,
+  ScheduledTask,
+  ScheduledTaskListResult,
+  ScheduledTaskUpsertInput,
+  UltraBot,
+} from "@t3tools/contracts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
-import type { UltraBot, BotRun, ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
+
+export type BotCloudMode = "pinned" | "any";
+
+export interface BotFeatures {
+  readonly skills: boolean;
+  readonly cloud: boolean;
+}
+
+export type UltraBotExtension = {
+  readonly skills?: readonly string[] | undefined;
+  readonly cloudMode?: BotCloudMode | undefined;
+};
+
+export type UltraBotWithFeatures = UltraBot & UltraBotExtension;
+
+export const MAX_BOT_SKILLS = 64;
+const MAX_BOT_SKILL_NAME_LENGTH = 128;
+
+const DISALLOWED_SKILL_CHARS = /[\p{Cc}\p{Cs}]/u;
+
+export function readBotFeatures(
+  result:
+    | (Pick<ScheduledTaskListResult, "tasks"> & { readonly botFeatures?: BotFeatures | undefined })
+    | null
+    | undefined,
+): BotFeatures {
+  return {
+    skills: result?.botFeatures?.skills === true,
+    cloud: result?.botFeatures?.cloud === true,
+  };
+}
+
+export function readBotSkills(
+  bot: (Pick<UltraBot, "id"> & UltraBotExtension) | null | undefined,
+): readonly string[] {
+  return bot?.skills ?? [];
+}
+
+export function readBotCloudMode(
+  bot: (Pick<UltraBot, "id"> & UltraBotExtension) | null | undefined,
+): BotCloudMode | undefined {
+  return bot?.cloudMode;
+}
+
+export function normalizeBotSkills(skills: readonly string[] | undefined): string[] {
+  if (!skills || skills.length === 0) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of skills) {
+    const trimmed = raw.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_BOT_SKILL_NAME_LENGTH ||
+      DISALLOWED_SKILL_CHARS.test(trimmed)
+    ) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(trimmed);
+    if (normalized.length >= MAX_BOT_SKILLS) break;
+  }
+  return normalized;
+}
+
+export const botCloudModeLabels = {
+  local: msg("Local"),
+  pinned: msg("Cloud · Pinned host"),
+  any: msg("Cloud · Any eligible host"),
+} as const;
 
 export type BotEditorFields = {
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
-  readonly description?: string;
   readonly limit?: string;
   readonly scheduling?: UltraBot["scheduling"];
+  readonly skills?: readonly string[] | undefined;
+  readonly cloudMode?: BotCloudMode | undefined;
 };
 
 export const botRunLabels: Record<NonNullable<BotRun["status"]>, string> = {
@@ -84,6 +162,8 @@ export function botPreset(action: BotAction) {
       bot: null,
       triggerBotId: undefined,
       runtimeMode: "approval-required" as const,
+      skills: [] as readonly string[],
+      cloudMode: undefined as BotCloudMode | undefined,
     };
   const { bot } = action;
   const trigger = action.kind === "trigger";
@@ -99,9 +179,10 @@ export function botPreset(action: BotAction) {
     runtimeMode: bot.runtimeMode,
     threadMode: bot.threadMode,
     enabled: trigger || bot.enabled,
-    description: bot.description,
     limit: String(bot.limitMinutes ?? ""),
     scheduling: bot.scheduling,
+    skills: readBotSkills(bot),
+    cloudMode: readBotCloudMode(bot),
   };
 }
 
@@ -109,15 +190,29 @@ export function saveBot(
   fields: BotEditorFields,
   input: ScheduledTaskUpsertInput,
   uuid: () => string,
+  features?: BotFeatures,
 ) {
   const limitMinutes = fields.limit?.trim() ? Number(fields.limit) : null;
   if (limitMinutes !== null && (!Number.isSafeInteger(limitMinutes) || limitMinutes < 1))
     return null;
-  const bot: UltraBot = {
+  const existingSkills = readBotSkills(fields.bot);
+  const resolvedSkills =
+    features === undefined || features.skills
+      ? normalizeBotSkills(fields.skills ?? existingSkills)
+      : normalizeBotSkills(existingSkills);
+  const resolvedCloudMode =
+    features === undefined || features.cloud
+      ? fields.cloudMode
+      : fields.cloudMode !== undefined
+        ? fields.cloudMode
+        : undefined;
+  const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
-    name: input.title,
+    // Never derive name or description from standing instructions so private prompts stay out of catalogs.
+    // Preserve any legacy wire description opaquely on existing Bots; send empty on new Bots.
+    name: input.title.trim() || "Bot",
     instructions: input.prompt,
-    description: fields.description ?? "",
+    description: fields.bot?.description ?? "",
     limitMinutes,
     scheduling: fields.scheduling ?? "disabled",
     threadMode: input.threadMode ?? "new_thread",
@@ -126,6 +221,8 @@ export function saveBot(
     modelSelection: input.modelSelection,
     runtimeMode: input.runtimeMode,
     interactionMode: fields.bot?.interactionMode ?? input.interactionMode,
+    ...(resolvedSkills.length > 0 ? { skills: resolvedSkills } : {}),
+    ...(resolvedCloudMode !== undefined ? { cloudMode: resolvedCloudMode } : {}),
   };
   return { type: "save" as const, create: !fields.bot, bot };
 }
@@ -190,9 +287,7 @@ export function matchingBots(choices: readonly BotChoice[], query: string, menti
   return choices.filter(({ bot, project, environment }) =>
     mention
       ? bot.enabled && project && bot.name.toLowerCase().startsWith(term)
-      : [bot.name, bot.description, project, environment].some((value) =>
-          value?.toLowerCase().includes(term),
-        ),
+      : [bot.name, project, environment].some((value) => value?.toLowerCase().includes(term)),
   );
 }
 

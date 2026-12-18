@@ -153,6 +153,10 @@
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"
     },
+    "./bot-trigger-draft": {
+      "types": "./src/botTriggerDraft.ts",
+      "default": "./src/botTriggerDraft.ts"
+    },
     "./scheduled-task-destination": {
       "types": "./src/scheduledTaskDestination.ts",
       "default": "./src/scheduledTaskDestination.ts"

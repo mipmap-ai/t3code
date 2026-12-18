@@ -208,6 +208,33 @@ export const pendingUploadOwner = (scope: McpInvocationScope): string =>
   scope.thread?.threadId ?? scope.requestNamespace;
 
 /**
+ * Origin-scoped caller identity for idempotency keys that survive same-thread MCP session
+ * replacement while isolating callers, environments, and threads (per-session fallback otherwise).
+ */
+export const stableRequestCallerIdentity = (
+  scope: Pick<McpInvocationScope, "environmentId" | "requestNamespace" | "thread" | "client">,
+): string => {
+  const env = encodeURIComponent(scope.environmentId);
+  if (scope.thread !== undefined) {
+    return `thread:${env}:${encodeURIComponent(scope.thread.threadId)}`;
+  }
+  if (scope.client !== undefined) {
+    const clientSession = encodeURIComponent(scope.client.sessionId);
+    if (scope.client.linked === true && scope.client.senderThread !== undefined) {
+      return [
+        "linked-thread",
+        env,
+        clientSession,
+        encodeURIComponent(scope.client.senderThread.environmentId),
+        encodeURIComponent(scope.client.senderThread.threadId),
+      ].join(":");
+    }
+    return `client-session:${env}:${clientSession}:${encodeURIComponent(scope.requestNamespace)}`;
+  }
+  return `session:${env}:${encodeURIComponent(scope.requestNamespace)}`;
+};
+
+/**
  * `McpSchema.EnabledWhen` for tools a delegated child must not see or call.
  * EnabledWhen only receives the MCP client profile, so read the T3 caller from the request fiber.
  */

@@ -254,6 +254,17 @@ export function scheduledTaskThreadMode(
   return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
 }
 
+const UltraBotSkillName = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.makeFilter(
+    (value) =>
+      !/[\p{Cc}\p{Cs}]/u.test(value) || "Expected a skill name without control characters.",
+  ),
+);
+
+export const UltraBotCloudMode = Schema.Literals(["pinned", "any"]);
+export type UltraBotCloudMode = typeof UltraBotCloudMode.Type;
+
 export const UltraBot = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -267,6 +278,8 @@ export const UltraBot = Schema.Struct({
   threadMode: ScheduledTaskThreadMode,
   scheduling: Schema.Literals(["disabled", "self", "all"]),
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  skills: Schema.optional(Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64))),
+  cloudMode: Schema.optional(UltraBotCloudMode),
 });
 export type UltraBot = typeof UltraBot.Type;
 export const BotCommand = Schema.Union([
@@ -345,6 +358,12 @@ export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
 
 export const ScheduledTaskListResult = Schema.Struct({
   bots: Schema.optionalKey(ForwardCompatibleArray(UltraBot)),
+  botFeatures: Schema.optionalKey(
+    Schema.Struct({
+      skills: Schema.Boolean,
+      cloud: Schema.Boolean,
+    }),
+  ),
   tasks: ForwardCompatibleArray(ScheduledTask),
   /** The server's IANA zone for fixed-time schedules. Absent from older servers. */
   timeZone: Schema.optional(TrimmedNonEmptyString),

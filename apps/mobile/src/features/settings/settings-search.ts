@@ -106,6 +106,13 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`text to speech`,
     msg({ context: "settings search keyword" })`speech provider`,
   ],
+  SettingsBots: [
+    msg({ context: "settings search keyword" })`automations`,
+    msg("New Bot"),
+    msg("Add trigger"),
+    msg("Triggers"),
+    msg({ context: "settings search keyword" })`webhook`,
+  ],
   SettingsScheduledTasks: [
     msg({ context: "settings search keyword" })`automations`,
     msg({ context: "settings search keyword" })`schedule`,

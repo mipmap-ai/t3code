@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   managedPolicyDeniedMessage,
+  OrchestratorMcpFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
   type SourceControlCloneRepositoryInput,
@@ -42,6 +43,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "./RemoteDelegation.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { BotsToolkit } from "../mcp/toolkits/bots/tools.ts";
+import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
@@ -564,6 +567,67 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect("keeps Bot creation keys stable across session renewal on the originating thread", () => {
+  const keys: unknown[] = [];
+  const layer = PeerForwarding.layer.pipe(
+    Layer.provide(NodeCrypto.layer),
+    Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ disabled: undefined })),
+    Layer.provide(
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadShell: (id) => Effect.succeed(liveThreadShell(id, { runtimeMode: "full-access" })),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(PeerMcpClient.PeerMcpClient)({
+        call: (input) => {
+          keys.push(input.arguments.clientRequestId);
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "invalid_request", message: "Test peer." }),
+          );
+        },
+      }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const forwarding = yield* PeerForwarding.PeerForwarding;
+    for (const [thread, session] of [
+      ["one", "old"],
+      ["one", "new"],
+      ["two", "other"],
+    ] as const) {
+      const result = yield* forwarding
+        .call(
+          {
+            environmentId: laptop.environmentId,
+            requestNamespace: session,
+            thread: {
+              threadId: ThreadId.make(thread),
+              providerSessionId: session,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          },
+          BotsToolkit.tools.t3_bots_manage,
+          box.environmentId,
+          {
+            action: "create",
+            name: "Joker",
+            instructions: "Tell a joke.",
+            clientRequestId: "same-key",
+          },
+        )
+        .pipe(Effect.flip);
+      expect(result.message).toBe("Test peer.");
+    }
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toMatch(/^fwd:/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("keeps a forwarded wait short and its retries scoped to the caller", () =>
   Effect.scoped(

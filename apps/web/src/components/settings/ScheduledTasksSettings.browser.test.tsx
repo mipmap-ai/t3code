@@ -9,6 +9,7 @@ import {
   ProviderDriverKind,
   type ServerProvider,
   type UnifiedSettings,
+  ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
@@ -20,11 +21,13 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
+import { BotsSettings } from "./BotsSettings";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
+const secondaryProjectId = ProjectId.make("secondary-project");
 const task: ScheduledTask = {
   id: ScheduledTaskId.make("nightly"),
   title: "Review issues",
@@ -63,9 +66,15 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   tasksLoaded: true,
+  taskError: null as string | null,
+  refreshTasks: vi.fn(),
   remove: vi.fn(),
   tasks: [] as ScheduledTask[],
   bots: [] as UltraBot[],
+  tasksByEnv: null as Map<string, ScheduledTask[]> | null,
+  botsByEnv: null as Map<string, UltraBot[]> | null,
+  selectedEnvironmentId: null as EnvironmentId | null,
+  botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
@@ -77,10 +86,12 @@ const permissions = new Map<string, Atom.Writable<boolean>>();
 type TaskList = { readonly tasks: ReadonlyArray<ScheduledTask>; readonly timeZone: string };
 // The list each machine streams when several are in scope; unset machines are still loading.
 const taskLists = new Map<string, Atom.Writable<AsyncResult.AsyncResult<TaskList>>>();
+const taskListEnvIds = new WeakMap<object, string>();
 function taskList(id: string) {
   const existing = taskLists.get(id);
   if (existing) return existing;
   const created = Atom.make<AsyncResult.AsyncResult<TaskList>>(AsyncResult.initial());
+  taskListEnvIds.set(created, id);
   taskLists.set(id, created);
   return created;
 }
@@ -88,9 +99,15 @@ function taskList(id: string) {
 function setup() {
   state.connected = true;
   state.tasksLoaded = true;
+  state.taskError = null;
+  state.refreshTasks.mockReset();
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.tasks = [task];
   state.bots = [];
+  state.tasksByEnv = null;
+  state.botsByEnv = null;
+  state.selectedEnvironmentId = null;
+  state.botFeatures = undefined;
   state.secondary = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
@@ -127,15 +144,21 @@ function environment() {
 vi.mock(import("./SettingsScopeContext"), async (original) => {
   const scope = () => {
     const entry = environment();
+    const all = state.secondary ? [entry, secondaryEnvironment()] : [entry];
+    const environments = state.selectedEnvironmentId
+      ? all.filter((item) => item.environmentId === state.selectedEnvironmentId)
+      : all;
+    const connectedEnvironments = state.connected ? environments : [];
     return {
-      scope: { kind: "all", label: "All", members: [], environmentIds: [environmentId] },
-      environments: state.secondary ? [entry, secondaryEnvironment()] : [entry],
-      connectedEnvironments: state.connected
-        ? state.secondary
-          ? [entry, secondaryEnvironment()]
-          : [entry]
-        : [],
-      environment: entry,
+      scope: {
+        kind: state.selectedEnvironmentId ? "environment" : "all",
+        label: state.selectedEnvironmentId ? (environments[0]?.label ?? "Host") : "All",
+        members: [],
+        environmentIds: environments.map((item) => item.environmentId),
+      },
+      environments,
+      connectedEnvironments,
+      environment: environments.length === 1 ? environments[0]! : entry,
       target: null,
       targets: [],
     };
@@ -182,15 +205,35 @@ vi.mock(import("../../state/threads"), async (original) => {
 // Mirrors the real query: a null request (disconnected environment) has no data.
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((request: unknown) => ({
-    data:
-      request === null || request === threadFamilyRead
-        ? request
-        : { tasks: state.tasksLoaded ? state.tasks : [], bots: state.bots },
-    error: null,
-    isPending: false,
-    refresh: vi.fn(),
-  })) as never,
+  useEnvironmentQuery: ((request: unknown) => {
+    const envId =
+      request !== null && typeof request === "object" ? taskListEnvIds.get(request) : undefined;
+    if (envId && (!state.tasksLoaded || state.taskError)) {
+      return {
+        data: null,
+        error: state.taskError,
+        isPending: !state.taskError,
+        refresh: state.refreshTasks,
+      };
+    }
+    return {
+      data:
+        request === null || request === threadFamilyRead
+          ? request
+          : {
+              tasks: state.tasksLoaded
+                ? envId && state.tasksByEnv
+                  ? (state.tasksByEnv.get(envId) ?? [])
+                  : state.tasks
+                : [],
+              bots: envId && state.botsByEnv ? (state.botsByEnv.get(envId) ?? []) : state.bots,
+              ...(state.botFeatures ? { botFeatures: state.botFeatures } : {}),
+            },
+      error: null,
+      isPending: false,
+      refresh: vi.fn(),
+    };
+  }) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
@@ -199,7 +242,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useProjects: (() => [{ id: projectId, environmentId, title: "Project" }]) as never,
+  useProjects: (() => [
+    { id: projectId, environmentId, title: "Project" },
+    { id: secondaryProjectId, environmentId: secondaryId, title: "Secondary Project" },
+  ]) as never,
 }));
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -259,15 +305,76 @@ async function fillTitleAndPrompt() {
   await userEvent.fill(page.getByRole("textbox", { name: "Prompt", exact: true }), "Review issues");
 }
 
-describe("ScheduledTasksSettings", () => {
-  it("creates a manual Bot with the selected reasoning and no implicit trigger", async () => {
+describe("BotsSettings", () => {
+  it("shows the host while Bots load and offers a retry after a failed request", async () => {
+    setup();
+    state.tasksLoaded = false;
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Loading Bots…")).toBeVisible();
+    state.taskError = "Laptop did not respond";
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByText("Could not load Bots")).toBeVisible();
+    await expect.element(screen.getByText("Laptop did not respond")).toBeVisible();
+    await screen.getByRole("button", { name: "Try again" }).click();
+    expect(state.refreshTasks).toHaveBeenCalledOnce();
+    state.taskError = null;
+    state.tasksLoaded = true;
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByRole("button", { name: "New Bot" })).toBeVisible();
+  });
+
+  it("keeps an open Bot draft when a late link resolves to a standalone task", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    await using screen = await render(
+      <BotsSettings environmentId={environmentId} taskId={task.id} />,
+      { router: "/settings/bots" },
+    );
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    const field = page.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(field, "Light keeper");
+    state.tasks = [task];
+    await screen.rerender(<BotsSettings environmentId={environmentId} taskId={task.id} />);
+    await expect.element(field).toHaveValue("Light keeper");
+    expect(screen.router?.state.location.pathname).toBe("/settings/bots");
+  });
+
+  it("keeps an open task draft when a late link resolves to a Bot trigger", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    await using screen = await render(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={task.id} />,
+      { router: "/settings/scheduled-tasks" },
+    );
+    await screen.getByRole("button", { name: "New task" }).click();
+    const field = page.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(field, "Check build");
+    state.tasks = [{ ...task, botId: "fixture" }];
+    await screen.rerender(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={task.id} />,
+    );
+    await expect.element(field).toHaveValue("Check build");
+    expect(screen.router?.state.location.pathname).toBe("/settings/scheduled-tasks");
+  });
+
+  it("renders dedicated Bots page without standalone tasks and creates a manual Bot with the selected reasoning and no description", async () => {
     const selection = setupEffortTask();
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: "New task" }).query()).toBeNull();
+    expect(screen.getByText("Review issues").query()).toBeNull();
+
     await screen.getByRole("button", { name: "New Bot" }).click();
     await expect.element(page.getByRole("heading", { name: "New Bot" })).toBeVisible();
+    await expect.element(page.getByText(/On demand only\./)).toBeVisible();
+    await page.getByRole("button", { name: /Run settings/ }).click();
     for (const label of ["Disabled", "Approval required", "New thread each run"]) {
-      await expect.element(page.getByText(label, { exact: true })).toBeVisible();
+      await expect.element(page.getByText(label, { exact: true }).first()).toBeVisible();
     }
+    expect(page.getByLabelText("Cloudflare execution").query()).toBeNull();
+    expect(page.getByLabelText("Assigned skills").query()).toBeNull();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText(/Helps you find this Bot/).query()).toBeNull();
     await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Fixture");
     await userEvent.fill(
       page.getByRole("textbox", { name: "Standing instructions" }),
@@ -282,6 +389,7 @@ describe("ScheduledTasksSettings", () => {
           create: true,
           bot: expect.objectContaining({
             instructions: "Review fixtures",
+            description: "",
             name: "Fixture",
             modelSelection: selection,
             limitMinutes: null,
@@ -292,6 +400,131 @@ describe("ScheduledTasksSettings", () => {
       }),
     );
     expect(state.upsert).not.toHaveBeenCalled();
+  });
+
+  it("supports per-host filtering, History, and owned triggers on the dedicated Bots page", async () => {
+    const selection = setupEffortTask();
+    state.secondary = true;
+    state.botsByEnv = new Map([
+      [
+        environmentId,
+        [
+          {
+            id: "bot-laptop",
+            name: "Laptop Reviewer",
+            description: "",
+            instructions: "Check laptop repos",
+            projectId,
+            modelSelection: selection,
+            enabled: true,
+            threadMode: "new_thread",
+            scheduling: "disabled",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            limitMinutes: null,
+          },
+        ],
+      ],
+      [
+        secondaryId,
+        [
+          {
+            id: "bot-secondary",
+            name: "Server Watcher",
+            description: "",
+            instructions: "Check server health",
+            projectId: secondaryProjectId,
+            modelSelection: selection,
+            enabled: true,
+            threadMode: "new_thread",
+            scheduling: "disabled",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            limitMinutes: null,
+          },
+        ],
+      ],
+    ]);
+    state.tasksByEnv = new Map([
+      [
+        environmentId,
+        [
+          task,
+          {
+            ...task,
+            id: ScheduledTaskId.make("trigger"),
+            title: "Morning",
+            botId: "bot-laptop",
+            threadId: null,
+          },
+        ],
+      ],
+      [secondaryId, []],
+    ]);
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Laptop Reviewer")).toBeVisible();
+    await expect.element(screen.getByText("Server Watcher")).toBeVisible();
+    await expect.element(screen.getByText("Trigger · Morning")).toBeVisible();
+
+    await screen.getByRole("button", { name: "History" }).first().click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: { type: "history", id: "bot-laptop", offset: 0 },
+      }),
+    );
+    await expect.element(screen.getByText("No runs yet.")).toBeVisible();
+
+    state.selectedEnvironmentId = secondaryId;
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByText("Server Watcher")).toBeVisible();
+    expect(screen.getByText("Laptop Reviewer").query()).toBeNull();
+    expect(screen.getByText("Trigger · Morning").query()).toBeNull();
+  });
+
+  it("opens an owned trigger deep link on /settings/bots and redirects standalone task links safely", async () => {
+    const selection = setupEffortTask();
+    const triggerId = ScheduledTaskId.make("deep-trigger");
+    state.bots = [
+      {
+        id: "fixture",
+        name: "Reviewer",
+        description: "",
+        instructions: "Check issues",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.tasks = [
+      ...state.tasks,
+      {
+        ...task,
+        id: triggerId,
+        title: "Deep trigger",
+        botId: "fixture",
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(
+      <BotsSettings environmentId={environmentId} taskId={triggerId} />,
+      { router: "/settings/bots" },
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/bots"));
+
+    await screen.rerender(<BotsSettings environmentId={environmentId} taskId={task.id} />);
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe("/settings/scheduled-tasks"),
+    );
   });
 
   it("opens an owned trigger from the directory without copying instructions or exposing model overrides", async () => {
@@ -322,25 +555,566 @@ describe("ScheduledTasksSettings", () => {
         threadId: null,
       },
     ];
-    await using screen = await render(<ScheduledTasksSettings />);
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
     await expect.element(screen.getByText("Trigger · Morning")).toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Edit", exact: true }).first())
       .toBeVisible();
     await screen.getByRole("button", { name: "Add trigger" }).click();
-    await expect.element(page.getByRole("heading", { name: "Add trigger" })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "New trigger" })).toBeVisible();
+    await expect.element(page.getByText("Next 3 runs")).toBeVisible();
+    await page.getByRole("button", { name: "Optional assignment for this trigger" }).click();
     await expect
-      .element(page.getByRole("textbox", { name: "Optional assignment and context" }))
+      .element(page.getByRole("textbox", { name: "Optional assignment for this trigger" }))
       .toHaveValue("");
     expect(page.getByRole("dialog").getByText("Model", { exact: true }).query()).toBeNull();
     await page.getByRole("button", { name: "Save trigger" }).click();
     await vi.waitFor(() =>
       expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
         environmentId,
-        input: expect.objectContaining({ botId: "fixture", prompt: "", modelSelection: selection }),
+        input: expect.objectContaining({
+          botId: "fixture",
+          title: "Every 30 minutes",
+          prompt: "",
+          modelSelection: selection,
+        }),
       }),
     );
     expect(state.bot).not.toHaveBeenCalled();
+  });
+
+  it("creates a Bot with triggers, retries a failed trigger without duplicating the Bot, and saves advertised skills and cloud mode", async () => {
+    setupEffortTask();
+    state.botFeatures = { skills: true, cloud: true };
+    state.upsert
+      .mockReturnValueOnce(Effect.succeed({ id: ScheduledTaskId.make("t1") }))
+      .mockReturnValueOnce(
+        Effect.fail(new ScheduledTaskError({ message: "Webhook temporarily unavailable" })),
+      )
+      .mockReturnValueOnce(Effect.succeed({ id: ScheduledTaskId.make("t2") }));
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Joker");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Tell a fresh joke",
+    );
+
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "1 hr" }).click();
+    await expect.element(page.getByText("Next 3 runs")).toBeVisible();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await expect.element(page.getByText("Every 1 hour", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Disk alert");
+    await page.getByRole("button", { name: "Webhook" }).click();
+    await page.getByRole("button", { name: "Optional assignment for this trigger" }).click();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Optional assignment for this trigger" }),
+      "Joke about low disk space",
+    );
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await expect.element(page.getByText("Disk alert", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: /Run settings/ }).click();
+    const cloudSelect = page.getByRole("combobox", { name: "Cloudflare execution" });
+    cloudSelect.element().scrollIntoView({ block: "center" });
+    await cloudSelect.click();
+    await page.getByRole("option", { name: "Cloud · Pinned host" }).click();
+    await userEvent.fill(page.getByLabelText("Assigned skills"), "file-pr");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await expect.element(page.getByText(/Bot saved, but 1 trigger change failed/)).toBeVisible();
+    expect(state.bot).toHaveBeenCalledTimes(1);
+    expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: {
+        type: "save",
+        create: true,
+        bot: expect.objectContaining({
+          name: "Joker",
+          skills: ["file-pr"],
+          cloudMode: "pinned",
+        }),
+      },
+    });
+    expect(state.upsert).toHaveBeenCalledTimes(2);
+    const secondUpsert = state.upsert.mock.calls[1]?.[1] as { input?: { id?: string } } | undefined;
+    const failedTriggerId = secondUpsert?.input?.id;
+    expect(failedTriggerId).toBeTruthy();
+
+    await page.getByRole("button", { name: "Retry save" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(3));
+    expect(state.bot).toHaveBeenCalledTimes(1);
+    expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: failedTriggerId,
+        title: "Disk alert",
+        prompt: "Joke about low disk space",
+      }),
+    });
+  });
+
+  it("edits a Bot with existing triggers, independently toggling one and removing another without re-upserting untouched triggers", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-edit",
+        name: "Ops Bot",
+        description: "Watches services",
+        instructions: "Check service status",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "self",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: 15,
+      },
+    ];
+    state.tasks = [
+      ...state.tasks,
+      {
+        ...task,
+        id: ScheduledTaskId.make("keep-clean"),
+        title: "Untouched check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("toggle-me"),
+        title: "Hourly check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("remove-me"),
+        title: "Old check",
+        botId: "bot-edit",
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    expect(screen.getByText("Watches services").query()).toBeNull();
+    expect(screen.getByText("Check service status").query()).toBeNull();
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText("Watches services").query()).toBeNull();
+    await expect.element(page.getByText("Untouched check", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Hourly check", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Old check", { exact: true })).toBeVisible();
+
+    await page.getByRole("switch", { name: "Enable Hourly check" }).click();
+
+    await page.getByRole("button", { name: "Edit Old check" }).click();
+    await page.getByRole("button", { name: "Remove trigger" }).click();
+    await page.getByRole("button", { name: "Confirm removal" }).click();
+    expect(page.getByText("Old check", { exact: true }).query()).toBeNull();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          id: ScheduledTaskId.make("toggle-me"),
+          requireExisting: true,
+          enabled: false,
+        }),
+      }),
+    );
+    expect(state.remove).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+      environmentId,
+      input: { id: ScheduledTaskId.make("remove-me") },
+    });
+    expect(state.bot).not.toHaveBeenCalled();
+  });
+
+  it("hides legacy Bot description in the directory and editor while preserving it opaquely when saving Bot edits", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-legacy-desc",
+        name: "Ops Bot",
+        description: "Legacy old-host metadata",
+        instructions: "Check service status",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "self",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: 15,
+      },
+    ];
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    expect(screen.getByText("Legacy old-host metadata").query()).toBeNull();
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText("Legacy old-host metadata").query()).toBeNull();
+
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Ops Bot v2");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Check status and alert",
+    );
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: {
+          type: "save",
+          create: false,
+          bot: expect.objectContaining({
+            id: "bot-legacy-desc",
+            name: "Ops Bot v2",
+            instructions: "Check status and alert",
+            description: "Legacy old-host metadata",
+          }),
+        },
+      }),
+    );
+  });
+
+  it("keeps edits dirty when updating an existing Bot fails so retrying re-dispatches the Bot update", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-retry",
+        name: "Ops Bot",
+        description: "",
+        instructions: "Initial instructions",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.bot
+      .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "Temporary host error" })))
+      .mockReturnValueOnce(Effect.succeed({ runs: [] }));
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Updated instructions",
+    );
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await expect.element(page.getByText("Could not save Bot")).toBeVisible();
+    await expect.element(page.getByText(/Temporary host error/).first()).toBeVisible();
+    expect(state.bot).toHaveBeenCalledTimes(1);
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.bot).toHaveBeenCalledTimes(2));
+    expect(state.bot).toHaveBeenLastCalledWith(expect.anything(), {
+      environmentId,
+      input: {
+        type: "save",
+        create: false,
+        bot: expect.objectContaining({
+          id: "bot-retry",
+          instructions: "Updated instructions",
+          description: "",
+        }),
+      },
+    });
+  });
+
+  it("shows human-readable durations for Bot triggers in directory and preserves 90-second intervals and remote HMAC on edit", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-dur",
+        name: "Health Bot",
+        description: "",
+        instructions: "Check health",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    const botSixHour: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-6h"),
+      title: "Six-hour sweep",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "interval", everyMs: 6 * 60 * 60_000 },
+    };
+    const botNinetySec: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-90s"),
+      title: "Fast probe",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "interval", everyMs: 90_000 },
+    };
+    const botWebhook: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-hook"),
+      title: "Deploy hook",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "webhook", signature: null },
+      webhook: { path: "/api/hooks/bot-hook/tok", url: null, hasSecret: false },
+    };
+    const standaloneSixHour: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("standalone-6h"),
+      title: "Standalone six-hour",
+      schedule: { type: "interval", everyMs: 6 * 60 * 60_000 },
+    };
+    state.tasks = [standaloneSixHour, botSixHour, botNinetySec, botWebhook];
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText(/Every 6 hours/)).toBeVisible();
+    await expect.element(screen.getByText(/Every 90 seconds/)).toBeVisible();
+    expect(screen.getByText("Standalone six-hour").query()).toBeNull();
+
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+
+    state.tasks = state.tasks.map((entry) =>
+      entry.id === botWebhook.id
+        ? {
+            ...entry,
+            schedule: {
+              type: "webhook",
+              signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+            },
+            webhook: { path: "/api/hooks/bot-hook/tok", url: null, hasSecret: true },
+          }
+        : entry,
+    );
+
+    await page.getByRole("button", { name: "Edit Fast probe" }).click();
+    await expect
+      .element(page.getByText(/Keeping existing interval \(Every 90 seconds\)/))
+      .toBeVisible();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Fast probe v2");
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
+    await page.getByRole("button", { name: "Edit Deploy hook" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Deploy hook v2");
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(2));
+
+    expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: botNinetySec.id,
+        title: "Fast probe v2",
+        schedule: { type: "interval", everyMs: 90_000 },
+      }),
+    });
+    expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: botWebhook.id,
+        title: "Deploy hook v2",
+        schedule: { type: "webhook" },
+      }),
+    });
+    const webhookCall = state.upsert.mock.calls.find(
+      (call) => (call[1] as { input?: { id?: string } })?.input?.id === botWebhook.id,
+    );
+    const webhookSchedule = (
+      webhookCall?.[1] as { input?: { schedule?: Record<string, unknown> } } | undefined
+    )?.input?.schedule;
+    expect(webhookSchedule).toEqual({ type: "webhook" });
+    expect(webhookSchedule).not.toHaveProperty("signature");
+    expect(webhookSchedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(webhookSchedule).not.toHaveProperty("dedupe");
+    expect(webhookSchedule).not.toHaveProperty("filters");
+  });
+
+  it("persists generated title on partial save so removing a failed unnamed trigger never reuses (2)", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    state.bots = [];
+    state.upsert
+      .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "first failed" })))
+      .mockReturnValueOnce(Effect.undefined)
+      .mockReturnValueOnce(Effect.undefined);
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Retry Bot");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Check status.",
+    );
+
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(2));
+    expect(state.upsert).toHaveBeenNthCalledWith(1, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes" }),
+    });
+    expect(state.upsert).toHaveBeenNthCalledWith(2, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes (2)" }),
+    });
+
+    await page.getByRole("button", { name: "Edit Every 30 minutes", exact: true }).click();
+    await page.getByRole("button", { name: "Remove trigger" }).click();
+    await page.getByRole("button", { name: "Confirm removal" }).click();
+
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+
+    await expect.element(page.getByText("Every 30 minutes (2)", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Every 30 minutes", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(3));
+    expect(state.upsert).toHaveBeenNthCalledWith(3, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes" }),
+    });
+  });
+
+  it("suppresses promised next run for triggers of a paused Bot while keeping cadence and individual trigger state clear", async () => {
+    const selection = setupEffortTask();
+    const nextRunAt = "2027-10-23T02:12:00.000Z";
+    const jokerBot = {
+      id: "bot-joker",
+      name: "Joker",
+      description: "",
+      instructions: "Tell a joke",
+      projectId,
+      modelSelection: selection,
+      enabled: false,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      limitMinutes: null,
+    };
+    state.bots = [jokerBot];
+    state.tasks = [
+      {
+        ...task,
+        id: ScheduledTaskId.make("joker-enabled"),
+        botId: jokerBot.id,
+        title: "Joke cadence",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        nextRunAt,
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("joker-paused"),
+        botId: jokerBot.id,
+        title: "Muted joke",
+        enabled: false,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        nextRunAt: null,
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Every 6 hours · Paused (Bot paused)")).toBeVisible();
+    await expect.element(screen.getByText("Every 6 hours · Paused", { exact: true })).toBeVisible();
+    expect(screen.getByText(/Next run/).query()).toBeNull();
+    await expect.element(screen.getByRole("switch", { name: "Enable Joke cadence" })).toBeChecked();
+    await expect
+      .element(screen.getByRole("switch", { name: "Enable Muted joke" }))
+      .not.toBeChecked();
+
+    state.bots = [{ ...jokerBot, enabled: true }];
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByText(/Every 6 hours · Next run/)).toBeVisible();
+  });
+});
+
+describe("ScheduledTasksSettings", () => {
+  it("renders exclusively standalone scheduled tasks without Bots directory or leaked Bot triggers, and redirects legacy Bot trigger links", async () => {
+    const selection = setupEffortTask();
+    const botTriggerId = ScheduledTaskId.make("bot-trigger-1");
+    state.bots = [
+      {
+        id: "bot-ops",
+        name: "Ops Bot",
+        description: "",
+        instructions: "Check health",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.tasks = [
+      {
+        ...task,
+        id: ScheduledTaskId.make("standalone-6h"),
+        title: "Standalone six-hour",
+        schedule: { type: "interval", everyMs: 6 * 60 * 60_000 },
+      },
+      {
+        ...task,
+        id: botTriggerId,
+        title: "Morning bot trigger",
+        botId: "bot-ops",
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(<ScheduledTasksSettings />, {
+      router: "/settings/scheduled-tasks",
+    });
+    await expect
+      .element(screen.getByRole("heading", { name: "Scheduled tasks", exact: true }))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "New task" })).toBeVisible();
+    await expect.element(screen.getByText("Standalone six-hour")).toBeVisible();
+    await expect.element(screen.getByText(/Every 360 min/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "New Bot" }).query()).toBeNull();
+    expect(screen.getByText("Ops Bot").query()).toBeNull();
+    expect(screen.getByText(/Morning bot trigger/).query()).toBeNull();
+
+    // A saved /settings/scheduled-tasks?taskId=<botTriggerId> URL redirects to /settings/bots.
+    await screen.rerender(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={botTriggerId} />,
+    );
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/bots"));
+    expect(page.getByRole("dialog").query()).toBeNull();
   });
 
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {

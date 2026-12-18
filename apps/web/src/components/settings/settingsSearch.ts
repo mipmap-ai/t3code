@@ -34,6 +34,7 @@ export type SettingsPath =
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
+  | "/settings/bots"
   | "/settings/scheduled-tasks"
   | "/settings/source-control"
   | "/settings/worktrees"
@@ -117,7 +118,8 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
-  "/settings/scheduled-tasks": msg("Bots and scheduled tasks"),
+  "/settings/bots": msg("Bots"),
+  "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
@@ -169,6 +171,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
+      "/settings/bots",
       "/settings/scheduled-tasks",
     ],
   },
@@ -1361,9 +1364,19 @@ const SETTINGS_SEARCH_ITEMS = [
     providerSettingsOnly: true,
   },
   {
+    id: "bots",
+    title: msg("Bots"),
+    to: "/settings/bots",
+    searchTerms: [
+      msg("New Bot"),
+      msg("Add trigger"),
+      msg("Standing instructions"),
+      msg("Run history"),
+    ],
+  },
+  {
     id: "scheduled-tasks",
-    searchTerms: [msg("Bots"), msg("Scheduled tasks"), msg("New Bot"), msg("Add trigger")],
-    title: msg("Bots and scheduled tasks"),
+    title: msg("Scheduled tasks"),
     to: "/settings/scheduled-tasks",
   },
   {
@@ -1834,6 +1847,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/connections": "connections",
   "/settings/access": "connections",
   "/settings/secrets": null,
+  "/settings/bots": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
   "/settings/maintenance": null,
@@ -1852,6 +1866,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/scheduled-tasks",
   ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
 // Section anchors that moved but are not search results themselves.

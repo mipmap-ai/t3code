@@ -5,6 +5,7 @@ import {
   incompleteTrigger,
   schedulingLabels,
 } from "@t3tools/client-runtime/bot-editor";
+import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -17,7 +18,6 @@ import {
   CalendarClockIcon,
   ChevronDownIcon,
   Clock3Icon,
-  CopyIcon,
   FlaskConicalIcon,
   InboxIcon,
   MessageSquareIcon,
@@ -29,7 +29,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -43,11 +43,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   DEFAULT_WEBHOOK_PROMPT,
-  emptyWebhookFilterDraft,
   parseWebhookFilterDrafts,
-  removeWebhookFilterDraft,
-  WEBHOOK_FILTER_OPS,
-  type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import {
   nextLocalHour,
@@ -56,7 +52,6 @@ import {
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
-  MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
@@ -73,19 +68,13 @@ import { m } from "../../i18n/messages";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
-import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
 import { requestConfirmDialog } from "../../confirmDialog";
-import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useNavigate } from "@tanstack/react-router";
 import { ScheduledRelativeLabel } from "./ScheduledRelativeLabel";
-import {
-  useEnvironment,
-  useEnvironmentHttpBaseUrl,
-  type EnvironmentPresentation,
-} from "../../state/environments";
+import { useEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import { useProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { BotDirectory, ScheduledTaskThreadLink } from "./BotDirectory";
+import { ScheduledTaskThreadLink } from "./BotDirectory";
+import { WebhookEndpointField, WebhookFiltersField } from "./ScheduledTaskWebhookFields";
 import { projectEnvironment } from "../../state/projects";
 import { randomUUID } from "../../lib/utils";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -268,106 +257,6 @@ const TASK_TEMPLATES = [
   draft: Partial<DraftState>;
 }[];
 
-function WebhookFiltersField({
-  filters,
-  onChange,
-}: {
-  filters: ReadonlyArray<WebhookFilterDraft>;
-  onChange: (filters: ReadonlyArray<WebhookFilterDraft>) => void;
-}) {
-  const gt = useGT();
-  const messages = useMessages();
-  const update = (index: number, patch: Partial<WebhookFilterDraft>) =>
-    onChange(filters.map((filter, at) => (at === index ? { ...filter, ...patch } : filter)));
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <Label>
-            <T>Filters</T>
-          </Label>
-          <p className="text-sm text-muted-foreground">
-            <T>
-              Run only when every filter matches. Other requests are logged as filtered. Separate
-              “is one of” values with commas; a value can't contain a comma.
-            </T>
-          </p>
-        </div>
-        <Button
-          className="shrink-0"
-          variant="outline"
-          size="sm"
-          disabled={filters.length >= MAX_WEBHOOK_FILTERS}
-          onClick={() => onChange([...filters, emptyWebhookFilterDraft()])}
-        >
-          <PlusIcon />
-          <T>Add filter</T>
-        </Button>
-      </div>
-      {filters.map((filter, index) => (
-        // Always stacked: the dialog stays narrow on wide windows, so a single line
-        // would cut off typical paths and values. The grid wrappers size each control
-        // without restyling it; a grid item stretches to its minmax(0, 1fr) track.
-        <div key={filter.id} className="space-y-2 pt-1">
-          <div className="flex items-center gap-2">
-            <div className="grid min-w-0 flex-1 grid-cols-1">
-              <Input
-                aria-label={gt`Filter ${{ number: index + 1 }} path`}
-                placeholder="body.action"
-                value={filter.path}
-                onChange={(event) => update(index, { path: event.target.value })}
-              />
-            </div>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={gt`Remove filter ${{ number: index + 1 }}`}
-              onClick={() => onChange(removeWebhookFilterDraft(filters, filter.id))}
-            >
-              <Trash2Icon />
-            </Button>
-          </div>
-          <div className="flex items-center gap-2">
-            <Select
-              value={filter.op}
-              onValueChange={(op) => {
-                const known = WEBHOOK_FILTER_OPS.find((option) => option.op === op);
-                if (known) update(index, { op: known.op });
-              }}
-            >
-              <div className="grid w-44 shrink-0 grid-cols-1">
-                <SelectTrigger size="sm" aria-label={gt`Filter ${{ number: index + 1 }} test`}>
-                  <SelectValue>
-                    {messages(WEBHOOK_FILTER_OPS.find((option) => option.op === filter.op)?.label)}
-                  </SelectValue>
-                </SelectTrigger>
-              </div>
-              <SelectPopup>
-                {WEBHOOK_FILTER_OPS.map((option) => (
-                  <SelectItem key={option.op} value={option.op}>
-                    {messages(option.label)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-            {filter.op === "exists" ? null : (
-              <div className="grid min-w-0 flex-1 grid-cols-1">
-                <Input
-                  aria-label={gt`Filter ${{ number: index + 1 }} value`}
-                  // oxlint-disable-next-line t3code/no-untranslated-copy -- webhook action values, matched literally
-                  placeholder={filter.op === "in" ? "opened, reopened" : "opened"}
-                  value={filter.value}
-                  onChange={(event) => update(index, { value: event.target.value })}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function Field({
   label,
   hint,
@@ -449,12 +338,31 @@ export function ScheduledTasksSettings(target: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: linkedEnvironmentId, input: {} })
       : null,
   );
-  const linkedTask = linkedTasksQuery.data?.tasks.find(
-    (task) =>
-      task.id === target.taskId &&
-      linkedEnvironmentId !== undefined &&
-      matchesScheduledTaskScope(scope, linkedEnvironmentId, task.projectId),
-  );
+  const rawLinkedTask = linkedTasksQuery.data?.tasks.find((task) => task.id === target.taskId);
+  const linkedTask =
+    rawLinkedTask &&
+    !rawLinkedTask.botId &&
+    linkedEnvironmentId !== undefined &&
+    matchesScheduledTaskScope(scope, linkedEnvironmentId, rawLinkedTask.projectId)
+      ? rawLinkedTask
+      : undefined;
+  const redirectBotTaskId =
+    rawLinkedTask?.botId && linkedEnvironmentId !== undefined ? rawLinkedTask.id : undefined;
+  const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects saved or legacy Bot-trigger taskId URLs from /settings/scheduled-tasks to /settings/bots
+  useEffect(() => {
+    if (editor !== null || redirectBotTaskId === undefined || linkedEnvironmentId === undefined)
+      return;
+    void navigate({
+      to: "/settings/bots",
+      search: (prev) => ({
+        ...prev,
+        environmentId: linkedEnvironmentId,
+        taskId: redirectBotTaskId,
+      }),
+      replace: true,
+    });
+  }, [editor, linkedEnvironmentId, navigate, redirectBotTaskId]);
   // A `taskId` link opens its editor once, the first time the task loads. The editor then owns
   // the session until close, so a disconnect that disables the query cannot drop unsaved edits.
   // An editor the user already opened wins: a late-loading link must not replace its draft.
@@ -464,9 +372,10 @@ export function ScheduledTasksSettings(target: {
   }
   if (linkedTask && linkedEnvironmentId !== undefined && openedLinkTaskId !== target.taskId) {
     setOpenedLinkTaskId(target.taskId);
-    if (editor === null) setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
+    if (editor === null) {
+      setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
+    }
   }
-  const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
   const closeEditor = () => {
     setEditor(null);
     if (target.taskId === undefined) return;
@@ -494,84 +403,68 @@ export function ScheduledTasksSettings(target: {
     : undefined;
   return (
     <SettingsPageContainer>
-      <SettingsSection {...setting("scheduled-tasks")} variant="plain">
-        {connectedEnvironments.map((entry) => (
-          <BotDirectory
-            key={entry.environmentId}
-            environment={entry}
-            renderTrigger={(task, timeZone) => (
-              <ScheduledTaskRow
-                key={task.id}
-                task={task}
-                timeZone={timeZone}
-                environmentId={entry.environmentId}
-                onEdit={() => openForEdit(entry.environmentId, task)}
-              />
-            )}
-            edit={(template) =>
-              setEditor({ environmentId: entry.environmentId, task: null, template })
+      <SettingsSection
+        {...setting("scheduled-tasks")}
+        variant="plain"
+        headerAction={
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={!creationEnvironment}
+            onClick={() =>
+              creationEnvironment &&
+              setEditor({ environmentId: creationEnvironment.environmentId, task: null })
             }
-          />
-        ))}
-        <SettingsSection
-          title={gt`Standalone tasks`}
-          variant="plain"
-          headerAction={
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              disabled={!creationEnvironment}
-              onClick={() =>
-                creationEnvironment &&
-                setEditor({ environmentId: creationEnvironment.environmentId, task: null })
-              }
-            >
-              <PlusIcon className="size-3" />
-              <T>New task</T>
-            </Button>
-          }
-        >
-          {scope.kind === "unavailable" ? (
-            <SettingsSection title={gt`Unavailable selection`}>
-              <SettingsRow title={scope.message} />
-            </SettingsSection>
-          ) : environments.length === 0 ? (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia variant="icon">
-                  <Clock3Icon />
-                </EmptyMedia>
-                <EmptyTitle>
-                  <T>No environments available</T>
-                </EmptyTitle>
-                <EmptyDescription>
-                  <T>Connect an environment to manage scheduled tasks.</T>
-                </EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : environments.length > 1 ? (
-            <div className="space-y-8">
-              <ScheduledTaskEnvironmentList
-                environmentId={linkedEnvironmentId}
-                taskId={target.taskId}
+          >
+            <PlusIcon className="size-3" />
+            <T>New task</T>
+          </Button>
+        }
+      >
+        {scope.kind === "unavailable" ? (
+          <SettingsSection title={gt`Unavailable selection`}>
+            <SettingsRow title={scope.message} />
+          </SettingsSection>
+        ) : environments.length === 0 ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Clock3Icon />
+              </EmptyMedia>
+              <EmptyTitle>
+                <T>No environments available</T>
+              </EmptyTitle>
+              <EmptyDescription>
+                <T>Connect an environment to manage scheduled tasks.</T>
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : environments.length > 1 ? (
+          <div className="space-y-8">
+            <ScheduledTaskEnvironmentList
+              environmentId={linkedEnvironmentId}
+              taskId={redirectBotTaskId ? undefined : target.taskId}
+              onEdit={openForEdit}
+              onUseTemplate={openCreationTemplate}
+            />
+          </div>
+        ) : (
+          <div className="space-y-8">
+            {environments.map((entry) => (
+              <ScheduledTaskEnvironmentSection
+                key={entry.environmentId}
+                environment={entry}
+                taskId={
+                  !redirectBotTaskId && linkedEnvironmentId === entry.environmentId
+                    ? target.taskId
+                    : undefined
+                }
                 onEdit={openForEdit}
                 onUseTemplate={openCreationTemplate}
               />
-            </div>
-          ) : (
-            <div className="space-y-8">
-              {environments.map((entry) => (
-                <ScheduledTaskEnvironmentSection
-                  key={entry.environmentId}
-                  environment={entry}
-                  taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
-                  onEdit={openForEdit}
-                  onUseTemplate={openCreationTemplate}
-                />
-              ))}
-            </div>
-          )}
-        </SettingsSection>
+            ))}
+          </div>
+        )}
       </SettingsSection>
       {editor ? (
         <ScheduledTaskEditorDialog
@@ -948,15 +841,17 @@ function ScheduledTaskRowsSkeleton() {
   );
 }
 
-function ScheduledTaskRow({
+export function ScheduledTaskRow({
   environmentId,
   task,
   timeZone,
+  ownerPaused = false,
   onEdit,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
   readonly timeZone: string | undefined;
+  readonly ownerPaused?: boolean | undefined;
   readonly onEdit: () => void;
 }) {
   const messages = useMessages();
@@ -1017,19 +912,23 @@ function ScheduledTaskRow({
       status={
         <div className="flex flex-wrap items-center gap-2">
           <span>
-            {scheduleLabel(
-              task.schedule,
-              timestampFormat,
-              timeZone,
-              task.nextRunAt,
-              messages,
-              locale,
-            )}{" "}
+            {task.botId && task.schedule.type === "interval"
+              ? formatBotIntervalSummary(task.schedule.everyMs, messages)
+              : scheduleLabel(
+                  task.schedule,
+                  timestampFormat,
+                  timeZone,
+                  task.nextRunAt,
+                  messages,
+                  locale,
+                )}{" "}
             ·{" "}
             {task.blockedByPolicy !== undefined ? (
               task.blockedByPolicy
             ) : !task.enabled ? (
               gt`Paused`
+            ) : ownerPaused ? (
+              gt`Paused (Bot paused)`
             ) : isWebhook ? (
               gt`Listening`
             ) : task.nextRunAt ? (
@@ -1303,112 +1202,6 @@ function DeliveryBlock({ title, children }: { title: string; children: ReactNode
         {children}
       </pre>
     </div>
-  );
-}
-
-function WebhookEndpointField({
-  environmentId,
-  task,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly task: ScheduledTask | null;
-}) {
-  const gt = useGT();
-  const messages = useMessages();
-  const canRotate = useAtomValue(
-    serverEnvironment.rotateScheduledTaskWebhookToken.permissionAtom(environmentId),
-  );
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
-  const { copyToClipboard, isCopied } = useCopyToClipboard({
-    target: {
-      target: "webhook URL",
-      unavailableMessage: msg("Clipboard API is unavailable while copying webhook URL."),
-      failureMessage: msg("Failed to copy webhook URL to the clipboard."),
-    },
-  });
-  const rotate = useAtomCommand(serverEnvironment.rotateScheduledTaskWebhookToken, {
-    label: "scheduled task rotate webhook token",
-  });
-  const [rotating, setRotating] = useState(false);
-  const endpoint = task?.webhook;
-  if (!task || !endpoint) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        <T>The URL appears after you save.</T>
-      </p>
-    );
-  }
-  const { address: url, copyable, note } = webhookAddress(endpoint, httpBaseUrl, messages);
-  const rotateUrl = async () => {
-    const confirmed =
-      (await requestConfirmDialog(
-        `${gt`Rotate this webhook URL?`}\n${gt`The current URL stops working.`}`,
-        {
-          variant: "destructive",
-        },
-      )) ?? window.confirm(gt`Rotate this webhook URL? The current URL stops working.`);
-    if (!confirmed) return;
-    setRotating(true);
-    const result = await rotate({ environmentId, input: { id: task.id } });
-    setRotating(false);
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not rotate webhook URL`,
-          description: String(squashAtomCommandFailure(result)),
-        }),
-      );
-    }
-  };
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-center gap-2">
-        <Input
-          readOnly
-          aria-label={gt`Webhook URL`}
-          value={url}
-          onFocus={(event) => event.currentTarget.select()}
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          type="button"
-          disabled={!copyable}
-          onClick={() => copyToClipboard(url, undefined)}
-        >
-          <CopyIcon />
-          {isCopied ? gt`Copied` : gt`Copy`}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          type="button"
-          disabled={rotating || !canRotate}
-          onClick={() => void rotateUrl()}
-        >
-          <T context="verb, replace the webhook URL">Rotate</T>
-        </Button>
-      </div>
-      {note !== null ? <p className="text-xs text-muted-foreground">{note}</p> : null}
-      {endpoint.url !== null ? <WebhookDeliveryMode environmentId={environmentId} /> : null}
-    </div>
-  );
-}
-
-function WebhookDeliveryMode({ environmentId }: { readonly environmentId: EnvironmentId }) {
-  const gt = useGT();
-  const cloudLink = usePrimaryCloudLinkState();
-  if (cloudLink.target?.environmentId !== environmentId || cloudLink.data === null) return null;
-  return (
-    <p className="text-xs text-muted-foreground">
-      {cloudLink.data.holdWebhooksWhileOffline
-        ? gt`Held for up to 24 hours while this environment is offline. `
-        : gt`Forwarded live. Requests fail while this environment is offline. `}
-      <Link to="/settings/access" className="underline underline-offset-2">
-        <T>Change in Sharing & access</T>
-      </Link>
-    </p>
   );
 }
 
@@ -1810,7 +1603,7 @@ function ScheduledTaskEditorForm({
             id: draft.bot?.id ?? randomUUID(),
             name: draft.title.trim(),
             instructions: draft.prompt.trim(),
-            description: draft.description ?? "",
+            description: draft.bot?.description ?? "",
             limitMinutes,
             scheduling: draft.scheduling ?? "disabled",
             threadMode: draft.threadMode,
@@ -2042,12 +1835,6 @@ function ScheduledTaskEditorForm({
 
           {isBot ? (
             <>
-              <Field label={gt`Description`}>
-                <Input
-                  value={draft.description ?? ""}
-                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                />
-              </Field>
               <Field label={gt`Maximum run time (minutes)`}>
                 <Input
                   type="number"

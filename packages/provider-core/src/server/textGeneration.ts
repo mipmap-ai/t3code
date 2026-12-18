@@ -73,6 +73,8 @@ export interface ThreadTitleGenerationInput {
   forkSource?: ThreadTitleForkSource | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
+  /** Optional character cap for custom callers (e.g. Bot search profiles); omit for standard 120-char thread titles. */
+  maxTitleChars?: number | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

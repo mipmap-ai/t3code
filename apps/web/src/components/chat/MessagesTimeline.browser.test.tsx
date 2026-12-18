@@ -280,7 +280,9 @@ async function click(element: HTMLElement) {
   await act(async () => element.click());
 }
 
-function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: string }> } = {}) {
+function setup({
+  scheduledTasks = [] as ReadonlyArray<{ id: string; title: string; botId?: string }>,
+} = {}) {
   environmentQuery.error = "Pull request not found";
   environmentQuery.data = { tasks: scheduledTasks };
 }
@@ -969,9 +971,10 @@ describe("MessagesTimeline messages", () => {
     await vi.waitFor(() => {
       expect(screen.text()).toContain("Parent turn 29:");
       expect(end() - viewport.scrollTop).toBeLessThanOrEqual(1);
+      // Browsers can update scrollTop a frame before delivering the scroll event.
+      expect(shortfalls.length).toBeGreaterThan(0);
     });
 
-    expect(shortfalls.length).toBeGreaterThan(0);
     expect(shortfalls).toEqual(shortfalls.map(() => 0));
   });
 
@@ -1421,8 +1424,22 @@ describe("MessagesTimeline automation prompts", () => {
     const link = [...screen.container.querySelectorAll("a")].find(
       (anchor) => anchor.textContent === "Open automation",
     );
+    expect(link?.getAttribute("href")).toContain("/settings/scheduled-tasks");
     expect(link?.getAttribute("href")).toContain(`taskId=${TASK_ID}`);
     expect(screen.buttons(/copy/i)).not.toHaveLength(0);
+  });
+
+  it("links Bot-owned automation prompts to Settings > Bots", async () => {
+    setup({ scheduledTasks: [{ id: TASK_ID, title: "Morning sweep", botId: "bot-1" }] });
+    await using screen = await renderTimeline([
+      message(AUTOMATION_PROMPT, { scheduledTaskId: TASK_ID }),
+    ]);
+    await click(screen.button(/^Automation/));
+    const link = [...screen.container.querySelectorAll("a")].find(
+      (anchor) => anchor.textContent === "Open automation",
+    );
+    expect(link?.getAttribute("href")).toContain("/settings/bots");
+    expect(link?.getAttribute("href")).toContain(`taskId=${TASK_ID}`);
   });
 });
 

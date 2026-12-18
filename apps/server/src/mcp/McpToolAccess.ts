@@ -338,6 +338,32 @@ export const either = <P, A, E, R, A2, E2, R2>(
   );
 };
 
+export class LocalEnvironmentPinned extends Context.Reference<boolean>(
+  "t3/mcp/McpToolAccess/LocalEnvironmentPinned",
+  { defaultValue: () => false },
+) {}
+
+/**
+ * `declaration`, whose remote check also runs `preflight` before forwarding
+ * to a linked environment, so origin-side caller restrictions (such as Bot or
+ * subagent provenance) cannot be bypassed by explicitly passing `environmentId`.
+ */
+export const beforeForwarding = <P, A, E, R>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  preflight: (
+    params: P,
+  ) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>,
+) => {
+  const existing = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    checkedHandler(declaration),
+    existing === undefined
+      ? undefined
+      : (params: P) => existing(params).pipe(Effect.andThen(preflight(params))),
+    forwardedOf(declaration) as Forwarded<P, A, E, R> | undefined,
+  );
+};
+
 /**
  * `declaration`, whose result from a linked environment then goes through
  * `forwarded` here, for what this environment records about the call.
@@ -488,7 +514,12 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          const local = here(params);
+          return yield* environmentId === undefined
+            ? local
+            : Effect.provideService(local, LocalEnvironmentPinned, true);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;

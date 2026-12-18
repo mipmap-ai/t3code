@@ -3,6 +3,7 @@ import { projectEnvironment } from "../../state/projects";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import {
+  botCloudModeLabels,
   botRunLabels,
   botHostWarning,
   needsBotHostUpdate,
@@ -10,20 +11,41 @@ import {
   incompleteTrigger,
   botColor,
   groupBotTasks,
+  normalizeBotSkills,
+  readBotCloudMode,
+  readBotFeatures,
+  readBotSkills,
   type BotAction,
+  type BotCloudMode,
   botPreset,
   saveBot,
   schedulingLabels,
 } from "@t3tools/client-runtime/bot-editor";
-import type { UltraBot, BotCommand, BotRun } from "@t3tools/contracts";
+import {
+  botTriggerNeedsSecondPrecision,
+  buildBotTriggerUpsertInput,
+  computeBotTriggerForecast,
+  createEmptyBotTriggerDraft,
+  executeBotSave,
+  formatBotIntervalSummary,
+  resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
+  taskToBotTriggerDraft,
+  validateBotTriggerDraft,
+  type BotTriggerDraft,
+  type BotTriggerMode,
+} from "@t3tools/client-runtime/bot-trigger-draft";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
+import type { UltraBot, BotCommand, BotRun, ProviderInstanceId } from "@t3tools/contracts";
 import { uuidv4 as randomUUID } from "../../lib/uuid";
-import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import * as Dialog from "../../components/ui/Dialog";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
+  managedRuntimeModeDenial,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
@@ -65,7 +87,7 @@ import {
   scheduleTimeZoneLabel,
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { MessageResolver } from "../../i18n/messages";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useFocusEffect, useNavigation, usePreventRemove } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
@@ -93,10 +115,28 @@ import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { useProjects, useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
+import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolveNewTaskBranchLabel } from "../threads/new-task-context-presentation";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
+import {
+  addBotSkill,
+  applyBotSaveResult,
+  availableBotSkills,
+  botRecapText,
+  botTriggerDraftSignature,
+  commitBotTriggerList,
+  countInvalidBotTriggers,
+  formatBotPartialSaveError,
+  formatBotTriggerDetail,
+  isBotFieldsDirty,
+  normalizeFriendlyBotTrigger,
+  removeBotTriggerFromList,
+  toggleBotSkill,
+  type SavedBotTriggerMeta,
+} from "./botFormHelpers";
+import { BotTriggerEditor } from "./components/BotTriggerEditor";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -163,7 +203,9 @@ function describeSchedule(
     );
   }
   if (task.schedule.type === "interval")
-    return formatScheduledTaskInterval(task.schedule.everyMs, resolve);
+    return task.botId
+      ? formatBotIntervalSummary(task.schedule.everyMs, resolve)
+      : formatScheduledTaskInterval(task.schedule.everyMs, resolve);
   const days = task.schedule.weekdays?.length
     ? repeatLabel(task.schedule.weekdays, resolve, locale)
     : resolve(msg("Every day"));
@@ -294,18 +336,22 @@ function SelectRow(props: {
       </View>
     );
   }
+  const accessibilityLabel = gt`${{ label: props.label }}, ${{ value: props.value }}`;
   return (
     <Menu
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       actions={props.actions}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
+      <View
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
         className={
           props.borderTop
-            ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
-            : "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
+            ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3"
+            : "min-h-14 flex-row items-center gap-3 px-4 py-3"
         }
       >
         <Text textRole="body" className="text-foreground">
@@ -318,7 +364,7 @@ function SelectRow(props: {
           tintColorClassName="accent-chevron"
           type="monochrome"
         />
-      </Pressable>
+      </View>
     </Menu>
   );
 }
@@ -463,7 +509,17 @@ function PickerRow(props: {
   );
 }
 
+type AutomationListMode = "bots" | "scheduledTasks";
+
+export function SettingsBotsRouteScreen() {
+  return <SettingsAutomationListRouteScreen mode="bots" />;
+}
+
 export function SettingsScheduledTasksRouteScreen() {
+  return <SettingsAutomationListRouteScreen mode="scheduledTasks" />;
+}
+
+function SettingsAutomationListRouteScreen({ mode }: { readonly mode: AutomationListMode }) {
   const gt = useGT();
   const [now, setNow] = useState(Date.now);
   useFocusEffect(() => {
@@ -489,8 +545,9 @@ export function SettingsScheduledTasksRouteScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const environmentMenu = useSettingsEnvironmentMenu();
+  const title = mode === "bots" ? gt`Bots` : gt`Scheduled tasks`;
   return (
-    <SettingsScreen title={gt`Bots and scheduled tasks`} menus={[environmentMenu]}>
+    <SettingsScreen title={title} menus={[environmentMenu]}>
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -504,6 +561,7 @@ export function SettingsScheduledTasksRouteScreen() {
           visibleEnvironments.map((environment) => (
             <EnvironmentTasks
               key={environment.environmentId}
+              mode={mode}
               environment={environment}
               now={now}
               projectIds={
@@ -515,13 +573,45 @@ export function SettingsScheduledTasksRouteScreen() {
                       )
                       .map((member) => member.project.id) ?? [])
               }
-              onCreate={(action) => {
+              onCreate={(action, existingTriggers) => {
+                const baseDraft = draftForEnvironment(environment.environmentId);
+                const preset = action ? botPreset(action) : {};
+                const botExtras =
+                  action?.kind === "new"
+                    ? {
+                        botDraftId: randomUUID(),
+                        botBaseline: null,
+                        botTriggers: [] as readonly BotTriggerDraft[],
+                        removedBotTriggerIds: [],
+                        botSaveFailure: null,
+                        botTriggerErrors: undefined,
+                      }
+                    : action?.kind === "edit"
+                      ? (() => {
+                          const loadedTriggers = (existingTriggers ?? []).map(
+                            taskToBotTriggerDraft,
+                          );
+                          const botTriggerBaselines = Object.fromEntries(
+                            loadedTriggers.map((entry) => [entry.id, entry]),
+                          );
+                          return {
+                            botDraftId: action.bot.id,
+                            botBaseline: action.bot,
+                            botTriggers: loadedTriggers,
+                            botTriggerBaselines,
+                            removedBotTriggerIds: [],
+                            botSaveFailure: null,
+                            botTriggerErrors: undefined,
+                          };
+                        })()
+                      : {};
                 startEditor({
                   environmentId: environment.environmentId,
                   environmentLabel: environment.label,
                   draft: {
-                    ...draftForEnvironment(environment.environmentId),
-                    ...(action ? botPreset(action) : {}),
+                    ...baseDraft,
+                    ...preset,
+                    ...botExtras,
                   },
                 });
                 navigation.navigate(
@@ -543,7 +633,9 @@ export function SettingsScheduledTasksRouteScreen() {
         ) : (
           <Text className="px-2 text-base text-foreground-muted">
             {availableTargets.length === 0
-              ? gt`Connect an environment to view and create scheduled tasks.`
+              ? mode === "bots"
+                ? gt`Connect an environment to view and create Bots.`
+                : gt`Connect an environment to view and create scheduled tasks.`
               : gt`No environments match these filters. Change the filter above.`}
           </Text>
         )}
@@ -562,6 +654,28 @@ export function SettingsScheduledTaskEditRouteScreen() {
   return <SettingsScheduledTaskEditorScreen title={gt`Edit scheduled task`} />;
 }
 
+function currentTimeMs(): number {
+  return Date.now();
+}
+
+function triggerModeIcon(mode: BotTriggerMode) {
+  if (mode === "fixed") return "calendar.badge.clock" as const;
+  if (mode === "once") return "alarm" as const;
+  if (mode === "webhook") return "link" as const;
+  return "clock" as const;
+}
+
+function BotSkillSnapshotMount(props: {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly cwd: string;
+}) {
+  useAtomMount(providerWorkspaceSnapshotRefresh(props));
+  return null;
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+
 function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly title: string }) {
   const gt = useGT();
   const {
@@ -574,17 +688,27 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
     setSaving,
     draftForEnvironment,
   } = useScheduledTaskEditor();
+  const [editingTrigger, setEditingTrigger] = useState<{
+    readonly index: number;
+    readonly draft: BotTriggerDraft;
+  } | null>(null);
+  const [nestedTriggerDirty, setNestedTriggerDirty] = useState(false);
+  const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
   const draft = editor?.draft;
   const title =
-    draft?.bot !== undefined
-      ? draft.bot
-        ? gt`Edit Bot`
-        : gt`New Bot`
-      : draft?.task?.botId
-        ? gt`Edit trigger`
-        : draft?.triggerBotId
-          ? gt`Add trigger`
-          : taskTitle;
+    editingTrigger !== null
+      ? editingTrigger.index < 0
+        ? gt`New trigger`
+        : gt`Edit trigger`
+      : draft?.bot !== undefined
+        ? draft.bot
+          ? gt`Edit Bot`
+          : gt`New Bot`
+        : draft?.task?.botId
+          ? gt`Edit trigger`
+          : draft?.triggerBotId
+            ? gt`Add trigger`
+            : taskTitle;
   const { availableTargets } = useSettingsEnvironmentFilter();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -629,10 +753,33 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
   const discardDictation = voiceInput.discard;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shared recorder must release this draft when its editor closes or changes environments
   useEffect(() => discardDictation, [discardDictation]);
-  const preventRemove = hasChanges || saving || voiceInput.isBusy;
+  const requestCloseNestedTrigger = () => {
+    if (!nestedTriggerDirty) {
+      setEditingTrigger(null);
+      return;
+    }
+    Dialog.alert(gt`Discard changes?`, gt`Your unsaved changes will be lost.`, [
+      { text: gt`Keep editing`, style: "cancel" },
+      {
+        text: gt`Discard changes`,
+        style: "destructive",
+        onPress: () => {
+          setNestedTriggerDirty(false);
+          setEditingTrigger(null);
+        },
+      },
+    ]);
+  };
+  const preventRemove = Boolean(
+    editingTrigger !== null || standaloneTriggerDirty || hasChanges || saving || voiceInput.isBusy,
+  );
   usePreventRemove(preventRemove, ({ data }) => {
     if (saved.current) {
       navigation.dispatch(data.action);
+      return;
+    }
+    if (editingTrigger !== null) {
+      requestCloseNestedTrigger();
       return;
     }
     if (saving) {
@@ -659,6 +806,11 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
       guardBack={preventRemove}
     >
       <ScrollView
+        key={
+          editingTrigger === null
+            ? "bot-editor"
+            : `bot-trigger:${editingTrigger.index}:${editingTrigger.draft.id}`
+        }
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentInsetAdjustmentBehavior="automatic"
@@ -680,6 +832,11 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
             saving={saving}
             setSaving={setSaving}
             dictationPending={voiceInput.blocksSubmission}
+            editingTrigger={editingTrigger}
+            setEditingTrigger={setEditingTrigger}
+            onNestedTriggerDirtyChange={setNestedTriggerDirty}
+            onRequestCloseNestedTrigger={requestCloseNestedTrigger}
+            onStandaloneTriggerDirtyChange={setStandaloneTriggerDirty}
             promptField={
               <ScheduledTaskPromptField
                 label={
@@ -713,10 +870,16 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
             }}
             onSaved={() => {
               saved.current = true;
+              setStandaloneTriggerDirty(false);
               markScheduledTaskEditorSaved();
               if (navigation.isFocused()) navigation.goBack();
             }}
+            onCancel={() => {
+              navigation.goBack();
+            }}
             onChangeEnvironment={(target) => {
+              setNestedTriggerDirty(false);
+              setEditingTrigger(null);
               setEditor((current) =>
                 !current || target.environmentId === current.environmentId
                   ? current
@@ -728,8 +891,15 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
                         ...(current.draft.bot === null
                           ? {
                               bot: null,
+                              botDraftId: current.draft.botDraftId,
+                              botBaseline: null,
+                              botTriggers: current.draft.botTriggers ?? [],
+                              removedBotTriggerIds: current.draft.removedBotTriggerIds ?? [],
+                              botSaveFailure: null,
+                              botTriggerErrors: undefined,
+                              skills: current.draft.skills ?? [],
+                              cloudMode: current.draft.cloudMode,
                               workspace: "root" as const,
-                              description: current.draft.description ?? "",
                               limit: current.draft.limit ?? "",
                               scheduling: current.draft.scheduling ?? "disabled",
                               runtimeMode: current.draft.runtimeMode,
@@ -765,10 +935,16 @@ function TaskForm({
   saving,
   setSaving,
   dictationPending,
+  editingTrigger,
+  setEditingTrigger,
+  onNestedTriggerDirtyChange,
+  onRequestCloseNestedTrigger,
+  onStandaloneTriggerDirtyChange,
   promptField,
   setDraft,
   setEnvironmentDraft,
   onSaved,
+  onCancel,
   onChangeEnvironment,
 }: {
   readonly environmentId: EnvironmentId;
@@ -778,10 +954,18 @@ function TaskForm({
   readonly saving: boolean;
   readonly setSaving: (saving: boolean) => void;
   readonly dictationPending: boolean;
+  readonly editingTrigger: { readonly index: number; readonly draft: BotTriggerDraft } | null;
+  readonly setEditingTrigger: (
+    next: { readonly index: number; readonly draft: BotTriggerDraft } | null,
+  ) => void;
+  readonly onNestedTriggerDirtyChange: (dirty: boolean) => void;
+  readonly onRequestCloseNestedTrigger: () => void;
+  readonly onStandaloneTriggerDirtyChange: (dirty: boolean) => void;
   readonly promptField: ReactNode;
   readonly setDraft: (update: (current: Draft) => Draft) => void;
   readonly setEnvironmentDraft: (update: (current: Draft) => Draft) => void;
   readonly onSaved: () => void;
+  readonly onCancel: () => void;
   readonly onChangeEnvironment: (target: SettingsTarget) => void;
 }) {
   const gt = useGT();
@@ -802,10 +986,9 @@ function TaskForm({
           project.id === draft.task?.projectId),
     )
     .sort((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
+  const selectedProject = projects.find((project) => project.id === draft.projectId) ?? null;
   const automaticBaseRef = draft.workspace === "worktree" && !trimAsciiWhitespace(draft.baseRef);
-  const automaticBaseRefCwd = automaticBaseRef
-    ? (projects.find((project) => project.id === draft.projectId)?.workspaceRoot ?? null)
-    : null;
+  const automaticBaseRefCwd = automaticBaseRef ? (selectedProject?.workspaceRoot ?? null) : null;
   const automaticBaseRefs = usePaginatedBranches({
     environmentId,
     cwd: automaticBaseRefCwd,
@@ -833,7 +1016,13 @@ function TaskForm({
     label: "scheduled task upsert",
     reportFailure: false,
   });
+  const removeTriggerTask = useAtomCommand(serverEnvironment.deleteScheduledTask, {
+    label: "scheduled task delete",
+    reportFailure: false,
+  });
   const submissionPending = useRef(false);
+  const [runSettingsOpen, setRunSettingsOpen] = useState(false);
+  const [customSkillInput, setCustomSkillInput] = useState("");
   const [timePickerOpen, setTimePickerOpen] = useState(false);
   const [runAtPicker, setRunAtPicker] = useState<"date" | "time" | null>(null);
   const taskMissing =
@@ -857,6 +1046,7 @@ function TaskForm({
   const offersThreadModes = config?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
   const bots = tasks.data?.bots ?? [];
+  const botFeatures = readBotFeatures(tasks.data);
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
@@ -873,6 +1063,149 @@ function TaskForm({
       }));
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
+  const botTriggers = draft.botTriggers ?? [];
+  const needsSecondPrecision =
+    isBot &&
+    botTriggers.some((trigger) =>
+      botTriggerNeedsSecondPrecision(
+        trigger,
+        tasks.data?.tasks.find((entry) => entry.id === trigger.id)?.nextRunAt,
+      ),
+    );
+  const nowMinute = useSyncExternalStore(
+    !needsSecondPrecision ? minuteTick.subscribe : NOOP_SUBSCRIBE,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const nowSecondMs = useSyncExternalStore(
+    needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const nowMs = needsSecondPrecision ? nowSecondMs : Date.parse(`${nowMinute}:00.000Z`);
+  const botSkills = normalizeBotSkills(draft.skills);
+  const discoveredSkills = isBot
+    ? availableBotSkills(config, selectedProject?.workspaceRoot, draft.modelSelection)
+    : [];
+  const selectedProvider =
+    config?.providers?.find(
+      (provider) => provider.instanceId === draft.modelSelection?.instanceId,
+    ) ?? null;
+  const shouldMountSkillSnapshot =
+    isBot &&
+    botFeatures.skills &&
+    selectedProvider !== null &&
+    Boolean(selectedProject?.workspaceRoot) &&
+    typeof serverEnvironment.providersValueAtom === "function";
+  const cloudBlocked =
+    isBot && !botFeatures.cloud && draft.cloudMode !== undefined && draft.enabled;
+  const allowedBotRuntimeModes = RUNTIME_MODE_CHOICES.filter(
+    (choice) =>
+      managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
+      choice.mode === draft.runtimeMode,
+  );
+  const [standaloneTriggerInitial] = useState<BotTriggerDraft | null>(() => {
+    if (!triggerBotId || isBot) return null;
+    return draft.task
+      ? taskToBotTriggerDraft(draft.task)
+      : createEmptyBotTriggerDraft(randomUUID, { nowMs });
+  });
+
+  const saveStandaloneTrigger = async (triggerDraft: BotTriggerDraft) => {
+    if (
+      !triggerBotId ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      submissionPending.current ||
+      saving ||
+      taskMissing ||
+      environmentUnavailable ||
+      botBlocked
+    )
+      return;
+    const ownerBot = owner;
+    const projectId = ownerBot?.projectId ?? draft.projectId;
+    const modelSelection =
+      ownerBot?.modelSelection ??
+      (draft.modelSelection
+        ? withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? [])
+        : null);
+    if (!projectId || !modelSelection) {
+      Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    const liveTask = tasks.data?.tasks.find((entry) => entry.id === triggerDraft.id);
+    const triggerToBuild = normalizeFriendlyBotTrigger(triggerDraft);
+    const validationError = validateBotTriggerDraft(triggerToBuild, {
+      offersOnce,
+      webhookDenial,
+      nowMs: currentTimeMs(),
+      resolve: m,
+    });
+    if (validationError) {
+      Dialog.alert(m(msg("Trigger")), validationError);
+      return;
+    }
+    const existingBotTasks = (tasks.data?.tasks ?? [])
+      .filter((entry) => entry.botId === triggerBotId)
+      .map(taskToBotTriggerDraft);
+    const siblings = existingBotTasks.some((entry) => entry.id === triggerToBuild.id)
+      ? existingBotTasks.map((entry) => (entry.id === triggerToBuild.id ? triggerToBuild : entry))
+      : [...existingBotTasks, triggerToBuild];
+    const resolvedTitle = resolveBotTriggerTitle(triggerToBuild, siblings, {
+      nowMs: currentTimeMs(),
+      timeZone: tasks.data?.timeZone,
+      locale,
+      resolve: m,
+    });
+    const signatureResolution = resolveBotTriggerWebhookSignatureConflict(triggerToBuild, liveTask);
+    if (signatureResolution.kind === "conflict") {
+      Dialog.alert(
+        m(msg("Trigger")),
+        gt`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+      );
+      return;
+    }
+    const fallbackRuntimeMode = ownerBot?.runtimeMode ?? draft.runtimeMode;
+    const effectiveRuntimeMode =
+      clampManagedRuntimeMode(config?.managedPolicy, fallbackRuntimeMode) ?? fallbackRuntimeMode;
+    const syntheticBot: UltraBot = ownerBot ?? {
+      id: triggerBotId,
+      name: draft.title || m(msg("Bots")),
+      instructions: "",
+      description: "",
+      enabled: true,
+      projectId,
+      modelSelection,
+      runtimeMode: effectiveRuntimeMode,
+      interactionMode: draft.task?.interactionMode ?? "default",
+      threadMode: draft.threadMode,
+      scheduling: "disabled",
+      limitMinutes: null,
+    };
+    const triggerInput = buildBotTriggerUpsertInput({
+      bot: syntheticBot,
+      draft: triggerToBuild,
+      title: resolvedTitle,
+      creationSource: draft.task?.creationSource ?? "mobile",
+      offersThreadModes,
+      runtimeMode: effectiveRuntimeMode,
+      liveTask,
+    });
+    if (!triggerInput) {
+      Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    submissionPending.current = true;
+    setSaving(true);
+    const result = await upsert({ environmentId, input: triggerInput });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      submissionPending.current = false;
+      failure(gt`Could not save task`, result);
+      return;
+    }
+    onSaved();
+  };
 
   const save = async () => {
     const current = readEditor();
@@ -889,6 +1222,181 @@ function TaskForm({
       automaticBaseRefLoading
     )
       return;
+
+    if (isBot) {
+      if (
+        !draft.title.trim() ||
+        !draft.prompt.trim() ||
+        !draft.projectId ||
+        !draft.modelSelection
+      ) {
+        Dialog.alert(m(msg("Bots")), m(incompleteBot));
+        return;
+      }
+      if (!projects.some((project) => project.id === draft.projectId)) {
+        Dialog.alert(gt`Project unavailable`, gt`Choose a project in this environment.`);
+        return;
+      }
+      if (!botFeatures.cloud && draft.cloudMode !== undefined && draft.enabled) {
+        Dialog.alert(
+          m(msg("Cloud mode unavailable")),
+          m(
+            msg(
+              "This environment is not configured for Cloud Bots. Switch to Local or pause this Bot to save.",
+            ),
+          ),
+        );
+        return;
+      }
+      const clampedRuntime =
+        clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode;
+      const baseInput: ScheduledTaskUpsertInput = {
+        title: draft.title.trim(),
+        prompt: draft.prompt.trim(),
+        projectId: draft.projectId,
+        modelSelection: withImplicitFastModeSelection(
+          draft.modelSelection,
+          config?.providers ?? [],
+        ),
+        schedule: { type: "interval", everyMs: 60_000 },
+        enabled: draft.enabled,
+        threadId: null,
+        ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+        workspaceStrategy: { type: "root" },
+        runtimeMode: clampedRuntime,
+        interactionMode: draft.bot?.interactionMode ?? "default",
+        creationSource: "mobile",
+      };
+      const stableBotId = draft.bot?.id ?? draft.botDraftId ?? randomUUID();
+      const request = saveBot(draft, baseInput, () => stableBotId, botFeatures);
+      if (!request) {
+        Dialog.alert(
+          m(msg("Maximum run time (minutes)")),
+          m(msg("Enter a positive whole number.")),
+        );
+        return;
+      }
+      const saveNowMs = currentTimeMs();
+      const currentTriggers = draft.botTriggers ?? [];
+      const preparedTriggers: Array<{
+        readonly draft: BotTriggerDraft;
+        readonly title: string;
+        readonly input: ScheduledTaskUpsertInput;
+      }> = [];
+      const savedTriggerMeta: Record<string, SavedBotTriggerMeta> = {};
+      for (const trigger of currentTriggers) {
+        if (!trigger.dirty) continue;
+        const liveTrigger = tasks.data?.tasks.find((entry) => entry.id === trigger.id);
+        const triggerToBuild = normalizeFriendlyBotTrigger(trigger);
+        const validationError = validateBotTriggerDraft(triggerToBuild, {
+          offersOnce,
+          webhookDenial,
+          nowMs: saveNowMs,
+          resolve: m,
+        });
+        if (validationError) {
+          Dialog.alert(m(msg("Trigger")), validationError);
+          return;
+        }
+        const resolvedTitle = resolveBotTriggerTitle(triggerToBuild, currentTriggers, {
+          nowMs: saveNowMs,
+          timeZone: tasks.data?.timeZone,
+          locale,
+          resolve: m,
+        });
+        const signatureResolution = resolveBotTriggerWebhookSignatureConflict(
+          triggerToBuild,
+          liveTrigger,
+        );
+        if (signatureResolution.kind === "conflict") {
+          Dialog.alert(
+            m(msg("Trigger")),
+            gt`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+          );
+          return;
+        }
+        const triggerInput = buildBotTriggerUpsertInput({
+          bot: request.bot,
+          draft: triggerToBuild,
+          title: resolvedTitle,
+          creationSource: liveTrigger?.creationSource ?? "mobile",
+          offersThreadModes,
+          runtimeMode: clampedRuntime,
+          liveTask: liveTrigger,
+        });
+        if (!triggerInput) {
+          Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
+          return;
+        }
+        savedTriggerMeta[trigger.id] = {
+          savedRunAt:
+            triggerInput.schedule.type === "once" ? triggerInput.schedule.runAt : undefined,
+          savedSchedule: triggerInput.schedule,
+          savedTitle: resolvedTitle,
+          trigger: triggerToBuild,
+        };
+        preparedTriggers.push({
+          draft: triggerToBuild,
+          title: resolvedTitle,
+          input: triggerInput,
+        });
+      }
+      submissionPending.current = true;
+      setSaving(true);
+      const outcome = await executeBotSave({
+        botPersisted: draft.bot !== null,
+        botDirty: isBotFieldsDirty(draft.botBaseline, request.bot),
+        saveBot: async (create) => {
+          const result = await command({
+            environmentId,
+            input: { type: "save", create, bot: request.bot },
+          });
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+        triggers: preparedTriggers,
+        removedTriggers: draft.removedBotTriggerIds ?? [],
+        upsertTrigger: async (triggerInput) => {
+          const result = await upsert({ environmentId, input: triggerInput });
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+        deleteTrigger: async (id) => {
+          const result = await removeTriggerTask({ environmentId, input: { id } });
+          if (result._tag === "Success") return { ok: true };
+          return {
+            ok: false,
+            error: isAtomCommandInterrupted(result)
+              ? m(msg("Save was interrupted."))
+              : String(squashAtomCommandFailure(result)),
+          };
+        },
+      });
+      submissionPending.current = false;
+      setSaving(false);
+      if (outcome.botError !== null) {
+        Dialog.alert(m(msg("Bots")), outcome.botError);
+        return;
+      }
+      if (outcome.failures.length > 0) {
+        setDraft((prev) => applyBotSaveResult(prev, request.bot, outcome, m, savedTriggerMeta));
+        Dialog.alert(m(msg("Partial save")), formatBotPartialSaveError(outcome, m));
+        return;
+      }
+      onSaved();
+      return;
+    }
+
     // Preserve signatures edited on other clients by sending the task's current value.
     const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
     const schedule = scheduleFromDraft(
@@ -933,8 +1441,7 @@ function TaskForm({
       !schedule ||
       (draft.workspace === "existing_worktree" && !draft.checkoutPath.trim())
     ) {
-      if (isBot) Dialog.alert(m(msg("Bots")), m(incompleteBot));
-      else if (triggerBotId) Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
+      if (triggerBotId) Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
       else
         Dialog.alert(
           gt`Incomplete task`,
@@ -977,27 +1484,6 @@ function TaskForm({
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
       creationSource: draft.task?.creationSource ?? "mobile",
     };
-    if (isBot) {
-      const request = saveBot(draft, input, randomUUID);
-      if (!request) {
-        Dialog.alert(
-          m(msg("Maximum run time (minutes)")),
-          m(msg("Enter a positive whole number.")),
-        );
-        return;
-      }
-      submissionPending.current = true;
-      setSaving(true);
-      const result = await command({ environmentId, input: request });
-      submissionPending.current = false;
-      setSaving(false);
-      if (result._tag === "Failure") {
-        failure(m(msg("Bots")), result);
-        return;
-      }
-      onSaved();
-      return;
-    }
     submissionPending.current = true;
     setSaving(true);
     const result = await upsert({ environmentId, input });
@@ -1009,6 +1495,722 @@ function TaskForm({
     }
     onSaved();
   };
+
+  if (isBot && editingTrigger !== null) {
+    const liveTriggerTask = editingTrigger.draft.persisted
+      ? (tasks.data?.tasks.find((entry) => entry.id === editingTrigger.draft.id) ?? null)
+      : null;
+    return (
+      <BotTriggerEditor
+        key={`${editingTrigger.index}:${editingTrigger.draft.id}`}
+        botName={draft.title}
+        environmentLabel={environmentLabel}
+        botEnabled={draft.enabled}
+        isCloudBot={draft.cloudMode !== undefined}
+        isNew={editingTrigger.index < 0}
+        initialDraft={editingTrigger.draft}
+        liveTask={liveTriggerTask}
+        timeZone={tasks.data?.timeZone}
+        offersOnce={offersOnce || editingTrigger.draft.mode === "once"}
+        webhookDenial={webhookDenial}
+        disabled={saving || environmentUnavailable || !canOperate}
+        renderWebhookDetails={({ task, signatureConfigured, disabled }) => (
+          <WebhookScheduleDetails
+            environmentId={environmentId}
+            task={task}
+            signatureConfigured={signatureConfigured}
+            disabled={disabled}
+          />
+        )}
+        onChangeDraft={(next) =>
+          onNestedTriggerDirtyChange(
+            botTriggerDraftSignature(next) !== botTriggerDraftSignature(editingTrigger.draft),
+          )
+        }
+        onApply={(updated) => {
+          onNestedTriggerDirtyChange(false);
+          setDraft((current) => {
+            const nextTriggers = commitBotTriggerList(
+              current.botTriggers ?? [],
+              editingTrigger.index,
+              updated,
+            );
+            const nextErrors = current.botTriggerErrors
+              ? Object.fromEntries(
+                  Object.entries(current.botTriggerErrors).filter(([id]) => id !== updated.id),
+                )
+              : undefined;
+            return {
+              ...current,
+              botTriggers: nextTriggers,
+              botSaveFailure: null,
+              botTriggerErrors:
+                nextErrors && Object.keys(nextErrors).length > 0 ? nextErrors : undefined,
+            };
+          });
+          setEditingTrigger(null);
+        }}
+        onCancel={onRequestCloseNestedTrigger}
+        onRemove={
+          editingTrigger.index >= 0
+            ? () => {
+                onNestedTriggerDirtyChange(false);
+                setDraft((current) => {
+                  const fallbackTitle = resolveBotTriggerTitle(
+                    editingTrigger.draft,
+                    current.botTriggers ?? [],
+                    { nowMs, timeZone: tasks.data?.timeZone, locale, resolve: m },
+                  );
+                  const { triggers: nextTriggers, removed: nextRemoved } = removeBotTriggerFromList(
+                    current.botTriggers ?? [],
+                    current.removedBotTriggerIds ?? [],
+                    editingTrigger.index,
+                    fallbackTitle,
+                  );
+                  return {
+                    ...current,
+                    botTriggers: nextTriggers,
+                    removedBotTriggerIds: nextRemoved,
+                    botSaveFailure: null,
+                  };
+                });
+                setEditingTrigger(null);
+              }
+            : undefined
+        }
+      />
+    );
+  }
+
+  if (triggerBotId && !isBot && standaloneTriggerInitial !== null) {
+    const liveTask = tasks.data
+      ? (tasks.data.tasks.find((entry) => entry.id === draft.task?.id) ?? null)
+      : draft.task;
+    return (
+      <View className="gap-5">
+        {taskMissing ? (
+          <Text className="px-1 text-base text-danger-foreground">
+            <T>This task no longer exists.</T>
+          </Text>
+        ) : null}
+        {botBlocked ? (
+          <Text className="px-1 text-base text-danger-foreground">{m(botHostWarning)}</Text>
+        ) : null}
+        {environmentUnavailable ? (
+          <Text className="px-1 text-base text-danger-foreground">
+            <T>This environment is disconnected. Reconnect before saving.</T>
+          </Text>
+        ) : null}
+        <BotTriggerEditor
+          key={standaloneTriggerInitial.id}
+          botName={owner?.name ?? draft.title}
+          environmentLabel={environmentLabel}
+          botEnabled={owner?.enabled ?? true}
+          isCloudBot={readBotCloudMode(owner) !== undefined}
+          isNew={draft.task === null}
+          initialDraft={standaloneTriggerInitial}
+          liveTask={liveTask}
+          timeZone={tasks.data?.timeZone}
+          offersOnce={offersOnce}
+          webhookDenial={webhookDenial}
+          disabled={!canOperate || saving || taskMissing || environmentUnavailable || botBlocked}
+          saving={saving}
+          submitLabel={saving ? gt`Saving…` : gt`Save trigger`}
+          renderWebhookDetails={({ task, signatureConfigured, disabled }) => (
+            <WebhookScheduleDetails
+              environmentId={environmentId}
+              task={task}
+              signatureConfigured={signatureConfigured}
+              disabled={disabled}
+            />
+          )}
+          onChangeDraft={(next) =>
+            onStandaloneTriggerDirtyChange(
+              botTriggerDraftSignature(next) !== botTriggerDraftSignature(standaloneTriggerInitial),
+            )
+          }
+          onApply={(updated) => void saveStandaloneTrigger(updated)}
+          onCancel={onCancel}
+        />
+      </View>
+    );
+  }
+
+  if (isBot) {
+    const projectLabel = projects.some((p) => p.id === draft.projectId && p.isScratch)
+      ? gt`No project`
+      : (selectedProject?.title ??
+        (projects.length ? gt`Choose project` : gt`No projects available`));
+    const modelLabel =
+      modelOptions.find(
+        (option) =>
+          option.selection.instanceId === shownSelection?.instanceId &&
+          option.selection.model === shownSelection?.model,
+      )?.label ??
+      shownSelection?.model ??
+      (modelOptions.length ? gt`Choose model` : gt`No models available`);
+    const runtimeModeLabel = m(
+      RUNTIME_MODE_CHOICES.find((choice) => choice.mode === draft.runtimeMode)?.label ??
+        draft.runtimeMode,
+    );
+    const runSettingsSummary = [modelLabel, runtimeModeLabel, projectLabel].join(" · ");
+    const limitNumber = draft.limit?.trim() ? Number(draft.limit) : null;
+    const invalidLimit =
+      limitNumber !== null && (!Number.isSafeInteger(limitNumber) || limitNumber < 1);
+    const missingRequired =
+      !draft.title.trim() || !draft.prompt.trim() || !draft.projectId || !draft.modelSelection;
+    const invalidTriggersCount = countInvalidBotTriggers(botTriggers, {
+      nowMs,
+      timeZone: tasks.data?.timeZone,
+      offersOnce,
+      webhookDenial,
+    });
+    const recap = botRecapText(
+      {
+        botBlocked,
+        environmentUnavailable,
+        missingRequired,
+        invalidLimit,
+        cloudBlocked,
+        invalidTriggersCount,
+        enabled: draft.enabled,
+        triggerCount: botTriggers.length,
+        hasPartialFailure: Boolean(draft.botSaveFailure),
+      },
+      m,
+    );
+    const showSkillsSection = botFeatures.skills || botSkills.length > 0;
+    const showCloudSection = botFeatures.cloud || draft.cloudMode !== undefined;
+    const cloudModeKey = draft.cloudMode ?? "local";
+    const cloudOptions: ReadonlyArray<{ readonly id: string; readonly title: string }> = [
+      { id: "local", title: m(botCloudModeLabels.local) },
+      ...(botFeatures.cloud || draft.cloudMode === "pinned"
+        ? [{ id: "pinned", title: m(botCloudModeLabels.pinned) }]
+        : []),
+      ...(botFeatures.cloud || draft.cloudMode === "any"
+        ? [{ id: "any", title: m(botCloudModeLabels.any) }]
+        : []),
+    ];
+
+    return (
+      <View className="gap-5">
+        {shouldMountSkillSnapshot && selectedProvider && selectedProject?.workspaceRoot ? (
+          <BotSkillSnapshotMount
+            environmentId={environmentId}
+            instanceId={selectedProvider.instanceId}
+            cwd={selectedProject.workspaceRoot}
+          />
+        ) : null}
+        <View
+          className="gap-5"
+          pointerEvents={saving ? "none" : "auto"}
+          accessibilityElementsHidden={saving}
+          importantForAccessibility={saving ? "no-hide-descendants" : "auto"}
+        >
+          {botBlocked ? (
+            <Text className="px-1 text-base text-danger-foreground">{m(botHostWarning)}</Text>
+          ) : null}
+          {environmentUnavailable ? (
+            <Text className="px-1 text-base text-danger-foreground">
+              <T>This environment is disconnected. Reconnect before saving.</T>
+            </Text>
+          ) : null}
+          {cloudBlocked ? (
+            <Text className="px-1 text-base text-danger-foreground">
+              <T>
+                Cloud Bots are not configured on this host. Switch to Local or pause this Bot to
+                save.
+              </T>
+            </Text>
+          ) : null}
+          {draft.botSaveFailure ? (
+            <Text className="px-1 text-base text-danger-foreground">{draft.botSaveFailure}</Text>
+          ) : null}
+
+          <SettingsSection>
+            <SelectRow
+              label={gt`Runs on`}
+              value={environmentLabel}
+              valueIcon={
+                <EnvironmentMachineSymbol
+                  kind={resolveEnvironmentMachineKind(config)}
+                  size={18}
+                  tintColorClassName="accent-foreground-muted"
+                />
+              }
+              actions={
+                draft.bot || saving || dictationPending
+                  ? []
+                  : availableTargets.map((target) => ({
+                      id: target.environmentId,
+                      title: target.label,
+                      image:
+                        ENVIRONMENT_MACHINE_SYMBOLS[
+                          resolveEnvironmentMachineKind(target.serverConfig)
+                        ],
+                      state: target.environmentId === environmentId ? "on" : undefined,
+                    }))
+              }
+              onSelect={(id) => {
+                const target = availableTargets.find((entry) => entry.environmentId === id);
+                if (target) onChangeEnvironment(target);
+              }}
+            />
+            <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+              <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+                {draft.enabled
+                  ? gt({ context: "switch label, whether the Bot runs" })`Enabled`
+                  : gt({ context: "switch label, Bot is paused" })`Paused`}
+              </Text>
+              <ThemedSwitch
+                accessibilityLabel={gt`Bot enabled`}
+                value={draft.enabled}
+                onValueChange={(enabled) => setDraft((current) => ({ ...current, enabled }))}
+              />
+            </View>
+          </SettingsSection>
+
+          <SettingsSection
+            key={draft.bot?.id ?? draft.botDraftId ?? "new-bot"}
+            title={m(msg("Bots"))}
+          >
+            <FormField
+              label={gt`Name`}
+              disabled={saving}
+              value={draft.title}
+              placeholder={gt`Give your Bot a name`}
+              onChange={(title) => setDraft((current) => ({ ...current, title }))}
+            />
+            {promptField}
+          </SettingsSection>
+
+          <SettingsSection
+            title={
+              botTriggers.length > 0
+                ? gt`Triggers (${{ count: botTriggers.length }})`
+                : gt`Triggers`
+            }
+            footer={
+              botTriggers.length > 0
+                ? gt`Each trigger runs the Bot independently. You can also run it on demand.`
+                : gt`On demand only. Add a trigger to run this Bot automatically.`
+            }
+          >
+            {botTriggers.map((rawTrigger, index) => {
+              const trigger = normalizeFriendlyBotTrigger(rawTrigger);
+              const liveTriggerTask = tasks.data?.tasks.find((entry) => entry.id === trigger.id);
+              const forecast = computeBotTriggerForecast(trigger, {
+                nowMs,
+                timeZone: tasks.data?.timeZone,
+                locale,
+                offersOnce: offersOnce || trigger.persisted,
+                webhookDenial,
+                persistedNextRunAt: liveTriggerTask?.nextRunAt,
+                resolve: m,
+              });
+              const resolvedTitle = resolveBotTriggerTitle(trigger, botTriggers, {
+                nowMs,
+                timeZone: tasks.data?.timeZone,
+                locale,
+                resolve: m,
+              });
+              const detail = formatBotTriggerDetail({
+                trigger,
+                forecast,
+                botEnabled: draft.enabled,
+                nowMs,
+                locale,
+                timeZone: tasks.data?.timeZone,
+                resolve: m,
+              });
+              const triggerError = draft.botTriggerErrors?.[trigger.id];
+              return (
+                <Pressable
+                  key={trigger.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Edit ${{ title: resolvedTitle }}`}
+                  disabled={saving}
+                  onPress={() => {
+                    onNestedTriggerDirtyChange(false);
+                    setEditingTrigger({ index, draft: trigger });
+                  }}
+                  className={
+                    index === 0
+                      ? "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
+                      : "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
+                  }
+                >
+                  <SymbolView
+                    name={triggerModeIcon(trigger.mode)}
+                    size={18}
+                    tintColorClassName="accent-primary-text"
+                  />
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text textRole="body" className="text-foreground" numberOfLines={1}>
+                      {resolvedTitle}
+                    </Text>
+                    <Text
+                      className={
+                        forecast.error
+                          ? "text-sm text-danger-foreground"
+                          : "text-sm text-foreground-muted"
+                      }
+                      numberOfLines={2}
+                    >
+                      {detail}
+                    </Text>
+                    {trigger.assignment.trim() ? (
+                      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                        {trigger.assignment.trim()}
+                      </Text>
+                    ) : null}
+                    {triggerError ? (
+                      <Text className="text-xs text-danger-foreground" numberOfLines={2}>
+                        {triggerError}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text textRole="footnote" className="font-t3-medium text-primary-text">
+                    <T>Edit</T>
+                  </Text>
+                </Pressable>
+              );
+            })}
+            <Pressable
+              accessibilityRole="button"
+              disabled={saving}
+              onPress={() => {
+                onNestedTriggerDirtyChange(false);
+                setEditingTrigger({
+                  index: -1,
+                  draft: createEmptyBotTriggerDraft(randomUUID, { nowMs }),
+                });
+              }}
+              className={
+                botTriggers.length > 0
+                  ? "min-h-14 flex-row items-center justify-center gap-2 border-t border-border-subtle px-4 py-3 active:opacity-70"
+                  : "min-h-14 flex-row items-center justify-center gap-2 px-4 py-3 active:opacity-70"
+              }
+            >
+              <SymbolView name="plus" size={16} tintColorClassName="accent-primary-text" />
+              <Text textRole="body" className="font-t3-medium text-primary-text">
+                {m(msg("Add trigger"))}
+              </Text>
+            </Pressable>
+          </SettingsSection>
+
+          {showSkillsSection ? (
+            <SettingsSection
+              title={gt`Skills (optional)`}
+              footer={gt`Requested explicitly when this Bot wakes up. Does not change permissions.`}
+            >
+              {discoveredSkills.length > 0 ? (
+                <SelectRow
+                  label={gt`Available skills`}
+                  value={
+                    botSkills.length > 0 ? gt`${{ count: botSkills.length }} selected` : gt`None`
+                  }
+                  actions={discoveredSkills.map((skill) => ({
+                    id: skill.name,
+                    title: skill.name,
+                    attributes: { keepsMenuPresented: true },
+                    state: botSkills.some(
+                      (selected) => selected.toLowerCase() === skill.name.toLowerCase(),
+                    )
+                      ? ("on" as const)
+                      : undefined,
+                  }))}
+                  onSelect={(skillName) =>
+                    setDraft((current) => ({
+                      ...current,
+                      skills: toggleBotSkill(current.skills, skillName),
+                    }))
+                  }
+                />
+              ) : null}
+              {botSkills.map((skillName, index) => (
+                <View
+                  key={skillName}
+                  className={
+                    index === 0 && discoveredSkills.length === 0
+                      ? "min-h-12 flex-row items-center gap-3 py-1 pl-4 pr-1"
+                      : "min-h-12 flex-row items-center gap-3 border-t border-border-subtle py-1 pl-4 pr-1"
+                  }
+                >
+                  <Text
+                    textRole="body"
+                    className="min-w-0 flex-1 text-foreground"
+                    numberOfLines={1}
+                  >
+                    {skillName}
+                  </Text>
+                  {botFeatures.skills ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Remove skill ${{ name: skillName }}`}
+                      disabled={saving}
+                      onPress={() =>
+                        setDraft((current) => ({
+                          ...current,
+                          skills: toggleBotSkill(current.skills, skillName),
+                        }))
+                      }
+                      className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]"
+                    >
+                      <SymbolView
+                        name="xmark"
+                        size={14}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                    </Pressable>
+                  ) : null}
+                </View>
+              ))}
+              {botFeatures.skills ? (
+                <View
+                  className={
+                    discoveredSkills.length > 0 || botSkills.length > 0
+                      ? "flex-row items-center gap-2 border-t border-border-subtle px-4 py-2.5"
+                      : "flex-row items-center gap-2 px-4 py-2.5"
+                  }
+                >
+                  <RNTextInput
+                    accessibilityLabel={gt`Add skill by name`}
+                    value={customSkillInput}
+                    readOnly={saving}
+                    onChangeText={setCustomSkillInput}
+                    placeholder={gt`Add skill by name`}
+                    placeholderTextColorClassName="accent-foreground-muted"
+                    className="min-h-9 min-w-0 flex-1 font-sans text-base text-foreground"
+                  />
+                  <Button
+                    label={gt`Add`}
+                    size="compact"
+                    disabled={saving || !customSkillInput.trim()}
+                    onPress={() => {
+                      const trimmed = customSkillInput.trim();
+                      if (!trimmed) return;
+                      setDraft((current) => ({
+                        ...current,
+                        skills: addBotSkill(current.skills, trimmed),
+                      }));
+                      setCustomSkillInput("");
+                    }}
+                  />
+                </View>
+              ) : null}
+            </SettingsSection>
+          ) : null}
+
+          {showCloudSection ? (
+            <SettingsSection
+              title={gt`Cloud scheduling`}
+              footer={
+                !botFeatures.cloud
+                  ? gt`Cloud Bots are not configured on this host.`
+                  : draft.cloudMode === "pinned"
+                    ? gt`Cloud queues scheduled runs and webhooks for this host. Cloud webhooks require the sender to be connected to Tailscale.`
+                    : draft.cloudMode === "any"
+                      ? gt`Cloud queues runs for any eligible online host. Another host needs a matching copy of this Bot. Ask Ultra to set one up. Cloud webhooks require the sender to be connected to Tailscale.`
+                      : gt`Runs locally on this host only.`
+              }
+            >
+              <SelectRow
+                label={gt`Run mode`}
+                value={m(botCloudModeLabels[cloudModeKey])}
+                actions={cloudOptions.map((option) => ({
+                  id: option.id,
+                  title: option.title,
+                  state: cloudModeKey === option.id ? ("on" as const) : undefined,
+                }))}
+                onSelect={(id) =>
+                  setDraft((current) => ({
+                    ...current,
+                    cloudMode: id === "local" ? undefined : (id as BotCloudMode),
+                  }))
+                }
+              />
+            </SettingsSection>
+          ) : null}
+
+          <SettingsSection>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: runSettingsOpen }}
+              onPress={() => setRunSettingsOpen((open) => !open)}
+              className="min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
+            >
+              <SymbolView
+                name="slider.horizontal.3"
+                size={18}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text textRole="body" className="text-foreground">
+                  <T>Run settings</T>
+                </Text>
+                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                  {runSettingsSummary}
+                </Text>
+              </View>
+              <SymbolView
+                name={runSettingsOpen ? "chevron.up" : "chevron.down"}
+                size={14}
+                tintColorClassName="accent-chevron"
+                type="monochrome"
+              />
+            </Pressable>
+            {runSettingsOpen ? (
+              <>
+                <SelectRow
+                  label={gt`Project`}
+                  borderTop
+                  value={projectLabel}
+                  actions={[
+                    ...(offerScratch ? [{ id: "__scratch__", title: gt`No project` }] : []),
+                    ...projects.map((project) => ({
+                      id: project.id,
+                      title: project.isScratch ? m(msg("No project")) : project.title,
+                      state: project.id === draft.projectId ? ("on" as const) : undefined,
+                    })),
+                  ]}
+                  onSelect={(id) => {
+                    if (id === "__scratch__") {
+                      void chooseScratch();
+                      return;
+                    }
+                    const project = projects.find((item) => item.id === id);
+                    if (!project) return;
+                    setEnvironmentDraft((current) => {
+                      const keepsExplicitModel =
+                        current.modelSelectionIsExplicit &&
+                        (current.modelSelection === null ||
+                          !config?.settings ||
+                          resolveProjectProviderInstanceEnabled(
+                            config.settings,
+                            project.id,
+                            current.modelSelection.instanceId,
+                          ));
+                      return {
+                        ...changeDraftProject(current, project.id),
+                        modelSelection: keepsExplicitModel
+                          ? current.modelSelection
+                          : scheduledTaskDefaultModel(config, project),
+                        modelSelectionIsExplicit: keepsExplicitModel,
+                      };
+                    });
+                  }}
+                />
+                <PickerRow
+                  label={gt`Model`}
+                  borderTop
+                  value={modelLabel}
+                  onPress={() => navigation.navigate("SettingsScheduledTaskModel")}
+                  disabled={saving || dictationPending || environmentUnavailable}
+                />
+                <SelectRow
+                  label={m(msg("Approval mode"))}
+                  borderTop
+                  value={runtimeModeLabel}
+                  actions={allowedBotRuntimeModes.map((choice) => ({
+                    id: choice.mode,
+                    title: m(choice.label),
+                    state: choice.mode === draft.runtimeMode ? ("on" as const) : undefined,
+                  }))}
+                  onSelect={(id) =>
+                    setDraft((current) => ({
+                      ...current,
+                      runtimeMode: id as UltraBot["runtimeMode"],
+                    }))
+                  }
+                />
+                {offersThreadModes || draft.threadMode !== "new_thread" ? (
+                  <SelectRow
+                    label={gt`Conversation`}
+                    borderTop
+                    value={m(THREAD_MODE_LABELS[draft.threadMode])}
+                    actions={
+                      offersThreadModes
+                        ? (Object.keys(THREAD_MODE_LABELS) as ScheduledTaskThreadMode[]).map(
+                            (mode) => ({
+                              id: mode,
+                              title: m(THREAD_MODE_LABELS[mode]),
+                              state: draft.threadMode === mode ? "on" : undefined,
+                            }),
+                          )
+                        : []
+                    }
+                    onSelect={(id) => {
+                      if (id === "new_thread" || id === "continue" || id === "fresh_session") {
+                        setDraft((current) => ({ ...current, threadMode: id }));
+                      }
+                    }}
+                  />
+                ) : null}
+                <FormField
+                  label={m(msg("Maximum run time (minutes)"))}
+                  placeholder={m(msg("No limit"))}
+                  keyboardType="number-pad"
+                  value={draft.limit ?? ""}
+                  disabled={saving}
+                  borderTop
+                  onChange={(limit) => setDraft((current) => ({ ...current, limit }))}
+                />
+                <SelectRow
+                  label={m(msg("Scheduling permission"))}
+                  borderTop
+                  value={m(schedulingLabels[draft.scheduling ?? "disabled"])}
+                  actions={Object.entries(schedulingLabels).map(([id, label]) => ({
+                    id,
+                    title: m(label),
+                    state: id === (draft.scheduling ?? "disabled") ? ("on" as const) : undefined,
+                  }))}
+                  onSelect={(id) =>
+                    setDraft((current) => ({
+                      ...current,
+                      scheduling: id as UltraBot["scheduling"],
+                    }))
+                  }
+                />
+                <Text className="px-4 pb-3 text-xs text-foreground-muted">
+                  <T>
+                    These permissions control what the Bot can schedule. You can always set its
+                    triggers here.
+                  </T>
+                </Text>
+              </>
+            ) : null}
+          </SettingsSection>
+        </View>
+
+        <Text className="px-1 text-sm text-foreground-muted">{recap}</Text>
+        <View className="gap-3">
+          <Button
+            tone="primary"
+            fullWidth
+            loading={saving}
+            disabled={
+              !canOperate ||
+              dictationPending ||
+              environmentUnavailable ||
+              botBlocked ||
+              cloudBlocked ||
+              invalidTriggersCount > 0
+            }
+            onPress={() => void save()}
+            label={saving ? gt`Saving…` : gt`Save Bot`}
+          />
+          <Button
+            tone="secondary"
+            fullWidth
+            disabled={saving}
+            onPress={onCancel}
+            label={gt`Cancel`}
+          />
+        </View>
+      </View>
+    );
+  }
 
   return (
     <View className="gap-5">
@@ -1063,14 +2265,8 @@ function TaskForm({
           />
         </SettingsSection>
         <SettingsSection
-          key={draft.bot?.id ?? draft.triggerBotId ?? "new-task"}
-          title={
-            isBot
-              ? m(msg("Bots"))
-              : triggerBotId
-                ? (owner?.name ?? m(msg("Trigger")))
-                : gt({ context: "section heading for a scheduled task" })`Task`
-          }
+          key={draft.task?.id ?? "new-task"}
+          title={gt({ context: "section heading for a scheduled task" })`Task`}
         >
           <FormField
             label={gt`Name`}
@@ -1083,13 +2279,6 @@ function TaskForm({
         </SettingsSection>
         {isBot ? (
           <SettingsSection>
-            <FormField
-              label={m(msg("Description"))}
-              placeholder={m(msg("Description"))}
-              value={draft.description ?? ""}
-              disabled={saving}
-              onChange={(description) => setDraft((current) => ({ ...current, description }))}
-            />
             <FormField
               label={m(msg("Maximum run time (minutes)"))}
               placeholder={m(msg("No limit"))}
@@ -1850,7 +3039,24 @@ function MobileBot({
             {bot.name}
           </Text>
           <Text className="text-sm text-foreground-muted" numberOfLines={1}>
-            {bot.enabled ? m(msg("Enabled")) : m(msg("Paused"))} · {bot.modelSelection.model}
+            {[
+              bot.enabled ? m(msg("Enabled")) : m(msg("Paused")),
+              bot.modelSelection.model,
+              ...(readBotCloudMode(bot) ? [m(botCloudModeLabels[readBotCloudMode(bot)!])] : []),
+              ...(readBotSkills(bot).length > 0
+                ? [
+                    m(
+                      msg`${plural(
+                        { count: readBotSkills(bot).length },
+                        {
+                          one: part`${{ count: readBotSkills(bot).length }} skill`,
+                          other: part`${{ count: readBotSkills(bot).length }} skills`,
+                        },
+                      )}`,
+                    ),
+                  ]
+                : []),
+            ].join(" · ")}
           </Text>
         </View>
         <SymbolView
@@ -1860,15 +3066,16 @@ function MobileBot({
           type="monochrome"
         />
       </Pressable>
-      {bot.description ? (
-        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-          {bot.description}
-        </Text>
-      ) : null}
       <View className="flex-row flex-wrap gap-2">
-        <BotActionButton label={m(msg("Edit"))} disabled={!allowed || busy} onPress={onEdit} />
+        <BotActionButton
+          label={m(msg("Edit"))}
+          accessibilityLabel={m(msg`Edit ${{ name: bot.name }}`)}
+          disabled={!allowed || busy}
+          onPress={onEdit}
+        />
         <BotActionButton
           label={m(msg("Add trigger"))}
+          accessibilityLabel={m(msg`Add trigger for ${{ name: bot.name }}`)}
           disabled={!allowed || busy}
           onPress={onTrigger}
         />
@@ -1883,28 +3090,33 @@ function MobileBot({
           />
           <BotActionButton
             label={m(msg("Run now"))}
+            accessibilityLabel={`${m(msg("Run now"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "run", id: bot.id, assignment })}
           />
           <BotActionButton
             label={bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}
+            accessibilityLabel={`${bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "setEnabled", id: bot.id, enabled: !bot.enabled })}
           />
           <BotActionButton
             label={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
+            accessibilityLabel={`${confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
           />
           {confirm ? (
             <BotActionButton
               label={m(msg("Cancel"))}
+              accessibilityLabel={`${m(msg("Cancel"))}, ${bot.name}`}
               disabled={!allowed || busy}
               onPress={() => setConfirm(false)}
             />
           ) : null}
           <BotActionButton
             label={m(msg("Run history"))}
+            accessibilityLabel={`${m(msg("Run history"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "history", id: bot.id, offset: 0 })}
           />
@@ -1947,6 +3159,7 @@ function MobileBot({
           {runs.length > 0 && runs.length % 50 === 0 ? (
             <BotActionButton
               label={m(msg("Load more"))}
+              accessibilityLabel={`${m(msg("Load more"))}, ${bot.name}`}
               disabled={!allowed || busy}
               onPress={() => void act({ type: "history", id: bot.id, offset: runs.length })}
             />
@@ -1957,16 +3170,18 @@ function MobileBot({
   );
 }
 function EnvironmentTasks({
+  mode,
   environment,
   now,
   projectIds,
   onCreate,
   onEdit,
 }: {
+  readonly mode: AutomationListMode;
   readonly environment: SettingsTarget;
   readonly now: number;
   readonly projectIds: readonly ProjectId[] | null;
-  readonly onCreate: (action?: BotAction) => void;
+  readonly onCreate: (action?: BotAction, existingTriggers?: readonly ScheduledTask[]) => void;
   readonly onEdit: (task: ScheduledTask) => void;
 }) {
   const gt = useGT();
@@ -1980,6 +3195,9 @@ function EnvironmentTasks({
   const { standalone, triggers } = groupBotTasks(tasks.data?.tasks ?? []);
   const visibleTasks = standalone.filter(
     (task) => !projectIds || projectIds.includes(task.projectId),
+  );
+  const visibleBots = (tasks.data?.bots ?? []).filter(
+    (bot) => !projectIds || projectIds.includes(bot.projectId),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -2021,111 +3239,125 @@ function EnvironmentTasks({
     );
   };
 
-  const renderTask = (task: ScheduledTask, index: number) => (
-    <View
-      key={task.id}
-      className={
-        index === 0
-          ? "flex-row items-start gap-1 px-4 py-3"
-          : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
-      }
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Edit ${{ title: task.title }}`}
-        onPress={() => {
-          onEdit(task);
-        }}
-        className="min-w-0 flex-1 gap-1 active:opacity-70"
-      >
-        <Text textRole="body" className="text-foreground" numberOfLines={1}>
-          {task.botId ? m(msg("Trigger")) + " · " : ""}
-          {task.title}
-        </Text>
-        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-          {!task.enabled
-            ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
-            : task.nextRunAt
-              ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
-              : describeSchedule(task, tasks.data?.timeZone, m, locale)}
-        </Text>
-        {task.blockedByPolicy ? (
-          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-            {task.blockedByPolicy}
-          </Text>
-        ) : null}
-        {task.lastRunError ? (
-          <Text className="text-sm text-danger-foreground" numberOfLines={2}>
-            <T>
-              Last run failed: <Var>{task.lastRunError}</Var>
-            </T>
-          </Text>
-        ) : null}
-      </Pressable>
-      <Menu
-        actions={[
-          { id: "edit", title: gt`Edit` },
-          ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
-            ? [{ id: "thread", title: gt`Open thread` }]
-            : []),
-          {
-            id: "toggle",
-            title: task.enabled ? gt`Pause` : gt`Resume`,
-            attributes: { disabled: !canOperate },
-          },
-          ...(task.schedule.type === "webhook"
-            ? []
-            : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
-          {
-            id: "delete",
-            title: gt`Delete`,
-            attributes: { destructive: true, disabled: !canOperate },
-          },
-        ]}
-        onPressAction={({ nativeEvent }) => {
-          const action = nativeEvent.event;
-          if (action === "edit") {
-            onEdit(task);
-          } else if (action === "thread" && task.threadId !== null) {
-            selectDetail({
-              name: "Thread",
-              params: {
-                environmentId: String(environmentId),
-                threadId: String(task.threadId),
-              },
-            });
-          } else if (action === "delete") {
-            Dialog.alert(gt`Delete task?`, task.title, [
-              { text: gt`Cancel`, style: "cancel" },
-              {
-                text: gt`Delete`,
-                style: "destructive",
-                onPress: () => void act(task, "delete"),
-              },
-            ]);
-          } else if (action === "toggle" || action === "run") {
-            void act(task, action);
-          }
-        }}
+  const renderTask = (
+    task: ScheduledTask,
+    index: number,
+    owner?: { readonly name: string; readonly enabled: boolean },
+  ) => {
+    const title = owner ? `${task.title} · ${owner.name}` : task.title;
+    const actionsLabel = gt`Actions for ${{ title }}`;
+    const schedule = describeSchedule(task, tasks.data?.timeZone, m, locale);
+    const ownerPaused = owner !== undefined && !owner.enabled;
+    return (
+      <View
+        key={task.id}
+        className={
+          index === 0
+            ? "flex-row items-start gap-1 px-4 py-3"
+            : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
+        }
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
-          className="h-11 w-11 items-center justify-center"
+          accessibilityLabel={gt`Edit ${{ title }}`}
+          onPress={() => {
+            onEdit(task);
+          }}
+          className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 active:opacity-70 android:min-h-[48px]"
         >
-          <SymbolView
-            name="ellipsis"
-            size={18}
-            tintColorClassName="accent-icon"
-            type="monochrome"
-          />
+          <Text textRole="body" className="text-foreground" numberOfLines={1}>
+            {task.botId ? m(msg("Trigger")) + " · " : ""}
+            {task.title}
+          </Text>
+          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+            {!task.enabled
+              ? gt`${{ schedule }} · Paused`
+              : !ownerPaused && task.nextRunAt
+                ? gt`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
+                : schedule}
+          </Text>
+          {task.blockedByPolicy ? (
+            <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+              {task.blockedByPolicy}
+            </Text>
+          ) : null}
+          {task.lastRunError ? (
+            <Text className="text-sm text-danger-foreground" numberOfLines={2}>
+              <T>
+                Last run failed: <Var>{task.lastRunError}</Var>
+              </T>
+            </Text>
+          ) : null}
         </Pressable>
-      </Menu>
-    </View>
-  );
+        <Menu
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={actionsLabel}
+          className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+          actions={[
+            { id: "edit", title: gt`Edit` },
+            ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
+              ? [{ id: "thread", title: gt`Open thread` }]
+              : []),
+            {
+              id: "toggle",
+              title: task.enabled ? gt`Pause` : gt`Resume`,
+              attributes: { disabled: !canOperate },
+            },
+            ...(task.schedule.type === "webhook"
+              ? []
+              : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
+            {
+              id: "delete",
+              title: gt`Delete`,
+              attributes: { destructive: true, disabled: !canOperate },
+            },
+          ]}
+          onPressAction={({ nativeEvent }) => {
+            const action = nativeEvent.event;
+            if (action === "edit") {
+              onEdit(task);
+            } else if (action === "thread" && task.threadId !== null) {
+              selectDetail({
+                name: "Thread",
+                params: {
+                  environmentId: String(environmentId),
+                  threadId: String(task.threadId),
+                },
+              });
+            } else if (action === "delete") {
+              Dialog.alert(gt`Delete task?`, task.title, [
+                { text: gt`Cancel`, style: "cancel" },
+                {
+                  text: gt`Delete`,
+                  style: "destructive",
+                  onPress: () => void act(task, "delete"),
+                },
+              ]);
+            } else if (action === "toggle" || action === "run") {
+              void act(task, action);
+            }
+          }}
+        >
+          <View
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+          >
+            <SymbolView
+              name="ellipsis"
+              size={18}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+          </View>
+        </Menu>
+      </View>
+    );
+  };
   return (
     <SettingsSection
-      title={m(msg("Bots")) + " · " + environment.label}
+      title={environment.label}
       titleIcon={
         <EnvironmentMachineSymbol
           kind={resolveEnvironmentMachineKind(environment.serverConfig)}
@@ -2136,53 +3368,80 @@ function EnvironmentTasks({
         />
       }
     >
-      <View className="p-3">
-        {outdated ? (
-          <Text className="text-base text-danger-foreground">{m(botHostWarning)}</Text>
-        ) : null}
-        <BotActionButton
-          label={gt`New Bot`}
-          icon="plus"
-          tone="primary"
-          disabled={!canOperate || outdated}
-          onPress={() => onCreate({ kind: "new" })}
-        />
-      </View>
-      {tasks.data?.bots
-        ?.filter((bot) => !projectIds || projectIds.includes(bot.projectId))
-        .map((bot) => (
-          <View key={bot.id} className="border-t border-border-subtle">
-            <MobileBot
-              bot={bot}
-              environmentId={environmentId}
-              allowed={canOperate}
-              onEdit={() => onCreate({ kind: "edit", bot })}
-              onTrigger={() => onCreate({ kind: "trigger", bot })}
+      {mode === "bots" ? (
+        <>
+          <View className="gap-2 p-3">
+            {outdated ? (
+              <Text className="text-base text-danger-foreground">{m(botHostWarning)}</Text>
+            ) : null}
+            <BotActionButton
+              label={gt`New Bot`}
+              icon="plus"
+              tone="primary"
+              disabled={!canOperate || outdated}
+              onPress={() => onCreate({ kind: "new" })}
             />
-            <View className="pl-4">{triggers.get(bot.id)?.map(renderTask)}</View>
           </View>
-        ))}
-      <View className="flex-row flex-wrap items-center justify-between gap-2 border-t border-border-subtle p-3">
-        <Text className="shrink font-t3-medium text-foreground">{m(msg("Standalone tasks"))}</Text>
-        <BotActionButton
-          label={gt`New task`}
-          icon="plus"
-          disabled={!canOperate}
-          onPress={() => onCreate()}
-        />
-      </View>
-      {tasks.error ? (
-        <Text className="p-4 text-base text-danger-foreground">{tasks.error}</Text>
-      ) : !tasks.data ? (
-        <Text className="p-4 text-base text-foreground-muted">
-          <T>Loading tasks…</T>
-        </Text>
-      ) : visibleTasks.length === 0 ? (
-        <Text className="p-4 text-base text-foreground-muted">
-          {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
-        </Text>
+          {tasks.error ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-danger-foreground">
+              {tasks.error}
+            </Text>
+          ) : !tasks.data ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              <T>Loading…</T>
+            </Text>
+          ) : visibleBots.length === 0 ? (
+            outdated ? null : (
+              <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+                {gt`No Bots found`}
+              </Text>
+            )
+          ) : (
+            visibleBots.map((bot) => (
+              <View key={bot.id} className="border-t border-border-subtle">
+                <MobileBot
+                  bot={bot}
+                  environmentId={environmentId}
+                  allowed={canOperate}
+                  onEdit={() => onCreate({ kind: "edit", bot }, triggers.get(bot.id) ?? [])}
+                  onTrigger={() => onCreate({ kind: "trigger", bot })}
+                />
+                <View className="pl-4">
+                  {triggers.get(bot.id)?.map((task, index) => renderTask(task, index, bot))}
+                </View>
+              </View>
+            ))
+          )}
+        </>
       ) : (
-        visibleTasks.map(renderTask)
+        <>
+          <View className="p-3">
+            <BotActionButton
+              label={gt`New task`}
+              icon="plus"
+              tone="primary"
+              disabled={!canOperate}
+              onPress={() => onCreate()}
+            />
+          </View>
+          {tasks.error ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-danger-foreground">
+              {tasks.error}
+            </Text>
+          ) : !tasks.data ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              <T>Loading tasks…</T>
+            </Text>
+          ) : visibleTasks.length === 0 ? (
+            <Text className="border-t border-border-subtle p-4 text-base text-foreground-muted">
+              {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
+            </Text>
+          ) : (
+            <View className="border-t border-border-subtle">
+              {visibleTasks.map((task, index) => renderTask(task, index))}
+            </View>
+          )}
+        </>
       )}
     </SettingsSection>
   );

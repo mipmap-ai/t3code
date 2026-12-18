@@ -1542,7 +1542,7 @@ function ChatsContent() {
       items: [{ id: "bots", title: m(msg("Bots")), group: m(msg("Bots")), on: false }],
       select: (id) => {
         if (id !== "bots") return false;
-        openAppLink({ kind: "settings", screen: { name: "ScheduledTasks" } });
+        openAppLink({ kind: "settings", screen: { name: "Bots" } });
         return true;
       },
     },

@@ -1,6 +1,8 @@
 import {
   CommandId,
   MessageId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
   ScheduledTaskError,
   UltraBot,
   type BotCommand,
@@ -22,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
+import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
@@ -32,6 +35,159 @@ const wrap = (cause: unknown) =>
   isTaskError(cause)
     ? cause
     : new ScheduledTaskError({ message: "Could not process Bot request.", cause });
+
+export function formatBotWakeText(
+  bot: Pick<UltraBot, "instructions" | "skills">,
+  assignment: string,
+): string {
+  const uniqueSkills = [
+    ...new Set((bot.skills ?? []).map((skill) => skill.trim()).filter(Boolean)),
+  ];
+  const skillContext =
+    uniqueSkills.length > 0
+      ? `Assigned skills (apply when relevant if available in this environment; no extra permissions granted): ${uniqueSkills.join(", ")}`
+      : "";
+  return [bot.instructions, skillContext, assignment.trim()].filter(Boolean).join("\n\n");
+}
+
+function normalizeBot(bot: UltraBot): UltraBot {
+  if (bot.skills === undefined) return bot;
+  const uniqueSkills = [...new Set(bot.skills.map((skill) => skill.trim()).filter(Boolean))];
+  return { ...bot, skills: uniqueSkills };
+}
+
+function applyBotPatch(
+  live: UltraBot,
+  incoming: UltraBot,
+  patchFields: ReadonlySet<BotSavePatchField> | undefined,
+  preserveEnabled: boolean,
+): UltraBot {
+  if (patchFields === undefined) {
+    return preserveEnabled ? { ...incoming, enabled: live.enabled } : incoming;
+  }
+  const has = (field: BotSavePatchField) => patchFields.has(field);
+  const nextSkills = has("skills") ? incoming.skills : live.skills;
+  const nextCloudMode = has("cloudMode") ? incoming.cloudMode : live.cloudMode;
+  return normalizeBot({
+    id: live.id,
+    name: has("name") ? incoming.name : live.name,
+    description: has("description") ? incoming.description : live.description,
+    instructions: has("instructions") ? incoming.instructions : live.instructions,
+    enabled: has("enabled") && !preserveEnabled ? incoming.enabled : live.enabled,
+    projectId: has("projectId") ? incoming.projectId : live.projectId,
+    modelSelection: has("modelSelection") ? incoming.modelSelection : live.modelSelection,
+    runtimeMode: has("runtimeMode") ? incoming.runtimeMode : live.runtimeMode,
+    interactionMode: has("interactionMode") ? incoming.interactionMode : live.interactionMode,
+    threadMode: has("threadMode") ? incoming.threadMode : live.threadMode,
+    scheduling: has("scheduling") ? incoming.scheduling : live.scheduling,
+    limitMinutes: has("limitMinutes") ? incoming.limitMinutes : live.limitMinutes,
+    ...(nextSkills === undefined ? {} : { skills: nextSkills }),
+    ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
+  });
+}
+
+export interface BotCallerGrant {
+  readonly maxRuntimeMode: RuntimeMode;
+  readonly maxInteractionMode: ProviderInteractionMode;
+  /** True only for full-access/default callers (or Bots that hold scheduling:'all'). */
+  readonly allowElevatedScheduling?: boolean;
+  /** For `run`: reject if the Bot is disabled when the execution lock is acquired. */
+  readonly requireEnabled?: boolean;
+  /**
+   * For `save` (`create: false`): preserve the live persisted `enabled` flag instead of
+   * overwriting it with a stale snapshot when the caller omitted `enabled`.
+   */
+  readonly preserveEnabled?: boolean;
+}
+
+/** Compatibility alias matching `/tmp/ultra-bot-cloud-lock.md`. */
+export type BotRunGrant = BotCallerGrant;
+
+export type BotSavePatchField = Exclude<keyof UltraBot, "id">;
+
+export interface BotCommandOptions {
+  readonly grant?: BotCallerGrant;
+  /**
+   * For `save` (`create: false`): only the listed fields are applied from `input.bot`;
+   * omitted fields are retained from the live persisted Bot inside the write lock and
+   * SQL transaction. When omitted, `save` performs a full replacement (Settings save).
+   */
+  readonly patchFields?: ReadonlySet<BotSavePatchField>;
+}
+
+export interface ScheduledTaskUpsertOptions {
+  /** Atomically fail inside the SQLite write transaction if a task row already exists. */
+  readonly requireAbsent?: boolean;
+  /** Revalidate target Bot (and existing task, if any) against caller grant before writing. */
+  readonly grant?: BotCallerGrant;
+  /** Require the existing task (on update) to still belong to this Bot. */
+  readonly expectedBotId?: string;
+  /** When invoked by an autonomous Bot, enforce `canManageTrigger` on the live task/Bot. */
+  readonly callingBotId?: string;
+  /** For updates where caller omitted `title`, preserve the live persisted `title`. */
+  readonly preserveTitle?: boolean;
+  /** For updates where caller omitted `prompt`, preserve the live persisted `prompt`. */
+  readonly preservePrompt?: boolean;
+  /** For updates where caller omitted `enabled`, preserve the persisted `enabled` flag. */
+  readonly preserveEnabled?: boolean;
+  /** For updates where caller omitted `schedule`, preserve the live persisted schedule and webhook credentials. */
+  readonly preserveSchedule?: boolean;
+}
+
+export interface ScheduledTaskDeleteOptions {
+  readonly expectedBotId?: string;
+  readonly grant?: BotCallerGrant;
+  readonly callingBotId?: string;
+}
+
+const RUNTIME_MODE_RANK: Record<RuntimeMode, number> = {
+  "approval-required": 0,
+  "auto-accept-edits": 1,
+  auto: 2,
+  "full-access": 3,
+};
+
+const INTERACTION_MODE_RANK: Record<ProviderInteractionMode, number> = {
+  plan: 0,
+  default: 1,
+};
+
+export function botGrantDenial(
+  bot: Pick<UltraBot, "name" | "enabled" | "runtimeMode" | "interactionMode" | "scheduling">,
+  grant: BotCallerGrant,
+  options: { readonly checkEnabled?: boolean } = {},
+): string | undefined {
+  if (options.checkEnabled && grant.requireEnabled && !bot.enabled) {
+    return "Bot is paused.";
+  }
+  if (bot.scheduling === "all" && grant.allowElevatedScheduling !== true) {
+    return `Bot "${bot.name}" holds scheduling:'all', which requires a full-access/default caller.`;
+  }
+  if (RUNTIME_MODE_RANK[bot.runtimeMode] > RUNTIME_MODE_RANK[grant.maxRuntimeMode]) {
+    return `Bot "${bot.name}" runs in runtime mode ${bot.runtimeMode}, above caller limit ${grant.maxRuntimeMode}.`;
+  }
+  if (
+    INTERACTION_MODE_RANK[bot.interactionMode] > INTERACTION_MODE_RANK[grant.maxInteractionMode]
+  ) {
+    return `Bot "${bot.name}" runs in interaction mode ${bot.interactionMode}, above caller limit ${grant.maxInteractionMode}.`;
+  }
+  return undefined;
+}
+
+export function taskGrantDenial(
+  task: Pick<ScheduledTask, "title" | "runtimeMode" | "interactionMode">,
+  grant: BotCallerGrant,
+): string | undefined {
+  if (RUNTIME_MODE_RANK[task.runtimeMode] > RUNTIME_MODE_RANK[grant.maxRuntimeMode]) {
+    return `Trigger "${task.title}" runs in runtime mode ${task.runtimeMode}, above caller limit ${grant.maxRuntimeMode}.`;
+  }
+  if (
+    INTERACTION_MODE_RANK[task.interactionMode] > INTERACTION_MODE_RANK[grant.maxInteractionMode]
+  ) {
+    return `Trigger "${task.title}" runs in interaction mode ${task.interactionMode}, above caller limit ${grant.maxInteractionMode}.`;
+  }
+  return undefined;
+}
 
 export const canManageTrigger = (bot: UltraBot, task: ScheduledTask) =>
   bot.scheduling === "all" ||
@@ -46,12 +202,49 @@ export const makeBots = Effect.gen(function* () {
   const threads = yield* ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
   const policy = yield* ManagedPolicy;
+  const cloud = yield* UltraBotCloud.UltraBotCloud;
+  const cloudConfigured = cloud !== null;
   const locks = yield* RcMap.make({ lookup: (_id: string) => Semaphore.make(1) });
   const serialized = <A, E>(id: string, work: Effect.Effect<A, E>) =>
     RcMap.get(locks, id).pipe(
       Effect.flatMap((lock) => lock.withPermits(1)(work)),
       Effect.scoped,
     );
+  const withBotLock = <A, E, R>(id: string, work: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    RcMap.get(locks, id).pipe(
+      Effect.flatMap((lock) => lock.withPermits(1)(work)),
+      Effect.scoped,
+    );
+  const assertGrant = Effect.fn("UltraBots.assertGrant")(function* (
+    bot: UltraBot,
+    grant: BotCallerGrant,
+    options: { readonly checkEnabled?: boolean; readonly checkTriggers?: boolean } = {},
+  ) {
+    const botDenial = botGrantDenial(
+      bot,
+      grant,
+      options.checkEnabled === undefined ? {} : { checkEnabled: options.checkEnabled },
+    );
+    if (botDenial !== undefined) return yield* error(botDenial);
+    if (options.checkTriggers !== false) {
+      const triggers = yield* sql<{
+        title: string;
+        runtime_mode: RuntimeMode;
+        interaction_mode: ProviderInteractionMode;
+      }>`SELECT title, runtime_mode, interaction_mode FROM scheduled_tasks WHERE bot_id=${bot.id}`;
+      for (const row of triggers) {
+        const triggerDenial = taskGrantDenial(
+          {
+            title: row.title,
+            runtimeMode: row.runtime_mode,
+            interactionMode: row.interaction_mode,
+          },
+          grant,
+        );
+        if (triggerDenial !== undefined) return yield* error(triggerDenial);
+      }
+    }
+  });
   const list = Effect.fn("UltraBots.list")(function* () {
     const rows = yield* sql<{ definition: string }>`SELECT definition FROM ultra_bots ORDER BY id`;
     return yield* Effect.forEach(rows, (row) => decode(row.definition));
@@ -102,6 +295,7 @@ export const makeBots = Effect.gen(function* () {
       messageId: MessageId,
       assignment: string,
       task?: ScheduledTask,
+      grant?: BotCallerGrant,
     ) {
       const { bot, threadId } = yield* load(id);
       if (task) {
@@ -109,11 +303,12 @@ export const makeBots = Effect.gen(function* () {
           yield* sql`SELECT 1 FROM scheduled_tasks WHERE task_id=${task.id} AND bot_id=${id} AND created_at=${task.createdAt}`;
         if (!current) return yield* error("Bot trigger no longer exists.");
       }
-      if (task && !bot.enabled) return yield* error("Bot is paused.");
+      if ((task || grant?.requireEnabled) && !bot.enabled) return yield* error("Bot is paused.");
+      if (grant) yield* assertGrant(bot, grant, { checkEnabled: true });
       const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
       if (denial) return yield* error(denial);
       const requestedAt = DateTime.formatIso(yield* DateTime.now);
-      const text = [bot.instructions, assignment.trim()].filter(Boolean).join("\n\n");
+      const text = formatBotWakeText(bot, assignment);
       const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
       const message = {
         messageId,
@@ -250,6 +445,7 @@ export const makeBots = Effect.gen(function* () {
   const command = Effect.fn("UltraBots.command")(function* <E>(
     input: BotCommand,
     resume: (bot: UltraBot) => Effect.Effect<void, E>,
+    options?: BotCommandOptions,
   ): Effect.fn.Return<BotResult, unknown> {
     if (input.type === "history") {
       const rows = yield* sql<Omit<BotRun, "timedOut"> & { timedOut: number }>`
@@ -269,6 +465,8 @@ export const makeBots = Effect.gen(function* () {
           CommandId.make("bot:" + key),
           MessageId.make("bot-message:" + key),
           input.assignment,
+          undefined,
+          options?.grant,
         ),
       };
     }
@@ -277,6 +475,10 @@ export const makeBots = Effect.gen(function* () {
       sql.withTransaction(
         Effect.gen(function* () {
           if (input.type === "delete") {
+            if (options?.grant) {
+              const { bot } = yield* load(input.id);
+              yield* assertGrant(bot, options.grant);
+            }
             yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id=${input.id})`;
             yield* sql`DELETE FROM scheduled_tasks WHERE bot_id=${input.id}`;
             yield* sql`DELETE FROM ultra_bots WHERE id=${input.id}`;
@@ -284,33 +486,83 @@ export const makeBots = Effect.gen(function* () {
           }
           if (input.type === "setEnabled") {
             const { bot } = yield* load(input.id);
-            if (!bot.enabled && input.enabled) yield* resume(bot);
-            const definition = yield* encodeBot({ ...bot, enabled: input.enabled });
+            if (options?.grant) yield* assertGrant(bot, options.grant);
+            if (input.enabled) {
+              if (bot.cloudMode !== undefined && !cloudConfigured)
+                return yield* error("Cloud Bots are not configured on this host.");
+              const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
+              if (denial) return yield* error(denial);
+            }
+            const nextBot = { ...bot, enabled: input.enabled };
+            const definition = yield* encodeBot(nextBot);
+            if (!bot.enabled && input.enabled) yield* resume(nextBot);
             yield* sql`UPDATE ultra_bots SET definition=${definition} WHERE id=${input.id}`;
             return;
           }
-          const { bot } = input;
-          const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
-          if (denial) return yield* error(denial);
-          const definition = yield* encodeBot(bot);
+          const bot = normalizeBot(input.bot);
           if (input.create) {
+            if (options?.grant) yield* assertGrant(bot, options.grant, { checkTriggers: false });
+            const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
+            if (denial) return yield* error(denial);
+            if (bot.cloudMode !== undefined) {
+              if (!cloudConfigured)
+                return yield* error("Cloud Bots are not configured on this host.");
+              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+                botId: bot.id,
+                name: bot.name,
+                cloudMode: bot.cloudMode,
+              });
+              if (cloudBotError !== null) return yield* error(cloudBotError);
+            }
+            if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id=${bot.id} LIMIT 1`).length)
+              return yield* error("Bot already exists.");
             if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
               return yield* error("Bot ID already used.");
+            const definition = yield* encodeBot(bot);
             yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
           } else {
             const old = yield* load(bot.id);
-            if (!old.bot.enabled && bot.enabled) yield* resume(bot);
+            const effectiveBot = applyBotPatch(
+              old.bot,
+              bot,
+              options?.patchFields,
+              options?.grant?.preserveEnabled === true,
+            );
+            if (options?.grant) {
+              yield* assertGrant(old.bot, options.grant);
+              yield* assertGrant(effectiveBot, options.grant, { checkTriggers: false });
+            }
+            const denial = managedRuntimeModeDenial(policy.summary, effectiveBot.runtimeMode);
+            if (denial) return yield* error(denial);
+            if (
+              effectiveBot.cloudMode !== undefined &&
+              (effectiveBot.enabled || old.bot.cloudMode === undefined)
+            ) {
+              if (!cloudConfigured) {
+                return yield* error("Cloud Bots are not configured on this host.");
+              }
+              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+                botId: effectiveBot.id,
+                name: effectiveBot.name,
+                cloudMode: effectiveBot.cloudMode,
+              });
+              if (cloudBotError !== null) return yield* error(cloudBotError);
+            }
+            const definition = yield* encodeBot(effectiveBot);
+            const encodedModel = yield* encodeModel(effectiveBot.modelSelection);
             const binding =
-              bot.threadMode === "new_thread" || bot.projectId !== old.bot.projectId
+              effectiveBot.threadMode === "new_thread" ||
+              effectiveBot.projectId !== old.bot.projectId
                 ? null
                 : old.threadId;
-            yield* sql`UPDATE ultra_bots SET definition=${definition},thread_id=${binding} WHERE id=${bot.id}`;
-            yield* sql`UPDATE scheduled_tasks SET project_id=${bot.projectId},model_selection_json=${yield* encodeModel(bot.modelSelection)},runtime_mode=${bot.runtimeMode},interaction_mode=${bot.interactionMode} WHERE bot_id=${bot.id}`;
+            if (!old.bot.enabled && effectiveBot.enabled) yield* resume(effectiveBot);
+            yield* sql`UPDATE ultra_bots SET definition=${definition},thread_id=${binding} WHERE id=${effectiveBot.id}`;
+            yield* sql`UPDATE scheduled_tasks SET project_id=${effectiveBot.projectId},model_selection_json=${encodedModel},runtime_mode=${effectiveBot.runtimeMode},interaction_mode=${effectiveBot.interactionMode} WHERE bot_id=${effectiveBot.id}`;
           }
         }),
       ),
     );
     return { runs: [] };
   }, Effect.mapError(wrap));
-  return { command, load, list, authority, wake, expire };
+  return { command, load, list, authority, wake, expire, withBotLock };
 });

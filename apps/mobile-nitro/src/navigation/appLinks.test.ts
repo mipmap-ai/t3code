@@ -146,6 +146,22 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "ScheduledTaskNew", environmentId: "env-2" },
     });
+    expect(parseAppLink("t3nitro://settings/bots")).toEqual({
+      kind: "settings",
+      screen: { name: "Bots" },
+    });
+    expect(parseAppLink("t3code://settings/bots")).toEqual({
+      kind: "settings",
+      screen: { name: "Bots" },
+    });
+    expect(parseAppLink("https://app.t3.codes/settings/bots")).toEqual({
+      kind: "settings",
+      screen: { name: "Bots" },
+    });
+    expect(parseAppLink("t3nitro://settings/scheduled-tasks")).toEqual({
+      kind: "settings",
+      screen: { name: "ScheduledTasks" },
+    });
   });
 
   it("extracts prompt-prefill query params for /new and /threads/:env/:id", () => {

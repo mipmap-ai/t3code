@@ -105,8 +105,8 @@ export const decodeJsonReply = <S extends Schema.Top>(
   );
 };
 
-export const generatedThreadTitle = (raw: string) => {
-  const title = sanitizeThreadTitle(raw);
+export const generatedThreadTitle = (raw: string, maxTitleChars?: number) => {
+  const title = sanitizeThreadTitle(raw, maxTitleChars);
   // Some models echo the output schema's key instead of a title.
   return title.toLowerCase() === "title"
     ? Effect.fail(
@@ -214,7 +214,7 @@ export function fromRunner(
       }),
     });
     return {
-      title: yield* generatedThreadTitle(generated.title),
+      title: yield* generatedThreadTitle(generated.title, input.maxTitleChars),
       ...(generated.needsRefinement ? { needsRefinement: true } : {}),
     };
   });

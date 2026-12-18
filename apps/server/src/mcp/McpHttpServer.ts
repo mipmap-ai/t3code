@@ -76,6 +76,9 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
+import * as BotManagementService from "../bots/BotManagementService.ts";
+import { BotsToolkit } from "./toolkits/bots/tools.ts";
+import * as BotsHandlers from "./toolkits/bots/handlers.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
@@ -1103,6 +1106,7 @@ const INPUT_TARGET_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
 /** Tool actions that hand work over and name the receiving thread in their result. */
 const RESULT_TARGET_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
   t3_thread_transfer: new Set(["fork", "merge_back"]),
+  t3_bots_manage: new Set(["run"]),
 };
 
 const hasAction = (
@@ -1587,6 +1591,10 @@ export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHa
 
 export const layerPicksToolkit = toolkitRegistration(PicksToolkit, PicksHandlers.layer);
 
+export const layerBotsToolkit = toolkitRegistration(BotsToolkit, BotsHandlers.layer).pipe(
+  Layer.provide(BotManagementService.layer),
+);
+
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
   WorktreeHandlers.layer,
@@ -1695,6 +1703,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   layerPicksToolkit,
+  layerBotsToolkit,
 );
 
 const enabledWhenFallbackClient = {

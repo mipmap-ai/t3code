@@ -5,6 +5,7 @@ import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
+  movedSettingsPath,
   searchSettings,
   settingsNavGroups,
   SETTINGS_NAV_LABELS,
@@ -204,5 +205,23 @@ describe("searchSettings", () => {
       expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
       expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
     }
+  });
+
+  it("exposes Bots and Scheduled tasks as separate settings pages and redirects #bots from scheduled-tasks", () => {
+    const navPaths = settingsNavGroups(false, false).flatMap((group) => group.paths);
+    expect(navPaths).toContain("/settings/bots");
+    expect(navPaths).toContain("/settings/scheduled-tasks");
+    expect(SETTINGS_SECTION_LABELS["/settings/bots"]).toBe("Bots");
+    expect(SETTINGS_SECTION_LABELS["/settings/scheduled-tasks"]).toBe("Scheduled tasks");
+
+    expect(searchSettings("bots")[0]).toMatchObject({ id: "bots", to: "/settings/bots" });
+    expect(searchSettings("new bot")[0]).toMatchObject({ id: "bots", to: "/settings/bots" });
+    expect(searchSettings("scheduled tasks")[0]).toMatchObject({
+      id: "scheduled-tasks",
+      to: "/settings/scheduled-tasks",
+    });
+
+    expect(movedSettingsPath("/settings/scheduled-tasks", "bots")).toBe("/settings/bots");
+    expect(movedSettingsPath("/settings/scheduled-tasks", "scheduled-tasks")).toBeNull();
   });
 });

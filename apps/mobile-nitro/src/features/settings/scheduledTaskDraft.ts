@@ -1,3 +1,4 @@
+import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   DEFAULT_SERVER_SETTINGS,
   scheduledTaskThreadMode,
@@ -11,7 +12,9 @@ import {
   type ServerConfig,
   type ServerProviderModel,
   type ThreadId,
+  type UltraBot,
 } from "@t3tools/contracts";
+import { botTriggerDraftSignature, type RemovedBotTrigger } from "./botFormHelpers.ts";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
@@ -44,10 +47,19 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
   readonly startFromOrigin: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly gateScript: string;
+  readonly botDraftId?: string | undefined;
+  readonly botBaseline?: UltraBot | null | undefined;
+  readonly botTriggers?: ReadonlyArray<BotTriggerDraft> | undefined;
+  readonly botTriggerBaselines?: Readonly<Record<string, BotTriggerDraft>> | undefined;
+  readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
+  readonly botSaveFailure?: string | null | undefined;
+  readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;
 };
 
 export type ScheduledTaskEditorSession = {
   readonly key: string;
+  readonly initialEnvironmentId: EnvironmentId;
+  readonly initialDraft: ScheduledTaskDraft;
   readonly environmentId: EnvironmentId;
   readonly draft: ScheduledTaskDraft;
 };
@@ -58,6 +70,20 @@ export const scheduledTaskEditorAtom = Atom.make<ScheduledTaskEditorSession | nu
 
 export function setScheduledTaskEditorSession(session: ScheduledTaskEditorSession | null): void {
   appAtomRegistry.set(scheduledTaskEditorAtom, session);
+}
+
+export function clearScheduledTaskEditorSession(key: string): void {
+  if (appAtomRegistry.get(scheduledTaskEditorAtom)?.key === key) {
+    appAtomRegistry.set(scheduledTaskEditorAtom, null);
+  }
+}
+
+export function scheduledTaskEditorHasChanges(session: ScheduledTaskEditorSession | null): boolean {
+  return Boolean(
+    session &&
+    (session.initialEnvironmentId !== session.environmentId ||
+      hasScheduledTaskDraftChanges(session.initialDraft, session.draft)),
+  );
 }
 
 export function updateScheduledTaskEditorDraft(
@@ -163,7 +189,10 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.triggerBotId,
     draft.scheduling,
     draft.limit,
-    draft.description,
+    draft.skills ?? [],
+    draft.cloudMode ?? null,
+    (draft.botTriggers ?? []).map(botTriggerDraftSignature),
+    (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
   ]);
 }
 

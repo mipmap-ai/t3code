@@ -12,10 +12,7 @@ import {
   overflowNavigationTabs,
   type NavigationTab,
 } from "../../navigation/navigationTabs.ts";
-import {
-  type SelectedSplitDetail,
-  useSelectedSplitDetail,
-} from "../../navigation/rootNavigation.ts";
+import { useSelectedSplitDetail } from "../../navigation/rootNavigation.ts";
 import {
   selectSplitDetail,
   type SplitRole,
@@ -32,6 +29,7 @@ import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
+import { AGENT_SETTINGS_ROWS, selectedSettingsRowId } from "./automationPages.ts";
 import { NOT_AVAILABLE_YET } from "./controls.tsx";
 import { useSettingsEnvironmentMenu } from "./EnvironmentPicker.tsx";
 import { NAVIGATION_TAB_ICONS } from "./NavigationTabsScreen.tsx";
@@ -75,66 +73,6 @@ const openPage =
 
 const serverPage = (page: SettingsRoutes["ServerSettings"]["page"]) =>
   openPage("ServerSettings", { page });
-
-function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | null {
-  if (detail === null) return null;
-  switch (detail.name) {
-    case "Environments":
-    case "Environment":
-    case "AddEnvironment":
-      return "environments";
-    case "Notifications":
-      return "notifications";
-    case "General":
-    case "Language":
-      return "general";
-    case "Appearance":
-      return "appearance";
-    case "ThreadRows":
-      return "thread-rows";
-    case "NavigationTabs":
-      return "navigation-tabs";
-    case "Chat":
-      return "chat";
-    case "Keyboard":
-      return "keyboard";
-    case "Voice":
-    case "VoiceModels":
-    case "CloudVoice":
-      return "voice";
-    case "Providers":
-      return "providers";
-    case "ServerSettings":
-      return typeof detail.params.page === "string" ? detail.params.page : null;
-    case "ScheduledTasks":
-    case "ScheduledTask":
-      return "scheduled-tasks";
-    case "Projects":
-    case "Project":
-      return "projects";
-    case "Labs":
-      return "labs";
-    case "About":
-    case "ClientStorage":
-    case "Diagnostics":
-    case "Licenses":
-    case "LicenseDetail":
-    case "Legal":
-      return "about";
-    case "Archive":
-      return "archive";
-    case "OverflowChats":
-      return "overflow-threads";
-    case "OverflowPullRequests":
-      return "overflow-pullRequests";
-    case "OverflowIssues":
-      return "overflow-issues";
-    case "OverflowUsage":
-      return "overflow-usage";
-    default:
-      return null;
-  }
-}
 
 const OVERFLOW_ROUTE: Readonly<
   Record<
@@ -353,52 +291,17 @@ function settingsSections(input: {
     },
     {
       title: m(msg("Agents")),
-      rows: [
-        {
-          id: "providers",
-          icon: "person.crop.circle",
-          title: m(msg("Providers")),
-          disabled: noServer,
-          terms: [
-            msg({ context: "settings search keyword" })`provider accounts`,
-            "codex",
-            "claude",
-            "cursor",
-            "opencode",
-            msg({ context: "settings search keyword" })`sign in`,
-            msg({ context: "settings search keyword" })`auth`,
-          ],
-          open: openPage("Providers"),
-        },
-        {
-          id: "threads",
-          icon: "text.bubble",
-          title: m(msg("Threads")),
-          disabled: noServer,
-          terms: [
-            msg({ context: "settings search keyword" })`new threads`,
-            msg({ context: "settings search keyword" })`default workspace`,
-            msg({ context: "settings search keyword" })`default permissions`,
-            msg({ context: "settings search keyword" })`response streaming`,
-            msg({ context: "settings search keyword" })`browser access`,
-            msg({ context: "settings search keyword" })`auto-settle`,
-          ],
-          open: serverPage("threads"),
-        },
-        {
-          id: "scheduled-tasks",
-          icon: "robot",
-          title: m(msg("Bots and scheduled tasks")),
-          terms: [
-            msg({ context: "settings search keyword" })`automations`,
-            msg({ context: "settings search keyword" })`schedule`,
-            "cron",
-            msg({ context: "settings search keyword" })`recurring`,
-            msg({ context: "settings search keyword" })`webhook`,
-          ],
-          open: openPage("ScheduledTasks"),
-        },
-      ],
+      rows: AGENT_SETTINGS_ROWS.map((row) => ({
+        id: row.id,
+        icon: row.icon,
+        title: m(row.title),
+        ...(row.requiresServer ? { disabled: noServer } : {}),
+        terms: row.terms,
+        open:
+          row.destination.kind === "server"
+            ? serverPage(row.destination.page)
+            : openPage(row.destination.screen),
+      })),
     },
     {
       title: m(msg("Code")),
