@@ -88,6 +88,8 @@ export interface ScheduledTaskUpsertOptions {
   readonly callingBotId?: string;
   /** For updates where caller omitted `enabled`, preserve the persisted `enabled` flag. */
   readonly preserveEnabled?: boolean;
+  /** For updates where caller omitted `schedule`, preserve the live persisted schedule and webhook credentials. */
+  readonly preserveSchedule?: boolean;
 }
 
 export interface ScheduledTaskDeleteOptions {

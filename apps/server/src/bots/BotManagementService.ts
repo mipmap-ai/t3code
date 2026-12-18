@@ -16,7 +16,6 @@ import {
   type ScheduledTaskMutationResult,
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
-  type ScheduledTaskUpsertSchedule,
   type UltraBot,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -155,7 +154,12 @@ function mapScheduledTaskError(
   ) {
     return fail("capability_denied", `${prefix}: ${msg}`);
   }
-  if (msg.includes("Bot is paused.") || msg.toLowerCase().includes("already exists")) {
+  if (
+    msg.includes("Bot is paused.") ||
+    msg.includes("Cannot change a trigger's Bot.") ||
+    msg.includes("Task does not belong to that Bot.") ||
+    msg.toLowerCase().includes("already exists")
+  ) {
     return fail("invalid_request", `${prefix}: ${msg}`);
   }
   return fail(fallbackCode, `${prefix}: ${msg}`);
@@ -278,38 +282,6 @@ function withinLimits(
     runtimeModeRank(modes.runtimeMode) <= runtimeModeRank(limits.runtimeMode) &&
     interactionModeRank(modes.interactionMode) <= interactionModeRank(limits.interactionMode)
   );
-}
-
-function mergeTriggerSchedule(
-  existing: ScheduledTaskSchedule,
-  incoming: ScheduledTaskUpsertSchedule,
-): ScheduledTaskUpsertSchedule {
-  if (existing.type !== "webhook" || incoming.type !== "webhook") {
-    return incoming;
-  }
-  const signature =
-    incoming.signature !== undefined
-      ? incoming.signature
-      : existing.signature === null
-        ? null
-        : {
-            header: existing.signature.header,
-            encoding: existing.signature.encoding,
-            prefix: existing.signature.prefix,
-          };
-  const maxDeliveryAgeMinutes =
-    incoming.maxDeliveryAgeMinutes !== undefined
-      ? incoming.maxDeliveryAgeMinutes
-      : existing.maxDeliveryAgeMinutes;
-  const dedupe = incoming.dedupe !== undefined ? incoming.dedupe : existing.dedupe;
-  const filters = incoming.filters !== undefined ? incoming.filters : existing.filters;
-  return {
-    type: "webhook",
-    signature,
-    ...(maxDeliveryAgeMinutes === undefined ? {} : { maxDeliveryAgeMinutes }),
-    ...(dedupe === undefined ? {} : { dedupe }),
-    ...(filters === undefined ? {} : { filters }),
-  };
 }
 
 /**
@@ -1643,10 +1615,7 @@ const make = Effect.gen(function* () {
               );
             }
 
-            const nextSchedule =
-              input.schedule === undefined
-                ? existingTask.schedule
-                : mergeTriggerSchedule(existingTask.schedule, input.schedule);
+            const nextSchedule = input.schedule ?? existingTask.schedule;
 
             const upsertInput: ScheduledTaskUpsertInput = {
               id: existingTask.id,
@@ -1670,6 +1639,7 @@ const make = Effect.gen(function* () {
               grant: callerGrant(provenance),
               expectedBotId: bot.id,
               preserveEnabled: input.enabled === undefined,
+              preserveSchedule: input.schedule === undefined,
               ...(provenance.callingBot ? { callingBotId: provenance.callingBot.id } : {}),
             };
             const { task } = yield* scheduledTasksInternal

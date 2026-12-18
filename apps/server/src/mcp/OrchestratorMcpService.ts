@@ -65,8 +65,10 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   ThreadId,
+  type UltraBot,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
+  linkOriginIsFenced,
   orchestratorMcpThreadReadOnly,
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
@@ -131,7 +133,13 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { assertNotLinked } from "./linkOrigin.ts";
-import { canManageTrigger } from "../scheduledTasks/UltraBots.ts";
+import {
+  type BotCallerGrant,
+  type ScheduledTaskDeleteOptions,
+  type ScheduledTaskUpsertOptions,
+  botGrantDenial,
+  canManageTrigger,
+} from "../scheduledTasks/UltraBots.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -290,6 +298,64 @@ export const isThreadManagementError = Schema.is(ThreadManagementService.ThreadM
 
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
+}
+
+function mapScheduledTaskError(
+  prefix: string,
+  error: { readonly message: string },
+): OrchestratorMcpFailure {
+  const msg = error.message;
+  if (msg.includes("above caller limit") && msg.includes("runtime mode")) {
+    return failure("runtime_mode_escalation_denied", `${prefix}: ${msg}`);
+  }
+  if (msg.includes("above caller limit") && msg.includes("interaction mode")) {
+    return failure("interaction_mode_escalation_denied", `${prefix}: ${msg}`);
+  }
+  if (
+    msg.includes("scheduling:'all'") ||
+    msg.includes("scheduling permission denied") ||
+    msg.includes("limits threads to ") ||
+    msg.includes("policy does not allow")
+  ) {
+    return failure("capability_denied", `${prefix}: ${msg}`);
+  }
+  if (
+    msg.includes("Bot is paused.") ||
+    msg.includes("Cannot change a trigger's Bot.") ||
+    msg.includes("Task does not belong to that Bot.") ||
+    msg.toLowerCase().includes("already exists")
+  ) {
+    return failure("invalid_request", `${prefix}: ${msg}`);
+  }
+  return failure("orchestration_error", `${prefix}: ${msg}`);
+}
+
+function scheduledTaskCallerGrant(
+  limits: {
+    readonly runtimeMode: RuntimeMode;
+    readonly interactionMode: ProviderInteractionMode;
+  },
+  callingBot: UltraBot | undefined,
+): BotCallerGrant {
+  return {
+    maxRuntimeMode: limits.runtimeMode,
+    maxInteractionMode: limits.interactionMode,
+    allowElevatedScheduling:
+      (limits.runtimeMode === "full-access" && limits.interactionMode === "default") ||
+      callingBot?.scheduling === "all",
+  };
+}
+
+function assertOwnerBotWithinGrant(
+  prefix: string,
+  ownerBot: UltraBot | undefined,
+  grant: BotCallerGrant,
+): Effect.Effect<void, OrchestratorMcpFailure> {
+  if (ownerBot === undefined) return Effect.void;
+  const denial = botGrantDenial(ownerBot, grant);
+  return denial === undefined
+    ? Effect.void
+    : Effect.fail(mapScheduledTaskError(prefix, { message: denial }));
 }
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
@@ -2668,8 +2734,15 @@ const make = Effect.gen(function* () {
   const botAuthority = Effect.fn("OrchestratorMcpService.botAuthority")(function* (
     scope: McpInvocationScope,
     task?: ScheduledTask,
+    parent?: Pick<OrchestrationV2ThreadProjection, "thread">,
   ) {
     yield* assertNotLinked({ scope, caller: undefined }, "access scheduled tasks");
+    if (parent?.thread.linkOrigin !== undefined && linkOriginIsFenced(parent.thread.linkOrigin)) {
+      return yield* failure(
+        "capability_denied",
+        `This work was started from ${parent.thread.linkOrigin.label} through a linked environment, so it cannot access scheduled tasks. A link paired with full access is not limited this way.`,
+      );
+    }
     if (!scope.thread) return undefined;
     const threadId = scope.thread.threadId;
     return yield* scheduledTasks
@@ -2687,8 +2760,11 @@ const make = Effect.gen(function* () {
       readonly runtimeMode: RuntimeMode;
       readonly interactionMode: ProviderInteractionMode;
     },
-  ): Effect.fn.Return<ScheduledTask, OrchestratorMcpFailure> {
-    const { tasks } = yield* scheduledTasks
+  ): Effect.fn.Return<
+    { readonly task: ScheduledTask; readonly ownerBot: UltraBot | undefined },
+    OrchestratorMcpFailure
+  > {
+    const { tasks, bots } = yield* scheduledTasks
       .list()
       .pipe(
         Effect.mapError((error) =>
@@ -2700,7 +2776,9 @@ const make = Effect.gen(function* () {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
     yield* requireScheduledTaskWithinLimits(task, limits);
-    return task;
+    const ownerBot =
+      task.botId === undefined ? undefined : bots?.find((candidate) => candidate.id === task.botId);
+    return { task, ownerBot };
   });
 
   return OrchestratorMcpService.of({
@@ -2735,10 +2813,11 @@ const make = Effect.gen(function* () {
               requestKey: input.clientRequestId,
               operation: "schedule-task",
             });
-      const bot = yield* botAuthority(scope);
+      const bot = yield* botAuthority(scope, undefined, parent);
+      const grant = scheduledTaskCallerGrant(limits, bot);
+      const targetBotId = bot && projectId === bot.projectId ? bot.id : undefined;
       if (bot && projectId === bot.projectId) {
-        yield* resolveRuntimeMode(limits.runtimeMode, bot.runtimeMode);
-        yield* resolveInteractionMode(limits.interactionMode, bot.interactionMode);
+        yield* assertOwnerBotWithinGrant("Could not schedule task", bot, grant);
       }
       if (
         bot?.scheduling === "self" &&
@@ -2746,7 +2825,7 @@ const make = Effect.gen(function* () {
       )
         return yield* failure("invalid_request", "Only personal time schedules are allowed.");
       const upsertInput: ScheduledTaskUpsertInput = {
-        ...(bot && projectId === bot.projectId ? { botId: bot.id } : {}),
+        ...(targetBotId === undefined ? {} : { botId: targetBotId }),
         title,
         prompt: input.prompt,
         enabled: input.enabled ?? true,
@@ -2768,34 +2847,55 @@ const make = Effect.gen(function* () {
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
       // rebound: that is an edit of the task as it now stands.
+      let replayed: ScheduledTask | undefined;
       if (commandId !== undefined) {
         const replayedId = ScheduledTaskService.scheduledTaskIdForCommand(commandId);
-        const { tasks } = yield* scheduledTasks
+        const { tasks, bots } = yield* scheduledTasks
           .list()
           .pipe(
             Effect.mapError((error) =>
               failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
             ),
           );
-        const replayed = tasks.find((candidate) => candidate.id === replayedId);
+        replayed = tasks.find((candidate) => candidate.id === replayedId);
         if (replayed !== undefined) {
-          yield* botAuthority(scope, replayed);
+          yield* botAuthority(scope, replayed, parent);
           yield* requireScheduledTaskWithinLimits(replayed, limits);
+          if (replayed.botId !== undefined) {
+            if (targetBotId !== replayed.botId) {
+              return yield* failure(
+                "invalid_request",
+                "Could not schedule task: Cannot change a trigger's Bot.",
+              );
+            }
+            const ownerBot = bots?.find((candidate) => candidate.id === replayed!.botId);
+            yield* assertOwnerBotWithinGrant("Could not schedule task", ownerBot, grant);
+          }
         }
       }
-      const { task } = yield* scheduledTasks
-        .upsert(upsertInput, bot?.id)
-        .pipe(
-          Effect.mapError((error) =>
-            failure("orchestration_error", `Could not schedule task: ${error.message}`),
-          ),
-        );
+      const effectiveBotId = replayed?.botId ?? targetBotId;
+      const upsertOptions: ScheduledTaskUpsertOptions | undefined =
+        effectiveBotId !== undefined || bot !== undefined || commandId !== undefined
+          ? {
+              grant,
+              ...(effectiveBotId === undefined ? {} : { expectedBotId: effectiveBotId }),
+              ...(bot === undefined ? {} : { callingBotId: bot.id }),
+              ...(effectiveBotId !== undefined && input.enabled === undefined
+                ? { preserveEnabled: true }
+                : {}),
+            }
+          : undefined;
+      const { task } = yield* (
+        upsertOptions === undefined
+          ? scheduledTasks.upsert(upsertInput, bot?.id)
+          : scheduledTasks.upsert(upsertInput, bot?.id, upsertOptions)
+      ).pipe(Effect.mapError((error) => mapScheduledTaskError("Could not schedule task", error)));
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
     }),
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
-        const bot = yield* botAuthority(scope);
+        const bot = yield* botAuthority(scope, undefined, parent);
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -2824,9 +2924,16 @@ const make = Effect.gen(function* () {
     updateScheduledTask: Effect.fn("OrchestratorMcpService.updateScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-        const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        const { task: existing, ownerBot } = yield* loadScheduledTask(
+          input.scheduledTaskId,
+          limits,
+        );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        const bot = yield* botAuthority(scope, existing);
+        const bot = yield* botAuthority(scope, existing, parent);
+        const grant = scheduledTaskCallerGrant(limits, bot);
+        if (existing.botId !== undefined) {
+          yield* assertOwnerBotWithinGrant("Could not update scheduled task", ownerBot, grant);
+        }
         if (bot?.scheduling === "self" && input.schedule?.type === "webhook")
           return yield* failure("invalid_request", "Only personal time schedules are allowed.");
         if (
@@ -2866,6 +2973,7 @@ const make = Effect.gen(function* () {
         const upsertInput: ScheduledTaskUpsertInput = {
           id: existing.id,
           requireExisting: true,
+          ...(existing.botId === undefined ? {} : { botId: existing.botId }),
           title: firstLineTitle(input.title) ?? existing.title,
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
@@ -2891,11 +2999,18 @@ const make = Effect.gen(function* () {
           createdBy: existing.createdBy,
           creationSource: existing.creationSource,
         };
+        const upsertOptions: ScheduledTaskUpsertOptions = {
+          grant,
+          preserveEnabled: input.enabled === undefined,
+          preserveSchedule: input.schedule === undefined,
+          ...(existing.botId === undefined ? {} : { expectedBotId: existing.botId }),
+          ...(bot === undefined ? {} : { callingBotId: bot.id }),
+        };
         const { task } = yield* scheduledTasks
-          .upsert(upsertInput)
+          .upsert(upsertInput, undefined, upsertOptions)
           .pipe(
             Effect.mapError((error) =>
-              failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
+              mapScheduledTaskError("Could not update scheduled task", error),
             ),
           );
         return scheduledTaskSummary(task, false);
@@ -2904,14 +3019,26 @@ const make = Effect.gen(function* () {
     deleteScheduledTask: Effect.fn("OrchestratorMcpService.deleteScheduledTask")(
       function* (scope, input) {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-        const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
+        const { task: existing, ownerBot } = yield* loadScheduledTask(
+          input.scheduledTaskId,
+          limits,
+        );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
-        yield* botAuthority(scope, existing);
+        const bot = yield* botAuthority(scope, existing, parent);
+        const grant = scheduledTaskCallerGrant(limits, bot);
+        if (existing.botId !== undefined) {
+          yield* assertOwnerBotWithinGrant("Could not delete scheduled task", ownerBot, grant);
+        }
+        const deleteOptions: ScheduledTaskDeleteOptions = {
+          grant,
+          ...(existing.botId === undefined ? {} : { expectedBotId: existing.botId }),
+          ...(bot === undefined ? {} : { callingBotId: bot.id }),
+        };
         yield* scheduledTasks
-          .delete({ id: existing.id })
+          .delete({ id: existing.id }, deleteOptions)
           .pipe(
             Effect.mapError((error) =>
-              failure("orchestration_error", `Could not delete scheduled task: ${error.message}`),
+              mapScheduledTaskError("Could not delete scheduled task", error),
             ),
           );
         return { scheduledTaskId: existing.id, deleted: true };

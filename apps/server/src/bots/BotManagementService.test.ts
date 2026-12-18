@@ -2,17 +2,21 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  type ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
+  type BotCommand,
   type ManagedPolicyDocument,
   type ManagedPolicySummary,
   type OrchestrationV2ThreadShell,
+  type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -39,6 +43,11 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { UltraBotCloud, type UltraBotCloudClient } from "../scheduledTasks/UltraBotCloud.ts";
+import {
+  type BotCommandOptions,
+  type ScheduledTaskDeleteOptions,
+  type ScheduledTaskUpsertOptions,
+} from "../scheduledTasks/UltraBots.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -153,6 +162,9 @@ function createHarness(options?: {
   readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
   readonly extraThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly cloudEnabled?: boolean;
+  readonly wrapScheduledTaskService?: (
+    base: ScheduledTaskService.ScheduledTaskService["Service"],
+  ) => ScheduledTaskService.ScheduledTaskService["Service"];
 }) {
   const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
     [USER_THREAD_ID, makeThreadShell(USER_THREAD_ID)],
@@ -279,13 +291,10 @@ function createHarness(options?: {
       ScheduledTaskService.ScheduledTaskWebhookOrigin,
       Effect.succeed({ relayHookBaseUrl: "https://hooks.example.test/v1/hooks/abcd" }),
     ),
-    ...(options?.httpClient ? [Layer.succeed(HttpClient.HttpClient, options.httpClient)] : []),
-    ...(options?.peerForwarding
-      ? [Layer.succeed(PeerForwarding.PeerForwarding, options.peerForwarding)]
-      : []),
-    ...(options?.cloudEnabled
-      ? [
-          Layer.succeed(UltraBotCloud, {
+    Layer.succeed(
+      UltraBotCloud,
+      options?.cloudEnabled
+        ? ({
             origin: "https://cloud-hooks.example.test",
             hostId: ENV_LOCAL,
             environmentId: ENV_LOCAL,
@@ -301,16 +310,31 @@ function createHarness(options?: {
             ack: () => Effect.void,
             nack: () => Effect.void,
             renew: () => Effect.void,
-          } satisfies UltraBotCloudClient),
-        ]
-      : []),
+          } satisfies UltraBotCloudClient)
+        : null,
+    ),
+    (options?.httpClient
+      ? Layer.succeed(HttpClient.HttpClient, options.httpClient)
+      : Layer.empty) as Layer.Layer<never>,
+    (options?.peerForwarding
+      ? Layer.succeed(PeerForwarding.PeerForwarding, options.peerForwarding)
+      : Layer.empty) as Layer.Layer<never>,
   ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+  const resolvedScheduledTaskLayer = ScheduledTaskService.layer.pipe(Layer.provideMerge(baseDeps));
+  const wrapScheduledTasks = options?.wrapScheduledTaskService;
+  const scheduledTaskWithBase = Layer.effect(
+    ScheduledTaskService.ScheduledTaskService,
+    Effect.gen(function* () {
+      const base = yield* ScheduledTaskService.ScheduledTaskService;
+      return wrapScheduledTasks === undefined ? base : wrapScheduledTasks(base);
+    }),
+  ).pipe(Layer.provideMerge(resolvedScheduledTaskLayer));
 
   const fullLayer = McpHttpServer.layerBotsToolkit.pipe(
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(ToolFailures.layer),
-    Layer.provideMerge(ScheduledTaskService.layer),
-    Layer.provideMerge(baseDeps),
+    Layer.provideMerge(scheduledTaskWithBase),
   );
 
   const callTool = <A>(
@@ -1490,3 +1514,582 @@ it.effect("reports accurate history hasMore at exact limit boundaries (2 and 50 
     }
   }).pipe(Effect.provide(fullLayer));
 });
+
+it.effect(
+  "enforces cross-transport atomic grant and preserveEnabled options across concurrent UI edits, pauses, and runs",
+  () => {
+    const observedBotCommands: Array<{
+      readonly input: BotCommand;
+      readonly options: BotCommandOptions | undefined;
+    }> = [];
+    let pendingUiRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+
+    const { fullLayer, callTool } = createHarness({
+      wrapScheduledTaskService: (base) => {
+        const wrapped: ScheduledTaskService.ScheduledTaskService["Service"] = {
+          ...base,
+          botCommand: ((input: BotCommand, options?: BotCommandOptions) =>
+            Effect.gen(function* () {
+              if (options !== undefined) {
+                observedBotCommands.push({ input, options });
+              }
+              if (options?.grant !== undefined && pendingUiRace !== undefined) {
+                const race = pendingUiRace;
+                pendingUiRace = undefined;
+                yield* race;
+              }
+              return yield* (
+                base.botCommand as (
+                  input: BotCommand,
+                  options?: BotCommandOptions,
+                ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["botCommand"]>
+              )(input, options);
+            })) as ScheduledTaskService.ScheduledTaskService["Service"]["botCommand"],
+        };
+        return wrapped;
+      },
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const lowModeScope = makeThreadScope(LOW_MODE_THREAD_ID);
+      const userScope = makeThreadScope(USER_THREAD_ID);
+
+      const baseBot = makeBot("bot-toctou", "TOCTOU Bot", {
+        enabled: true,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        scheduling: "disabled",
+      });
+      yield* schedules.botCommand({ type: "save", create: true, bot: baseBot });
+
+      // 1. Cross-transport run race: UI raises Bot to full-access right after MCP pre-check.
+      pendingUiRace = schedules
+        .botCommand({
+          type: "save",
+          create: false,
+          bot: { ...baseBot, runtimeMode: "full-access" },
+        })
+        .pipe(Effect.asVoid);
+      const racedRun = yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+        action: "run",
+        botId: baseBot.id,
+        assignment: "Run across race",
+      });
+      expect(racedRun.ok).toBe(false);
+      if (!racedRun.ok) {
+        expect(racedRun.error.code).toBe("runtime_mode_escalation_denied");
+      }
+      const lastRunCall = observedBotCommands.at(-1);
+      expect(lastRunCall?.input.type).toBe("run");
+      expect(lastRunCall?.options?.grant).toEqual({
+        maxRuntimeMode: "approval-required",
+        maxInteractionMode: "default",
+        allowElevatedScheduling: false,
+        requireEnabled: true,
+      });
+
+      // Reset to approval-required and test UI pause right before MCP run.
+      yield* schedules.botCommand({ type: "save", create: false, bot: baseBot });
+      pendingUiRace = schedules
+        .botCommand({ type: "setEnabled", id: baseBot.id, enabled: false })
+        .pipe(Effect.asVoid);
+      const pausedRun = yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+        action: "run",
+        botId: baseBot.id,
+        assignment: "Run while paused",
+      });
+      expect(pausedRun.ok).toBe(false);
+      if (!pausedRun.ok) {
+        expect(pausedRun.error.code).toBe("invalid_request");
+        expect(pausedRun.error.message).toContain("Bot is paused.");
+      }
+
+      // 2. Cross-transport update race: UI raises Bot to scheduling:'all' right before low-mode MCP edit.
+      yield* schedules.botCommand({ type: "save", create: false, bot: baseBot });
+      pendingUiRace = schedules
+        .botCommand({
+          type: "save",
+          create: false,
+          bot: { ...baseBot, scheduling: "all", instructions: "UI elevated instructions" },
+        })
+        .pipe(Effect.asVoid);
+      const racedUpdate = yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+        action: "update",
+        botId: baseBot.id,
+        instructions: "Untrusted MCP overwrite",
+      });
+      expect(racedUpdate.ok).toBe(false);
+      if (!racedUpdate.ok) {
+        expect(racedUpdate.error.code).toBe("capability_denied");
+      }
+      const afterRacedUpdate = (yield* schedules.list()).bots?.find((b) => b.id === baseBot.id);
+      expect(afterRacedUpdate?.instructions).toBe("UI elevated instructions");
+      expect(afterRacedUpdate?.scheduling).toBe("all");
+
+      // 3. Cross-transport update vs UI pause (omitting enabled) MUST preserve enabled:false and never re-enable.
+      yield* schedules.botCommand({ type: "save", create: false, bot: baseBot });
+      pendingUiRace = schedules
+        .botCommand({ type: "setEnabled", id: baseBot.id, enabled: false })
+        .pipe(Effect.asVoid);
+      const patchWhilePaused = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "update",
+        botId: baseBot.id,
+        description: "Updated while UI paused",
+      });
+      expect(patchWhilePaused.ok).toBe(true);
+      if (patchWhilePaused.ok) {
+        expect(patchWhilePaused.value.bot?.description).toBe("Updated while UI paused");
+        expect(patchWhilePaused.value.bot?.enabled).toBe(false);
+      }
+      const lastSaveCall = observedBotCommands.at(-1);
+      expect(lastSaveCall?.options?.grant?.preserveEnabled).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "enforces atomic requireAbsent on stable-id and clientRequestId trigger creates so concurrent writes or retries never overwrite changed authorization or re-enable",
+  () => {
+    const observedUpserts: Array<{
+      readonly input: ScheduledTaskUpsertInput;
+      readonly creatorBotId: string | undefined;
+      readonly options: ScheduledTaskUpsertOptions | undefined;
+    }> = [];
+    const observedDeletes: Array<{
+      readonly id: ScheduledTaskId;
+      readonly options: ScheduledTaskDeleteOptions | undefined;
+    }> = [];
+    let pendingUpsertRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+
+    const { fullLayer, callTool } = createHarness({
+      wrapScheduledTaskService: (base) => {
+        const wrapped: ScheduledTaskService.ScheduledTaskService["Service"] = {
+          ...base,
+          upsert: ((
+            input: ScheduledTaskUpsertInput,
+            creatorBotId?: string,
+            options?: ScheduledTaskUpsertOptions,
+          ) =>
+            Effect.gen(function* () {
+              if (options !== undefined) {
+                observedUpserts.push({ input, creatorBotId, options });
+              }
+              if (options !== undefined && pendingUpsertRace !== undefined) {
+                const race = pendingUpsertRace;
+                pendingUpsertRace = undefined;
+                yield* race;
+              }
+              return yield* (
+                base.upsert as (
+                  input: ScheduledTaskUpsertInput,
+                  creatorBotId?: string,
+                  options?: ScheduledTaskUpsertOptions,
+                ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["upsert"]>
+              )(input, creatorBotId, options);
+            })) as ScheduledTaskService.ScheduledTaskService["Service"]["upsert"],
+          delete: ((input, options?: ScheduledTaskDeleteOptions) => {
+            observedDeletes.push({ id: input.id, options });
+            return (
+              base.delete as (
+                input: Parameters<
+                  ScheduledTaskService.ScheduledTaskService["Service"]["delete"]
+                >[0],
+                options?: ScheduledTaskDeleteOptions,
+              ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["delete"]>
+            )(input, options);
+          }) as ScheduledTaskService.ScheduledTaskService["Service"]["delete"],
+        };
+        return wrapped;
+      },
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const userScope = makeThreadScope(USER_THREAD_ID);
+      const selfBotScope = makeThreadScope(BOT_SELF_THREAD_ID);
+
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-trig-race", "Trigger Race Bot", {
+          runtimeMode: "full-access",
+          scheduling: "self",
+        }),
+      });
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make("msg-trig-race")},'bot-trig-race',${BOT_SELF_THREAD_ID},${RunId.make("run:trig-race")},'',NULL,NULL,${now},'new_thread',NULL)`;
+
+      // 1. Explicit stable taskId with create:true races with concurrent UI create (disabled).
+      const stableId = ScheduledTaskId.make("scheduled-task:stable-race-1");
+      pendingUpsertRace = schedules
+        .upsert({
+          id: stableId,
+          botId: "bot-trig-race",
+          title: "UI Created Disabled",
+          prompt: "UI prompt",
+          enabled: false,
+          schedule: { type: "interval", everyMs: 600_000 },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: DEFAULT_MODEL,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.asVoid);
+
+      const stableCreate = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-trig-race",
+        taskId: stableId,
+        create: true,
+        triggerTitle: "MCP Overwrite Attempt",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+      });
+      expect(stableCreate.ok).toBe(false);
+      if (!stableCreate.ok) {
+        expect(stableCreate.error.code).toBe("invalid_request");
+        expect(stableCreate.error.message).toContain("already exists");
+      }
+      expect(observedUpserts.at(-1)?.options?.requireAbsent).toBe(true);
+      const persistedStable = yield* schedules.find(stableId);
+      expect(persistedStable?.title).toBe("UI Created Disabled");
+      expect(persistedStable?.enabled).toBe(false);
+
+      // 2. Self-Bot clientRequestId create races with concurrent UI signed webhook at same deterministic id.
+      const selfCmdId = CommandId.make(
+        [
+          "command",
+          "mcp",
+          encodeURIComponent(selfBotScope.requestNamespace),
+          "bot-trigger",
+          encodeURIComponent("bot-trig-race"),
+          encodeURIComponent("race-webhook-key"),
+        ].join(":"),
+      );
+      const selfDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(selfCmdId);
+      pendingUpsertRace = schedules
+        .upsert({
+          id: selfDetTaskId,
+          botId: "bot-trig-race",
+          title: "UI Signed Webhook",
+          prompt: "Webhook prompt",
+          enabled: false,
+          schedule: {
+            type: "webhook",
+            signature: {
+              header: "x-hub-signature-256",
+              encoding: "hex",
+              prefix: "sha256=",
+              secret: "ui-secret-value",
+            },
+          },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: DEFAULT_MODEL,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.asVoid);
+
+      const selfRaceCreate = yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-trig-race",
+        triggerTitle: "Self timer",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 300_000 },
+        clientRequestId: "race-webhook-key",
+      });
+      expect(selfRaceCreate.ok).toBe(false);
+      if (!selfRaceCreate.ok) {
+        expect(selfRaceCreate.error.code).toBe("capability_denied");
+      }
+      const persistedWebhook = yield* schedules.find(selfDetTaskId);
+      expect(persistedWebhook?.schedule.type).toBe("webhook");
+      expect(persistedWebhook?.enabled).toBe(false);
+
+      // 3. User clientRequestId create races with concurrent paused trigger -> returns paused trigger without re-enabling or retrying upsert.
+      const userCmdId = CommandId.make(
+        [
+          "command",
+          "mcp",
+          encodeURIComponent(userScope.requestNamespace),
+          "bot-trigger",
+          encodeURIComponent("bot-trig-race"),
+          encodeURIComponent("race-paused-key"),
+        ].join(":"),
+      );
+      const userDetTaskId = ScheduledTaskService.scheduledTaskIdForCommand(userCmdId);
+      const upsertsBeforePausedRace = observedUpserts.length;
+      pendingUpsertRace = schedules
+        .upsert({
+          id: userDetTaskId,
+          botId: "bot-trig-race",
+          title: "Paused Concurrent Trigger",
+          prompt: "Keep paused",
+          enabled: false,
+          schedule: { type: "interval", everyMs: 900_000 },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: DEFAULT_MODEL,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.asVoid);
+
+      const userRaceCreate = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-trig-race",
+        triggerTitle: "Attempted re-enable",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        clientRequestId: "race-paused-key",
+      });
+      expect(userRaceCreate.ok).toBe(true);
+      if (userRaceCreate.ok) {
+        expect(userRaceCreate.value.trigger?.title).toBe("Paused Concurrent Trigger");
+        expect(userRaceCreate.value.trigger?.enabled).toBe(false);
+      }
+      // Exactly 1 MCP upsert call attempted — no blind retry write.
+      expect(observedUpserts.length - upsertsBeforePausedRace).toBe(1);
+
+      // 4. delete_trigger passes expectedBotId + grant options internally.
+      const deleted = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "delete_trigger",
+        botId: "bot-trig-race",
+        taskId: stableId,
+      });
+      expect(deleted.ok).toBe(true);
+      expect(observedDeletes.at(-1)?.options?.expectedBotId).toBe("bot-trig-race");
+      expect(observedDeletes.at(-1)?.options?.grant?.allowElevatedScheduling).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "preserves live webhook fields on partial webhook edits and sets preserveSchedule when schedule is omitted",
+  () => {
+    const observedUpserts: Array<{
+      readonly input: ScheduledTaskUpsertInput;
+      readonly options: ScheduledTaskUpsertOptions | undefined;
+    }> = [];
+    let pendingUpsertRace: Effect.Effect<void, ScheduledTaskError> | undefined;
+
+    const { fullLayer, callTool } = createHarness({
+      wrapScheduledTaskService: (base) => {
+        const wrapped: ScheduledTaskService.ScheduledTaskService["Service"] = {
+          ...base,
+          upsert: ((
+            input: ScheduledTaskUpsertInput,
+            creatorBotId?: string,
+            options?: ScheduledTaskUpsertOptions,
+          ) =>
+            Effect.gen(function* () {
+              if (options !== undefined) {
+                observedUpserts.push({ input, options });
+              }
+              if (options !== undefined && pendingUpsertRace !== undefined) {
+                const race = pendingUpsertRace;
+                pendingUpsertRace = undefined;
+                yield* race;
+              }
+              return yield* (
+                base.upsert as (
+                  input: ScheduledTaskUpsertInput,
+                  creatorBotId?: string,
+                  options?: ScheduledTaskUpsertOptions,
+                ) => ReturnType<ScheduledTaskService.ScheduledTaskService["Service"]["upsert"]>
+              )(input, creatorBotId, options);
+            })) as ScheduledTaskService.ScheduledTaskService["Service"]["upsert"],
+        };
+        return wrapped;
+      },
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const userScope = makeThreadScope(USER_THREAD_ID);
+
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-webhook-merge", "Webhook Merge Bot", {
+          runtimeMode: "full-access",
+          scheduling: "disabled",
+        }),
+      });
+
+      const created = yield* schedules.upsert({
+        botId: "bot-webhook-merge",
+        title: "Signed Hook",
+        prompt: "Initial prompt",
+        enabled: true,
+        schedule: {
+          type: "webhook",
+          signature: {
+            header: "x-hub-signature-256",
+            encoding: "hex",
+            prefix: "sha256=",
+            secret: "orig-signing-secret",
+          },
+          maxDeliveryAgeMinutes: 10,
+          dedupe: { replayKey: "{{body.deliveryId}}", coalesceWindowSeconds: 60 },
+          filters: [{ path: "body.env", op: "equals", value: "prod" }],
+        },
+        projectId: PROJECT_ID,
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+        modelSelection: DEFAULT_MODEL,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const taskId = created.task.id;
+
+      // 1. Partial webhook edit races with concurrent UI edit to filters & maxDeliveryAgeMinutes.
+      // Omitted fields must stay undefined on upsertInput.schedule so ScheduledTaskService preserves live values.
+      pendingUpsertRace = schedules
+        .upsert({
+          id: taskId,
+          requireExisting: true,
+          botId: "bot-webhook-merge",
+          title: "Signed Hook",
+          prompt: "Initial prompt",
+          enabled: true,
+          schedule: {
+            type: "webhook",
+            maxDeliveryAgeMinutes: 25,
+            filters: [{ path: "body.env", op: "equals", value: "staging" }],
+          },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: DEFAULT_MODEL,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        })
+        .pipe(Effect.asVoid);
+
+      const partialEdit = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-webhook-merge",
+        taskId,
+        schedule: {
+          type: "webhook",
+          dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+        },
+      });
+      expect(partialEdit.ok).toBe(true);
+      const lastPartialCall = observedUpserts.at(-1);
+      expect(lastPartialCall?.options?.preserveSchedule).toBe(false);
+      expect(lastPartialCall?.input.schedule).toEqual({
+        type: "webhook",
+        dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+      });
+      const afterPartial = yield* schedules.find(taskId);
+      expect(afterPartial?.schedule).toEqual({
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+        },
+        maxDeliveryAgeMinutes: 25,
+        dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+        filters: [{ path: "body.env", op: "equals", value: "staging" }],
+      });
+      expect(afterPartial?.webhook?.hasSecret).toBe(true);
+
+      // 2. Explicit clears (filters: [], maxDeliveryAgeMinutes: null) still clear while preserving omitted signature/dedupe.
+      const clearEdit = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-webhook-merge",
+        taskId,
+        schedule: {
+          type: "webhook",
+          filters: [],
+          maxDeliveryAgeMinutes: null,
+        },
+      });
+      expect(clearEdit.ok).toBe(true);
+      const afterClear = yield* schedules.find(taskId);
+      expect(afterClear?.schedule).toEqual({
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+        },
+        maxDeliveryAgeMinutes: null,
+        dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+      });
+      expect(afterClear?.webhook?.hasSecret).toBe(true);
+
+      // 3. Schedule-omitted edit races with concurrent UI schedule update & pause -> preserveSchedule + preserveEnabled keep live state.
+      pendingUpsertRace = schedules
+        .upsert({
+          id: taskId,
+          requireExisting: true,
+          botId: "bot-webhook-merge",
+          title: "Signed Hook",
+          prompt: "Initial prompt",
+          enabled: false,
+          schedule: {
+            type: "webhook",
+            filters: [{ path: "body.release", op: "equals", value: "v2" }],
+          },
+          projectId: PROJECT_ID,
+          threadId: null,
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: DEFAULT_MODEL,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        })
+        .pipe(Effect.asVoid);
+
+      const titleOnlyEdit = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-webhook-merge",
+        taskId,
+        triggerTitle: "Renamed Hook",
+      });
+      expect(titleOnlyEdit.ok).toBe(true);
+      expect(observedUpserts.at(-1)?.options?.preserveSchedule).toBe(true);
+      expect(observedUpserts.at(-1)?.options?.preserveEnabled).toBe(true);
+      const afterTitleOnly = yield* schedules.find(taskId);
+      expect(afterTitleOnly?.title).toBe("Renamed Hook");
+      expect(afterTitleOnly?.enabled).toBe(false);
+      expect(afterTitleOnly?.schedule).toEqual({
+        type: "webhook",
+        signature: {
+          header: "x-hub-signature-256",
+          encoding: "hex",
+          prefix: "sha256=",
+        },
+        maxDeliveryAgeMinutes: null,
+        dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+        filters: [{ path: "body.release", op: "equals", value: "v2" }],
+      });
+      expect(afterTitleOnly?.webhook?.hasSecret).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
