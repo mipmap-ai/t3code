@@ -199,6 +199,25 @@ describe("AgentDevice startup", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const previous = { httpPort: 12345, token: "previous-token", version: "0.21.36" };
+      const busy = yield* agentFixture(
+        () => Effect.succeed(processOutput(1)),
+        processOutput(0),
+        previous,
+      );
+      const blocked = yield* busy.host.ensureAgentReady(() => Effect.void).pipe(Effect.flip);
+      expect(blocked).toMatchObject({
+        _tag: "AgentDeviceStartError",
+        reason: "daemon_version_mismatch",
+      });
+      expect(blocked.message).toBe(
+        "The device service update is pending. Try again after active device sessions finish.",
+      );
+      expect(yield* fs.readFileString(`${busy.stateDir}/daemon.json`)).toBe(
+        JSON.stringify(previous),
+      );
+      expect(busy.runs.filter((run) => run.args.includes("devices"))).toHaveLength(1);
+      expect(busy.runs.filter((run) => run.args.includes("daemon"))).toEqual([]);
+
       const { host, runs } = yield* agentFixture(
         (stateDir) =>
           fs

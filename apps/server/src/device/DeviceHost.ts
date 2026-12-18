@@ -42,12 +42,16 @@ export class AgentDeviceStartError extends Schema.TaggedError<AgentDeviceStartEr
       "daemon_lock_not_directory",
       "daemon_registration_unproven",
       "daemon_retirement_unconfirmed",
+      "daemon_version_mismatch",
       "command_failed",
     ]),
     cause: Schema.Defect(),
   },
 ) {
   override get message(): string {
+    if (this.reason === "daemon_version_mismatch") {
+      return "The device service update is pending. Try again after active device sessions finish.";
+    }
     const exit = this.exitCode === null ? "" : ` (exit code ${this.exitCode})`;
     const detail =
       this.reason === "daemon_lock_not_directory"
