@@ -279,6 +279,8 @@ describe("ScheduledTasksSettings", () => {
     }
     expect(page.getByLabelText("Cloudflare execution").query()).toBeNull();
     expect(page.getByLabelText("Assigned skills").query()).toBeNull();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText(/Helps you find this Bot/).query()).toBeNull();
     await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Fixture");
     await userEvent.fill(
       page.getByRole("textbox", { name: "Standing instructions" }),
@@ -293,6 +295,7 @@ describe("ScheduledTasksSettings", () => {
           create: true,
           bot: expect.objectContaining({
             instructions: "Review fixtures",
+            description: "",
             name: "Fixture",
             modelSelection: selection,
             limitMinutes: null,
@@ -483,8 +486,12 @@ describe("ScheduledTasksSettings", () => {
     ];
 
     await using screen = await render(<ScheduledTasksSettings />);
+    expect(screen.getByText("Watches services").query()).toBeNull();
+    expect(screen.getByText("Check service status").query()).toBeNull();
     await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
     await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText("Watches services").query()).toBeNull();
     await expect.element(page.getByText("Untouched check", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Hourly check", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Old check", { exact: true })).toBeVisible();
@@ -514,6 +521,55 @@ describe("ScheduledTasksSettings", () => {
       input: { id: ScheduledTaskId.make("remove-me") },
     });
     expect(state.bot).not.toHaveBeenCalled();
+  });
+
+  it("hides legacy Bot description in the directory and editor while preserving it opaquely when saving Bot edits", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-legacy-desc",
+        name: "Ops Bot",
+        description: "Legacy old-host metadata",
+        instructions: "Check service status",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "self",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: 15,
+      },
+    ];
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    expect(screen.getByText("Legacy old-host metadata").query()).toBeNull();
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
+    expect(page.getByText("Legacy old-host metadata").query()).toBeNull();
+
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Ops Bot v2");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Check status and alert",
+    );
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: {
+          type: "save",
+          create: false,
+          bot: expect.objectContaining({
+            id: "bot-legacy-desc",
+            name: "Ops Bot v2",
+            instructions: "Check status and alert",
+            description: "Legacy old-host metadata",
+          }),
+        },
+      }),
+    );
   });
 
   it("keeps edits dirty when updating an existing Bot fails so retrying re-dispatches the Bot update", async () => {

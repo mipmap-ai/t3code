@@ -882,7 +882,6 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
                               skills: current.draft.skills ?? [],
                               cloudMode: current.draft.cloudMode,
                               workspace: "root" as const,
-                              description: current.draft.description ?? "",
                               limit: current.draft.limit ?? "",
                               scheduling: current.draft.scheduling ?? "disabled",
                               runtimeMode: current.draft.runtimeMode,
@@ -1765,14 +1764,6 @@ function TaskForm({
               placeholder={gt`Give your Bot a name`}
               onChange={(title) => setDraft((current) => ({ ...current, title }))}
             />
-            <FormField
-              label={m(msg("Description"))}
-              placeholder={gt`Helps you find this Bot by topic, like home lighting`}
-              value={draft.description ?? ""}
-              disabled={saving}
-              borderTop
-              onChange={(description) => setDraft((current) => ({ ...current, description }))}
-            />
             {promptField}
           </SettingsSection>
 
@@ -2272,13 +2263,6 @@ function TaskForm({
         </SettingsSection>
         {isBot ? (
           <SettingsSection>
-            <FormField
-              label={m(msg("Description"))}
-              placeholder={m(msg("Description"))}
-              value={draft.description ?? ""}
-              disabled={saving}
-              onChange={(description) => setDraft((current) => ({ ...current, description }))}
-            />
             <FormField
               label={m(msg("Maximum run time (minutes)"))}
               placeholder={m(msg("No limit"))}
@@ -3066,11 +3050,6 @@ function MobileBot({
           type="monochrome"
         />
       </Pressable>
-      {bot.description ? (
-        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-          {bot.description}
-        </Text>
-      ) : null}
       <View className="flex-row flex-wrap gap-2">
         <BotActionButton
           label={m(msg("Edit"))}

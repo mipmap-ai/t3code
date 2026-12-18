@@ -84,7 +84,6 @@ export const botCloudModeLabels = {
 export type BotEditorFields = {
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
-  readonly description?: string;
   readonly limit?: string;
   readonly scheduling?: UltraBot["scheduling"];
   readonly skills?: readonly string[] | undefined;
@@ -180,7 +179,6 @@ export function botPreset(action: BotAction) {
     runtimeMode: bot.runtimeMode,
     threadMode: bot.threadMode,
     enabled: trigger || bot.enabled,
-    description: bot.description,
     limit: String(bot.limitMinutes ?? ""),
     scheduling: bot.scheduling,
     skills: readBotSkills(bot),
@@ -211,9 +209,10 @@ export function saveBot(
   const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
+    // Preserve any legacy wire description opaquely on existing Bots; send empty on new Bots.
     name: input.title.trim() || "Bot",
     instructions: input.prompt,
-    description: fields.description?.trim() ?? "",
+    description: fields.bot?.description ?? "",
     limitMinutes,
     scheduling: fields.scheduling ?? "disabled",
     threadMode: input.threadMode ?? "new_thread",
@@ -288,9 +287,7 @@ export function matchingBots(choices: readonly BotChoice[], query: string, menti
   return choices.filter(({ bot, project, environment }) =>
     mention
       ? bot.enabled && project && bot.name.toLowerCase().startsWith(term)
-      : [bot.name, bot.description, project, environment].some((value) =>
-          value?.toLowerCase().includes(term),
-        ),
+      : [bot.name, project, environment].some((value) => value?.toLowerCase().includes(term)),
   );
 }
 

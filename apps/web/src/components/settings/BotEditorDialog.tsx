@@ -202,7 +202,6 @@ interface BotFormState {
   readonly id: string;
   readonly name: string;
   readonly instructions: string;
-  readonly description: string;
   readonly enabled: boolean;
   readonly projectId: string;
   readonly modelSelection: ModelSelection | null;
@@ -291,7 +290,6 @@ function BotEditorForm({
           id: initialBot.id,
           name: initialBot.name,
           instructions: initialBot.instructions,
-          description: initialBot.description,
           enabled: initialBot.enabled,
           projectId: initialBot.projectId,
           modelSelection: initialBot.modelSelection,
@@ -307,7 +305,6 @@ function BotEditorForm({
           id: randomUUID(),
           name: "",
           instructions: "",
-          description: "",
           enabled: true,
           projectId: defaultScheduledTaskProjectId(projectsOn(initialEnvironmentId), scope),
           modelSelection: null,
@@ -574,7 +571,6 @@ function BotEditorForm({
     const botPayload = saveBot(
       {
         bot: persistedBot,
-        description: form.description,
         limit: form.limit,
         scheduling: form.scheduling,
         skills: form.skills,
@@ -957,15 +953,6 @@ function BotEditorForm({
               </Select>
             </BotField>
           </div>
-
-          <BotField label={gt`Description`} hint={gt`Optional`} htmlFor="bot-editor-description">
-            <Input
-              id="bot-editor-description"
-              placeholder={gt`Helps you find this Bot by topic, like home lighting`}
-              value={form.description}
-              onChange={(event) => updateForm({ description: event.target.value })}
-            />
-          </BotField>
 
           <BotField label={gt`Standing instructions`} htmlFor="bot-editor-instructions">
             <Textarea

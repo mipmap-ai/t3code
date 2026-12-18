@@ -421,39 +421,24 @@ describe("scheduled task batched edits", () => {
     expect(container.textContent).toContain("Standing instructions");
     expect(container.textContent).toContain("On demand only");
     const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
-    const descriptionInput = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Description"]',
-    );
     const promptLabel = Array.from(container.querySelectorAll("span")).find(
       (el) => el.textContent === "Standing instructions",
     );
     expect(nameInput).not.toBeNull();
-    expect(descriptionInput?.placeholder).toBe(
-      "Helps you find this Bot by topic, like home lighting",
-    );
+    expect(container.querySelector('input[aria-label="Description"]')).toBeNull();
+    expect(container.textContent).not.toContain("Description");
+    expect(container.textContent).not.toContain("Helps you find this Bot");
     expect(promptLabel).not.toBeUndefined();
     expect(
-      Boolean(
-        nameInput!.compareDocumentPosition(descriptionInput!) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
-    ).toBe(true);
-    expect(
-      Boolean(
-        descriptionInput!.compareDocumentPosition(promptLabel!) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ),
+      Boolean(nameInput!.compareDocumentPosition(promptLabel!) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
     expect(button("Add trigger")).toBeDefined();
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      setter?.call(descriptionInput, "Home lighting automations");
-      descriptionInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
     const runSettingsBtn = Array.from(container.querySelectorAll("button")).find((el) =>
       el.textContent?.includes("Run settings"),
     );
     if (!runSettingsBtn) throw new Error("Missing Run settings button");
     act(() => runSettingsBtn.click());
-    expect(container.querySelectorAll('input[aria-label="Description"]')).toHaveLength(1);
+    expect(container.querySelectorAll('input[aria-label="Description"]')).toHaveLength(0);
     act(() => button("Select Manage Self").click());
     await act(async () => {
       button("Save Bot").click();
@@ -466,11 +451,77 @@ describe("scheduled task batched edits", () => {
         create: true,
         bot: expect.objectContaining({
           name: "Task",
-          description: "Home lighting automations",
+          description: "",
           instructions: "Prompt",
           scheduling: "self",
           limitMinutes: null,
           runtimeMode: "approval-required",
+        }),
+      },
+    });
+  });
+
+  it("hides legacy Bot description in the list and editor while preserving it opaquely on edit", async () => {
+    const legacyBot = {
+      id: "bot:legacy-desc",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "Legacy hidden summary",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    mocks.bots = [legacyBot];
+    mocks.tasks = [];
+
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.textContent).toContain("Monitor");
+    expect(container.textContent).not.toContain("Legacy hidden summary");
+
+    act(() => button("Edit").click());
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+    expect(container.querySelector('input[aria-label="Description"]')).toBeNull();
+    expect(container.textContent).not.toContain("Description");
+    expect(container.textContent).not.toContain("Legacy hidden summary");
+
+    const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
+    if (!nameInput) throw new Error("Missing Name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Monitor v2");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: {
+        type: "save",
+        create: false,
+        bot: expect.objectContaining({
+          id: "bot:legacy-desc",
+          name: "Monitor v2",
+          instructions: "Watch alerts.",
+          description: "Legacy hidden summary",
         }),
       },
     });

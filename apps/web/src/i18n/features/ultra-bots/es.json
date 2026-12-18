@@ -58,7 +58,6 @@
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
   "46dd64bc4fee4c02": "New trigger",
-  "47c329826df48692": "Te ayuda a encontrar este Bot por tema, como iluminación del hogar",
   "4823d4bd246a08fc": "Programado en la nube para cualquier host en línea apto. Otro host necesita una copia coincidente de este Bot para ejecutarlo. Pídele a Ultra que configure una. Los webhooks en la nube requieren que el remitente esté conectado a Tailscale.",
   "483d9a5447ce30f9": "Las instrucciones permanentes se aplican a cada ejecución.",
   "48b51ccbd68ac426": "Editar activador",

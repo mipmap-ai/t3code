@@ -58,7 +58,6 @@
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
   "46dd64bc4fee4c02": "New trigger",
-  "47c329826df48692": "帮助你按主题找到此 Bot，例如家庭照明",
   "4823d4bd246a08fc": "在云端为任意符合条件的在线主机安排计划。另一台主机需要此 Bot 的匹配副本才能运行它。请让 Ultra 为你设置。云端 Webhook 需要发送方连接到 Tailscale。",
   "483d9a5447ce30f9": "常驻指令适用于每次运行。",
   "48b51ccbd68ac426": "编辑触发器",

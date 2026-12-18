@@ -56,7 +56,7 @@ describe("scheduledTaskDraft", () => {
       id: "sample",
       name: "Fixture",
       instructions: "Review",
-      description: "",
+      description: "Legacy hidden summary",
       enabled: true,
       projectId: projectB,
       modelSelection: { ...selection, options: [{ id: "effort", value: "low" }] },
@@ -67,6 +67,8 @@ describe("scheduledTaskDraft", () => {
       limitMinutes: 3,
     } as const;
     const edit = { ...draft, ...botPreset({ kind: "edit", bot }) };
+    expect(edit).not.toHaveProperty("description");
+    expect(isBotFieldsDirty(bot, { ...bot, description: "" })).toBe(false);
     expect(edit).toMatchObject({
       prompt: bot.instructions,
       limit: "3",

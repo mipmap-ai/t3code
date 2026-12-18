@@ -70,7 +70,6 @@ function normalizedBotSignature(bot: UltraBotWithFeatures): string {
     bot.id,
     bot.name,
     bot.instructions,
-    bot.description,
     bot.enabled,
     bot.projectId,
     bot.modelSelection.instanceId,

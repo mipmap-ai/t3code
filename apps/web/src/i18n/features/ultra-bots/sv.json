@@ -58,7 +58,6 @@
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
   "46dd64bc4fee4c02": "New trigger",
-  "47c329826df48692": "Hjälper dig hitta den här Boten efter ämne, som hembelysning",
   "4823d4bd246a08fc": "Schemalagd i molnet för valfri behörig värd online. En annan värd behöver en matchande kopia av den här Boten för att köra den. Be Ultra att konfigurera en. Molnwebhooks kräver att avsändaren är ansluten till Tailscale.",
   "483d9a5447ce30f9": "Fasta instruktioner gäller vid varje körning.",
   "48b51ccbd68ac426": "Redigera utlösare",

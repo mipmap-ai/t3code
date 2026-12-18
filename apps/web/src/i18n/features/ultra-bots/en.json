@@ -58,7 +58,6 @@
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
   "46dd64bc4fee4c02": "New trigger",
-  "47c329826df48692": "Helps you find this Bot by topic, like home lighting",
   "4823d4bd246a08fc": "Scheduled in the cloud for any eligible online host. Another host needs a matching copy of this Bot to run it. Ask Ultra to set one up. Cloud webhooks require the sender to be connected to Tailscale.",
   "483d9a5447ce30f9": "Standing instructions apply to every run.",
   "48b51ccbd68ac426": "Edit trigger",

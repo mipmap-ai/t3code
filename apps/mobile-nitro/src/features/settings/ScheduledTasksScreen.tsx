@@ -296,11 +296,6 @@ function MobileBot({
                 : []),
             ].join(" · ")}
           </Text>
-          {bot.description ? (
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-              {bot.description}
-            </Text>
-          ) : null}
         </View>
         <Icon name={expanded ? "chevron.up" : "chevron.down"} size={15} color={theme.secondary} />
       </Pressable>
@@ -1627,14 +1622,6 @@ function ScheduledTaskEditor(props: {
             onChange={(title) => updateDraft((current) => ({ ...current, title }))}
           />
           <FormField
-            key="description"
-            label={m(msg("Description"))}
-            placeholder={m(msg("Helps you find this Bot by topic, like home lighting"))}
-            defaultValue={draft.description ?? ""}
-            disabled={disabled}
-            onChange={(description) => updateDraft((current) => ({ ...current, description }))}
-          />
-          <FormField
             key={`prompt:${promptRevision}`}
             label={m(msg("Standing instructions"))}
             placeholder={m(msg("What should this Bot do every time it wakes up?"))}
@@ -2258,13 +2245,6 @@ function ScheduledTaskEditor(props: {
       </GroupedSection>
       {isBot ? (
         <GroupedSection>
-          <FormField
-            label={m(msg("Description"))}
-            placeholder={m(msg("Description"))}
-            defaultValue={draft.description ?? ""}
-            disabled={saving}
-            onChange={(description) => updateDraft((current) => ({ ...current, description }))}
-          />
           <FormField
             label={m(msg("Maximum run time (minutes)"))}
             placeholder={m(msg("No limit"))}

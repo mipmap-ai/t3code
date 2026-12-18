@@ -250,14 +250,6 @@ function BotRow({
         </div>
       </div>
 
-      {bot.description ? (
-        <p className="line-clamp-2 break-words text-xs text-muted-foreground">{bot.description}</p>
-      ) : (
-        <p className="line-clamp-2 break-words text-xs text-muted-foreground/85">
-          {bot.instructions}
-        </p>
-      )}
-
       {skills.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           {skills.map((skill) => (

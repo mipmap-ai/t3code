@@ -189,7 +189,6 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.triggerBotId,
     draft.scheduling,
     draft.limit,
-    draft.description,
     draft.skills ?? [],
     draft.cloudMode ?? null,
     (draft.botTriggers ?? []).map(botTriggerDraftSignature),

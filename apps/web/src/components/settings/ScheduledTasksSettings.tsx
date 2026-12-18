@@ -1672,7 +1672,7 @@ function ScheduledTaskEditorForm({
             id: draft.bot?.id ?? randomUUID(),
             name: draft.title.trim(),
             instructions: draft.prompt.trim(),
-            description: draft.description ?? "",
+            description: draft.bot?.description ?? "",
             limitMinutes,
             scheduling: draft.scheduling ?? "disabled",
             threadMode: draft.threadMode,
@@ -1904,12 +1904,6 @@ function ScheduledTaskEditorForm({
 
           {isBot ? (
             <>
-              <Field label={gt`Description`}>
-                <Input
-                  value={draft.description ?? ""}
-                  onChange={(e) => setDraft({ ...draft, description: e.target.value })}
-                />
-              </Field>
               <Field label={gt`Maximum run time (minutes)`}>
                 <Input
                   type="number"
