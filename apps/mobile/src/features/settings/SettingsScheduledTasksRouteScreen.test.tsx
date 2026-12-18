@@ -39,15 +39,18 @@ vi.mock("react-native", () => ({
   View: Children,
   TextInput: ({
     accessibilityLabel,
+    placeholder,
     value,
     onChangeText,
   }: {
     accessibilityLabel?: string;
+    placeholder?: string;
     value?: string;
     onChangeText?: (value: string) => void;
   }) => (
     <input
       aria-label={accessibilityLabel}
+      placeholder={placeholder}
       value={value ?? ""}
       onChange={(event) => onChangeText?.(event.target.value)}
     />
@@ -417,11 +420,40 @@ describe("scheduled task batched edits", () => {
     expect(container.querySelector("h1")?.textContent).toBe("New Bot");
     expect(container.textContent).toContain("Standing instructions");
     expect(container.textContent).toContain("On demand only");
+    const nameInput = container.querySelector<HTMLInputElement>('input[aria-label="Name"]');
+    const descriptionInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Description"]',
+    );
+    const promptLabel = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "Standing instructions",
+    );
+    expect(nameInput).not.toBeNull();
+    expect(descriptionInput?.placeholder).toBe(
+      "Helps you find this Bot by topic, like home lighting",
+    );
+    expect(promptLabel).not.toBeUndefined();
+    expect(
+      Boolean(
+        nameInput!.compareDocumentPosition(descriptionInput!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        descriptionInput!.compareDocumentPosition(promptLabel!) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(button("Add trigger")).toBeDefined();
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(descriptionInput, "Home lighting automations");
+      descriptionInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     const runSettingsBtn = Array.from(container.querySelectorAll("button")).find((el) =>
       el.textContent?.includes("Run settings"),
     );
     if (!runSettingsBtn) throw new Error("Missing Run settings button");
     act(() => runSettingsBtn.click());
+    expect(container.querySelectorAll('input[aria-label="Description"]')).toHaveLength(1);
     act(() => button("Select Manage Self").click());
     await act(async () => {
       button("Save Bot").click();
@@ -434,6 +466,7 @@ describe("scheduled task batched edits", () => {
         create: true,
         bot: expect.objectContaining({
           name: "Task",
+          description: "Home lighting automations",
           instructions: "Prompt",
           scheduling: "self",
           limitMinutes: null,

@@ -1765,6 +1765,14 @@ function TaskForm({
               placeholder={gt`Give your Bot a name`}
               onChange={(title) => setDraft((current) => ({ ...current, title }))}
             />
+            <FormField
+              label={m(msg("Description"))}
+              placeholder={gt`Helps you find this Bot by topic, like home lighting`}
+              value={draft.description ?? ""}
+              disabled={saving}
+              borderTop
+              onChange={(description) => setDraft((current) => ({ ...current, description }))}
+            />
             {promptField}
           </SettingsSection>
 
@@ -2163,14 +2171,6 @@ function TaskForm({
                     triggers here.
                   </T>
                 </Text>
-                <FormField
-                  label={m(msg("Description"))}
-                  placeholder={gt`Helps you find this Bot by topic, like home lighting`}
-                  value={draft.description ?? ""}
-                  disabled={saving}
-                  borderTop
-                  onChange={(description) => setDraft((current) => ({ ...current, description }))}
-                />
               </>
             ) : null}
           </SettingsSection>
