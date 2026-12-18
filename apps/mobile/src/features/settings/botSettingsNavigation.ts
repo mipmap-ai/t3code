@@ -4,12 +4,15 @@ import {
   type BotSettingsNavigationTarget,
 } from "@t3tools/client-runtime/bot-settings-navigation";
 import {
+  isBotSettingsTargetSettled,
   nextBotSettingsRequestId,
   parseBotSettingsTarget,
   resolveBotSettingsTarget,
+  shouldOpenBotSettingsTarget,
   shouldSubscribeBotSettingsInThread,
   type BotSettingsTargetEnvironment,
   type BotSettingsTargetResolution,
+  type BotSettingsTargetSettlement,
   type BotSettingsTargetUnavailableReason,
   type ParsedBotSettingsTarget,
 } from "@t3tools/client-runtime/bot-settings-target";
@@ -25,12 +28,15 @@ import type { ScheduledTaskEditor } from "./scheduled-task-editor-state";
 import type { ScheduledTaskDraft } from "./scheduledTaskDraft";
 
 export {
+  isBotSettingsTargetSettled,
   nextBotSettingsRequestId,
   parseBotSettingsTarget,
   resolveBotSettingsTarget,
+  shouldOpenBotSettingsTarget,
   shouldSubscribeBotSettingsInThread,
   type BotSettingsTargetEnvironment,
   type BotSettingsTargetResolution,
+  type BotSettingsTargetSettlement,
   type BotSettingsTargetUnavailableReason,
   type ParsedBotSettingsTarget,
 };

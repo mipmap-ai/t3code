@@ -58,6 +58,11 @@ export type BotSettingsTargetResolution =
       readonly error?: string | undefined;
     };
 
+export type BotSettingsTargetSettlement = {
+  readonly requestKey: string;
+  readonly outcome: "opened" | "dismissed";
+};
+
 export interface BotSettingsTargetEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -184,12 +189,9 @@ export function resolveBotSettingsTarget(input: {
     return { kind: "loading", requestKey: target.requestKey };
   }
   if (!input.canOperateBot) {
-    return {
-      kind: "unavailable",
-      requestKey: target.requestKey,
-      reason: "access-denied",
-      environmentLabel: input.targetEnvironment.label,
-    };
+    // `accessDenied` is false here, so the host has not rejected the scope yet: stay pending
+    // until permission resolves instead of treating an in-flight/unknown check as a denial.
+    return { kind: "loading", requestKey: target.requestKey };
   }
   const bot = input.queryData.bots?.find((candidate) => candidate.id === target.botId);
   if (!bot) {
@@ -209,6 +211,30 @@ export function resolveBotSettingsTarget(input: {
     bot,
     triggers,
   };
+}
+
+export function isBotSettingsTargetSettled(
+  target: ParsedBotSettingsTarget | null,
+  settled: BotSettingsTargetSettlement | null,
+): boolean {
+  return target !== null && settled !== null && settled.requestKey === target.requestKey;
+}
+
+export function shouldOpenBotSettingsTarget(input: {
+  readonly resolution: BotSettingsTargetResolution;
+  readonly settled: BotSettingsTargetSettlement | null;
+  readonly isFocused: boolean;
+  readonly hasProtectedDraft?: boolean | undefined;
+}): input is {
+  readonly resolution: Extract<BotSettingsTargetResolution, { readonly kind: "ready" }>;
+  readonly settled: BotSettingsTargetSettlement | null;
+  readonly isFocused: true;
+  readonly hasProtectedDraft?: false | undefined;
+} {
+  if (input.resolution.kind !== "ready") return false;
+  if (!input.isFocused) return false;
+  if (input.hasProtectedDraft === true) return false;
+  return input.settled?.requestKey !== input.resolution.requestKey;
 }
 
 export function shouldSubscribeBotSettingsInThread(input: {

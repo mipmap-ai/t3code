@@ -21,10 +21,13 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   botSettingsStatusNotice,
   buildBotEditEditorState,
+  isBotSettingsTargetSettled,
   parseBotSettingsTarget,
   resolveBotSettingsTarget,
+  shouldOpenBotSettingsTarget,
   shouldSubscribeBotSettingsInThread,
   takeBotSettingsLink,
+  type BotSettingsTargetSettlement,
 } from "./botSettingsNavigation";
 import {
   scheduledTaskEditorHasChanges,
@@ -329,5 +332,111 @@ describe("native bot settings navigation", () => {
       description: "You do not have permission to edit Bots on Remote Mini.",
       tone: "danger",
     });
+
+    // 5. Pending permission when list data arrives first must stay loading (never false denial),
+    // and later grant, reconnect, or Try Again recovery opens once while still relevant.
+    const permissionPending = resolveBotSettingsTarget({
+      target: exactTarget,
+      environmentsReady: true,
+      targetEnvironment: connectedTargetEnv,
+      canOperateBot: false,
+      accessDenied: false,
+      queryData: { bots: [targetBot], tasks: [ownedTrigger] },
+      queryError: null,
+    });
+    expect(permissionPending).toEqual({ kind: "loading", requestKey: "req-1" });
+    expect(botSettingsStatusNotice(permissionPending, m)).toEqual({
+      title: "Loading Bots…",
+      tone: "muted",
+    });
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: permissionPending,
+        settled: null,
+        isFocused: true,
+      }),
+    ).toBe(false);
+
+    // Later explicit denial resolves cleanly to access-denied; later valid grant resolves to ready.
+    const deniedAfterList = resolveBotSettingsTarget({
+      target: exactTarget,
+      environmentsReady: true,
+      targetEnvironment: connectedTargetEnv,
+      canOperateBot: false,
+      accessDenied: true,
+      queryData: { bots: [targetBot], tasks: [ownedTrigger] },
+      queryError: null,
+    });
+    expect(deniedAfterList).toMatchObject({ kind: "unavailable", reason: "access-denied" });
+
+    // Load error stays retryable (unsettled) until Try Again succeeds, and reconnect recovers too.
+    const loadFailed = resolveBotSettingsTarget({
+      target: exactTarget,
+      environmentsReady: true,
+      targetEnvironment: connectedTargetEnv,
+      canOperateBot: true,
+      accessDenied: false,
+      queryData: null,
+      queryError: "Could not load Bots",
+    });
+    expect(loadFailed).toMatchObject({ kind: "unavailable", reason: "load-error" });
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: loadFailed,
+        settled: null,
+        isFocused: true,
+      }),
+    ).toBe(false);
+
+    // Recovery to ready opens once while focused and unprotected, never while blurred or with a
+    // protected draft, and never reopens after opening or dismissal (Back / another editor).
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: ready,
+        settled: null,
+        isFocused: true,
+        hasProtectedDraft: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: ready,
+        settled: null,
+        isFocused: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: ready,
+        settled: null,
+        isFocused: true,
+      }),
+    ).toBe(true);
+
+    const openedSettlement: BotSettingsTargetSettlement = {
+      requestKey: "req-1",
+      outcome: "opened",
+    };
+    expect(isBotSettingsTargetSettled(exactTarget, openedSettlement)).toBe(true);
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: ready,
+        settled: openedSettlement,
+        isFocused: true,
+      }),
+    ).toBe(false);
+
+    const dismissedSettlement: BotSettingsTargetSettlement = {
+      requestKey: "req-1",
+      outcome: "dismissed",
+    };
+    expect(isBotSettingsTargetSettled(exactTarget, dismissedSettlement)).toBe(true);
+    expect(
+      shouldOpenBotSettingsTarget({
+        resolution: ready,
+        settled: dismissedSettlement,
+        isFocused: true,
+      }),
+    ).toBe(false);
   });
 });

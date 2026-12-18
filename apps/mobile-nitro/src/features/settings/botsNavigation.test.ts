@@ -1,4 +1,5 @@
 import {
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ScheduledTaskId,
@@ -13,6 +14,10 @@ import {
   selectAutomationPageData,
   selectedSettingsRowId,
 } from "./automationPages.ts";
+import {
+  parseBotSettingsTarget,
+  planNitroBotSettingsNavigation,
+} from "./botSettingsNavigation.logic.ts";
 import { filterSettingsSections } from "./settingsSearch.ts";
 
 describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
@@ -89,6 +94,168 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
     expect(selectedSettingsRowId({ name: "ScheduledTask", params: { taskId: null } })).toBe(
       "scheduled-tasks",
     );
+
+    // Targeted Bot navigation on SettingsTab never dispatches SHOW_DETAIL: retained Settings detail
+    // screens (unsaved Project rename, Worktrees draft, dirty editor) stay mounted without unmount
+    // side effects, while an already-open matching Bot editor simply focuses the tab.
+    const targetEnv = EnvironmentId.make("env-remote");
+    const target = parseBotSettingsTarget({ environmentId: targetEnv, botId: "bot-joker" });
+    expect(target).not.toBeNull();
+    if (target !== null) {
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-1",
+          settingsStack: undefined,
+          hasDirtyScheduledTaskEditor: false,
+        }),
+      ).toEqual({
+        kind: "navigate-initial",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-1" },
+      });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-2",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-projects", name: "Projects" },
+              { key: "r-project", name: "Project", params: { groupKey: "g-1" } },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: false,
+        }),
+      ).toEqual({
+        kind: "push-bots",
+        stackKey: "settings-stack",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-2" },
+      });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-3",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-worktrees", name: "ServerSettings", params: { page: "worktrees" } },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: false,
+        }),
+      ).toEqual({
+        kind: "push-bots",
+        stackKey: "settings-stack",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-3" },
+      });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-4",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-bots", name: "Bots" },
+              {
+                key: "r-joker",
+                name: "ScheduledTask",
+                params: {
+                  environmentId: targetEnv,
+                  taskId: null,
+                  botAction: "edit",
+                  botId: "bot-joker",
+                },
+              },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: true,
+        }),
+      ).toEqual({ kind: "focus-tab" });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-5",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-bots", name: "Bots" },
+              {
+                key: "r-other",
+                name: "ScheduledTask",
+                params: {
+                  environmentId: targetEnv,
+                  taskId: null,
+                  botAction: "edit",
+                  botId: "bot-other",
+                },
+              },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: true,
+        }),
+      ).toEqual({
+        kind: "push-bots",
+        stackKey: "settings-stack",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-5" },
+      });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-6",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-bots", name: "Bots" },
+              {
+                key: "r-other",
+                name: "ScheduledTask",
+                params: {
+                  environmentId: targetEnv,
+                  taskId: null,
+                  botAction: "edit",
+                  botId: "bot-other",
+                },
+              },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: false,
+        }),
+      ).toEqual({
+        kind: "pop-clean-editor-to-bots",
+        stackKey: "settings-stack",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-6" },
+      });
+
+      expect(
+        planNitroBotSettingsNavigation({
+          target,
+          requestId: "req-7",
+          settingsStack: {
+            key: "settings-stack",
+            routes: [
+              { key: "r-settings", name: "Settings" },
+              { key: "r-bots", name: "Bots" },
+            ],
+          },
+          hasDirtyScheduledTaskEditor: false,
+        }),
+      ).toEqual({
+        kind: "update-top-bots",
+        stackKey: "settings-stack",
+        routeKey: "r-bots",
+        params: { environmentId: targetEnv, botId: "bot-joker", requestId: "req-7" },
+      });
+    }
   });
 
   it("partitions Bots and owned triggers away from standalone Scheduled tasks (positive and negative)", () => {

@@ -64,18 +64,50 @@ export type ScheduledTaskEditorSession = {
   readonly draft: ScheduledTaskDraft;
 };
 
+export const scheduledTaskEditorSessionsAtom = Atom.make<
+  ReadonlyMap<string, ScheduledTaskEditorSession>
+>(new Map()).pipe(Atom.keepAlive);
+
+let scheduledTaskEditorOrder: string[] = [];
+
 export const scheduledTaskEditorAtom = Atom.make<ScheduledTaskEditorSession | null>(null).pipe(
   Atom.keepAlive,
 );
 
 export function setScheduledTaskEditorSession(session: ScheduledTaskEditorSession | null): void {
+  if (session === null) {
+    scheduledTaskEditorOrder = [];
+    appAtomRegistry.set(scheduledTaskEditorSessionsAtom, new Map());
+    appAtomRegistry.set(scheduledTaskEditorAtom, null);
+    return;
+  }
+  const next = new Map(appAtomRegistry.get(scheduledTaskEditorSessionsAtom));
+  next.set(session.key, session);
+  scheduledTaskEditorOrder = [
+    ...scheduledTaskEditorOrder.filter((key) => key !== session.key),
+    session.key,
+  ];
+  appAtomRegistry.set(scheduledTaskEditorSessionsAtom, next);
   appAtomRegistry.set(scheduledTaskEditorAtom, session);
 }
 
 export function clearScheduledTaskEditorSession(key: string): void {
-  if (appAtomRegistry.get(scheduledTaskEditorAtom)?.key === key) {
-    appAtomRegistry.set(scheduledTaskEditorAtom, null);
+  const current = appAtomRegistry.get(scheduledTaskEditorSessionsAtom);
+  if (!current.has(key)) {
+    if (appAtomRegistry.get(scheduledTaskEditorAtom)?.key === key) {
+      appAtomRegistry.set(scheduledTaskEditorAtom, null);
+    }
+    return;
   }
+  const next = new Map(current);
+  next.delete(key);
+  scheduledTaskEditorOrder = scheduledTaskEditorOrder.filter((entry) => entry !== key);
+  const topKey = scheduledTaskEditorOrder.at(-1);
+  appAtomRegistry.set(scheduledTaskEditorSessionsAtom, next);
+  appAtomRegistry.set(
+    scheduledTaskEditorAtom,
+    topKey !== undefined ? (next.get(topKey) ?? null) : null,
+  );
 }
 
 export function scheduledTaskEditorHasChanges(session: ScheduledTaskEditorSession | null): boolean {
@@ -88,16 +120,30 @@ export function scheduledTaskEditorHasChanges(session: ScheduledTaskEditorSessio
 
 export function updateScheduledTaskEditorDraft(
   update: (current: ScheduledTaskDraft) => ScheduledTaskDraft,
+  key?: string,
 ): void {
-  const session = appAtomRegistry.get(scheduledTaskEditorAtom);
-  if (session === null) return;
-  appAtomRegistry.set(scheduledTaskEditorAtom, {
+  const active = appAtomRegistry.get(scheduledTaskEditorAtom);
+  const targetKey = key ?? active?.key;
+  if (targetKey === undefined) return;
+  const current = appAtomRegistry.get(scheduledTaskEditorSessionsAtom);
+  const session = current.get(targetKey) ?? (active?.key === targetKey ? active : undefined);
+  if (session === undefined) return;
+  const updated: ScheduledTaskEditorSession = {
     ...session,
     draft: update(session.draft),
-  });
+  };
+  const next = new Map(current);
+  next.set(targetKey, updated);
+  appAtomRegistry.set(scheduledTaskEditorSessionsAtom, next);
+  if (active?.key === targetKey) {
+    appAtomRegistry.set(scheduledTaskEditorAtom, updated);
+  }
 }
 
-export function readScheduledTaskEditorSession(): ScheduledTaskEditorSession | null {
+export function readScheduledTaskEditorSession(key?: string): ScheduledTaskEditorSession | null {
+  if (key !== undefined) {
+    return appAtomRegistry.get(scheduledTaskEditorSessionsAtom).get(key) ?? null;
+  }
   return appAtomRegistry.get(scheduledTaskEditorAtom);
 }
 

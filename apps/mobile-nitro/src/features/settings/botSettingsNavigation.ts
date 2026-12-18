@@ -10,14 +10,20 @@ import { shouldSubscribeBotSettingsInThread } from "./botSettingsNavigation.logi
 
 export {
   botSettingsStatusNotice,
+  isBotSettingsTargetSettled,
   nextBotSettingsRequestId,
   parseBotSettingsTarget,
+  planNitroBotSettingsNavigation,
   resolveBotSettingsTarget,
+  shouldOpenBotSettingsTarget,
   shouldSubscribeBotSettingsInThread,
   type BotsRouteParams,
   type BotSettingsTargetEnvironment,
   type BotSettingsTargetResolution,
+  type BotSettingsTargetSettlement,
   type BotSettingsTargetUnavailableReason,
+  type NitroBotSettingsNavigationPlan,
+  type NitroBotSettingsNavigationRoute,
   type ParsedBotSettingsTarget,
 } from "./botSettingsNavigation.logic.ts";
 

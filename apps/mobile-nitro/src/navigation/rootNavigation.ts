@@ -25,7 +25,12 @@ import {
 import {
   nextBotSettingsRequestId,
   parseBotSettingsTarget,
+  planNitroBotSettingsNavigation,
 } from "../features/settings/botSettingsNavigation.logic.ts";
+import {
+  readScheduledTaskEditorSession,
+  scheduledTaskEditorHasChanges,
+} from "../features/settings/scheduledTaskDraft.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
 import type { TabRoutes } from "../routes.ts";
@@ -611,14 +616,65 @@ export function openAppLink(link: AppLink): void {
       if (link.screen.name === "Bots") {
         const parsed = parseBotSettingsTarget(link.screen);
         if (parsed !== null) {
-          const requestId = nextBotSettingsRequestId();
-          const botParams = {
-            ...(parsed.kind === "target" ? { environmentId: parsed.environmentId } : {}),
-            botId: parsed.botId,
-            requestId,
-          };
-          showDetailInTab("SettingsTab", { name: "Bots", params: botParams }, [], () => false);
-          return;
+          const stack = stackOf("SettingsTab");
+          const activeEditor = readScheduledTaskEditorSession();
+          const hasDirtyScheduledTaskEditor =
+            activeEditor !== null &&
+            (scheduledTaskEditorHasChanges(activeEditor) ||
+              Boolean(activeEditor.draft.botSaveFailure));
+          const plan = planNitroBotSettingsNavigation({
+            target: parsed,
+            requestId: nextBotSettingsRequestId(),
+            settingsStack:
+              stack === undefined
+                ? undefined
+                : {
+                    key: stack.key,
+                    index: stack.index,
+                    routes: stack.routes.map((route) => ({
+                      key: route.key,
+                      name: route.name,
+                      params: routeParams(route),
+                    })),
+                  },
+            hasDirtyScheduledTaskEditor,
+          });
+          switch (plan.kind) {
+            case "navigate-initial":
+              container.navigate("Tabs", {
+                screen: "SettingsTab",
+                params: { screen: "Bots", params: plan.params, initial: false },
+              });
+              return;
+            case "focus-tab":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              return;
+            case "update-top-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              container.dispatch({
+                type: "SET_PARAMS",
+                payload: { params: plan.params },
+                source: plan.routeKey,
+                target: plan.stackKey,
+              });
+              return;
+            case "pop-clean-editor-to-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              container.dispatch({
+                type: "NAVIGATE",
+                payload: { name: "Bots", params: plan.params, pop: true },
+                target: plan.stackKey,
+              });
+              return;
+            case "push-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              container.dispatch({
+                type: "PUSH",
+                payload: { name: "Bots", params: plan.params },
+                target: plan.stackKey,
+              });
+              return;
+          }
         }
         const botListParams = {
           ...(link.screen.environmentId

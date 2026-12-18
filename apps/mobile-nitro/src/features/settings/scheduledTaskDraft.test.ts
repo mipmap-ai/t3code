@@ -478,6 +478,20 @@ describe("scheduledTaskDraft", () => {
       draft: { ...initDraft, title: "Edited" },
     });
     expect(scheduledTaskEditorHasChanges(readScheduledTaskEditorSession())).toBe(true);
+    // Opening a second Bot editor over an active dirty draft preserves the underlying draft and
+    // restores it as active when the top editor closes.
+    setScheduledTaskEditorSession({
+      key: "route-2:env-1:edit:bot-joker",
+      initialEnvironmentId: envId,
+      initialDraft: initDraft,
+      environmentId: envId,
+      draft: initDraft,
+    });
+    expect(readScheduledTaskEditorSession()?.key).toBe("route-2:env-1:edit:bot-joker");
+    expect(readScheduledTaskEditorSession("route-1:env-1:new")?.draft.title).toBe("Edited");
+    clearScheduledTaskEditorSession("route-2:env-1:edit:bot-joker");
+    expect(readScheduledTaskEditorSession()?.key).toBe("route-1:env-1:new");
+    expect(scheduledTaskEditorHasChanges(readScheduledTaskEditorSession())).toBe(true);
     clearScheduledTaskEditorSession("other-key");
     expect(readScheduledTaskEditorSession()).not.toBeNull();
     clearScheduledTaskEditorSession("route-1:env-1:new");
