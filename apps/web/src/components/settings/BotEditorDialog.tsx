@@ -72,7 +72,7 @@ import {
   WebhookIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
@@ -168,11 +168,15 @@ export function BotEditorDialog({
   initialEnvironmentId,
   bot,
   initialTriggers,
+  unavailableNotice,
+  onUnsavedChangesChange,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly bot: UltraBot | null;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
+  readonly unavailableNotice?: string | undefined;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
@@ -189,8 +193,10 @@ export function BotEditorDialog({
           initialEnvironmentId={initialEnvironmentId}
           initialBot={bot}
           initialTriggers={initialTriggers}
+          unavailableNotice={unavailableNotice}
           saving={saving}
           onSavingChange={setSaving}
+          onUnsavedChangesChange={onUnsavedChangesChange}
           onClose={onClose}
         />
       </DialogPopup>
@@ -218,15 +224,19 @@ function BotEditorForm({
   initialEnvironmentId,
   initialBot,
   initialTriggers,
+  unavailableNotice,
   saving,
   onSavingChange: setSaving,
+  onUnsavedChangesChange,
   onClose,
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly initialBot: UltraBot | null;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
+  readonly unavailableNotice?: string | undefined;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -332,6 +342,23 @@ function BotEditorForm({
   const [botSaveError, setBotSaveError] = useState<string | null>(null);
   const [partialFailures, setPartialFailures] = useState<ReadonlyArray<BotTriggerSaveFailure>>([]);
   const submissionPending = useRef(false);
+
+  const hasUnsavedChanges =
+    saving ||
+    botDirty ||
+    botSaveError !== null ||
+    skillInput.length > 0 ||
+    triggers.some((trigger) => trigger.dirty) ||
+    removedTriggers.length > 0 ||
+    partialFailures.length > 0 ||
+    activeTrigger !== null;
+  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
+    onUnsavedChangesChange?.(dirty);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports computed Bot and child trigger draft dirtiness before paint so deep-link reconciliation never discards edits
+  useLayoutEffect(() => {
+    reportUnsavedChanges(hasUnsavedChanges);
+  }, [hasUnsavedChanges]);
 
   const updateForm = (patch: Partial<BotFormState>) => {
     setForm((current) => ({ ...current, ...patch }));
@@ -841,6 +868,13 @@ function BotEditorForm({
             <Alert variant="error" size="compact">
               <AlertCircleIcon />
               <AlertDescription>{tasksQuery.error}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {unavailableNotice ? (
+            <Alert variant="warning" size="compact">
+              <AlertCircleIcon />
+              <AlertDescription>{unavailableNotice}</AlertDescription>
             </Alert>
           ) : null}
 

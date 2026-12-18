@@ -16,10 +16,11 @@ import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { BotDirectory } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
-import { resolveBotDeepLink } from "./botsSettings.logic";
+import { reconcileBotDeepLinkModal, resolveBotDeepLink } from "./botsSettings.logic";
 import { ScheduledTaskRow } from "./ScheduledTasksSettings";
 import { matchesScheduledTaskScope } from "./scheduledTasksSettings.logic";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -42,6 +43,10 @@ export function BotsSettings(target: {
         readonly environmentId: EnvironmentId;
         readonly bot: UltraBot | null;
         readonly triggers: ReadonlyArray<ScheduledTask>;
+        readonly deepLinkKey: string | null;
+        readonly snapshotKey: string | null;
+        readonly revision: number;
+        readonly dirty: boolean;
       }
     | {
         readonly kind: "trigger";
@@ -141,6 +146,53 @@ export function BotsSettings(target: {
     });
   }, [botModal, linkedEnvironmentId, navigate, redirectStandaloneTaskId]);
 
+  // Keep untampered deep-linked editors synchronized with the active `(environmentId, botId)` link
+  // and authoritative Bot data, while keeping recoverable failures retryable and preserving manual
+  // editors and active drafts.
+  const activeBotLinkKey = botResolution.kind === "idle" ? undefined : botResolution.key;
+  const [dismissedBotLinkKey, setDismissedBotLinkKey] = useState<string | undefined>();
+  const effectiveDismissedKey =
+    dismissedBotLinkKey !== undefined && dismissedBotLinkKey === activeBotLinkKey
+      ? dismissedBotLinkKey
+      : undefined;
+  if (dismissedBotLinkKey !== effectiveDismissedKey) {
+    setDismissedBotLinkKey(effectiveDismissedKey);
+  }
+  const botModalAction = reconcileBotDeepLinkModal({
+    modal:
+      botModal === null
+        ? null
+        : botModal.kind === "bot"
+          ? {
+              kind: "bot",
+              deepLinkKey: botModal.deepLinkKey,
+              snapshotKey: botModal.snapshotKey,
+              dirty: botModal.dirty,
+            }
+          : {
+              kind: "trigger",
+              deepLinkKey: null,
+              snapshotKey: null,
+              dirty: true,
+            },
+    resolution: botResolution,
+    dismissedKey: effectiveDismissedKey,
+  });
+  if (botModalAction.type === "close") {
+    setBotModal(null);
+  } else if (botModalAction.type === "open") {
+    setBotModal((current) => ({
+      kind: "bot",
+      environmentId: botModalAction.environmentId,
+      bot: botModalAction.bot,
+      triggers: botModalAction.triggers,
+      deepLinkKey: botModalAction.key,
+      snapshotKey: botModalAction.snapshotKey,
+      revision: (current?.kind === "bot" ? current.revision : 0) + 1,
+      dirty: false,
+    }));
+  }
+
   // A `taskId` link opens its trigger editor once, the first time the trigger and owner Bot load.
   // An editor the user already opened wins: a late-loading link must not replace its draft.
   const [openedLinkTaskId, setOpenedLinkTaskId] = useState<ScheduledTaskId | undefined>();
@@ -154,7 +206,7 @@ export function BotsSettings(target: {
     openedLinkTaskId !== target.taskId
   ) {
     setOpenedLinkTaskId(target.taskId);
-    if (botModal === null) {
+    if (botModal === null || botModalAction.type === "close") {
       setBotModal({
         kind: "trigger",
         environmentId: linkedEnvironmentId,
@@ -164,30 +216,11 @@ export function BotsSettings(target: {
     }
   }
 
-  // A `(environmentId, botId)` link settles once per exact pair, keeping any open draft intact
-  // and preventing a dismissed or unavailable target from reopening on later updates.
-  const activeBotLinkKey = botResolution.kind === "idle" ? undefined : botResolution.key;
-  const [settledBotLinkKey, setSettledBotLinkKey] = useState<string | undefined>();
-  if (activeBotLinkKey === undefined && settledBotLinkKey !== undefined) {
-    setSettledBotLinkKey(undefined);
-  } else if (
-    activeBotLinkKey !== undefined &&
-    settledBotLinkKey !== activeBotLinkKey &&
-    (botModal !== null || botResolution.kind === "ready" || botResolution.kind === "unavailable")
-  ) {
-    setSettledBotLinkKey(activeBotLinkKey);
-    if (botResolution.kind === "ready" && botModal === null) {
-      setBotModal({
-        kind: "bot",
-        environmentId: botResolution.environmentId,
-        bot: botResolution.bot,
-        triggers: botResolution.triggers,
-      });
-    }
-  }
-
   const closeModal = () => {
     setBotModal(null);
+    if (activeBotLinkKey !== undefined) {
+      setDismissedBotLinkKey(activeBotLinkKey);
+    }
     if (target.taskId === undefined && target.botId === undefined) return;
     void navigate({
       to: "/settings/bots",
@@ -211,32 +244,57 @@ export function BotsSettings(target: {
   const botTargetShownInScope =
     botTargetEnvironmentId !== undefined &&
     environments.some((entry) => entry.environmentId === botTargetEnvironmentId);
+  const botLinkDismissed =
+    activeBotLinkKey !== undefined && effectiveDismissedKey === activeBotLinkKey;
+  const botNoticeDescription =
+    botResolution.kind !== "unavailable"
+      ? undefined
+      : botResolution.reason === "environment-missing"
+        ? gt`This environment is no longer available.`
+        : botResolution.reason === "environment-disconnected"
+          ? gt`Reconnect ${{ label: botResolution.environmentLabel ?? "" }} to view its Bots.`
+          : botResolution.reason === "host-outdated"
+            ? messages(botHostWarning)
+            : botResolution.reason === "access-denied"
+              ? gt`You do not have permission to edit Bots on ${{ label: botResolution.environmentLabel ?? "" }}.`
+              : botResolution.reason === "load-error"
+                ? botResolution.error
+                : gt`This Bot was deleted or is not available on ${{ label: botResolution.environmentLabel ?? "" }}.`;
+  const modalUnavailableNotice =
+    botModal?.kind === "bot" &&
+    botModal.deepLinkKey !== null &&
+    botModal.deepLinkKey === activeBotLinkKey &&
+    botResolution.kind === "unavailable" &&
+    (botResolution.reason === "bot-missing" ||
+      botResolution.reason === "environment-missing" ||
+      botResolution.reason === "access-denied")
+      ? botNoticeDescription
+      : undefined;
   const botNotice =
-    botResolution.kind === "loading" && !botTargetShownInScope
-      ? {
-          sectionTitle: gt`Bots`,
-          title: gt`Loading Bots…`,
-          description: undefined,
-        }
-      : botResolution.kind === "unavailable"
+    botLinkDismissed || modalUnavailableNotice !== undefined
+      ? null
+      : botResolution.kind === "loading" && !botTargetShownInScope
         ? {
-            sectionTitle: gt`Unavailable selection`,
-            title:
-              botResolution.reason === "load-error" ? gt`Could not load Bots` : gt`Bot unavailable`,
-            description:
-              botResolution.reason === "environment-missing"
-                ? gt`This environment is no longer available.`
-                : botResolution.reason === "environment-disconnected"
-                  ? gt`Reconnect ${{ label: botResolution.environmentLabel ?? "" }} to view its Bots.`
-                  : botResolution.reason === "host-outdated"
-                    ? messages(botHostWarning)
-                    : botResolution.reason === "access-denied"
-                      ? gt`You do not have permission to edit Bots on ${{ label: botResolution.environmentLabel ?? "" }}.`
-                      : botResolution.reason === "load-error"
-                        ? botResolution.error
-                        : gt`This Bot was deleted or is not available on ${{ label: botResolution.environmentLabel ?? "" }}.`,
+            sectionTitle: gt`Bots`,
+            title: gt`Loading Bots…`,
+            description: undefined,
+            role: "status" as const,
+            retryable: false,
           }
-        : null;
+        : botResolution.kind === "unavailable" &&
+            !(botResolution.reason === "load-error" && botTargetShownInScope && botTargetConnected)
+          ? {
+              sectionTitle: gt`Unavailable selection`,
+              title:
+                botResolution.reason === "load-error"
+                  ? gt`Could not load Bots`
+                  : gt`Bot unavailable`,
+              description: botNoticeDescription,
+              role:
+                botResolution.reason === "load-error" ? ("alert" as const) : ("status" as const),
+              retryable: botResolution.reason === "load-error",
+            }
+          : null;
 
   return (
     <SettingsPageContainer>
@@ -277,7 +335,20 @@ export function BotsSettings(target: {
                   {...(botNotice.description !== undefined
                     ? { description: botNotice.description }
                     : {})}
-                  role="status"
+                  {...(botNotice.retryable
+                    ? {
+                        control: (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => linkedBotQuery.refresh()}
+                          >
+                            <T>Try again</T>
+                          </Button>
+                        ),
+                      }
+                    : {})}
+                  role={botNotice.role}
                 />
               </SettingsSection>
             ) : null}
@@ -321,6 +392,10 @@ export function BotsSettings(target: {
                       environmentId: entry.environmentId,
                       bot: null,
                       triggers: [],
+                      deepLinkKey: null,
+                      snapshotKey: null,
+                      revision: 0,
+                      dirty: false,
                     })
                   }
                   onEditBot={(bot, triggers) =>
@@ -329,6 +404,10 @@ export function BotsSettings(target: {
                       environmentId: entry.environmentId,
                       bot,
                       triggers,
+                      deepLinkKey: null,
+                      snapshotKey: null,
+                      revision: 0,
+                      dirty: false,
                     })
                   }
                   onAddTrigger={(bot) =>
@@ -347,10 +426,22 @@ export function BotsSettings(target: {
       </SettingsSection>
       {botModal?.kind === "bot" ? (
         <BotEditorDialog
-          key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}`}
+          key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}:${botModal.revision}`}
           initialEnvironmentId={botModal.environmentId}
           bot={botModal.bot}
           initialTriggers={botModal.triggers}
+          unavailableNotice={modalUnavailableNotice}
+          onUnsavedChangesChange={
+            botModal.deepLinkKey !== null
+              ? (dirty) => {
+                  setBotModal((current) =>
+                    current?.kind === "bot" && current.dirty !== dirty
+                      ? { ...current, dirty }
+                      : current,
+                  );
+                }
+              : undefined
+          }
           onClose={closeModal}
         />
       ) : null}
