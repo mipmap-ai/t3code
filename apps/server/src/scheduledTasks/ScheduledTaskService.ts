@@ -49,6 +49,7 @@ import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
@@ -184,6 +185,25 @@ class WebhookDeliverySkipped extends Schema.TaggedError<WebhookDeliverySkipped>(
   "WebhookDeliverySkipped",
   { reason: Schema.String },
 ) {}
+
+class CloudDispatchFenced extends Schema.TaggedError<CloudDispatchFenced>()("CloudDispatchFenced", {
+  kind: Schema.Literals(["lease_lost", "stale_sync", "ineligible"]),
+  reason: Schema.String,
+  shouldFailoverNack: Schema.optional(Schema.Boolean),
+  ackOutcome: Schema.optional(Schema.Literals(["disabled", "skipped"])),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+const isCloudDispatchFenced = Schema.is(CloudDispatchFenced);
+
+interface CloudDispatchFence {
+  readonly dispatchId: string;
+  readonly guardPreLaunch: <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | CloudDispatchFenced, R>;
+  readonly verifyBeforeCommit: Effect.Effect<void, CloudDispatchFenced>;
+  readonly verifyInsideAdmissionTx: Effect.Effect<void, CloudDispatchFenced>;
+}
 
 interface RateWindow {
   readonly accepted: ReadonlyArray<{ readonly at: number }>;
@@ -716,6 +736,7 @@ export const layer = Layer.effect(
       readonly lastSyncOk: boolean;
       readonly lastSyncedTimeZone: string | null;
       readonly lastPollAtMs: number;
+      readonly quarantinedIntentRevisions: ReadonlyMap<string, number>;
     }
 
     const cloudRuntime = yield* Ref.make<CloudRuntimeState>({
@@ -723,6 +744,7 @@ export const layer = Layer.effect(
       lastSyncOk: false,
       lastSyncedTimeZone: null,
       lastPollAtMs: 0,
+      quarantinedIntentRevisions: new Map(),
     });
     const triggerCloudSyncRef = yield* Ref.make<Effect.Effect<void>>(Effect.void);
 
@@ -1389,114 +1411,124 @@ export const layer = Layer.effect(
         readonly dispatched: Ref.Ref<boolean>;
       },
       slot?: DateTime.DateTime,
-      cloudDispatch?: { readonly dispatchId: string },
+      cloudDispatch?: CloudDispatchFence,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
+      let markedRunning = false;
       interface RunTaskOutcome {
         readonly task: ScheduledTask;
         readonly threadId: ThreadId | null;
         readonly dispatchFailed: boolean;
         readonly skippedReason?: string;
       }
-      const run: Effect.Effect<RunTaskOutcome, ScheduledTaskError | WebhookDeliverySkipped> =
-        Effect.gen(function* (): Effect.fn.Return<
-          RunTaskOutcome,
-          ScheduledTaskError | WebhookDeliverySkipped
-        > {
-          // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-          const active = yield* findTask(task.id);
-          if (active === null) {
-            if (webhook !== undefined) {
-              return yield* new WebhookDeliverySkipped({
-                reason: "The task was deleted before this delivery ran.",
-              });
-            }
-            if (trigger !== "scheduled") {
-              return yield* taskError("Schedule task not found.", { taskId: task.id });
-            }
-            return { task, threadId: null, dispatchFailed: false };
+      const run: Effect.Effect<
+        RunTaskOutcome,
+        ScheduledTaskError | WebhookDeliverySkipped | CloudDispatchFenced
+      > = Effect.gen(function* (): Effect.fn.Return<
+        RunTaskOutcome,
+        ScheduledTaskError | WebhookDeliverySkipped | CloudDispatchFenced
+      > {
+        // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
+        const initialActive = yield* findTask(task.id);
+        if (initialActive === null) {
+          if (webhook !== undefined) {
+            return yield* new WebhookDeliverySkipped({
+              reason: "The task was deleted before this delivery ran.",
+            });
           }
+          if (trigger !== "scheduled") {
+            return yield* taskError("Schedule task not found.", { taskId: task.id });
+          }
+          return { task, threadId: null, dispatchFailed: false };
+        }
+        let active: ScheduledTask = initialActive;
+        if (
+          webhook !== undefined &&
+          (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.mapError((cause) =>
+              taskError("Could not inspect pending webhook.", { taskId: active.id, cause }),
+            ),
+          )).length > 0
+        )
+          return {
+            task: { ...active, lastRunStatus: "succeeded" as const },
+            threadId: null,
+            dispatchFailed: false,
+          };
+        const parsedNextRunAt =
+          active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
+        if (
+          trigger === "scheduled" &&
+          (!active.enabled ||
+            Option.isNone(parsedNextRunAt) ||
+            DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt) ||
+            // The clock can step back after the poll picked a later slot for a missed one.
+            (slot !== undefined &&
+              DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
+        ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const binding = active.botId ? yield* bots.load(active.botId) : undefined;
+        // Cloud owns timing for cloud Bots; local timers never fire them.
+        if (trigger === "scheduled" && binding?.bot.cloudMode !== undefined) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        if (trigger === "cloud_scheduled") {
           if (
-            webhook !== undefined &&
-            (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
-              NodeSqliteClient.readOnly,
-              Effect.mapError((cause) =>
-                taskError("Could not inspect pending webhook.", { taskId: active.id, cause }),
-              ),
-            )).length > 0
-          )
-            return {
-              task: { ...active, lastRunStatus: "succeeded" as const },
-              threadId: null,
-              dispatchFailed: false,
-            };
-          const parsedNextRunAt =
-            active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
-          if (
-            trigger === "scheduled" &&
-            (!active.enabled ||
-              Option.isNone(parsedNextRunAt) ||
-              DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt) ||
-              // The clock can step back after the poll picked a later slot for a missed one.
-              (slot !== undefined &&
-                DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
+            cloudDispatch === undefined ||
+            binding?.bot.cloudMode === undefined ||
+            !binding.bot.enabled ||
+            !active.enabled
           ) {
-            return { task: active, threadId: null, dispatchFailed: false };
+            return yield* taskError("Cloud Bot trigger is not enabled locally.", {
+              taskId: active.id,
+            });
           }
-          const binding = active.botId ? yield* bots.load(active.botId) : undefined;
-          // Cloud owns timing for cloud Bots; local timers never fire them.
-          if (trigger === "scheduled" && binding?.bot.cloudMode !== undefined) {
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
-          if (trigger === "cloud_scheduled") {
-            if (
-              cloudDispatch === undefined ||
-              binding?.bot.cloudMode === undefined ||
-              !binding.bot.enabled ||
-              !active.enabled
-            ) {
-              return yield* taskError("Cloud Bot trigger is not enabled locally.", {
+        }
+        if (binding && !binding.bot.enabled) {
+          if (webhook) return yield* new WebhookDeliverySkipped({ reason: "Bot is paused." });
+          if (trigger === "manual") return yield* taskError("Bot is paused.");
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const boundId = binding?.threadId ?? active.threadId;
+        // A thread that stays busy would otherwise collect one copy of the
+        // prompt per interval. A failed read falls through to the normal send.
+        const checksQueuedRun =
+          (trigger === "scheduled" || trigger === "cloud_scheduled") &&
+          active.schedule.type !== "once" &&
+          boundId !== null;
+        if (checksQueuedRun && boundId !== null) {
+          const occurrenceEffect = unfinishedOccurrence(
+            active.id,
+            ThreadId.make(boundId),
+            (binding?.bot.threadMode ?? scheduledTaskThreadMode(active)) === "fresh_session",
+          ).pipe(Effect.orElseSucceed(() => null));
+          const occurrence = yield* cloudDispatch !== undefined
+            ? cloudDispatch.guardPreLaunch(occurrenceEffect)
+            : occurrenceEffect;
+          if (occurrence !== null) {
+            const skipReason =
+              occurrence === "held"
+                ? HELD_OCCURRENCE_ERROR
+                : occurrence === "awaiting"
+                  ? "Previous occurrence is still awaiting background work."
+                  : "Previous occurrence is still queued.";
+            if (trigger === "cloud_scheduled") {
+              if (cloudDispatch !== undefined) {
+                yield* cloudDispatch.verifyBeforeCommit;
+              }
+              yield* Effect.logInfo("Skipping schedule task run", {
                 taskId: active.id,
+                reason:
+                  occurrence === "awaiting"
+                    ? "previous occurrence still awaiting background work"
+                    : "previous occurrence still queued",
               });
-            }
-          }
-          if (binding && !binding.bot.enabled) {
-            if (webhook) return yield* new WebhookDeliverySkipped({ reason: "Bot is paused." });
-            if (trigger === "manual") return yield* taskError("Bot is paused.");
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
-          const boundId = binding?.threadId ?? active.threadId;
-          // A thread that stays busy would otherwise collect one copy of the
-          // prompt per interval. A failed read falls through to the normal send.
-          const checksQueuedRun =
-            (trigger === "scheduled" || trigger === "cloud_scheduled") &&
-            active.schedule.type !== "once" &&
-            boundId !== null;
-          if (checksQueuedRun && boundId !== null) {
-            const occurrence = yield* unfinishedOccurrence(
-              active.id,
-              ThreadId.make(boundId),
-              (binding?.bot.threadMode ?? scheduledTaskThreadMode(active)) === "fresh_session",
-            ).pipe(Effect.orElseSucceed(() => null));
-            if (occurrence !== null) {
-              const skipReason =
-                occurrence === "held"
-                  ? HELD_OCCURRENCE_ERROR
-                  : occurrence === "awaiting"
-                    ? "Previous occurrence is still awaiting background work."
-                    : "Previous occurrence is still queued.";
-              if (trigger === "cloud_scheduled") {
-                yield* Effect.logInfo("Skipping schedule task run", {
-                  taskId: active.id,
-                  reason:
-                    occurrence === "awaiting"
-                      ? "previous occurrence still awaiting background work"
-                      : "previous occurrence still queued",
-                });
-                if (occurrence === "held") {
-                  const updated = yield* sql`
+              if (occurrence === "held") {
+                const updated = yield* sql`
                   UPDATE scheduled_tasks
                   SET updated_at = ${iso(startedAt)},
                       last_run_status = CASE
@@ -1511,302 +1543,298 @@ export const layer = Layer.effect(
                     AND last_run_at IS ${active.lastRunAt}
                   RETURNING task_id
                 `.pipe(Effect.orElseSucceed(() => []));
-                  if (updated.length > 0) yield* notifyChanged;
-                }
-                return {
-                  task: active,
-                  threadId: null,
-                  dispatchFailed: false,
-                  skippedReason: skipReason,
-                };
+                if (updated.length > 0) yield* notifyChanged;
               }
-              yield* rescheduleMissedRun(
-                active,
-                startedAt,
-                occurrence === "awaiting"
-                  ? "previous occurrence still awaiting background work"
-                  : "previous occurrence still queued",
-                occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-              );
-              return { task: active, threadId: null, dispatchFailed: false };
+              return {
+                task: active,
+                threadId: null,
+                dispatchFailed: false,
+                skippedReason: skipReason,
+              };
             }
-          }
-          // Run now and webhook deliveries are explicit requests, so only timed runs check first.
-          if (trigger === "scheduled" && active.gateScript !== undefined) {
-            const gate = yield* checkGate(active, active.gateScript);
-            if (gate !== "passed") {
-              yield* rescheduleMissedRun(
-                active,
-                yield* localNow,
-                "gate script did not pass",
-                gate === "skipped" ? undefined : gate,
-              );
-              return { task: active, threadId: null, dispatchFailed: false };
-            }
-          }
-          // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
-          if (
-            (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
-            (yield* findTask(active.id))?.updatedAt !== active.updatedAt
-          ) {
-            if (trigger === "cloud_scheduled") {
-              const refreshed = yield* findTask(active.id);
-              const refreshedBot =
-                refreshed?.botId !== undefined
-                  ? yield* bots.load(refreshed.botId).pipe(Effect.orElseSucceed(() => null))
-                  : null;
-              if (
-                refreshed === null ||
-                refreshedBot === null ||
-                refreshedBot.bot.cloudMode === undefined ||
-                !refreshedBot.bot.enabled ||
-                !refreshed.enabled
-              ) {
-                return yield* taskError("Cloud Bot trigger is not enabled locally.", {
-                  taskId: active.id,
-                });
-              }
-            }
+            yield* rescheduleMissedRun(
+              active,
+              startedAt,
+              occurrence === "awaiting"
+                ? "previous occurrence still awaiting background work"
+                : "previous occurrence still queued",
+              occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
+            );
             return { task: active, threadId: null, dispatchFailed: false };
           }
-          // Reject queued deliveries after pause, same-id recreation, cloud-mode switch, or trigger changes.
-          if (webhook !== undefined) {
-            const reason =
-              active.createdAt !== task.createdAt
-                ? "The task was replaced before this delivery ran."
-                : active.schedule.type !== "webhook"
-                  ? "The task's trigger changed before this delivery ran."
-                  : binding?.bot.cloudMode !== undefined &&
-                      !webhook.deliveryId.startsWith("delivery:cloud:")
-                    ? "Cloud Bot webhooks only run through the cloud gateway."
-                    : webhookPolicyBlock !== undefined
-                      ? webhookPolicyBlock
-                      : !active.enabled
-                        ? "The task was paused before this delivery ran."
-                        : null;
-            if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+        }
+        // Run now and webhook deliveries are explicit requests, so only timed runs check first.
+        if (trigger === "scheduled" && active.gateScript !== undefined) {
+          const gate = yield* checkGate(active, active.gateScript);
+          if (gate !== "passed") {
+            yield* rescheduleMissedRun(
+              active,
+              yield* localNow,
+              "gate script did not pass",
+              gate === "skipped" ? undefined : gate,
+            );
+            return { task: active, threadId: null, dispatchFailed: false };
           }
+        }
+        // A pause or edit while the checks above awaited wins; the next poll reads the saved task.
+        if (trigger === "cloud_scheduled" && checksQueuedRun) {
+          const refreshed = yield* findTask(active.id);
+          if (refreshed !== null) active = refreshed;
+        } else if (
+          (checksQueuedRun || (trigger === "scheduled" && active.gateScript !== undefined)) &&
+          (yield* findTask(active.id))?.updatedAt !== active.updatedAt
+        ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        // Reject queued deliveries after pause, same-id recreation, cloud-mode switch, or trigger changes.
+        if (webhook !== undefined) {
+          const reason =
+            active.createdAt !== task.createdAt
+              ? "The task was replaced before this delivery ran."
+              : active.schedule.type !== "webhook"
+                ? "The task's trigger changed before this delivery ran."
+                : binding?.bot.cloudMode !== undefined &&
+                    !webhook.deliveryId.startsWith("delivery:cloud:")
+                  ? "Cloud Bot webhooks only run through the cloud gateway."
+                  : webhookPolicyBlock !== undefined
+                    ? webhookPolicyBlock
+                    : !active.enabled
+                      ? "The task was paused before this delivery ran."
+                      : null;
+          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+        }
 
-          const fireKey =
-            cloudDispatch !== undefined
+        const fireKey =
+          webhook !== undefined
+            ? `${active.id}:webhook:${webhook.deliveryId}`
+            : cloudDispatch !== undefined
               ? `${active.id}:cloud:${cloudDispatch.dispatchId}`
-              : webhook === undefined
-                ? directRunFireKey(active.id, startedAt, trigger)
-                : `${active.id}:webhook:${webhook.deliveryId}`;
-          const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-          const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
+              : directRunFireKey(active.id, startedAt, trigger);
+        const commandId = CommandId.make(`scheduled-task:${fireKey}`);
+        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
 
-          // Cloud dispatch retries after a post-wake host crash must not re-wake or double-count.
-          if (cloudDispatch !== undefined) {
-            const [priorRun] = yield* sql<{ thread_id: ThreadId }>`
+        // Cloud dispatch retries after a post-wake host crash must not re-wake or double-count.
+        if (webhook === undefined && cloudDispatch !== undefined) {
+          const [priorRun] = yield* sql<{ thread_id: ThreadId }>`
             SELECT thread_id FROM ultra_bot_runs WHERE message_id = ${messageId} AND run_id <> ''
           `.pipe(
-              NodeSqliteClient.readOnly,
+            NodeSqliteClient.readOnly,
+            Effect.mapError((cause) =>
+              taskError("Could not inspect prior cloud Bot run.", { taskId: active.id, cause }),
+            ),
+          );
+          if (priorRun !== undefined) {
+            return { task: active, threadId: priorRun.thread_id, dispatchFailed: false };
+          }
+        }
+
+        // Final cloud dispatch fence at the last safe point before committing to execution.
+        if (cloudDispatch !== undefined) {
+          yield* cloudDispatch.verifyBeforeCommit;
+        }
+
+        if (webhook === undefined) {
+          yield* markRunning(active.id, startedAtIso);
+          markedRunning = true;
+        } else {
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
+                // Recovery must distinguish this delivery from other windows waiting on the same task.
+                yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
+              }),
+            )
+            .pipe(
               Effect.mapError((cause) =>
-                taskError("Could not inspect prior cloud Bot run.", { taskId: active.id, cause }),
+                taskError("Could not start webhook run.", { taskId: task.id, cause }),
               ),
             );
-            if (priorRun !== undefined) {
-              return { task: active, threadId: priorRun.thread_id, dispatchFailed: false };
-            }
-          }
+          markedRunning = true;
+        }
 
-          if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-          else
-            yield* sql
-              .withTransaction(
-                Effect.gen(function* () {
-                  yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
-                  // Recovery must distinguish this delivery from other windows waiting on the same task.
-                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
-                }),
+        yield* notifyChanged;
+
+        const prompt = webhook?.prompt ?? active.prompt;
+        const threadMode = scheduledTaskThreadMode(active);
+
+        // A bound thread can move to another project (No project to a project) while
+        // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+        const sendBound = (
+          threadId: ThreadId,
+          projectId: ProjectId,
+          retries: number,
+        ): ReturnType<typeof threadManagement.sendToThread> =>
+          threadManagement
+            .sendToThread({
+              projectId,
+              commandId,
+              threadId,
+              messageId,
+              scheduledTaskId: active.id,
+              text: prompt,
+              attachments: [],
+              mode: "queue",
+              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+              createdBy: active.createdBy,
+              creationSource: active.creationSource,
+            })
+            .pipe(
+              Effect.catchTags({
+                ThreadManagementThreadNotFoundError: (error) =>
+                  retries === 0
+                    ? Effect.fail(error)
+                    : threadManagement.getThreadShell(threadId).pipe(
+                        Effect.orElseSucceed(() => null),
+                        Effect.flatMap((shell) =>
+                          shell === null || shell.projectId === projectId
+                            ? Effect.fail(error)
+                            : sendBound(threadId, shell.projectId, retries - 1),
+                        ),
+                      ),
+              }),
+            );
+
+        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const result = active.botId
+          ? yield* Effect.exit(bots.wake(active.botId, commandId, messageId, prompt, active))
+          : active.threadId === null
+            ? yield* Effect.exit(
+                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                  Effect.flatMap((workspaceStrategy) =>
+                    threadLaunch.launch({
+                      commandId,
+                      projectId: active.projectId,
+                      title: active.title,
+                      titleRenamed: true,
+                      modelSelection: active.modelSelection,
+                      runtimeMode: active.runtimeMode,
+                      interactionMode: active.interactionMode,
+                      workspaceStrategy,
+                      initialMessage: {
+                        messageId,
+                        scheduledTaskId: active.id,
+                        text: prompt,
+                        attachments: [],
+                      },
+                      createdBy: active.createdBy,
+                      creationSource: active.creationSource,
+                    }),
+                  ),
+                  Effect.map((launched) => launched.threadId),
+                  Effect.tap((threadId) =>
+                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                  ),
+                ),
               )
-              .pipe(
-                Effect.mapError((cause) =>
-                  taskError("Could not start webhook run.", { taskId: task.id, cause }),
+            : yield* Effect.exit(
+                // The stored selection only seeds fresh threads. A bound run
+                // follows the thread's current provider, so it passes none.
+                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                  Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
 
-          yield* notifyChanged;
-
-          const prompt = webhook?.prompt ?? active.prompt;
-          const threadMode = scheduledTaskThreadMode(active);
-
-          // A bound thread can move to another project (No project to a project) while
-          // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
-          const sendBound = (
-            threadId: ThreadId,
-            projectId: ProjectId,
-            retries: number,
-          ): ReturnType<typeof threadManagement.sendToThread> =>
-            threadManagement
-              .sendToThread({
-                projectId,
-                commandId,
-                threadId,
-                messageId,
-                scheduledTaskId: active.id,
-                text: prompt,
-                attachments: [],
-                mode: "queue",
-                ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-                createdBy: active.createdBy,
-                creationSource: active.creationSource,
-              })
-              .pipe(
-                Effect.catchTags({
-                  ThreadManagementThreadNotFoundError: (error) =>
-                    retries === 0
-                      ? Effect.fail(error)
-                      : threadManagement.getThreadShell(threadId).pipe(
-                          Effect.orElseSucceed(() => null),
-                          Effect.flatMap((shell) =>
-                            shell === null || shell.projectId === projectId
-                              ? Effect.fail(error)
-                              : sendBound(threadId, shell.projectId, retries - 1),
-                          ),
-                        ),
-                }),
-              );
-
-          // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-          const result = active.botId
-            ? yield* Effect.exit(bots.wake(active.botId, commandId, messageId, prompt, active))
-            : active.threadId === null
-              ? yield* Effect.exit(
-                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                    Effect.flatMap((workspaceStrategy) =>
-                      threadLaunch.launch({
-                        commandId,
-                        projectId: active.projectId,
-                        title: active.title,
-                        titleRenamed: true,
-                        modelSelection: active.modelSelection,
-                        runtimeMode: active.runtimeMode,
-                        interactionMode: active.interactionMode,
-                        workspaceStrategy,
-                        initialMessage: {
-                          messageId,
-                          scheduledTaskId: active.id,
-                          text: prompt,
-                          attachments: [],
-                        },
-                        createdBy: active.createdBy,
-                        creationSource: active.creationSource,
-                      }),
-                    ),
-                    Effect.map((launched) => launched.threadId),
-                    Effect.tap((threadId) =>
-                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                    ),
-                  ),
-                )
-              : yield* Effect.exit(
-                  // The stored selection only seeds fresh threads. A bound run
-                  // follows the thread's current provider, so it passes none.
-                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                    Effect.as(ThreadId.make(active.threadId)),
-                  ),
-                );
-
-          const runSucceeded = result._tag === "Success";
-          if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
-          const completedAt = yield* localNow;
-          const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
-          const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
-          const threadId = runSucceeded ? result.value : null;
-          const moved = result._tag === "Failure" && threadMovedAway(result.cause);
-          // One transaction, so an edit cannot land between reading the schedule and
-          // writing the next run computed from it. The origin is read first: it reads
-          // files, and the transaction holds SQLite's writer lock.
-          const [origin, cloudBotIds] = yield* Effect.all([
-            readWebhookOrigin,
-            active.botId === undefined ? Effect.succeed(null) : loadCloudBotIds(),
-          ]);
-          const record = Effect.gen(function* () {
-            const [row] = yield* getRowInTx(task.id);
-            const current =
-              row === undefined
-                ? null
-                : yield* decodeRow(row, origin, cloudBotIds, cloud?.origin ?? null);
-            const scheduleSource = current ?? task;
-            // A save that pointed the task at another thread mid-run is not refused by this move.
-            const movedOff = moved && scheduleSource.threadId === active.threadId;
-            const isCloudOwned =
-              scheduleSource.botId !== undefined &&
-              cloudBotIds !== null &&
-              cloudBotIds.has(scheduleSource.botId);
-            const completed: ScheduledTask = {
-              ...scheduleSource,
-              enabled: scheduleSource.enabled && !movedOff,
-              updatedAt: iso(completedAt),
-              lastRunAt: startedAtIso,
-              nextRunAt: movedOff
-                ? null
-                : isCloudOwned
-                  ? scheduleSource.schedule.type === "once"
-                    ? null
-                    : scheduleSource.nextRunAt
-                  : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
-              lastRunStatus,
-              lastRunError,
-              runCount: scheduleSource.runCount + 1,
-            };
-            if (current === null) return { recorded: completed, written: false };
-            // startedAtIso in the guard ensures this writes only to the row this
-            // run marked as running — a task deleted mid-run and recreated with
-            // the same id (idempotent commandId replay) must not be stamped.
-            const completion = markCompleted({
-              id: task.id,
-              completedAtIso: completed.updatedAt,
-              nextRunAtIso: completed.nextRunAt,
-              status: lastRunStatus,
-              error: lastRunError,
-              startedAtIso,
-              disable: movedOff,
-              pendingOutcome: threadId === null ? null : { threadId, messageId },
-            });
-            let written = false;
-            if (webhook === undefined) written = yield* completion;
-            else {
-              const pending =
-                yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId}`;
-              if (pending.length === 0) written = yield* completion;
-              else {
-                const counted =
-                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${runSucceeded ? "completed" : "failed"}
-                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
-                if (counted.length > 0) written = yield* completion;
-              }
-            }
-            // A row recreated mid-run is not this run's, so report what is stored.
-            return { recorded: written ? completed : current, written };
+        const runSucceeded = result._tag === "Success";
+        if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
+        const completedAt = yield* localNow;
+        const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
+        const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
+        const threadId = runSucceeded ? result.value : null;
+        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
+        // One transaction, so an edit cannot land between reading the schedule and
+        // writing the next run computed from it. The origin is read first: it reads
+        // files, and the transaction holds SQLite's writer lock.
+        const [origin, cloudBotIds] = yield* Effect.all([
+          readWebhookOrigin,
+          active.botId === undefined ? Effect.succeed(null) : loadCloudBotIds(),
+        ]);
+        const record = Effect.gen(function* () {
+          const [row] = yield* getRowInTx(task.id);
+          const current =
+            row === undefined
+              ? null
+              : yield* decodeRow(row, origin, cloudBotIds, cloud?.origin ?? null);
+          const scheduleSource = current ?? task;
+          // A save that pointed the task at another thread mid-run is not refused by this move.
+          const movedOff = moved && scheduleSource.threadId === active.threadId;
+          const isCloudOwned =
+            scheduleSource.botId !== undefined &&
+            cloudBotIds !== null &&
+            cloudBotIds.has(scheduleSource.botId);
+          const completed: ScheduledTask = {
+            ...scheduleSource,
+            enabled: scheduleSource.enabled && !movedOff,
+            updatedAt: iso(completedAt),
+            lastRunAt: startedAtIso,
+            nextRunAt: movedOff
+              ? null
+              : isCloudOwned
+                ? scheduleSource.schedule.type === "once"
+                  ? null
+                  : scheduleSource.nextRunAt
+                : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
+            lastRunStatus,
+            lastRunError,
+            runCount: scheduleSource.runCount + 1,
+          };
+          if (current === null) return { recorded: completed, written: false };
+          // startedAtIso in the guard ensures this writes only to the row this
+          // run marked as running — a task deleted mid-run and recreated with
+          // the same id (idempotent commandId replay) must not be stamped.
+          const completion = markCompleted({
+            id: task.id,
+            completedAtIso: completed.updatedAt,
+            nextRunAtIso: completed.nextRunAt,
+            status: lastRunStatus,
+            error: lastRunError,
+            startedAtIso,
+            disable: movedOff,
+            pendingOutcome: threadId === null ? null : { threadId, messageId },
           });
-          const { recorded, written } = yield* sql
-            .withTransaction(record)
-            .pipe(
-              Effect.mapError((cause) =>
-                isScheduledTaskError(cause)
-                  ? cause
-                  : taskError(
-                      webhook === undefined
-                        ? "Could not record schedule task run."
-                        : "Could not record webhook completion.",
-                      { taskId: task.id, cause },
-                    ),
-              ),
-            );
-          if (written) yield* notifyChanged;
-          if (written && threadId !== null) {
-            yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
+          let written = false;
+          if (webhook === undefined) written = yield* completion;
+          else {
+            const pending =
+              yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId}`;
+            if (pending.length === 0) written = yield* completion;
+            else {
+              const counted =
+                yield* sql`UPDATE scheduled_task_webhook_pending SET state = ${runSucceeded ? "completed" : "failed"}
+                WHERE delivery_id = ${webhook.deliveryId} AND state NOT IN ('completed', 'failed') RETURNING delivery_id`;
+              if (counted.length > 0) written = yield* completion;
+            }
           }
-          // The stored row can belong to a replacement, so report this dispatch separately.
-          return { task: recorded, threadId, dispatchFailed: !runSucceeded };
-        }).pipe(
-          Effect.onError((cause) =>
-            releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId),
-          ),
-        );
+          // A row recreated mid-run is not this run's, so report what is stored.
+          return { recorded: written ? completed : current, written };
+        });
+        const { recorded, written } = yield* sql
+          .withTransaction(record)
+          .pipe(
+            Effect.mapError((cause) =>
+              isScheduledTaskError(cause)
+                ? cause
+                : taskError(
+                    webhook === undefined
+                      ? "Could not record schedule task run."
+                      : "Could not record webhook completion.",
+                    { taskId: task.id, cause },
+                  ),
+            ),
+          );
+        if (written) yield* notifyChanged;
+        if (written && threadId !== null) {
+          yield* watchRunOutcome(active.id, startedAtIso, threadId, messageId);
+        }
+        // The stored row can belong to a replacement, so report this dispatch separately.
+        return { task: recorded, threadId, dispatchFailed: !runSucceeded };
+      }).pipe(
+        Effect.onError((cause) =>
+          markedRunning
+            ? releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId)
+            : Effect.void,
+        ),
+      );
 
       // Reserve and release as one bracket so an interrupt cannot leave the task marked busy.
       return yield* Effect.acquireUseRelease(
@@ -1816,7 +1844,12 @@ export const layer = Layer.effect(
           next.add(task.id);
           return [true, next] as const;
         }),
-        (reserved): Effect.Effect<RunTaskOutcome, ScheduledTaskError | WebhookDeliverySkipped> =>
+        (
+          reserved,
+        ): Effect.Effect<
+          RunTaskOutcome,
+          ScheduledTaskError | WebhookDeliverySkipped | CloudDispatchFenced
+        > =>
           reserved
             ? run
             : trigger !== "scheduled"
@@ -3135,17 +3168,45 @@ export const layer = Layer.effect(
       (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
     );
 
-    type WebhookRunResult = {
-      readonly completed: boolean;
-      readonly status: "started" | "skipped" | "failed" | "busy";
-      readonly reason?: string;
-    };
+    const cleanupFencedCloudWebhook = (deliveryId: string) =>
+      Effect.uninterruptible(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* releaseReplay(deliveryId);
+              if (deliveryId.startsWith("delivery:cloud:")) {
+                yield* sql`
+                  DELETE FROM scheduled_task_webhook_relay_deliveries
+                  WHERE relay_delivery_id = ${`cloud:${deliveryId.slice("delivery:cloud:".length)}`}
+                `;
+              }
+              yield* sql`
+                DELETE FROM scheduled_task_webhook_deliveries
+                WHERE delivery_id = ${deliveryId}
+              `;
+            }),
+          )
+          .pipe(Effect.ignore),
+      );
+
+    type WebhookRunResult =
+      | {
+          readonly completed: boolean;
+          readonly status: "started" | "skipped" | "failed" | "busy";
+          readonly reason?: string;
+        }
+      | {
+          readonly completed: true;
+          readonly status: "fenced";
+          readonly fence: CloudDispatchFenced;
+        };
 
     const runWebhookDeliveryOutcome = Effect.fn("ScheduledTaskService.runWebhookDelivery")(
       function* (
         task: ScheduledTask,
         deliveryId: string,
         prompt: string,
+        cloudDispatch?: CloudDispatchFence,
       ): Effect.fn.Return<WebhookRunResult, ScheduledTaskError> {
         const runOutcome = (outcome: "started" | "skipped" | "failed") =>
           Effect.all([
@@ -3153,7 +3214,13 @@ export const layer = Layer.effect(
             Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
           ]);
         const dispatched = yield* Ref.make(false);
-        return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
+        return yield* runTask(
+          task,
+          "webhook",
+          { deliveryId, prompt, dispatched },
+          undefined,
+          cloudDispatch,
+        ).pipe(
           Effect.flatMap(({ dispatchFailed, task: recorded }) =>
             dispatchFailed
               ? runOutcome("failed").pipe(
@@ -3170,6 +3237,12 @@ export const layer = Layer.effect(
                 ),
           ),
           Effect.catchTags({
+            CloudDispatchFenced: (fence) =>
+              Effect.succeed<WebhookRunResult>({
+                completed: true,
+                status: "fenced",
+                fence,
+              }),
             WebhookDeliverySkipped: (skipped) =>
               runOutcome("skipped").pipe(
                 Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
@@ -3236,11 +3309,16 @@ export const layer = Layer.effect(
       | WebhookTriggerResult
       | { readonly _tag: "busy" }
       | { readonly _tag: "dispatch_skipped"; readonly reason: string }
-      | { readonly _tag: "dispatch_failed"; readonly error: string };
+      | { readonly _tag: "dispatch_failed"; readonly error: string }
+      | { readonly _tag: "fenced"; readonly fence: CloudDispatchFenced };
 
     type WebhookIngress =
       | { readonly _tag: "external" }
-      | { readonly _tag: "cloud"; readonly dispatchId: string };
+      | {
+          readonly _tag: "cloud";
+          readonly dispatchId: string;
+          readonly fence: CloudDispatchFence;
+        };
 
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
@@ -3284,8 +3362,9 @@ export const layer = Layer.effect(
     const triggerCloudWebhook = (
       request: WebhookTriggerRequest,
       dispatchId: string,
+      fence: CloudDispatchFence,
     ): Effect.Effect<CloudWebhookTriggerResult, ScheduledTaskError> =>
-      triggerWebhookUnobserved(request, { _tag: "cloud", dispatchId }).pipe(
+      triggerWebhookUnobserved(request, { _tag: "cloud", dispatchId, fence }).pipe(
         Effect.ensuring(pendingWebhooks.invalidate),
         Effect.tapError(() => observeDelivery(request, "error", undefined, undefined)),
         Metrics.withMetrics({ timer: Metrics.webhookDeliveryDuration }),
@@ -3396,6 +3475,13 @@ export const layer = Layer.effect(
         readonly prompt: string;
         readonly release: Effect.Effect<void>;
       };
+
+      if (ingress._tag === "cloud") {
+        const preAdmission = yield* Effect.result(ingress.fence.verifyBeforeCommit);
+        if (Result.isFailure(preAdmission)) {
+          return { _tag: "fenced" as const, fence: preAdmission.failure };
+        }
+      }
 
       // From the claim until the run is forked (or handed to durable cloud execution) nothing may
       // interrupt: a dropped request in between would leave a claimed delivery that never runs,
@@ -3654,6 +3740,12 @@ export const layer = Layer.effect(
               ? "run"
               : yield* admit(
                   Effect.gen(function* () {
+                    if (ingress._tag === "cloud") {
+                      const fenced = yield* Effect.result(ingress.fence.verifyInsideAdmissionTx);
+                      if (Result.isFailure(fenced)) {
+                        return { _tag: "fenced" as const, fence: fenced.failure };
+                      }
+                    }
                     const outcome = yield* acceptWebhookDedupe(
                       task,
                       request,
@@ -3681,6 +3773,9 @@ export const layer = Layer.effect(
                 );
           if (typeof deduped !== "string") {
             yield* refundRejectionSlot;
+            if ("_tag" in deduped) {
+              return yield* releaseClaim(deduped);
+            }
             if (deduped.log) yield* log("rate_limited");
             yield* observe(deduped.outcome);
             return yield* releaseClaim({ _tag: "rate_limited", outcome: deduped.outcome } as const);
@@ -3748,6 +3843,12 @@ export const layer = Layer.effect(
           });
           const admitted = yield* admit(
             Effect.gen(function* () {
+              if (ingress._tag === "cloud") {
+                const fenced = yield* Effect.result(ingress.fence.verifyInsideAdmissionTx);
+                if (Result.isFailure(fenced)) {
+                  return { _tag: "fenced" as const, fence: fenced.failure };
+                }
+              }
               const outcome = yield* acceptImmediateWebhookDedupe(
                 task,
                 request,
@@ -3772,6 +3873,9 @@ export const layer = Layer.effect(
           ).pipe(Effect.onError(() => release));
           if (typeof admitted !== "string") {
             yield* release;
+            if ("_tag" in admitted) {
+              return yield* releaseClaim(admitted);
+            }
             if (admitted.log) yield* log("rate_limited");
             yield* observe(admitted.outcome);
             return yield* releaseClaim({
@@ -3823,17 +3927,35 @@ export const layer = Layer.effect(
         ),
       );
 
-      if (admission._tag !== "run_cloud_immediate") {
-        return admission;
+      if (admission._tag !== "run_cloud_immediate" || ingress._tag !== "cloud") {
+        return admission as CloudWebhookTriggerResult;
       }
 
       const permit = yield* webhookPermit(task.id);
       const outcome = yield* Effect.acquireUseRelease(
         Ref.update(activeCloudWebhookDeliveries, (active) => new Set(active).add(deliveryId)),
         () =>
-          runWebhookDeliveryOutcome(task, deliveryId, admission.prompt).pipe(
-            permit.withPermits(1),
-            withLocalTracing,
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const acquired = yield* restore(ingress.fence.guardPreLaunch(permit.take(1))).pipe(
+                Effect.as(true as const),
+                Effect.catchTags({
+                  CloudDispatchFenced: (fence) => Effect.succeed(fence),
+                }),
+              );
+              if (acquired !== true) {
+                return {
+                  completed: true as const,
+                  status: "fenced" as const,
+                  fence: acquired,
+                } satisfies WebhookRunResult;
+              }
+              return yield* restore(
+                runWebhookDeliveryOutcome(task, deliveryId, admission.prompt, ingress.fence).pipe(
+                  withLocalTracing,
+                ),
+              ).pipe(Effect.ensuring(permit.release(1)));
+            }),
           ),
         () =>
           Ref.update(activeCloudWebhookDeliveries, (active) => {
@@ -3842,6 +3964,10 @@ export const layer = Layer.effect(
             return next;
           }).pipe(Effect.andThen(admission.release)),
       );
+      if (outcome.status === "fenced") {
+        yield* cleanupFencedCloudWebhook(deliveryId);
+        return { _tag: "fenced" as const, fence: outcome.fence };
+      }
       if (outcome.status === "started") {
         return { _tag: "accepted" as const, deliveryId, outcome: "accepted" as const };
       }
@@ -4077,6 +4203,30 @@ export const layer = Layer.effect(
         return UltraBotCloud.isValidCloudTimeZone(localTz) ? localTz : "UTC";
       };
 
+      const cloudSyncIntentKey = (
+        intent: Pick<CloudSyncIntentRow, "entity_type" | "entity_id" | "intent">,
+      ) => `${intent.entity_type}:${intent.entity_id}:${intent.intent}`;
+
+      const isIntentQuarantined = (
+        intent: CloudSyncIntentRow,
+        runtime: CloudRuntimeState,
+      ): boolean => {
+        if (intent.intent === "delete" || intent.intent === "unlink") return false;
+        const quarantinedRev = runtime.quarantinedIntentRevisions.get(cloudSyncIntentKey(intent));
+        return quarantinedRev !== undefined && intent.revision <= quarantinedRev;
+      };
+
+      const isCloudSyncClean = (
+        runtime: CloudRuntimeState,
+        meta: CloudSyncMetaRow,
+        intents: ReadonlyArray<CloudSyncIntentRow>,
+        timeZone: string,
+      ): boolean =>
+        runtime.lastSyncOk &&
+        meta.synced_revision >= meta.revision &&
+        runtime.lastSyncedTimeZone === timeZone &&
+        intents.every((intent) => isIntentQuarantined(intent, runtime));
+
       const syncCloudState = Effect.fn("ScheduledTaskService.syncCloudState")(
         function* () {
           const snapshot = yield* readCloudSyncSnapshot();
@@ -4088,13 +4238,14 @@ export const layer = Layer.effect(
           const isDirty = snapshot.meta.synced_revision < snapshot.meta.revision;
           const runtimeBefore = yield* Ref.get(cloudRuntime);
           if (cloudBots.length === 0 && !hasPendingIntents && !isDirty) {
-            if (!runtimeBefore.lastSyncOk) {
+            if (!runtimeBefore.lastSyncOk || runtimeBefore.quarantinedIntentRevisions.size > 0) {
               const nowMs = DateTime.toEpochMillis(yield* localNow);
               yield* Ref.update(cloudRuntime, (state) => ({
                 ...state,
                 lastSyncAtMs: nowMs,
                 lastSyncOk: true,
                 lastSyncedTimeZone: currentCloudTimeZone(),
+                quarantinedIntentRevisions: new Map(),
               }));
             }
             return;
@@ -4111,6 +4262,9 @@ export const layer = Layer.effect(
           const unlinkBotIntents: CloudSyncIntentRow[] = [];
           const deleteTaskIntents: CloudSyncIntentRow[] = [];
           const dropInvalidIntents: CloudSyncIntentRow[] = [];
+          // Recoverable intents for quarantined (invalid/overflow) local entities are preserved
+          // in the journal for future recovery without blocking polling of healthy Bots.
+          const quarantinedIntents: CloudSyncIntentRow[] = [];
 
           for (const intent of snapshot.intents) {
             if (intent.entity_type === "bot") {
@@ -4126,6 +4280,15 @@ export const layer = Layer.effect(
               else if (intent.intent === "delete") deleteTaskIntents.push(intent);
             }
           }
+
+          const quarantineTaskIntents = (taskId: string) => {
+            const recreateTaskIntent = recreateTaskIntents.get(taskId);
+            const rotatedIntent = rotatedTaskIntents.get(taskId);
+            const secretChangedIntent = secretChangedTaskIntents.get(taskId);
+            if (recreateTaskIntent) quarantinedIntents.push(recreateTaskIntent);
+            if (rotatedIntent) quarantinedIntents.push(rotatedIntent);
+            if (secretChangedIntent) quarantinedIntents.push(secretChangedIntent);
+          };
 
           // Validate & isolate bots per item so an invalid/legacy long-name bot never poisons inventory.
           const validBots: Array<{
@@ -4152,7 +4315,7 @@ export const layer = Layer.effect(
             if (invalidReason !== null) {
               invalidBotReasons.set(bot.id, invalidReason);
               const recreateIntent = recreateBotIntents.get(bot.id);
-              if (recreateIntent) dropInvalidIntents.push(recreateIntent);
+              if (recreateIntent) quarantinedIntents.push(recreateIntent);
               continue;
             }
             if (validBots.length >= UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC) {
@@ -4160,6 +4323,8 @@ export const layer = Layer.effect(
                 bot.id,
                 `Cloud sync supports at most ${UltraBotCloud.CLOUD_MAX_BOTS_PER_SYNC} Bots per host.`,
               );
+              const recreateIntent = recreateBotIntents.get(bot.id);
+              if (recreateIntent) quarantinedIntents.push(recreateIntent);
               continue;
             }
             const recreateIntent = recreateBotIntents.get(bot.id);
@@ -4211,16 +4376,21 @@ export const layer = Layer.effect(
             const botInvalidReason = invalidBotReasons.get(row.bot_id);
             if (botInvalidReason !== undefined) {
               invalidTaskReasons.set(row.task_id, botInvalidReason);
+              quarantineTaskIntents(row.task_id);
               continue;
             }
             const bot = validBotMap.get(row.bot_id);
-            if (bot === undefined) continue;
+            if (bot === undefined) {
+              quarantineTaskIntents(row.task_id);
+              continue;
+            }
 
             const schedule = yield* decodeScheduleJson(row.schedule_json).pipe(
               Effect.orElseSucceed(() => null),
             );
             if (schedule === null) {
               invalidTaskReasons.set(row.task_id, "Trigger schedule could not be decoded.");
+              quarantineTaskIntents(row.task_id);
               continue;
             }
             const localAllowed =
@@ -4255,9 +4425,7 @@ export const layer = Layer.effect(
             const triggerInvalidReason = UltraBotCloud.validateCloudSyncTrigger(candidate);
             if (triggerInvalidReason !== null) {
               invalidTaskReasons.set(row.task_id, triggerInvalidReason);
-              if (recreateTaskIntent) dropInvalidIntents.push(recreateTaskIntent);
-              if (rotatedIntent) dropInvalidIntents.push(rotatedIntent);
-              if (secretChangedIntent) dropInvalidIntents.push(secretChangedIntent);
+              quarantineTaskIntents(row.task_id);
               continue;
             }
             if (triggers.length >= UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC) {
@@ -4265,6 +4433,7 @@ export const layer = Layer.effect(
                 row.task_id,
                 `Cloud sync supports at most ${UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC} triggers per host.`,
               );
+              quarantineTaskIntents(row.task_id);
               continue;
             }
             const attachedIntents: CloudSyncIntentRow[] = [];
@@ -4354,6 +4523,10 @@ export const layer = Layer.effect(
               dropped.taskId,
               "Cloud sync payload exceeded the host size limit.",
             );
+            const droppedIntents = triggerIntentRows.get(dropped.taskId);
+            if (droppedIntents) {
+              for (const row of droppedIntents) quarantinedIntents.push(row);
+            }
             triggerIntentRows.delete(dropped.taskId);
             payload = buildSyncPayload(includedTriggers);
           }
@@ -4512,12 +4685,20 @@ export const layer = Layer.effect(
             }),
           );
 
+          const nextQuarantinedIntentRevisions = new Map<string, number>();
+          for (const intent of quarantinedIntents) {
+            const key = cloudSyncIntentKey(intent);
+            const prev = nextQuarantinedIntentRevisions.get(key) ?? 0;
+            if (intent.revision > prev) nextQuarantinedIntentRevisions.set(key, intent.revision);
+          }
+
           const nowMs = DateTime.toEpochMillis(yield* localNow);
           yield* Ref.update(cloudRuntime, (state) => ({
             ...state,
             lastSyncAtMs: nowMs,
             lastSyncOk: true,
             lastSyncedTimeZone: timeZone,
+            quarantinedIntentRevisions: nextQuarantinedIntentRevisions,
           }));
 
           if (updatedRows) yield* notifyChanged;
@@ -4540,37 +4721,382 @@ export const layer = Layer.effect(
         syncCloudState().pipe(Effect.forkIn(serviceScope), Effect.asVoid),
       );
 
+      interface PolledCloudTaskSnapshot {
+        readonly taskId: string;
+        readonly botId: string;
+        readonly createdAt: string;
+        readonly scheduleJson: string;
+        readonly title: string;
+        readonly webhookToken: string | null;
+        readonly webhookSecret: string | null;
+        readonly botCloudMode: "pinned" | "any";
+      }
+
       interface CloudDispatchContext {
         readonly pollServerTimeMs: number;
         readonly pollReceivedAtMs: number;
         readonly polledCloudMode: "pinned" | "any" | undefined;
+        readonly polledRevision: number;
+        readonly polledTimeZone: string;
+        readonly polledTaskSnapshot: PolledCloudTaskSnapshot | undefined;
       }
+
+      const revalidateCloudDispatchInTx = Effect.fnUntraced(function* (
+        dispatch: UltraBotCloud.CloudPollDispatch,
+        ctx: CloudDispatchContext,
+      ) {
+        const taskIdOption = decodeTaskId(dispatch.taskId);
+        if (Option.isNone(taskIdOption)) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack: ctx.polledCloudMode !== "pinned",
+            ackOutcome: "skipped" as const,
+            reason: "Invalid task ID.",
+          };
+        }
+        const currentTimeZone = currentCloudTimeZone();
+        const runtime = yield* Ref.get(cloudRuntime);
+        const [metaRow] = yield* sql<CloudSyncMetaRow>`
+            SELECT revision, synced_revision, last_synced_time_zone
+            FROM ultra_bot_cloud_sync_meta
+            WHERE singleton = 1
+          `;
+        const intents = yield* sql<CloudSyncIntentRow>`
+            SELECT entity_type, entity_id, intent, revision
+            FROM ultra_bot_cloud_sync_intents
+            ORDER BY revision ASC, entity_type ASC, entity_id ASC, intent ASC
+          `;
+        const [row] = yield* getRowInTx(taskIdOption.value);
+        const binding =
+          row?.bot_id === dispatch.botId
+            ? yield* bots.load(dispatch.botId).pipe(Effect.orElseSucceed(() => null))
+            : null;
+        const meta: CloudSyncMetaRow = metaRow ?? {
+          revision: 0,
+          synced_revision: 0,
+          last_synced_time_zone: null,
+        };
+
+        const effectiveCloudMode = binding?.bot.cloudMode ?? ctx.polledCloudMode;
+        const shouldFailoverNack = effectiveCloudMode !== "pinned";
+
+        const runtimeDenial =
+          binding === null
+            ? "Bot not found locally."
+            : managedRuntimeModeDenial(managedPolicy.summary, binding.bot.runtimeMode);
+
+        if (
+          row === undefined ||
+          binding === null ||
+          binding.bot.cloudMode === undefined ||
+          !binding.bot.enabled ||
+          row.enabled !== 1 ||
+          runtimeDenial !== undefined
+        ) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "disabled" as const,
+            reason: runtimeDenial ?? "Host no longer eligible for this dispatch.",
+          };
+        }
+
+        const botInvalid = UltraBotCloud.validateCloudSyncBot({
+          botId: binding.bot.id,
+          name: binding.bot.name,
+          cloudMode: binding.bot.cloudMode,
+        });
+        if (botInvalid !== null) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "disabled" as const,
+            reason: botInvalid,
+          };
+        }
+
+        const schedule = yield* decodeScheduleJson(row.schedule_json).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (schedule === null) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "skipped" as const,
+            reason: "Trigger schedule could not be decoded.",
+          };
+        }
+
+        if (dispatch.kind === "webhook" && webhookPolicyBlock !== undefined) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "skipped" as const,
+            reason: "Webhook blocked by local host policy.",
+          };
+        }
+
+        const triggerInvalid = UltraBotCloud.validateCloudSyncTrigger({
+          taskId: row.task_id,
+          botId: binding.bot.id,
+          title: row.title,
+          timeZone: currentTimeZone,
+          schedule,
+          webhookToken: row.webhook_token,
+          webhookSecret: row.webhook_secret,
+        });
+        if (triggerInvalid !== null) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "skipped" as const,
+            reason: triggerInvalid,
+          };
+        }
+
+        const polledTask = ctx.polledTaskSnapshot;
+        const taskChanged =
+          polledTask === undefined ||
+          row.bot_id !== polledTask.botId ||
+          row.created_at !== polledTask.createdAt ||
+          row.schedule_json !== polledTask.scheduleJson ||
+          row.title !== polledTask.title ||
+          row.webhook_token !== polledTask.webhookToken ||
+          row.webhook_secret !== polledTask.webhookSecret ||
+          binding.bot.cloudMode !== polledTask.botCloudMode;
+
+        if (
+          !taskChanged &&
+          ((dispatch.kind === "scheduled" && schedule.type === "webhook") ||
+            (dispatch.kind === "webhook" && schedule.type !== "webhook"))
+        ) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack: false,
+            ackOutcome: "skipped" as const,
+            reason:
+              dispatch.kind === "webhook"
+                ? "Malformed webhook dispatch."
+                : "Trigger schedule type mismatch.",
+          };
+        }
+
+        if (polledTask === undefined) {
+          return {
+            status: "ineligible" as const,
+            shouldFailoverNack,
+            ackOutcome: "skipped" as const,
+            reason: "Trigger was not eligible in this poll.",
+          };
+        }
+
+        if (
+          !isCloudSyncClean(runtime, meta, intents, currentTimeZone) ||
+          currentTimeZone !== ctx.polledTimeZone ||
+          meta.revision !== ctx.polledRevision ||
+          taskChanged
+        ) {
+          return {
+            status: "stale_sync" as const,
+            shouldFailoverNack,
+            reason: "Cloud sync state or trigger definition changed since poll.",
+          };
+        }
+
+        if (dispatch.kind === "scheduled" && schedule.type === "once") {
+          const scheduledForMs = Date.parse(dispatch.scheduledFor);
+          const runAtMs = Date.parse(schedule.runAt);
+          if (
+            Number.isFinite(scheduledForMs) &&
+            Number.isFinite(runAtMs) &&
+            scheduledForMs < runAtMs
+          ) {
+            return {
+              status: "stale_sync" as const,
+              shouldFailoverNack,
+              reason: "Dispatch predates the trigger's updated one-time schedule.",
+            };
+          }
+        }
+
+        return {
+          status: "ok" as const,
+          row,
+          binding,
+          schedule,
+          shouldFailoverNack,
+        };
+      });
+
+      const revalidateCloudDispatch = Effect.fn("ScheduledTaskService.revalidateCloudDispatch")(
+        function* (dispatch: UltraBotCloud.CloudPollDispatch, ctx: CloudDispatchContext) {
+          const origin = yield* readWebhookOrigin;
+          const result = yield* sql
+            .withTransaction(revalidateCloudDispatchInTx(dispatch, ctx))
+            .pipe(NodeSqliteClient.readOnly);
+          if (result.status !== "ok") return result;
+          const task = yield* decodeRow(
+            result.row,
+            origin,
+            new Set([result.binding.bot.id]),
+            cloud.origin,
+          );
+          return {
+            status: "ok" as const,
+            task,
+            binding: result.binding,
+            schedule: result.schedule,
+            shouldFailoverNack: result.shouldFailoverNack,
+          };
+        },
+      );
 
       const executeCloudDispatch = Effect.fn("ScheduledTaskService.executeCloudDispatch")(
         function* (dispatch: UltraBotCloud.CloudPollDispatch, ctx: CloudDispatchContext) {
-          const taskIdOption = decodeTaskId(dispatch.taskId);
-          if (Option.isNone(taskIdOption)) {
-            yield* cloud
-              .ack({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                outcome: "skipped",
-                error: "Invalid task ID.",
-              })
-              .pipe(Effect.ignore);
-            return;
+          const initialLeaseExpiresMs = Date.parse(dispatch.leaseExpiresAt);
+          const estimatedServerNowMs = () =>
+            localNow.pipe(
+              Effect.map(
+                (now) =>
+                  ctx.pollServerTimeMs +
+                  Math.max(0, DateTime.toEpochMillis(now) - ctx.pollReceivedAtMs),
+              ),
+            );
+
+          interface CloudLeaseState {
+            readonly expiresAtServerMs: number;
+            readonly lost: boolean;
+            readonly lostReason: string | null;
+            readonly consecutiveRenewFailures: number;
           }
-          const task = yield* findTask(taskIdOption.value).pipe(Effect.orElseSucceed(() => null));
-          const binding =
-            task?.botId === dispatch.botId
-              ? yield* bots.load(dispatch.botId).pipe(Effect.orElseSucceed(() => null))
-              : null;
 
-          const effectiveCloudMode = binding?.bot.cloudMode ?? ctx.polledCloudMode;
-          const shouldFailoverNack = effectiveCloudMode !== "pinned";
+          const leaseStateRef = yield* Ref.make<CloudLeaseState>({
+            expiresAtServerMs: initialLeaseExpiresMs,
+            lost: !Number.isFinite(initialLeaseExpiresMs),
+            lostReason: Number.isFinite(initialLeaseExpiresMs)
+              ? null
+              : "Invalid cloud lease expiry.",
+            consecutiveRenewFailures: 0,
+          });
+          const leaseLostDeferred = yield* Deferred.make<string>();
+          const renewPermit = yield* Semaphore.make(1);
 
-          const nackForFailover = (error: string, retryAfterMs = 5_000) =>
-            cloud
+          const markLeaseLost = (reason: string) =>
+            Ref.update(leaseStateRef, (state) =>
+              state.lost ? state : { ...state, lost: true, lostReason: reason },
+            ).pipe(Effect.andThen(Deferred.succeed(leaseLostDeferred, reason)), Effect.asVoid);
+
+          const checkLeaseLocally = Effect.gen(function* () {
+            const state = yield* Ref.get(leaseStateRef);
+            if (state.lost) {
+              return {
+                valid: false as const,
+                reason: state.lostReason ?? "Cloud dispatch lease lost.",
+              };
+            }
+            const serverNowMs = yield* estimatedServerNowMs();
+            if (
+              !Number.isFinite(state.expiresAtServerMs) ||
+              serverNowMs >= state.expiresAtServerMs
+            ) {
+              const reason = "Cloud dispatch lease expired.";
+              yield* markLeaseLost(reason);
+              return { valid: false as const, reason };
+            }
+            return {
+              valid: true as const,
+              state,
+              serverNowMs,
+              remainingMs: state.expiresAtServerMs - serverNowMs,
+            };
+          });
+
+          const renewLeaseNow = renewPermit.withPermits(1)(
+            Effect.gen(function* () {
+              const local = yield* checkLeaseLocally;
+              if (!local.valid) return false;
+              const renewStartedAtServerMs = local.serverNowMs;
+              const renewResult = yield* Effect.raceFirst(
+                Effect.result(
+                  cloud.renew({
+                    dispatchId: dispatch.dispatchId,
+                    leaseToken: dispatch.leaseToken,
+                    leaseMs: cloud.leaseMs,
+                  }),
+                ),
+                Effect.sleep(Duration.millis(Math.max(1, local.remainingMs))).pipe(
+                  Effect.as("expired" as const),
+                ),
+              );
+              if (renewResult === "expired") {
+                yield* Effect.logWarning("Cloud dispatch lease expired while renewing", {
+                  dispatchId: dispatch.dispatchId,
+                  taskId: dispatch.taskId,
+                });
+                yield* markLeaseLost("Cloud dispatch lease expired.");
+                return false;
+              }
+              if (Result.isSuccess(renewResult)) {
+                const renewedExpiresAt = renewStartedAtServerMs + cloud.leaseMs;
+                yield* Ref.update(leaseStateRef, (state) =>
+                  state.lost
+                    ? state
+                    : {
+                        ...state,
+                        expiresAtServerMs: renewedExpiresAt,
+                        consecutiveRenewFailures: 0,
+                      },
+                );
+                return !(yield* Ref.get(leaseStateRef)).lost;
+              }
+              const cause = renewResult.failure;
+              yield* Effect.logWarning("Cloud dispatch lease renewal failed", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+                status: cause.status,
+              });
+              const afterNowMs = yield* estimatedServerNowMs();
+              if (UltraBotCloud.isAuthoritativeLeaseRejection(cause)) {
+                yield* markLeaseLost("Cloud dispatch lease rejected by Worker.");
+              } else if (afterNowMs >= local.state.expiresAtServerMs) {
+                yield* markLeaseLost("Cloud dispatch lease expired during renewal.");
+              } else {
+                yield* Ref.update(leaseStateRef, (state) =>
+                  state.lost
+                    ? state
+                    : {
+                        ...state,
+                        consecutiveRenewFailures: state.consecutiveRenewFailures + 1,
+                      },
+                );
+              }
+              return false;
+            }),
+          );
+
+          const ensureLeaseValidForAck = Effect.gen(function* () {
+            const local = yield* checkLeaseLocally;
+            if (!local.valid) return false;
+            if (local.state.consecutiveRenewFailures > 0) {
+              return yield* renewLeaseNow;
+            }
+            return true;
+          });
+
+          const nackForFailover = Effect.fnUntraced(function* (
+            error: string,
+            retryAfterMs = 5_000,
+          ) {
+            const lease = yield* checkLeaseLocally;
+            if (!lease.valid) {
+              yield* Effect.logWarning("Skipping cloud dispatch NACK after lease loss or expiry", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+                reason: lease.reason,
+              });
+              return;
+            }
+            yield* cloud
               .nack({
                 dispatchId: dispatch.dispatchId,
                 leaseToken: dispatch.leaseToken,
@@ -4579,82 +5105,123 @@ export const layer = Layer.effect(
                 error,
               })
               .pipe(Effect.ignore);
+          });
 
-          const runtimeDenial =
-            binding === null
-              ? "Bot not found locally."
-              : managedRuntimeModeDenial(managedPolicy.summary, binding.bot.runtimeMode);
-
-          if (
-            task === null ||
-            binding === null ||
-            binding.bot.cloudMode === undefined ||
-            !binding.bot.enabled ||
-            !task.enabled ||
-            runtimeDenial !== undefined
+          const sendAckIfLeaseValid = Effect.fnUntraced(function* (
+            ackPayload: UltraBotCloud.CloudAckRequest,
           ) {
-            if (shouldFailoverNack) {
-              yield* nackForFailover("Host no longer eligible for this dispatch.");
-            } else {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "disabled",
-                })
-                .pipe(Effect.ignore);
+            const valid = yield* ensureLeaseValidForAck;
+            if (!valid) {
+              yield* Effect.logWarning("Refusing cloud dispatch ACK after lease loss or expiry", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+                outcome: ackPayload.outcome,
+              });
+              return;
             }
+            yield* cloud.ack(ackPayload).pipe(Effect.ignore);
+          });
+
+          const handleFencedDispatch = Effect.fnUntraced(function* (fence: CloudDispatchFenced) {
+            if (fence.kind === "lease_lost") {
+              yield* Effect.logWarning("Fenced cloud dispatch after lease loss or expiry", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+                reason: fence.reason,
+              });
+              return;
+            }
+            const lease = yield* checkLeaseLocally;
+            if (!lease.valid) {
+              yield* Effect.logWarning("Skipping fenced cloud dispatch response after lease loss", {
+                dispatchId: dispatch.dispatchId,
+                taskId: dispatch.taskId,
+                reason: lease.reason,
+              });
+              return;
+            }
+            if (fence.kind === "stale_sync") {
+              yield* Effect.logWarning(
+                "Fenced cloud dispatch due to stale sync or local mutation",
+                {
+                  dispatchId: dispatch.dispatchId,
+                  taskId: dispatch.taskId,
+                  reason: fence.reason,
+                },
+              );
+              yield* nackForFailover(UltraBotCloud.sanitizeCloudErrorMessage(fence.reason));
+              yield* wakeCloudSync();
+              return;
+            }
+            if (fence.shouldFailoverNack) {
+              yield* nackForFailover(UltraBotCloud.sanitizeCloudErrorMessage(fence.reason));
+            } else {
+              const outcome = fence.ackOutcome ?? "disabled";
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome,
+                ...(outcome === "skipped"
+                  ? { error: UltraBotCloud.sanitizeCloudErrorMessage(fence.reason) }
+                  : {}),
+              });
+            }
+          });
+
+          // Fail closed immediately on already-expired leases without contacting the Worker.
+          const initialLease = yield* checkLeaseLocally;
+          if (!initialLease.valid) {
+            yield* Effect.logWarning("Refusing cloud dispatch with expired lease", {
+              dispatchId: dispatch.dispatchId,
+              taskId: dispatch.taskId,
+            });
             return;
           }
 
+          // Revalidate monotonic cloud journal revision, sync eligibility, live task, and Bot
+          // authority immediately after poll returns.
+          const claimCheck = yield* revalidateCloudDispatch(dispatch, ctx);
+          if (claimCheck.status === "stale_sync") {
+            yield* handleFencedDispatch(
+              new CloudDispatchFenced({
+                kind: "stale_sync",
+                reason: claimCheck.reason,
+                shouldFailoverNack: claimCheck.shouldFailoverNack,
+              }),
+            );
+            return;
+          }
+          if (claimCheck.status === "ineligible") {
+            yield* handleFencedDispatch(
+              new CloudDispatchFenced({
+                kind: "ineligible",
+                reason: claimCheck.reason,
+                shouldFailoverNack: claimCheck.shouldFailoverNack,
+                ackOutcome: claimCheck.ackOutcome,
+              }),
+            );
+            return;
+          }
+
+          const { task, shouldFailoverNack } = claimCheck;
+
           // Validate a fresh lease locally AND with the Worker immediately before launching
           // so expired or revoked grants always fail closed.
-          const validateAndRenewLease = Effect.gen(function* () {
-            const leaseExpiresMs = Date.parse(dispatch.leaseExpiresAt);
-            const currentHostMs = DateTime.toEpochMillis(yield* localNow);
-            const estimatedServerNowMs =
-              ctx.pollServerTimeMs + Math.max(0, currentHostMs - ctx.pollReceivedAtMs);
-            if (!Number.isFinite(leaseExpiresMs) || estimatedServerNowMs >= leaseExpiresMs) {
-              yield* Effect.logWarning("Refusing cloud dispatch with expired lease", {
-                dispatchId: dispatch.dispatchId,
-                taskId: dispatch.taskId,
-              });
-              return false;
-            }
-            const renewed = yield* cloud
-              .renew({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                leaseMs: cloud.leaseMs,
-              })
-              .pipe(
-                Effect.as(true),
-                Effect.catch((cause) =>
-                  Effect.logWarning("Refusing cloud dispatch after lease validation failed", {
-                    dispatchId: dispatch.dispatchId,
-                    taskId: dispatch.taskId,
-                    status: cause.status,
-                  }).pipe(Effect.as(false)),
-                ),
-              );
-            return renewed;
-          });
+          const validateAndRenewLease = renewLeaseNow;
 
           const withLeaseHeartbeat = <A, E, R>(work: Effect.Effect<A, E, R>) => {
             const renewIntervalMs = Math.max(5_000, Math.floor(cloud.leaseMs / 3));
-            const heartbeatLoop = Effect.forever(
-              Effect.sleep(Duration.millis(renewIntervalMs)).pipe(
-                Effect.andThen(
-                  cloud
-                    .renew({
-                      dispatchId: dispatch.dispatchId,
-                      leaseToken: dispatch.leaseToken,
-                      leaseMs: cloud.leaseMs,
-                    })
-                    .pipe(Effect.ignore),
-                ),
-              ),
-            );
+            const heartbeatLoop = Effect.gen(function* () {
+              while (true) {
+                const local = yield* checkLeaseLocally;
+                if (!local.valid) return;
+                const sleepMs = Math.min(renewIntervalMs, Math.max(1, local.remainingMs));
+                yield* Effect.sleep(Duration.millis(sleepMs));
+                const afterSleep = yield* checkLeaseLocally;
+                if (!afterSleep.valid) return;
+                yield* renewLeaseNow;
+              }
+            });
             return Effect.acquireUseRelease(
               Effect.forkIn(heartbeatLoop, serviceScope),
               () => work,
@@ -4662,28 +5229,121 @@ export const layer = Layer.effect(
             );
           };
 
+          const cloudDispatchFence: CloudDispatchFence = {
+            dispatchId: dispatch.dispatchId,
+            guardPreLaunch: <A, E, R>(
+              effect: Effect.Effect<A, E, R>,
+            ): Effect.Effect<A, E | CloudDispatchFenced, R> =>
+              Effect.raceFirst(
+                effect,
+                Deferred.await(leaseLostDeferred).pipe(
+                  Effect.flatMap((reason) =>
+                    Effect.fail(new CloudDispatchFenced({ kind: "lease_lost", reason })),
+                  ),
+                ),
+              ),
+            verifyBeforeCommit: Effect.gen(function* () {
+              const lease = yield* checkLeaseLocally;
+              if (!lease.valid) {
+                return yield* new CloudDispatchFenced({
+                  kind: "lease_lost",
+                  reason: lease.reason,
+                });
+              }
+              if (lease.state.consecutiveRenewFailures > 0) {
+                const renewed = yield* renewLeaseNow;
+                if (!renewed) {
+                  const after = yield* Ref.get(leaseStateRef);
+                  return yield* new CloudDispatchFenced({
+                    kind: "lease_lost",
+                    reason:
+                      after.lostReason ?? "Cloud dispatch lease renewal failed before launch.",
+                  });
+                }
+              }
+              const recheck = yield* revalidateCloudDispatch(dispatch, ctx).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new CloudDispatchFenced({
+                      kind: "stale_sync",
+                      reason: "Could not revalidate cloud dispatch state before launch.",
+                      shouldFailoverNack,
+                      cause,
+                    }),
+                ),
+              );
+              if (recheck.status === "stale_sync") {
+                return yield* new CloudDispatchFenced({
+                  kind: "stale_sync",
+                  reason: recheck.reason,
+                  shouldFailoverNack: recheck.shouldFailoverNack,
+                });
+              }
+              if (recheck.status === "ineligible") {
+                return yield* new CloudDispatchFenced({
+                  kind: "ineligible",
+                  reason: recheck.reason,
+                  shouldFailoverNack: recheck.shouldFailoverNack,
+                  ackOutcome: recheck.ackOutcome,
+                });
+              }
+            }),
+            verifyInsideAdmissionTx: Effect.gen(function* () {
+              const lease = yield* checkLeaseLocally;
+              if (!lease.valid) {
+                return yield* new CloudDispatchFenced({
+                  kind: "lease_lost",
+                  reason: lease.reason,
+                });
+              }
+              if (lease.state.consecutiveRenewFailures > 0) {
+                return yield* new CloudDispatchFenced({
+                  kind: "lease_lost",
+                  reason: "Cloud dispatch lease renewal failed before webhook admission.",
+                });
+              }
+              const recheck = yield* revalidateCloudDispatchInTx(dispatch, ctx).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new CloudDispatchFenced({
+                      kind: "stale_sync",
+                      reason: "Could not revalidate cloud dispatch state during webhook admission.",
+                      shouldFailoverNack,
+                      cause,
+                    }),
+                ),
+              );
+              if (recheck.status === "stale_sync") {
+                return yield* new CloudDispatchFenced({
+                  kind: "stale_sync",
+                  reason: recheck.reason,
+                  shouldFailoverNack: recheck.shouldFailoverNack,
+                });
+              }
+              if (recheck.status === "ineligible") {
+                return yield* new CloudDispatchFenced({
+                  kind: "ineligible",
+                  reason: recheck.reason,
+                  shouldFailoverNack: recheck.shouldFailoverNack,
+                  ackOutcome: recheck.ackOutcome,
+                });
+              }
+            }),
+          };
+
           if (dispatch.kind === "scheduled") {
-            if (task.schedule.type === "webhook") {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "skipped",
-                  error: "Trigger schedule type mismatch.",
-                })
-                .pipe(Effect.ignore);
-              return;
-            }
             if (!(yield* validateAndRenewLease)) return;
             const runExit = yield* Effect.exit(
               withLeaseHeartbeat(
-                runTask(task, "cloud_scheduled", undefined, undefined, {
-                  dispatchId: dispatch.dispatchId,
-                }),
+                runTask(task, "cloud_scheduled", undefined, undefined, cloudDispatchFence),
               ),
             );
             if (Exit.isFailure(runExit)) {
               const failure = Cause.squash(runExit.cause);
+              if (isCloudDispatchFenced(failure)) {
+                yield* handleFencedDispatch(failure);
+                return;
+              }
               const busy =
                 isScheduledTaskError(failure) &&
                 failure.message === "Schedule task is already running.";
@@ -4702,58 +5362,46 @@ export const layer = Layer.effect(
                 if (shouldFailoverNack) {
                   yield* nackForFailover("Host no longer eligible for this dispatch.");
                 } else {
-                  yield* cloud
-                    .ack({
-                      dispatchId: dispatch.dispatchId,
-                      leaseToken: dispatch.leaseToken,
-                      outcome: "disabled",
-                    })
-                    .pipe(Effect.ignore);
+                  yield* sendAckIfLeaseValid({
+                    dispatchId: dispatch.dispatchId,
+                    leaseToken: dispatch.leaseToken,
+                    outcome: "disabled",
+                  });
                 }
                 return;
               }
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "failed",
-                  error: UltraBotCloud.sanitizeCloudErrorMessage(
-                    dispatchErrorMessage(runExit.cause),
-                  ),
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "failed",
+                error: UltraBotCloud.sanitizeCloudErrorMessage(dispatchErrorMessage(runExit.cause)),
+              });
               return;
             }
             if ("skippedReason" in runExit.value && runExit.value.skippedReason !== undefined) {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "skipped",
-                  error: UltraBotCloud.sanitizeCloudErrorMessage(runExit.value.skippedReason),
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "skipped",
+                error: UltraBotCloud.sanitizeCloudErrorMessage(runExit.value.skippedReason),
+              });
               return;
             }
             if (runExit.value.dispatchFailed) {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "failed",
-                  error: UltraBotCloud.sanitizeCloudErrorMessage(
-                    runExit.value.task.lastRunError ?? "Bot run failed.",
-                  ),
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "failed",
+                error: UltraBotCloud.sanitizeCloudErrorMessage(
+                  runExit.value.task.lastRunError ?? "Bot run failed.",
+                ),
+              });
             } else {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "succeeded",
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "succeeded",
+              });
             }
             return;
           }
@@ -4761,29 +5409,12 @@ export const layer = Layer.effect(
           // Webhook dispatch: untrusted body stays strictly data framed by triggerCloudWebhook + renderWebhookPrompt.
           const payload = dispatch.webhook;
           if (payload === undefined || task.schedule.type !== "webhook") {
-            yield* cloud
-              .ack({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                outcome: "skipped",
-                error: "Malformed webhook dispatch.",
-              })
-              .pipe(Effect.ignore);
-            return;
-          }
-          if (webhookPolicyBlock !== undefined) {
-            if (shouldFailoverNack) {
-              yield* nackForFailover("Webhook blocked by local host policy.");
-            } else {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "skipped",
-                  error: "Webhook blocked by local host policy.",
-                })
-                .pipe(Effect.ignore);
-            }
+            yield* sendAckIfLeaseValid({
+              dispatchId: dispatch.dispatchId,
+              leaseToken: dispatch.leaseToken,
+              outcome: "skipped",
+              error: "Malformed webhook dispatch.",
+            });
             return;
           }
           const creds = yield* findWebhookCredentials(task.id).pipe(
@@ -4793,26 +5424,22 @@ export const layer = Layer.effect(
             if (shouldFailoverNack) {
               yield* nackForFailover("Webhook trigger not configured locally.");
             } else {
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "skipped",
-                  error: "Webhook trigger not configured locally.",
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "skipped",
+                error: "Webhook trigger not configured locally.",
+              });
             }
             return;
           }
           if (Buffer.byteLength(payload.bodyBase64, "base64") > CLOUD_WEBHOOK_MAX_BODY_BYTES) {
-            yield* cloud
-              .ack({
-                dispatchId: dispatch.dispatchId,
-                leaseToken: dispatch.leaseToken,
-                outcome: "failed",
-                error: "Webhook body exceeds host size cap.",
-              })
-              .pipe(Effect.ignore);
+            yield* sendAckIfLeaseValid({
+              dispatchId: dispatch.dispatchId,
+              leaseToken: dispatch.leaseToken,
+              outcome: "failed",
+              error: "Webhook body exceeds host size cap.",
+            });
             return;
           }
           if (!(yield* validateAndRenewLease)) return;
@@ -4831,6 +5458,7 @@ export const layer = Layer.effect(
                 receivedAt: payload.receivedAt,
               },
               dispatch.dispatchId,
+              cloudDispatchFence,
             ),
           ).pipe(Effect.exit);
 
@@ -4839,6 +5467,9 @@ export const layer = Layer.effect(
             return;
           }
           switch (webhookResult.value._tag) {
+            case "fenced":
+              yield* handleFencedDispatch(webhookResult.value.fence);
+              break;
             case "accepted": {
               const outcome: UltraBotCloud.CloudAckOutcome =
                 webhookResult.value.outcome === "filtered"
@@ -4848,14 +5479,12 @@ export const layer = Layer.effect(
                     : webhookResult.value.outcome === "prompt_too_long"
                       ? "failed"
                       : "succeeded";
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome,
-                  ...(outcome === "failed" ? { error: PROMPT_TOO_LONG } : {}),
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome,
+                ...(outcome === "failed" ? { error: PROMPT_TOO_LONG } : {}),
+              });
               break;
             }
             case "busy":
@@ -4865,25 +5494,21 @@ export const layer = Layer.effect(
               if (shouldFailoverNack) {
                 yield* nackForFailover("Host no longer eligible for this dispatch.");
               } else {
-                yield* cloud
-                  .ack({
-                    dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    outcome: "disabled",
-                    error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.reason),
-                  })
-                  .pipe(Effect.ignore);
+                yield* sendAckIfLeaseValid({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "disabled",
+                  error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.reason),
+                });
               }
               break;
             case "dispatch_failed":
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "failed",
-                  error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.error),
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "failed",
+                error: UltraBotCloud.sanitizeCloudErrorMessage(webhookResult.value.error),
+              });
               break;
             case "rate_limited":
               yield* nackForFailover("Host webhook rate limited.", 30_000);
@@ -4892,46 +5517,38 @@ export const layer = Layer.effect(
               if (shouldFailoverNack) {
                 yield* nackForFailover("Host no longer eligible for this dispatch.");
               } else {
-                yield* cloud
-                  .ack({
-                    dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    outcome: "disabled",
-                  })
-                  .pipe(Effect.ignore);
+                yield* sendAckIfLeaseValid({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "disabled",
+                });
               }
               break;
             case "expired":
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "expired",
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "expired",
+              });
               break;
             case "rejected_signature":
-              yield* cloud
-                .ack({
-                  dispatchId: dispatch.dispatchId,
-                  leaseToken: dispatch.leaseToken,
-                  outcome: "failed",
-                  error: "Host webhook signature verification failed.",
-                })
-                .pipe(Effect.ignore);
+              yield* sendAckIfLeaseValid({
+                dispatchId: dispatch.dispatchId,
+                leaseToken: dispatch.leaseToken,
+                outcome: "failed",
+                error: "Host webhook signature verification failed.",
+              });
               break;
             case "blocked_by_policy":
             case "not_found":
               if (shouldFailoverNack) {
                 yield* nackForFailover("Host no longer eligible for this dispatch.");
               } else {
-                yield* cloud
-                  .ack({
-                    dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    outcome: "skipped",
-                  })
-                  .pipe(Effect.ignore);
+                yield* sendAckIfLeaseValid({
+                  dispatchId: dispatch.dispatchId,
+                  leaseToken: dispatch.leaseToken,
+                  outcome: "skipped",
+                });
               }
               break;
           }
@@ -4951,7 +5568,10 @@ export const layer = Layer.effect(
           (bot): bot is Omit<UltraBot, "cloudMode"> & { readonly cloudMode: "pinned" | "any" } =>
             bot.cloudMode !== undefined,
         );
-        const hasPendingIntents = intents.length > 0;
+        const hasPendingIntents =
+          cloudBots.length === 0
+            ? intents.length > 0
+            : intents.some((intent) => !isIntentQuarantined(intent, runtime));
         const isDirty = meta.synced_revision < meta.revision;
 
         const currentTimeZone = currentCloudTimeZone();
@@ -4973,27 +5593,34 @@ export const layer = Layer.effect(
         }
 
         // Never poll obsolete jobs after a failed sync or while local state remains dirty.
+        const pollTimeZone = currentCloudTimeZone();
         const afterRuntime = yield* Ref.get(cloudRuntime);
-        const afterJournal = yield* readCloudSyncMetaAndIntents();
-        const cleanToPoll =
-          afterRuntime.lastSyncOk &&
-          afterJournal.meta.synced_revision >= afterJournal.meta.revision &&
-          afterJournal.intents.length === 0 &&
-          afterRuntime.lastSyncedTimeZone === currentCloudTimeZone();
+        const afterSnapshot = yield* readCloudSyncSnapshot();
+        const cleanToPoll = isCloudSyncClean(
+          afterRuntime,
+          afterSnapshot.meta,
+          afterSnapshot.intents,
+          pollTimeZone,
+        );
         if (!cleanToPoll) return;
 
-        if (cloudBots.length === 0) return;
+        const afterCloudBots = afterSnapshot.allBots.filter(
+          (bot): bot is Omit<UltraBot, "cloudMode"> & { readonly cloudMode: "pinned" | "any" } =>
+            bot.cloudMode !== undefined,
+        );
+        if (afterCloudBots.length === 0) return;
 
+        const pollNowMs = DateTime.toEpochMillis(yield* localNow);
         if (
           afterRuntime.lastPollAtMs > 0 &&
-          nowMs - afterRuntime.lastPollAtMs < cloud.pollIntervalMs
+          pollNowMs - afterRuntime.lastPollAtMs < cloud.pollIntervalMs
         ) {
           return;
         }
-        yield* Ref.update(cloudRuntime, (state) => ({ ...state, lastPollAtMs: nowMs }));
+        yield* Ref.update(cloudRuntime, (state) => ({ ...state, lastPollAtMs: pollNowMs }));
 
-        const pollTimeZone = currentCloudTimeZone();
-        const eligibleBots = cloudBots
+        const polledRevision = afterSnapshot.meta.revision;
+        const eligibleBots = afterCloudBots
           .filter(
             (bot) =>
               bot.enabled &&
@@ -5009,9 +5636,9 @@ export const layer = Layer.effect(
 
         const eligibleBotSet = new Set(eligibleBots.map((bot) => bot.id));
         const polledBotModes = new Map(eligibleBots.map((bot) => [bot.id, bot.cloudMode]));
-        const rows = yield* selectAllRows();
         const eligibleTaskIds: string[] = [];
-        for (const row of rows) {
+        const polledTaskSnapshots = new Map<string, PolledCloudTaskSnapshot>();
+        for (const row of afterSnapshot.allRows) {
           if (row.bot_id === null || !eligibleBotSet.has(row.bot_id) || row.enabled !== 1) continue;
           const schedule = yield* decodeScheduleJson(row.schedule_json).pipe(
             Effect.orElseSucceed(() => null),
@@ -5031,7 +5658,19 @@ export const layer = Layer.effect(
           ) {
             continue;
           }
+          const botCloudMode = polledBotModes.get(row.bot_id);
+          if (botCloudMode === undefined) continue;
           eligibleTaskIds.push(row.task_id);
+          polledTaskSnapshots.set(row.task_id, {
+            taskId: row.task_id,
+            botId: row.bot_id,
+            createdAt: row.created_at,
+            scheduleJson: row.schedule_json,
+            title: row.title,
+            webhookToken: row.webhook_token,
+            webhookSecret: row.webhook_secret,
+            botCloudMode,
+          });
           if (eligibleTaskIds.length >= UltraBotCloud.CLOUD_MAX_TRIGGERS_PER_SYNC) break;
         }
         if (eligibleTaskIds.length === 0) return;
@@ -5063,6 +5702,9 @@ export const layer = Layer.effect(
               pollServerTimeMs: polled.serverTimeMs,
               pollReceivedAtMs,
               polledCloudMode: polledBotModes.get(dispatch.botId),
+              polledRevision,
+              polledTimeZone: pollTimeZone,
+              polledTaskSnapshot: polledTaskSnapshots.get(dispatch.taskId),
             }),
           {
             concurrency: 1,
@@ -5088,7 +5730,11 @@ export const layer = Layer.effect(
       // while preserving legacy local Bots and always allowing pause/unlink/delete.
       if (input.type === "save" && input.bot.cloudMode !== undefined) {
         const cloudMode = input.bot.cloudMode;
-        if (input.create || input.bot.enabled || previous?.bot.cloudMode === undefined) {
+        const effectiveEnabled =
+          !input.create && options?.grant?.preserveEnabled === true && previous !== null
+            ? previous.bot.enabled
+            : input.bot.enabled;
+        if (input.create || effectiveEnabled || previous?.bot.cloudMode === undefined) {
           const cloudBotError = UltraBotCloud.validateCloudSyncBot({
             botId: input.bot.id,
             name: input.bot.name,

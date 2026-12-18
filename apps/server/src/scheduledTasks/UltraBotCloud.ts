@@ -481,6 +481,20 @@ export class UltraBotCloudError extends Schema.TaggedError<UltraBotCloudError>()
 
 export const isUltraBotCloudError = Schema.is(UltraBotCloudError);
 
+/**
+ * Returns true when the Worker authoritatively rejected a dispatch lease (4xx other than
+ * timeout 408 / rate-limit 429), meaning the lease is definitively lost and must be fenced.
+ */
+export function isAuthoritativeLeaseRejection(error: UltraBotCloudError): boolean {
+  return (
+    error.status !== undefined &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 429
+  );
+}
+
 export interface UltraBotCloudClient {
   readonly origin: string;
   readonly hostId: string;

@@ -74,6 +74,13 @@ interface MockCloudRecorder {
   failRenewStatus?: number | undefined;
   onSync?: ((payload: UltraBotCloud.CloudSyncRequest) => Effect.Effect<void>) | undefined;
   onPoll?: ((payload: UltraBotCloud.CloudPollRequest) => Effect.Effect<void>) | undefined;
+  onRenew?:
+    | ((payload: {
+        readonly dispatchId: string;
+        readonly leaseToken: string;
+        readonly leaseMs?: number;
+      }) => Effect.Effect<void, UltraBotCloud.UltraBotCloudError> | undefined)
+    | undefined;
 }
 
 function makeMockCloud(
@@ -144,17 +151,18 @@ function makeMockCloud(
         recorder.nacks.push(payload);
       }),
     renew: (payload) =>
-      Effect.suspend(() => {
+      Effect.gen(function* () {
         recorder.renews?.push(payload);
-        if (recorder.failRenewStatus !== undefined) {
-          return Effect.fail(
-            new UltraBotCloud.UltraBotCloudError({
-              operation: "renew",
-              status: recorder.failRenewStatus,
-            }),
-          );
+        const hook = recorder.onRenew?.(payload);
+        if (hook !== undefined) {
+          yield* hook;
         }
-        return Effect.void;
+        if (recorder.failRenewStatus !== undefined) {
+          return yield* new UltraBotCloud.UltraBotCloudError({
+            operation: "renew",
+            status: recorder.failRenewStatus,
+          });
+        }
       }),
   };
 }
@@ -2118,5 +2126,866 @@ it.effect(
         );
         expect(keptPaused.task.enabled).toBe(false);
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "fences scheduled execution and ACK when heartbeat renewals fail and lease expires during pre-launch checks or launch",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      let preLaunchEntered = yield* Deferred.make<void>();
+      let releasePreLaunch = yield* Deferred.make<void>();
+      let blockPreLaunch = false;
+      let launchEntered = yield* Deferred.make<void>();
+      let releaseLaunch = yield* Deferred.make<void>();
+      let blockLaunch = false;
+
+      const recorder: MockCloudRecorder = {
+        syncs: [],
+        polls: [],
+        acks: [],
+        nacks: [],
+        renews: [],
+        nextDispatches: [],
+        failSync: false,
+        failAckOnce: false,
+      };
+      const mockCloud = makeMockCloud(recorder);
+      const { deps, launches, runCloudTick } = yield* makeHarness({
+        cloud: mockCloud,
+        onLaunch: () =>
+          Effect.gen(function* () {
+            if (!blockLaunch) return;
+            blockLaunch = false;
+            yield* Deferred.succeed(launchEntered, undefined);
+            yield* Deferred.await(releaseLaunch);
+          }),
+        threadManagement: {
+          getThreadRecords: () =>
+            Effect.gen(function* () {
+              if (blockPreLaunch) {
+                blockPreLaunch = false;
+                yield* Deferred.succeed(preLaunchEntered, undefined);
+                yield* Deferred.await(releasePreLaunch);
+              }
+              return { runs: [], messages: [], providerThreads: [] };
+            }) as unknown as ReturnType<
+              ThreadManagementService.ThreadManagementService["Service"]["getThreadRecords"]
+            >,
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bot = yield* decodeBot({
+          id: "bot:hb-fence",
+          name: "HeartbeatFenceBot",
+          description: "",
+          instructions: "Check heartbeat.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "continue",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "any",
+        });
+        yield* service.botCommand({ type: "save", bot, create: true });
+        yield* sql`UPDATE ultra_bots SET thread_id = 'thread:hb-bound' WHERE id = 'bot:hb-fence'`;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...bot,
+            botId: bot.id,
+            id: "task:hb-fence",
+            title: "Heartbeat Timer",
+            prompt: "Run safely",
+            schedule: { type: "interval", everyMs: 300_000 },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+
+        // 1. Rejected renewals + expiry while blocked in pre-launch check MUST fence launch and ACK.
+        let renewAttempt = 0;
+        recorder.onRenew = () => {
+          renewAttempt += 1;
+          if (renewAttempt === 1) return Effect.void;
+          return Effect.fail(
+            new UltraBotCloud.UltraBotCloudError({ operation: "renew", status: 503 }),
+          );
+        };
+        blockPreLaunch = true;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:hb-expire-1",
+            taskId: "task:hb-fence",
+            botId: "bot:hb-fence",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:00:00.000Z",
+            attempt: 1,
+            leaseToken: "lease_hb_expire_1234567890",
+            leaseExpiresAt: "2026-07-01T12:01:00.000Z",
+          },
+        ];
+        const fiber1 = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(preLaunchEntered);
+        // Heartbeats fail at +20s and +40s, and lease expires at +60s — aborting the blocked check.
+        yield* TestClock.adjust("20 seconds");
+        yield* TestClock.adjust("20 seconds");
+        yield* TestClock.adjust("20 seconds");
+        yield* Fiber.join(fiber1);
+        expect(renewAttempt).toBe(3);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+        expect(recorder.nacks).toHaveLength(0);
+        const afterExpire = yield* service.find(ScheduledTaskId.make("task:hb-fence"));
+        expect(afterExpire?.runCount).toBe(0);
+        expect(afterExpire?.lastRunStatus).toBe("never");
+
+        // 2. Two transient failures before expiry followed by pre-launch release triggers a 3rd
+        //    pre-commit renewal that rejects -> still fenced with zero launch and zero ACK.
+        preLaunchEntered = yield* Deferred.make<void>();
+        releasePreLaunch = yield* Deferred.make<void>();
+        renewAttempt = 0;
+        blockPreLaunch = true;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:hb-precommit-2",
+            taskId: "task:hb-fence",
+            botId: "bot:hb-fence",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:01:10.000Z",
+            attempt: 1,
+            leaseToken: "lease_hb_precommit_1234567",
+            leaseExpiresAt: "2026-07-01T12:02:10.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        const fiber2 = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(preLaunchEntered);
+        yield* TestClock.adjust("20 seconds");
+        yield* TestClock.adjust("20 seconds");
+        // Release pre-launch check before expiry -> verifyBeforeCommit attempts a 3rd renew, fails 503.
+        yield* Deferred.succeed(releasePreLaunch, undefined);
+        yield* Fiber.join(fiber2);
+        expect(renewAttempt).toBe(4);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+
+        // 3. Authoritative 409 rejection on first heartbeat immediately fences blocked pre-launch check.
+        preLaunchEntered = yield* Deferred.make<void>();
+        releasePreLaunch = yield* Deferred.make<void>();
+        renewAttempt = 0;
+        recorder.onRenew = () => {
+          renewAttempt += 1;
+          if (renewAttempt === 1) return Effect.void;
+          return Effect.fail(
+            new UltraBotCloud.UltraBotCloudError({ operation: "renew", status: 409 }),
+          );
+        };
+        blockPreLaunch = true;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:hb-409-3",
+            taskId: "task:hb-fence",
+            botId: "bot:hb-fence",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:02:00.000Z",
+            attempt: 1,
+            leaseToken: "lease_hb_409_1234567890",
+            leaseExpiresAt: "2026-07-01T12:03:00.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        const fiber3 = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(preLaunchEntered);
+        yield* TestClock.adjust("20 seconds");
+        yield* Fiber.join(fiber3);
+        expect(renewAttempt).toBe(2);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+
+        // 4. Post-commit lease loss while launch is running MUST still fence successful ACK.
+        launchEntered = yield* Deferred.make<void>();
+        releaseLaunch = yield* Deferred.make<void>();
+        renewAttempt = 0;
+        blockLaunch = true;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:hb-postcommit-4",
+            taskId: "task:hb-fence",
+            botId: "bot:hb-fence",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:02:30.000Z",
+            attempt: 1,
+            leaseToken: "lease_hb_postcommit_123456",
+            leaseExpiresAt: "2026-07-01T12:03:30.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        const fiber4 = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(launchEntered);
+        yield* TestClock.adjust("20 seconds");
+        yield* Deferred.succeed(releaseLaunch, undefined);
+        yield* Fiber.join(fiber4);
+        expect(yield* Ref.get(launches)).toHaveLength(1);
+        expect(recorder.acks).toHaveLength(0);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "fences cloud webhook execution, ACK, and coalescing background effects when lease is lost or expired",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const firstLaunchEntered = yield* Deferred.make<void>();
+      const releaseFirstLaunch = yield* Deferred.make<void>();
+      let blockFirstLaunch = true;
+
+      const renewCounts = new Map<string, number>();
+      const recorder: MockCloudRecorder = {
+        syncs: [],
+        polls: [],
+        acks: [],
+        nacks: [],
+        renews: [],
+        nextDispatches: [],
+        failSync: false,
+        failAckOnce: false,
+        onRenew: (payload) => {
+          const count = (renewCounts.get(payload.dispatchId) ?? 0) + 1;
+          renewCounts.set(payload.dispatchId, count);
+          if (payload.dispatchId === "hook:fenced-2" && count > 1) {
+            return Effect.fail(
+              new UltraBotCloud.UltraBotCloudError({ operation: "renew", status: 409 }),
+            );
+          }
+          return Effect.void;
+        },
+      };
+      const mockCloud = makeMockCloud(recorder);
+      const { deps, launches, runCloudTick } = yield* makeHarness({
+        cloud: mockCloud,
+        onLaunch: () =>
+          Effect.gen(function* () {
+            if (!blockFirstLaunch) return;
+            blockFirstLaunch = false;
+            yield* Deferred.succeed(firstLaunchEntered, undefined);
+            yield* Deferred.await(releaseFirstLaunch);
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bot = yield* decodeBot({
+          id: "bot:hook-lease",
+          name: "HookLeaseBot",
+          description: "",
+          instructions: "Handle hook.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "any",
+        });
+        yield* service.botCommand({ type: "save", bot, create: true });
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...bot,
+            botId: bot.id,
+            id: "task:hook-lease",
+            title: "Immediate Hook",
+            prompt: "Payload {{body.seq}}",
+            schedule: { type: "webhook", signature: null },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...bot,
+            botId: bot.id,
+            id: "task:hook-coalesce",
+            title: "Coalesced Hook",
+            prompt: "Coalesced {{body.seq}}",
+            schedule: {
+              type: "webhook",
+              signature: null,
+              dedupe: { coalesceKey: "{{body.group}}", coalesceWindowSeconds: 30 },
+            },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+
+        const makeHookDispatch = (
+          dispatchId: string,
+          taskId: string,
+          body: Record<string, string>,
+          leaseExpiresAt: string,
+        ): UltraBotCloud.CloudPollDispatch => ({
+          dispatchId,
+          taskId,
+          botId: bot.id,
+          kind: "webhook",
+          scheduledFor: "2026-07-01T12:00:00.000Z",
+          attempt: 1,
+          leaseToken: `lease_${dispatchId}_1234567890`,
+          leaseExpiresAt,
+          webhook: {
+            deliveryId: `cloud-${dispatchId}`,
+            method: "POST",
+            path: `/.well-known/ultra-bots/v1/hooks/${encodeURIComponent(taskId)}`,
+            query: "",
+            headers: { "content-type": "application/json" },
+            bodyBase64: Buffer.from(JSON.stringify(body)).toString("base64"),
+            receivedAt: "2026-07-01T12:00:00.000Z",
+            signatureVerified: false,
+          },
+        });
+
+        // 1. Delivery 1 holds webhookPermit(task:hook-lease) in-flight.
+        recorder.nextDispatches = [
+          makeHookDispatch(
+            "hook:active-1",
+            "task:hook-lease",
+            { seq: "1" },
+            "2026-07-01T12:02:00.000Z",
+          ),
+        ];
+        const fiber1 = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(firstLaunchEntered);
+
+        // 2. Delivery 2 arrives while Delivery 1 holds the permit, waits on permit, then loses its
+        //    lease on heartbeat 409 -> immediately aborts with zero launch, zero ACK, and clean DB!
+        yield* TestClock.adjust("6 seconds");
+        recorder.nextDispatches = [
+          makeHookDispatch(
+            "hook:fenced-2",
+            "task:hook-lease",
+            { seq: "2" },
+            "2026-07-01T12:02:06.000Z",
+          ),
+        ];
+        const fiber2 = yield* Effect.forkChild(runCloudTick);
+        yield* TestClock.adjust("20 seconds");
+        yield* Fiber.join(fiber2);
+
+        // Delivery 2 MUST have cleaned up relay claim and premature delivery log row.
+        const fencedClaim = yield* sql<{ relay_delivery_id: string }>`
+          SELECT relay_delivery_id FROM scheduled_task_webhook_relay_deliveries
+          WHERE relay_delivery_id = 'cloud:hook:fenced-2'
+        `;
+        const fencedDelivery = yield* sql<{ delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_deliveries
+          WHERE delivery_id = 'delivery:cloud:hook:fenced-2'
+        `;
+        expect(fencedClaim).toHaveLength(0);
+        expect(fencedDelivery).toHaveLength(0);
+        expect(recorder.acks.some((a) => a.dispatchId === "hook:fenced-2")).toBe(false);
+
+        // Release Delivery 1 -> ONLY Delivery 1 launches and acks; Delivery 2 NEVER runs in background.
+        yield* Deferred.succeed(releaseFirstLaunch, undefined);
+        yield* Fiber.join(fiber1);
+        expect(yield* Ref.get(launches)).toHaveLength(1);
+        expect(recorder.acks).toMatchObject([
+          { dispatchId: "hook:active-1", outcome: "succeeded" },
+        ]);
+
+        // 3. Coalesced webhook with revoked lease fails closed before admission (zero pending rows).
+        recorder.failRenewStatus = 409;
+        yield* TestClock.adjust("10 seconds");
+        recorder.nextDispatches = [
+          makeHookDispatch(
+            "hook:coalesce-revoked",
+            "task:hook-coalesce",
+            { seq: "3", group: "g1" },
+            "2026-07-01T12:03:00.000Z",
+          ),
+        ];
+        yield* runCloudTick;
+        recorder.failRenewStatus = undefined;
+        const pendingRows = yield* sql<{ delivery_id: string }>`
+          SELECT delivery_id FROM scheduled_task_webhook_pending
+        `;
+        expect(pendingRows).toHaveLength(0);
+        expect(recorder.acks.some((a) => a.dispatchId === "hook:coalesce-revoked")).toBe(false);
+
+        // 4. Retrying Delivery 2 with a fresh valid lease succeeds cleanly (failover/retry intact).
+        renewCounts.delete("hook:fenced-2");
+        recorder.onRenew = undefined;
+        yield* TestClock.adjust("10 seconds");
+        recorder.nextDispatches = [
+          makeHookDispatch(
+            "hook:fenced-2",
+            "task:hook-lease",
+            { seq: "2" },
+            "2026-07-01T12:04:00.000Z",
+          ),
+        ];
+        yield* runCloudTick;
+        expect(yield* Ref.get(launches)).toHaveLength(2);
+        expect(recorder.acks.at(-1)).toMatchObject({
+          dispatchId: "hook:fenced-2",
+          outcome: "succeeded",
+        });
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "revalidates monotonic cloud journal revision, live task, authority, and sync eligibility at claim and pre-commit without losing rescheduled timers",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      let preLaunchEntered = yield* Deferred.make<void>();
+      let releasePreLaunch = yield* Deferred.make<void>();
+      let blockPreLaunch = false;
+
+      const recorder: MockCloudRecorder = {
+        syncs: [],
+        polls: [],
+        acks: [],
+        nacks: [],
+        renews: [],
+        nextDispatches: [],
+        failSync: false,
+        failAckOnce: false,
+      };
+      const mockCloud = makeMockCloud(recorder);
+      const { deps, launches, runCloudTick } = yield* makeHarness({
+        cloud: mockCloud,
+        threadManagement: {
+          getThreadRecords: () =>
+            Effect.gen(function* () {
+              if (blockPreLaunch) {
+                blockPreLaunch = false;
+                yield* Deferred.succeed(preLaunchEntered, undefined);
+                yield* Deferred.await(releasePreLaunch);
+              }
+              return { runs: [], messages: [], providerThreads: [] };
+            }) as unknown as ReturnType<
+              ThreadManagementService.ThreadManagementService["Service"]["getThreadRecords"]
+            >,
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bot = yield* decodeBot({
+          id: "bot:resched",
+          name: "RescheduleBot",
+          description: "",
+          instructions: "Check.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "continue",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "pinned",
+        });
+        yield* service.botCommand({ type: "save", bot, create: true });
+        yield* sql`UPDATE ultra_bots SET thread_id = 'thread:resched-bound' WHERE id = 'bot:resched'`;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...bot,
+            botId: bot.id,
+            id: "task:resched",
+            title: "Reschedule Timer",
+            prompt: "Run",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+
+        // Initial sync so cloud state is clean before poll.
+        yield* runCloudTick;
+        expect(recorder.syncs).toHaveLength(1);
+
+        // 1. During an outstanding poll, reschedule the interval to a one-time run tomorrow AND
+        //    fail sync -> stale dispatch MUST NOT run, runCount stays 0, nextRunAt stays tomorrow!
+        const tomorrowIso = "2026-07-02T12:00:00.000Z";
+        recorder.onPoll = () =>
+          Effect.gen(function* () {
+            recorder.failSync = true;
+            yield* service.upsert(
+              yield* decodeUpsertInput({
+                ...bot,
+                botId: bot.id,
+                id: "task:resched",
+                title: "Reschedule Timer",
+                prompt: "Run",
+                schedule: { type: "once", runAt: tomorrowIso },
+                workspaceStrategy: { type: "root" },
+              }),
+            );
+          }).pipe(Effect.orDie);
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:stale-poll-1",
+            taskId: "task:resched",
+            botId: "bot:resched",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:00:10.000Z",
+            attempt: 1,
+            leaseToken: "lease_stale_poll_123456789",
+            leaseExpiresAt: "2026-07-01T12:02:10.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        yield* runCloudTick;
+        recorder.onPoll = undefined;
+
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+        expect(recorder.nacks.at(-1)).toMatchObject({
+          dispatchId: "sched:stale-poll-1",
+          retryable: true,
+        });
+        const afterResched = yield* service.find(ScheduledTaskId.make("task:resched"));
+        expect(afterResched?.runCount).toBe(0);
+        expect(afterResched?.nextRunAt).toBe(tomorrowIso);
+
+        // 2. Recover sync, switch to an 'any' Bot, then reschedule while blocked in pre-launch
+        //    check (just before commit) -> fenced before launch, timer preserved, failover NACKed!
+        recorder.failSync = false;
+        const anyBot = yield* decodeBot({
+          ...bot,
+          id: "bot:resched-any",
+          name: "RescheduleAnyBot",
+          cloudMode: "any",
+        });
+        yield* service.botCommand({ type: "save", bot: anyBot, create: true });
+        yield* sql`UPDATE ultra_bots SET thread_id = 'thread:resched-any' WHERE id = 'bot:resched-any'`;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...anyBot,
+            botId: anyBot.id,
+            id: "task:resched-any",
+            title: "Any Timer",
+            prompt: "Run any",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+        yield* TestClock.adjust("10 seconds");
+        yield* runCloudTick;
+
+        const dayAfterIso = "2026-07-03T12:00:00.000Z";
+        blockPreLaunch = true;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:precommit-resched-2",
+            taskId: "task:resched-any",
+            botId: "bot:resched-any",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:00:30.000Z",
+            attempt: 1,
+            leaseToken: "lease_precommit_resched_123",
+            leaseExpiresAt: "2026-07-01T12:02:30.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        const preCommitFiber = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(preLaunchEntered);
+        // Reschedule while blocked right before commit.
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...anyBot,
+            botId: anyBot.id,
+            id: "task:resched-any",
+            title: "Any Timer",
+            prompt: "Run any",
+            schedule: { type: "once", runAt: dayAfterIso },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+        yield* Deferred.succeed(releasePreLaunch, undefined);
+        yield* Fiber.join(preCommitFiber);
+
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+        expect(recorder.nacks.at(-1)).toMatchObject({
+          dispatchId: "sched:precommit-resched-2",
+          retryable: true,
+        });
+        const afterPreCommit = yield* service.find(ScheduledTaskId.make("task:resched-any"));
+        expect(afterPreCommit?.runCount).toBe(0);
+        expect(afterPreCommit?.nextRunAt).toBe(dayAfterIso);
+
+        // 3. Integration with sibling MCP Neon preserveSchedule & preserveEnabled grant options:
+        //    a) preserveEnabled keeps an enabled cloud Bot from accepting a 180-char name even
+        //       if the caller passes a stale enabled:false snapshot.
+        const preserveEnabledErr = yield* Effect.flip(
+          service.botCommand(
+            {
+              type: "save",
+              bot: { ...anyBot, enabled: false, name: "E".repeat(180) },
+              create: false,
+            },
+            {
+              grant: {
+                maxRuntimeMode: "approval-required",
+                maxInteractionMode: "default",
+                preserveEnabled: true,
+              },
+            },
+          ),
+        );
+        expect(preserveEnabledErr.message).toContain("160");
+
+        //    b) preserveSchedule update during an outstanding poll preserves the live schedule
+        //       while still advancing the journal revision and fencing stale dispatches.
+        yield* TestClock.adjust("10 seconds");
+        yield* runCloudTick;
+        recorder.onPoll = () =>
+          Effect.gen(function* () {
+            yield* service.upsert(
+              yield* decodeUpsertInput({
+                ...anyBot,
+                botId: anyBot.id,
+                id: "task:resched-any",
+                title: "Any Timer Renamed",
+                prompt: "Run any",
+                schedule: { type: "interval", everyMs: 60_000 },
+                workspaceStrategy: { type: "root" },
+              }),
+              undefined,
+              {
+                preserveSchedule: true,
+                grant: {
+                  maxRuntimeMode: "approval-required",
+                  maxInteractionMode: "default",
+                },
+              },
+            );
+          }).pipe(Effect.orDie);
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:preserve-schedule-3",
+            taskId: "task:resched-any",
+            botId: "bot:resched-any",
+            kind: "scheduled",
+            scheduledFor: dayAfterIso,
+            attempt: 1,
+            leaseToken: "lease_preserve_sched_12345",
+            leaseExpiresAt: "2026-07-01T12:03:00.000Z",
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        yield* runCloudTick;
+        recorder.onPoll = undefined;
+
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.nacks.at(-1)).toMatchObject({
+          dispatchId: "sched:preserve-schedule-3",
+          retryable: true,
+        });
+        const preservedTask = yield* service.find(ScheduledTaskId.make("task:resched-any"));
+        expect(preservedTask?.title).toBe("Any Timer Renamed");
+        expect(preservedTask?.schedule).toEqual({ type: "once", runAt: dayAfterIso });
+        expect(preservedTask?.runCount).toBe(0);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "quarantines a paused offline Bot with a 180-char name and queued trigger recreation without starving healthy Bots, and recovers with recreate:true when fixed",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const recorder: MockCloudRecorder = {
+        syncs: [],
+        polls: [],
+        acks: [],
+        nacks: [],
+        renews: [],
+        nextDispatches: [],
+        failSync: true,
+        failAckOnce: false,
+      };
+      const mockCloud = makeMockCloud(recorder);
+      const firstBoot = yield* makeHarness({ cloud: mockCloud });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const healthyBot = yield* decodeBot({
+          id: "bot:healthy-q",
+          name: "Healthy Bot",
+          description: "",
+          instructions: "Healthy.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "pinned",
+        });
+        const offlineBot = yield* decodeBot({
+          id: "bot:offline-180",
+          name: "Offline Bot",
+          description: "",
+          instructions: "Offline.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "pinned",
+        });
+
+        // Create both Bots + triggers while offline (queues bot+task recreate intents in journal).
+        yield* service.botCommand({ type: "save", bot: healthyBot, create: true });
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...healthyBot,
+            botId: healthyBot.id,
+            id: "task:healthy-q",
+            title: "Healthy Timer",
+            prompt: "Run healthy",
+            schedule: { type: "interval", everyMs: 60_000 },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+        yield* service.botCommand({ type: "save", bot: offlineBot, create: true });
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...offlineBot,
+            botId: offlineBot.id,
+            id: "task:offline-180",
+            title: "Offline Timer",
+            prompt: "Run offline",
+            schedule: { type: "interval", everyMs: 60_000 },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+
+        // Pause offlineBot and give it an invalid 180-char name while still offline!
+        yield* service.botCommand({
+          type: "save",
+          bot: { ...offlineBot, enabled: false, name: "O".repeat(180) },
+          create: false,
+        });
+        // Flush any background wakeCloudSync attempts while still offline.
+        yield* TestClock.adjust("1 second");
+
+        // Come back online and run three ticks — healthy Bot MUST poll and execute without starvation.
+        recorder.failSync = false;
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:healthy-1",
+            taskId: "task:healthy-q",
+            botId: "bot:healthy-q",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:00:00.000Z",
+            attempt: 1,
+            leaseToken: "lease_healthy_q_1234567890",
+            leaseExpiresAt: "2026-07-01T12:02:00.000Z",
+          },
+        ];
+        yield* firstBoot.runCloudTick;
+        const syncCountAfterTick1 = recorder.syncs.length;
+        expect(recorder.syncs.at(-1)?.bots.map((b) => b.botId)).toEqual(["bot:healthy-q"]);
+        expect(recorder.syncs.at(-1)?.triggers.map((t) => t.taskId)).toEqual(["task:healthy-q"]);
+        expect(recorder.polls.at(-1)?.eligibleBotIds).toEqual(["bot:healthy-q"]);
+        expect(recorder.polls.at(-1)?.eligibleTaskIds).toEqual(["task:healthy-q"]);
+        expect(yield* Ref.get(firstBoot.launches)).toHaveLength(1);
+
+        // Tick 2 (10s later): no redundant sync storm; healthy Bot still polls cleanly.
+        yield* TestClock.adjust("10 seconds");
+        yield* firstBoot.runCloudTick;
+        expect(recorder.syncs.length).toBe(syncCountAfterTick1);
+        expect(recorder.polls.length).toBe(2);
+
+        // Tick 3 (60s later, periodic reconcile): syncs cleanly and healthy Bot still polls & executes.
+        yield* TestClock.adjust("60 seconds");
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:healthy-2",
+            taskId: "task:healthy-q",
+            botId: "bot:healthy-q",
+            kind: "scheduled",
+            scheduledFor: "2026-07-01T12:01:10.000Z",
+            attempt: 1,
+            leaseToken: "lease_healthy_q_2_12345678",
+            leaseExpiresAt: "2026-07-01T12:03:10.000Z",
+          },
+        ];
+        yield* firstBoot.runCloudTick;
+        expect(recorder.polls.length).toBe(3);
+        expect(yield* Ref.get(firstBoot.launches)).toHaveLength(2);
+
+        const quarantinedTask = yield* service.find(ScheduledTaskId.make("task:offline-180"));
+        expect(quarantinedTask?.nextRunAt).toBeNull();
+        expect(quarantinedTask?.lastRunError).toContain("Cloud sync skipped:");
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(firstBoot.deps))));
+
+      // Restart while still quarantined -> healthy Bot STILL polls, and fixing the name recovers
+      // the quarantined Bot + trigger WITH their preserved recreate:true intents!
+      const secondBoot = yield* makeHarness({ cloud: mockCloud });
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* TestClock.adjust("10 seconds");
+        const pollsBeforeRestart = recorder.polls.length;
+        yield* secondBoot.runCloudTick;
+        expect(recorder.polls.length).toBe(pollsBeforeRestart + 1);
+        expect(recorder.polls.at(-1)?.eligibleBotIds).toEqual(["bot:healthy-q"]);
+
+        // Fix the 180-char Bot name and re-enable it.
+        const fixedBot = yield* decodeBot({
+          id: "bot:offline-180",
+          name: "Recovered Offline Bot",
+          description: "",
+          instructions: "Offline.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "default" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "pinned",
+        });
+        yield* service.botCommand({ type: "save", bot: fixedBot, create: false });
+        yield* TestClock.adjust("10 seconds");
+        yield* secondBoot.runCloudTick;
+
+        const recoverySync = recorder.syncs.find(
+          (s) =>
+            s.bots.some((b) => b.botId === "bot:offline-180" && b.recreate === true) &&
+            s.triggers.some((t) => t.taskId === "task:offline-180" && t.recreate === true),
+        );
+        expect(recoverySync).toBeDefined();
+
+        const remainingIntents = yield* sql<{ entity_id: string }>`
+          SELECT entity_id FROM ultra_bot_cloud_sync_intents
+        `;
+        expect(remainingIntents).toHaveLength(0);
+
+        const recoveredTask = yield* service.find(ScheduledTaskId.make("task:offline-180"));
+        expect(recoveredTask?.lastRunError).toBeNull();
+        expect(recoveredTask?.nextRunAt).toBe("2026-07-01T12:01:00.000Z");
+        expect(recorder.polls.at(-1)?.eligibleBotIds).toContain("bot:offline-180");
+        expect(recorder.polls.at(-1)?.eligibleTaskIds).toContain("task:offline-180");
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(secondBoot.deps))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
