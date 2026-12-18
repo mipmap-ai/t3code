@@ -468,6 +468,8 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "attachment-discard",
   ),
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
+  t3_bots_find: tool(["Find", "Finding", "Found", "Ultra Bots"], "schedule-list"),
+  t3_bots_manage: tool(["Manage", "Managing", "Managed", "an Ultra Bot"], "schedule-update"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
@@ -577,6 +579,16 @@ const ACTION_SUMMARIES: Readonly<
     modelSelection === undefined ? "thread-configuration" : "thread-configure",
   schedule_task: ({ scheduledTaskId }) =>
     scheduledTaskId === undefined ? "schedule-create" : "schedule-update",
+  t3_bots_manage: ({ action }) =>
+    action === "run"
+      ? "schedule-run"
+      : action === "create"
+        ? "schedule-create"
+        : action === "delete" || action === "delete_trigger"
+          ? "schedule-delete"
+          : action === "inspect" || action === "history"
+            ? "schedule-list"
+            : "schedule-update",
 };
 
 export function resolveT3McpSummaryAction(

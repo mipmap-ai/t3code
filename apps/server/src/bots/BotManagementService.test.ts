@@ -1,0 +1,1098 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  type ManagedPolicyDocument,
+  type ManagedPolicySummary,
+  type OrchestrationV2ThreadShell,
+  type UltraBot,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { McpSchema, McpServer } from "effect/ai";
+
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as ToolFailures from "../mcp/ToolFailures.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { UltraBotCloud, type UltraBotCloudClient } from "../scheduledTasks/UltraBotCloud.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import type { BotFindResult, BotManageResult } from "./BotSchemas.ts";
+
+const ENV_LOCAL = EnvironmentId.make("env-local");
+const ENV_REMOTE = EnvironmentId.make("env-remote");
+const ENV_OFFLINE = EnvironmentId.make("env-offline");
+const PROJECT_ID = ProjectId.make("proj-main");
+const PROVIDER_ID = ProviderInstanceId.make("codex");
+const DEFAULT_MODEL = { instanceId: PROVIDER_ID, model: "gpt-test" } as const;
+const USER_THREAD_ID = ThreadId.make("thread-user-1");
+const LOW_MODE_THREAD_ID = ThreadId.make("thread-low-1");
+const SUBAGENT_THREAD_ID = ThreadId.make("thread-subagent-1");
+const DELEGATED_THREAD_ID = ThreadId.make("thread-delegated-1");
+const FENCED_THREAD_ID = ThreadId.make("thread-fenced-1");
+const BOT_DISABLED_THREAD_ID = ThreadId.make("thread-bot-disabled");
+const BOT_SELF_THREAD_ID = ThreadId.make("thread-bot-self");
+const BOT_ALL_THREAD_ID = ThreadId.make("thread-bot-all");
+
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "bot-test", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "bot-test", version: "1" },
+  },
+  getClient: Effect.die("unused"),
+});
+
+function makeThreadShell(
+  id: ThreadId,
+  overrides: Partial<OrchestrationV2ThreadShell> = {},
+): OrchestrationV2ThreadShell {
+  return {
+    id,
+    projectId: PROJECT_ID,
+    title: `Thread ${id}`,
+    modelSelection: DEFAULT_MODEL,
+    providerInstanceId: PROVIDER_ID,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    archivedAt: null,
+    deletedAt: null,
+    activeRunId: RunId.make(`run:${id}`),
+    pendingBackgroundTasks: [],
+    lineage: {
+      rootThreadId: id,
+      parentThreadId: null,
+      relationshipToParent: null,
+    },
+    ...overrides,
+  } as OrchestrationV2ThreadShell;
+}
+
+function makeThreadScope(
+  threadId: ThreadId,
+  overrides: Partial<McpInvocationContext.McpInvocationScope> = {},
+): McpInvocationContext.McpInvocationScope {
+  return {
+    environmentId: ENV_LOCAL,
+    requestNamespace: `ns:${threadId}`,
+    thread: {
+      threadId,
+      providerSessionId: `session:${threadId}`,
+      providerInstanceId: PROVIDER_ID,
+    },
+    client: undefined,
+    issuedAt: 1,
+    capabilities: new Set(["orchestration"]),
+    ...overrides,
+  };
+}
+
+const READ_ONLY_CLIENT_SCOPE: McpInvocationContext.McpInvocationScope = {
+  environmentId: ENV_LOCAL,
+  requestNamespace: "ns:readonly-client",
+  thread: undefined,
+  client: { sessionId: "client-ro", label: "Read-only client", access: "read-only" },
+  issuedAt: 1,
+  capabilities: new Set(["orchestration"]),
+};
+
+function makeBot(id: string, name: string, overrides: Partial<UltraBot> = {}): UltraBot {
+  return {
+    id,
+    name,
+    description: `${name} description`,
+    instructions: `PRIVATE_INSTRUCTION_${id}`,
+    enabled: true,
+    projectId: PROJECT_ID,
+    modelSelection: DEFAULT_MODEL,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    threadMode: "new_thread",
+    scheduling: "disabled",
+    limitMinutes: null,
+    ...overrides,
+  };
+}
+
+function createHarness(options?: {
+  readonly managedPolicy?: {
+    readonly summary: ManagedPolicySummary;
+    readonly document: ManagedPolicyDocument;
+  };
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly httpClient?: HttpClient.HttpClient;
+  readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
+  readonly extraThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly cloudEnabled?: boolean;
+}) {
+  const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+    [USER_THREAD_ID, makeThreadShell(USER_THREAD_ID)],
+    [
+      LOW_MODE_THREAD_ID,
+      makeThreadShell(LOW_MODE_THREAD_ID, {
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+      }),
+    ],
+    [
+      SUBAGENT_THREAD_ID,
+      makeThreadShell(SUBAGENT_THREAD_ID, {
+        lineage: {
+          rootThreadId: USER_THREAD_ID,
+          parentThreadId: USER_THREAD_ID,
+          relationshipToParent: "subagent",
+        },
+      }),
+    ],
+    [
+      DELEGATED_THREAD_ID,
+      makeThreadShell(DELEGATED_THREAD_ID, {
+        delegatedFrom: {
+          environmentId: ENV_LOCAL,
+          threadId: USER_THREAD_ID,
+          title: "Parent",
+        },
+      }),
+    ],
+    [
+      FENCED_THREAD_ID,
+      makeThreadShell(FENCED_THREAD_ID, {
+        linkOrigin: {
+          sessionId: "peer-session-1",
+          label: "Remote Laptop",
+          access: "auto",
+        },
+      }),
+    ],
+    [BOT_DISABLED_THREAD_ID, makeThreadShell(BOT_DISABLED_THREAD_ID)],
+    [BOT_SELF_THREAD_ID, makeThreadShell(BOT_SELF_THREAD_ID)],
+    [BOT_ALL_THREAD_ID, makeThreadShell(BOT_ALL_THREAD_ID)],
+    ...(options?.extraThreads ?? []).map((shell) => [shell.id, shell] as const),
+  ]);
+
+  const project = {
+    id: PROJECT_ID,
+    title: "Home Lab",
+    workspaceRoot: "/tmp/home-lab",
+    deletedAt: null,
+  };
+
+  let launchCounter = 0;
+
+  const baseDeps = Layer.mergeAll(
+    Sqlite.layerMemory,
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-bot-mgmt-test-" }),
+    ServerSettings.layerTest(
+      {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultModelSelection: DEFAULT_MODEL,
+      },
+      options?.managedPolicy?.summary,
+    ),
+    ManagedPolicy.layerTest(options?.managedPolicy?.document),
+    Layer.succeed(HostProcess.Environment, options?.env ?? {}),
+    Layer.succeed(ServerEnvironment.ServerEnvironment, {
+      getEnvironmentId: Effect.succeed(ENV_LOCAL),
+      getDescriptor: Effect.succeed({
+        environmentId: ENV_LOCAL,
+        label: "Command Center",
+      }),
+    } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+    Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+      namedProjectsRoot: "/tmp/projects",
+      isScratchProject: () => Effect.succeed(false),
+    } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+    Layer.succeed(ProjectService.ProjectService, {
+      listShells: () => Effect.succeed([project]),
+      getById: (id: ProjectId) =>
+        Effect.succeed(id === PROJECT_ID ? Option.some(project) : Option.none()),
+    } as unknown as ProjectService.ProjectService["Service"]),
+    Layer.succeed(ProviderRegistry.ProviderRegistry, {
+      getProviders: Effect.succeed([]),
+    } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+    Layer.succeed(ThreadManagementService.ThreadManagementService, {
+      getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+      dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
+      sendToThread: ({ threadId }: { readonly threadId: ThreadId }) => {
+        launchCounter += 1;
+        return Effect.succeed({
+          threadId,
+          run: { id: RunId.make(`run-bot-${launchCounter}`) },
+        });
+      },
+    } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+    Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+      launch: (input: {
+        readonly threadId?: ThreadId;
+        readonly title?: string;
+        readonly initialMessage?: { readonly messageId: MessageId };
+      }) => {
+        launchCounter += 1;
+        const threadId = input.threadId ?? ThreadId.make(`thread:bot-run-${launchCounter}`);
+        const runId = RunId.make(`run-bot-${launchCounter}`);
+        shells.set(threadId, makeThreadShell(threadId, { title: input.title ?? "◇ Bot" }));
+        return Effect.succeed({
+          threadId,
+          projection: {
+            runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }],
+          },
+        });
+      },
+    } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+    Layer.succeed(
+      SecretRequests.SecretRequests,
+      {} as unknown as SecretRequests.SecretRequests["Service"],
+    ),
+    Layer.succeed(Scheduler.Scheduler, {
+      register: () => Effect.void,
+    } as unknown as Scheduler.Scheduler["Service"]),
+    Layer.succeed(
+      ScheduledTaskService.ScheduledTaskWebhookOrigin,
+      Effect.succeed({ relayHookBaseUrl: "https://hooks.example.test/v1/hooks/abcd" }),
+    ),
+    ...(options?.httpClient ? [Layer.succeed(HttpClient.HttpClient, options.httpClient)] : []),
+    ...(options?.peerForwarding
+      ? [Layer.succeed(PeerForwarding.PeerForwarding, options.peerForwarding)]
+      : []),
+    ...(options?.cloudEnabled
+      ? [
+          Layer.succeed(UltraBotCloud, {
+            origin: "https://cloud-hooks.example.test",
+            hostId: ENV_LOCAL,
+            environmentId: ENV_LOCAL,
+            pollIntervalMs: 10_000,
+            leaseMs: 120_000,
+            sync: (payload) =>
+              Effect.succeed({
+                ok: true,
+                serverTimeMs: 1_766_000_000_000,
+                triggers: payload.triggers.map((t) => ({ taskId: t.taskId, nextRunAt: null })),
+              }),
+            poll: () => Effect.succeed({ serverTimeMs: 1_766_000_000_000, dispatches: [] }),
+            ack: () => Effect.void,
+            nack: () => Effect.void,
+            renew: () => Effect.void,
+          } satisfies UltraBotCloudClient),
+        ]
+      : []),
+  ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+  const fullLayer = McpHttpServer.layerBotsToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(ToolFailures.layer),
+    Layer.provideMerge(ScheduledTaskService.layer),
+    Layer.provideMerge(baseDeps),
+  );
+
+  const callTool = <A>(
+    scope: McpInvocationContext.McpInvocationScope,
+    name: "t3_bots_find" | "t3_bots_manage",
+    args: Record<string, unknown>,
+  ) =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const result = yield* mcp
+        .callTool({ name, arguments: args })
+        .pipe(
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      if (result.isError === true) {
+        const text = result.content[0];
+        const parsed =
+          text?.type === "text"
+            ? (JSON.parse(text.text) as { readonly code?: string; readonly message?: string })
+            : { message: "unknown error" };
+        return { ok: false as const, error: parsed };
+      }
+      return { ok: true as const, value: result.structuredContent as A };
+    });
+
+  return { fullLayer, callTool };
+}
+
+function mockJevHttp(scoresByName: Readonly<Record<string, number>>): HttpClient.HttpClient {
+  return HttpClient.make((request) =>
+    Effect.sync(() => {
+      const body =
+        request.body._tag === "Uint8Array"
+          ? (JSON.parse(new TextDecoder().decode(request.body.body)) as {
+              readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+            })
+          : { questions: {} };
+      const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+      for (const [key, question] of Object.entries(body.questions)) {
+        let score = 0.05;
+        for (const [name, value] of Object.entries(scoresByName)) {
+          if (question.instructions.includes(`${name}:`) || question.instructions.endsWith(name)) {
+            score = value;
+            break;
+          }
+        }
+        answers[key] = { type: "noul", noul: score };
+      }
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(JSON.stringify({ answers }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    }),
+  );
+}
+
+it.effect(
+  "discovers multiple home Bots semantically without leaking instructions or webhook secrets and keeps paused Bots searchable",
+  () => {
+    const { fullLayer, callTool } = createHarness({
+      env: {
+        TYPESAFE_BASE_URL: "https://typesafe.example.test",
+        TYPESAFE_API_KEY: "super-secret-typesafe-key",
+      },
+      httpClient: mockJevHttp({
+        Prism: 0.94,
+        Comfort: 0.88,
+        "Record Shelf": 0.81,
+        "Queue Medic": 0.06,
+      }),
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-prism", "Prism", {
+          description: "Controls WLED sunset patio lights.",
+          instructions: "TOP_SECRET_WLED_INSTRUCTION",
+        }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-comfort", "Comfort", {
+          description: "Keeps upstairs thermostat comfortable.",
+          enabled: false,
+        }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-speaker", "Record Shelf", {
+          description: "Streams music to kitchen network speaker.",
+        }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-builds", "Queue Medic", {
+          description: "Monitors failing CI mobile builds.",
+        }),
+      });
+      yield* schedules.upsert({
+        botId: "bot-prism",
+        title: "Sunset patio webhook",
+        prompt: "PRIVATE_TRIGGER_PROMPT",
+        enabled: true,
+        schedule: { type: "webhook" },
+        projectId: PROJECT_ID,
+        threadId: null,
+        threadMode: "new_thread",
+        workspaceStrategy: { type: "root" },
+        modelSelection: DEFAULT_MODEL,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+
+      const scope = makeThreadScope(USER_THREAD_ID);
+      const found = yield* callTool<BotFindResult>(scope, "t3_bots_find", {
+        query: "everything around my home",
+      });
+      expect(found.ok).toBe(true);
+      if (!found.ok) return;
+
+      expect(found.value.source).toBe("jev");
+      expect(found.value.matches.map((m) => m.name)).toEqual(["Prism", "Comfort", "Record Shelf"]);
+      expect(found.value.matches.find((m) => m.botId === "bot-comfort")?.enabled).toBe(false);
+      expect(found.value.matches.every((m) => m.environmentId === ENV_LOCAL)).toBe(true);
+      expect(found.value.matches.every((m) => m.environmentLabel === "Command Center")).toBe(true);
+
+      const serialized = JSON.stringify(found.value);
+      expect(serialized).not.toContain("TOP_SECRET_WLED_INSTRUCTION");
+      expect(serialized).not.toContain("PRIVATE_TRIGGER_PROMPT");
+      expect(serialized).not.toContain("super-secret-typesafe-key");
+      expect(serialized).not.toContain("hooks.example.test");
+
+      const enabledOnly = yield* callTool<BotFindResult>(scope, "t3_bots_find", {
+        query: "everything around my home",
+        includeDisabled: false,
+      });
+      expect(enabledOnly.ok).toBe(true);
+      if (enabledOnly.ok) {
+        expect(enabledOnly.value.matches.map((m) => m.name)).toEqual(["Prism", "Record Shelf"]);
+      }
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "merges cross-environment Bots across paginated peers, reports offline hosts, and never fans out from linked callers",
+  () => {
+    const peerCalls: Array<{ readonly environmentId: EnvironmentId; readonly args: unknown }> = [];
+    const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+      links: () =>
+        Effect.succeed({
+          environmentId: ENV_LOCAL,
+          links: [
+            {
+              environmentId: ENV_REMOTE,
+              label: "Studio Mac",
+              status: "reachable" as const,
+              access: "full-access" as const,
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              lastError: null,
+            },
+            {
+              environmentId: ENV_OFFLINE,
+              label: "Travel Laptop",
+              status: "unreachable" as const,
+              access: "full-access" as const,
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              lastError: "Connection refused",
+            },
+          ],
+          notListed: "",
+        }),
+      call: (_scope, _tool, environmentId, params) => {
+        peerCalls.push({ environmentId, args: params });
+        const req = params as { readonly offset?: number };
+        const offset = req.offset ?? 0;
+        if (offset === 0) {
+          return Effect.succeed({
+            source: "catalog",
+            matches: [
+              {
+                environmentId: ENV_REMOTE,
+                environmentLabel: "Studio Mac",
+                botId: "remote-bot-thermostat",
+                name: "Comfort",
+                description: "Studio garage thermostat control.",
+                enabled: true,
+                projectId: PROJECT_ID,
+                projectTitle: "Studio",
+                triggerCount: 0,
+                triggers: [],
+                matchReason: "catalog",
+              },
+            ],
+            totalMatches: 2,
+            totalEvaluated: 2,
+            nextOffset: 1,
+            truncated: true,
+          } as never);
+        }
+        return Effect.succeed({
+          source: "catalog",
+          matches: [
+            {
+              environmentId: ENV_REMOTE,
+              environmentLabel: "Studio Mac",
+              botId: "remote-bot-lights",
+              name: "Studio WLED",
+              description: "Controls desk WLED accent strip.",
+              enabled: true,
+              projectId: PROJECT_ID,
+              projectTitle: "Studio",
+              triggerCount: 0,
+              triggers: [],
+              matchReason: "catalog",
+            },
+          ],
+          totalMatches: 2,
+          totalEvaluated: 2,
+          truncated: false,
+        } as never);
+      },
+      readThread: () => Effect.die("unused"),
+      interruptThread: () => Effect.die("unused"),
+      waitForThread: () => Effect.die("unused"),
+    };
+
+    const { fullLayer, callTool } = createHarness({ peerForwarding });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("local-bot-thermostat", "Comfort", {
+          description: "Upstairs home thermostat.",
+        }),
+      });
+
+      const scope = makeThreadScope(USER_THREAD_ID);
+      const listed = yield* callTool<BotFindResult>(scope, "t3_bots_find", {});
+      expect(listed.ok).toBe(true);
+      if (!listed.ok) return;
+
+      expect(peerCalls).toHaveLength(2);
+      expect(listed.value.matches.map((m) => `${m.environmentId}:${m.botId}`)).toEqual([
+        `${ENV_LOCAL}:local-bot-thermostat`,
+        `${ENV_REMOTE}:remote-bot-thermostat`,
+        `${ENV_REMOTE}:remote-bot-lights`,
+      ]);
+      expect(listed.value.skippedEnvironments).toEqual([
+        {
+          environmentId: ENV_OFFLINE,
+          label: "Travel Laptop",
+          reason: "unreachable: Connection refused",
+        },
+      ]);
+
+      // A call arriving over a peer link must NEVER fan out recursively.
+      peerCalls.length = 0;
+      const linkedCallerScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: ENV_LOCAL,
+        requestNamespace: "ns:peer",
+        thread: undefined,
+        client: { sessionId: "peer-1", label: "Studio Mac", access: "full-access", linked: true },
+        issuedAt: 1,
+        capabilities: new Set(["orchestration"]),
+      };
+      const fromLinked = yield* callTool<BotFindResult>(linkedCallerScope, "t3_bots_find", {});
+      expect(fromLinked.ok).toBe(true);
+      expect(peerCalls).toHaveLength(0);
+      if (fromLinked.ok) {
+        expect(fromLinked.value.matches.map((m) => m.botId)).toEqual(["local-bot-thermostat"]);
+      }
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "supports full Bot lifecycle, preserves fields on patch, provisions cloudMode 'any' mirrors by stable IDs without overwriting collisions, and respects botFeatures",
+  () => {
+    const { fullLayer, callTool } = createHarness({
+      cloudEnabled: true,
+    });
+
+    return Effect.gen(function* () {
+      const scope = makeThreadScope(USER_THREAD_ID);
+
+      // 1. Create with auto-generated readable name & zero triggers (on-demand) + skills + cloudMode.
+      const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        instructions: "Check porch lighting status and adjust brightness.",
+        description: "Porch lights helper",
+        skills: ["wled-control", "wled-control"],
+        cloudMode: "any",
+        runtimeMode: "auto",
+        clientRequestId: "create-req-1",
+      });
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+      const botId = created.value.botId!;
+      expect(created.value.bot?.name).toBe("Porch lights helper");
+      expect(created.value.bot?.skills).toEqual(["wled-control"]);
+      expect(created.value.bot?.cloudMode).toBe("any");
+      expect(created.value.bot?.triggerCount).toBe(0);
+      expect(created.value.features).toEqual({ skills: true, cloud: true });
+
+      // Replaying clientRequestId is idempotent.
+      const replayed = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        instructions: "Check porch lighting status and adjust brightness.",
+        clientRequestId: "create-req-1",
+      });
+      expect(replayed.ok).toBe(true);
+      if (replayed.ok) expect(replayed.value.botId).toBe(botId);
+
+      // 2. Patch ONLY description -> preserves instructions, skills, cloudMode, runtimeMode!
+      const patched = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "update",
+        botId,
+        description: "Updated porch lights helper",
+      });
+      expect(patched.ok).toBe(true);
+      if (patched.ok) {
+        expect(patched.value.bot?.description).toBe("Updated porch lights helper");
+        expect(patched.value.bot?.instructions).toBe(
+          "Check porch lighting status and adjust brightness.",
+        );
+        expect(patched.value.bot?.skills).toEqual(["wled-control"]);
+        expect(patched.value.bot?.cloudMode).toBe("any");
+        expect(patched.value.bot?.runtimeMode).toBe("auto");
+      }
+
+      // 3. Provision a secondary cloudMode:'any' mirror with explicit stable botId & trigger taskId (create-only).
+      const mirrorId = "stable-cloud-bot-id";
+      const mirrorTaskId = ScheduledTaskId.make("stable-cloud-task-id");
+      const mirrored = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        botId: mirrorId,
+        name: "Mirror Thermostat",
+        instructions: "Maintain thermostat schedule.",
+        cloudMode: "any",
+      });
+      expect(mirrored.ok).toBe(true);
+      if (mirrored.ok) expect(mirrored.value.botId).toBe(mirrorId);
+
+      // Collision on explicit botId MUST fail (never overwrite!).
+      const botCollision = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        botId: mirrorId,
+        instructions: "Overwrite attempt",
+      });
+      expect(botCollision.ok).toBe(false);
+
+      // Create trigger with explicit stable taskId (create: true).
+      const createdTrigger = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: mirrorId,
+        taskId: mirrorTaskId,
+        create: true,
+        triggerTitle: "Evening check",
+        schedule: { type: "fixed_time", timeOfDay: "19:30" },
+      });
+      expect(createdTrigger.ok).toBe(true);
+      if (createdTrigger.ok) {
+        expect(createdTrigger.value.trigger?.taskId).toBe(mirrorTaskId);
+        expect(createdTrigger.value.trigger?.scheduleSummary).toBe("daily at 19:30");
+      }
+
+      // Collision on explicit taskId with create:true MUST fail on same or different Bot!
+      const triggerCollision = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId,
+        taskId: mirrorTaskId,
+        create: true,
+        triggerTitle: "Takeover attempt",
+        schedule: { type: "interval", everyMs: 60_000 },
+      });
+      expect(triggerCollision.ok).toBe(false);
+
+      // Updating another Bot's trigger MUST fail (no takeover!).
+      const wrongOwnerEdit = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId,
+        taskId: mirrorTaskId,
+        triggerTitle: "Hijack attempt",
+      });
+      expect(wrongOwnerEdit.ok).toBe(false);
+
+      // Updating owned trigger (create omitted) succeeds & preserves schedule!
+      const updatedTrigger = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: mirrorId,
+        taskId: mirrorTaskId,
+        triggerTitle: "Sunset check",
+      });
+      expect(updatedTrigger.ok).toBe(true);
+      if (updatedTrigger.ok) {
+        expect(updatedTrigger.value.trigger?.title).toBe("Sunset check");
+        expect(updatedTrigger.value.trigger?.scheduleSummary).toBe("daily at 19:30");
+      }
+
+      // Webhook trigger returns webhookUrl ONLY on creation, NEVER on inspect or edit!
+      const webhookCreated = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: mirrorId,
+        triggerTitle: "Doorbell webhook",
+        schedule: { type: "webhook" },
+      });
+      expect(webhookCreated.ok).toBe(true);
+      if (webhookCreated.ok) {
+        expect(webhookCreated.value.webhookUrl).toContain("cloud-hooks.example.test");
+      }
+      const inspected = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "inspect",
+        botId: mirrorId,
+      });
+      expect(inspected.ok).toBe(true);
+      if (inspected.ok) {
+        expect(JSON.stringify(inspected.value)).not.toContain("cloud-hooks.example.test");
+        expect(inspected.value.bot?.triggers).toHaveLength(2);
+      }
+
+      // 4. Pause blocks run; re-enabling allows run & populates history with clickable thread links.
+      const paused = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "set_enabled",
+        botId: mirrorId,
+        enabled: false,
+      });
+      expect(paused.ok).toBe(true);
+
+      const runWhilePaused = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "run",
+        botId: mirrorId,
+        assignment: "Check now",
+      });
+      expect(runWhilePaused.ok).toBe(false);
+
+      yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "set_enabled",
+        botId: mirrorId,
+        enabled: true,
+      });
+
+      const ran = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "run",
+        botId: mirrorId,
+        assignment: "Check upstairs temp",
+      });
+      expect(ran.ok).toBe(true);
+      if (ran.ok) {
+        expect(ran.value.threadId).toBeDefined();
+        expect(ran.value.link).toContain("t3-thread://");
+      }
+
+      const history = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "history",
+        botId: mirrorId,
+      });
+      expect(history.ok).toBe(true);
+      if (history.ok) {
+        expect(history.value.runs).toHaveLength(1);
+        expect(history.value.runs?.[0]?.assignment).toBe("Check upstairs temp");
+        expect(history.value.runs?.[0]?.link).toContain("t3-thread://");
+      }
+
+      // 5. Clear skills & cloudMode cleanly.
+      const cleared = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "update",
+        botId,
+        skills: [],
+        cloudMode: null,
+      });
+      expect(cleared.ok).toBe(true);
+      if (cleared.ok) {
+        expect(cleared.value.bot?.skills).toBeUndefined();
+        expect(cleared.value.bot?.cloudMode).toBeUndefined();
+      }
+
+      // 6. Delete trigger & delete Bot.
+      const deletedTrigger = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "delete_trigger",
+        botId: mirrorId,
+        taskId: mirrorTaskId,
+      });
+      expect(deletedTrigger.ok).toBe(true);
+
+      const deletedBot = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "delete",
+        botId: mirrorId,
+      });
+      expect(deletedBot.ok).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "refuses cloudMode when host does not advertise cloud support without breaking local Bots",
+  () => {
+    const { fullLayer, callTool } = createHarness({
+      cloudEnabled: false,
+    });
+
+    return Effect.gen(function* () {
+      const scope = makeThreadScope(USER_THREAD_ID);
+      const cloudRefused = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        name: "Cloud Bot",
+        instructions: "Run in cloud",
+        cloudMode: "any",
+      });
+      expect(cloudRefused.ok).toBe(false);
+      if (!cloudRefused.ok) {
+        expect(cloudRefused.error.message).toContain("Cloud execution");
+      }
+
+      const localAllowed = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        name: "Local Bot",
+        instructions: "Run locally",
+      });
+      expect(localAllowed.ok).toBe(true);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "prevents capability escalation by read-only clients, lower-mode threads, Bots, subagents, fenced links, and ManagedPolicy",
+  () => {
+    const { fullLayer, callTool } = createHarness({
+      managedPolicy: {
+        summary: {
+          organization: "Acme Corp",
+          lockedSettings: [],
+          limits: { maxRuntimeMode: "auto" },
+        },
+        document: {
+          schemaVersion: 1,
+          organization: "Acme Corp",
+          limits: { maxRuntimeMode: "auto" },
+        },
+      },
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+
+      // Seed three Bots (auto-mode so policy allows them in tests; plus one seeded at full-access directly).
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-auto", "Auto Bot", { runtimeMode: "auto", scheduling: "disabled" }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-self", "Self Bot", { runtimeMode: "auto", scheduling: "self" }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-all", "All Bot", { runtimeMode: "auto", scheduling: "all" }),
+      });
+
+      // Record bot run provenance for the three Bot threads.
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const [msgId, botId, tid] of [
+        ["msg-disabled", "bot-auto", BOT_DISABLED_THREAD_ID],
+        ["msg-self", "bot-self", BOT_SELF_THREAD_ID],
+        ["msg-all", "bot-all", BOT_ALL_THREAD_ID],
+      ] as const) {
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make(msgId)},${botId},${tid},${RunId.make(`run:${msgId}`)},'',NULL,NULL,${now},'new_thread',NULL)`;
+      }
+
+      const userScope = makeThreadScope(USER_THREAD_ID);
+      const lowModeScope = makeThreadScope(LOW_MODE_THREAD_ID);
+      const subagentScope = makeThreadScope(SUBAGENT_THREAD_ID, {
+        thread: {
+          threadId: SUBAGENT_THREAD_ID,
+          providerSessionId: `session:${SUBAGENT_THREAD_ID}`,
+          providerInstanceId: PROVIDER_ID,
+          subagent: true,
+        },
+      });
+      const delegatedScope = makeThreadScope(DELEGATED_THREAD_ID);
+      const fencedScope = makeThreadScope(FENCED_THREAD_ID);
+      const disabledBotScope = makeThreadScope(BOT_DISABLED_THREAD_ID);
+      const selfBotScope = makeThreadScope(BOT_SELF_THREAD_ID);
+      const allBotScope = makeThreadScope(BOT_ALL_THREAD_ID);
+
+      // 1. ManagedPolicy maxRuntimeMode: "auto" blocks creating a full-access Bot even from a full-access thread.
+      const abovePolicy = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "create",
+        name: "Too Broad",
+        instructions: "Do everything",
+        runtimeMode: "full-access",
+      });
+      expect(abovePolicy.ok).toBe(false);
+
+      // 2. Read-only MCP client can find/inspect, CANNOT create/run/edit.
+      expect((yield* callTool<BotFindResult>(READ_ONLY_CLIENT_SCOPE, "t3_bots_find", {})).ok).toBe(
+        true,
+      );
+      expect(
+        (yield* callTool<BotManageResult>(READ_ONLY_CLIENT_SCOPE, "t3_bots_manage", {
+          action: "inspect",
+          botId: "bot-auto",
+        })).ok,
+      ).toBe(true);
+      expect(
+        (yield* callTool<BotManageResult>(READ_ONLY_CLIENT_SCOPE, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-auto",
+        })).ok,
+      ).toBe(false);
+
+      // 3. Lower-mode thread (approval-required) cannot edit/run an auto-mode Bot or create an auto-mode Bot.
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-auto",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "update",
+          botId: "bot-auto",
+          description: "escalate",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "create",
+          name: "Sneaky",
+          instructions: "Run auto",
+          runtimeMode: "auto",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "create",
+          name: "All Scheduler",
+          instructions: "Schedule all",
+          scheduling: "all",
+        })).ok,
+      ).toBe(false);
+
+      // 4. Disabled Bot is denied ALL reads & writes.
+      expect((yield* callTool<BotFindResult>(disabledBotScope, "t3_bots_find", {})).ok).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(disabledBotScope, "t3_bots_manage", {
+          action: "update",
+          botId: "bot-auto",
+          scheduling: "all",
+        })).ok,
+      ).toBe(false);
+
+      // 5. Self-scheduling Bot sees ONLY itself, can add a personal time trigger, CANNOT add webhook, edit/run Bots, or see other Bots.
+      const selfFind = yield* callTool<BotFindResult>(selfBotScope, "t3_bots_find", {});
+      expect(selfFind.ok).toBe(true);
+      if (selfFind.ok) {
+        expect(selfFind.value.matches.map((m) => m.botId)).toEqual(["bot-self"]);
+      }
+      expect(
+        (yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+          action: "upsert_trigger",
+          botId: "bot-self",
+          triggerTitle: "Own interval",
+          schedule: { type: "interval", everyMs: 60_000 },
+        })).ok,
+      ).toBe(true);
+      expect(
+        (yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+          action: "upsert_trigger",
+          botId: "bot-self",
+          triggerTitle: "No webhook",
+          schedule: { type: "webhook" },
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+          action: "update",
+          botId: "bot-self",
+          scheduling: "all",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-auto",
+        })).ok,
+      ).toBe(false);
+
+      // 6. All-scheduling Bot still CANNOT mutate or invoke Bots!
+      expect(
+        (yield* callTool<BotManageResult>(allBotScope, "t3_bots_manage", {
+          action: "create",
+          name: "Bot-spawned Bot",
+          instructions: "Escape",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(allBotScope, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-auto",
+        })).ok,
+      ).toBe(false);
+
+      // 7. Subagent, delegated child, and fenced linked caller CANNOT create/edit/run Bots.
+      for (const restricted of [subagentScope, delegatedScope, fencedScope]) {
+        expect(
+          (yield* callTool<BotManageResult>(restricted, "t3_bots_manage", {
+            action: "create",
+            name: "Restricted",
+            instructions: "No",
+          })).ok,
+        ).toBe(false);
+        expect(
+          (yield* callTool<BotManageResult>(restricted, "t3_bots_manage", {
+            action: "run",
+            botId: "bot-auto",
+          })).ok,
+        ).toBe(false);
+      }
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect("serializes concurrent patches to the same Bot without losing either update", () => {
+  const { fullLayer, callTool } = createHarness();
+
+  return Effect.gen(function* () {
+    const scope = makeThreadScope(USER_THREAD_ID);
+    const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+      action: "create",
+      name: "Concurrent Bot",
+      description: "Initial",
+      instructions: "Original instructions",
+    });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const botId = created.value.botId!;
+
+    const [a, b] = yield* Effect.all(
+      [
+        callTool<BotManageResult>(scope, "t3_bots_manage", {
+          action: "update",
+          botId,
+          description: "Updated description",
+        }),
+        callTool<BotManageResult>(scope, "t3_bots_manage", {
+          action: "update",
+          botId,
+          limitMinutes: 15,
+        }),
+      ],
+      { concurrency: "unbounded" },
+    );
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+
+    const inspected = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+      action: "inspect",
+      botId,
+    });
+    expect(inspected.ok).toBe(true);
+    if (inspected.ok) {
+      expect(inspected.value.bot?.description).toBe("Updated description");
+      expect(inspected.value.bot?.limitMinutes).toBe(15);
+      expect(inspected.value.bot?.instructions).toBe("Original instructions");
+    }
+  }).pipe(Effect.provide(fullLayer));
+});
