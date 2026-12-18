@@ -15,6 +15,7 @@ import {
 } from "./settingsScopeNavigation";
 
 import { Route as ProvidersRoute } from "../../routes/_chat.settings.providers";
+import { validateBotsSettingsSearch } from "./botsSettings.logic";
 import { validateScheduledTasksSearch } from "./scheduledTasksSettings.logic";
 
 const checkoutSearch = {
@@ -48,7 +49,7 @@ function createSettingsRouter(initialEntry = "/settings/general") {
   const bots = createRoute({
     getParentRoute: () => settings,
     path: "bots",
-    validateSearch: validateScheduledTasksSearch,
+    validateSearch: validateBotsSettingsSearch,
   });
   const scheduledTasks = createRoute({
     getParentRoute: () => settings,

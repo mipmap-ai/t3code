@@ -36,6 +36,8 @@ export interface SideChatParentPanel {
   readonly runShellCommand: (command: string) => void;
   /** True when the embedded pane is a duplicate view of the host thread itself. */
   readonly duplicateView?: boolean;
+  /** False while the parent right panel is closed or hidden. */
+  readonly visible?: boolean;
 }
 
 /**

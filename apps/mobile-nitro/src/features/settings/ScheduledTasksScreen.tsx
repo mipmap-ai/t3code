@@ -65,6 +65,7 @@ import {
   trimAsciiWhitespace,
   type EnvironmentId,
   type ScheduledTask,
+  type ScheduledTaskListResult,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
@@ -72,16 +73,30 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, part, plural } from "gt-i18n";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { useLocale, useMessages } from "../../i18n/messages.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
 import type { SettingsRoutes } from "../../routes.ts";
+import { environmentCatalog, environmentPresentations } from "../../state/environments.ts";
 import { providerWorkspaceSnapshotRefresh } from "../../state/providerWorkspace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
+import {
+  environmentSession,
+  serverEnvironment,
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+} from "../../state/server.ts";
 import { environmentProjects } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
@@ -108,6 +123,15 @@ import {
   type SavedBotTriggerMeta,
 } from "./botFormHelpers.ts";
 import { selectAutomationPageData, type AutomationListMode } from "./automationPages.ts";
+import {
+  botSettingsStatusNotice,
+  isBotSettingsTargetSettled,
+  parseBotSettingsTarget,
+  resolveBotSettingsTarget,
+  shouldOpenBotSettingsTarget,
+  type BotSettingsTargetSettlement,
+  type ParsedBotSettingsTarget,
+} from "./botSettingsNavigation.ts";
 import { BotTriggerForm, WebhookScheduleDetails } from "./BotTriggerScreen.tsx";
 import { ActionRow, Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
@@ -120,8 +144,8 @@ import {
   readScheduledTaskEditorSession,
   resolveWorktreeBranchLabel,
   scheduledTaskDefaultModel,
-  scheduledTaskEditorAtom,
   scheduledTaskEditorHasChanges,
+  scheduledTaskEditorSessionsAtom,
   setScheduledTaskEditorSession,
   unbindDraftFromThread,
   updateScheduledTaskEditorDraft,
@@ -154,6 +178,9 @@ const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
 };
 
 const IDLE_REFRESH = Atom.make(null);
+const IDLE_TASKS_RESULT = Atom.make(AsyncResult.initial<ScheduledTaskListResult>()).pipe(
+  Atom.keepAlive,
+);
 
 function currentTimeMs(): number {
   return Date.now();
@@ -176,15 +203,160 @@ function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>
   }
 }
 
+function BotSettingsTargetCoordinator(props: {
+  readonly target: ParsedBotSettingsTarget;
+  readonly settled: BotSettingsTargetSettlement | null;
+  readonly onSettle: (settled: BotSettingsTargetSettlement) => void;
+}) {
+  const m = useMessages();
+  const isFocused = useIsFocused();
+  const navigation = useNavigation<Navigation>();
+  const environmentsReady = useAtomValue(
+    environmentCatalog.catalogValueAtom,
+    (catalog) => catalog.isReady,
+  );
+  const targetFinished = isBotSettingsTargetSettled(props.target, props.settled);
+  const targetEnvironmentId = props.target.kind === "target" ? props.target.environmentId : null;
+  const presentation = useAtomValue(environmentPresentations.presentationsAtom, (map) =>
+    targetEnvironmentId !== null ? (map.get(targetEnvironmentId) ?? null) : null,
+  );
+  const targetEnvironment =
+    presentation !== null && targetEnvironmentId !== null
+      ? {
+          environmentId: targetEnvironmentId,
+          label: presentation.entry.target.label,
+          enabled: presentation.entry.enabled,
+          phase: presentation.connection.phase,
+          serverConfig: presentation.serverConfig,
+        }
+      : null;
+  const permissionEnvironmentId = targetEnvironment?.environmentId ?? null;
+  const canOperateBot = useEnvironmentScope(permissionEnvironmentId, AuthOrchestrationOperateScope);
+  const accessDenied = useEnvironmentScopeDenied(
+    permissionEnvironmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const canQueryTarget =
+    !targetFinished &&
+    targetEnvironment !== null &&
+    targetEnvironment.enabled &&
+    targetEnvironment.phase === "connected" &&
+    targetEnvironment.serverConfig !== null &&
+    !needsBotHostUpdate(targetEnvironment.serverConfig.environment.databaseMigration) &&
+    !accessDenied;
+  const tasksResult = useAtomValue(
+    canQueryTarget ? tasksAtom(targetEnvironment.environmentId) : IDLE_TASKS_RESULT,
+  );
+  // Failure may still carry the previous list. Opening needs a successful subscription.
+  const queryData = canQueryTarget && tasksResult._tag === "Success" ? tasksResult.value : null;
+  const queryError =
+    canQueryTarget && tasksResult._tag === "Failure" && !tasksResult.waiting
+      ? Cause.hasInterruptsOnly(tasksResult.cause)
+        ? m(msg("The connection dropped before the tasks loaded."))
+        : m(msg("Could not load Bots"))
+      : null;
+  const resolution = targetFinished
+    ? { kind: "idle" as const }
+    : resolveBotSettingsTarget({
+        target: props.target,
+        environmentsReady,
+        targetEnvironment,
+        canOperateBot,
+        accessDenied,
+        queryData,
+        queryError,
+      });
+  const focusedRequestKeyRef = useRef<string | null>(null);
+  const openReadyTarget = useEffectEvent(() => {
+    if (resolution.kind !== "ready" || !navigation.isFocused()) return;
+    props.onSettle({ requestKey: resolution.requestKey, outcome: "opened" });
+    navigation.push("ScheduledTask", {
+      environmentId: resolution.environmentId,
+      taskId: null,
+      botAction: "edit",
+      botId: resolution.bot.id,
+    });
+  });
+  const dismissTarget = useEffectEvent((requestKey: string) => {
+    props.onSettle({ requestKey, outcome: "dismissed" });
+  });
+
+  useEffect(() => {
+    if (targetFinished) return;
+    if (!isFocused) {
+      if (focusedRequestKeyRef.current === props.target.requestKey) {
+        focusedRequestKeyRef.current = null;
+        dismissTarget(props.target.requestKey);
+      }
+      return;
+    }
+    focusedRequestKeyRef.current = props.target.requestKey;
+    if (
+      shouldOpenBotSettingsTarget({
+        resolution,
+        settled: props.settled,
+        isFocused,
+      })
+    ) {
+      openReadyTarget();
+    }
+  }, [isFocused, props.settled, props.target.requestKey, resolution, targetFinished]);
+
+  if (targetFinished) return null;
+  const notice = botSettingsStatusNotice(resolution, m);
+  if (notice === null) return null;
+  const canRetry = resolution.kind === "unavailable" && resolution.reason === "load-error";
+  const retryTarget = () => {
+    if (canQueryTarget && targetEnvironment !== null) {
+      appAtomRegistry.refresh(tasksAtom(targetEnvironment.environmentId));
+    }
+    if (permissionEnvironmentId !== null && !canOperateBot) {
+      appAtomRegistry.refresh(environmentSession.sessionStateAtom(permissionEnvironmentId));
+    }
+  };
+  if (!canRetry) {
+    return (
+      <Note {...(notice.tone === "danger" ? { tone: "danger" as const } : {})}>{notice.text}</Note>
+    );
+  }
+  return (
+    <View layout={{ gap: 10 }}>
+      <Note {...(notice.tone === "danger" ? { tone: "danger" as const } : {})}>{notice.text}</Note>
+      <Button compact tone="secondary" label={m(msg("Try Again"))} onPress={retryTarget} />
+    </View>
+  );
+}
+
 export function BotsScreen() {
-  return <AutomationListScreen mode="bots" />;
+  const route = useRoute();
+  const target = parseBotSettingsTarget(route.params as SettingsRoutes["Bots"], route.key);
+  const [settled, setSettled] = useState<BotSettingsTargetSettlement | null>(null);
+  return (
+    <AutomationListScreen
+      mode="bots"
+      targetBanner={
+        target ? (
+          <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />
+        ) : null
+      }
+      onUserOpenEditor={
+        target
+          ? () => setSettled({ requestKey: target.requestKey, outcome: "dismissed" })
+          : undefined
+      }
+    />
+  );
 }
 
 export function ScheduledTasksScreen() {
   return <AutomationListScreen mode="scheduledTasks" />;
 }
 
-function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
+function AutomationListScreen(props: {
+  readonly mode: AutomationListMode;
+  readonly targetBanner?: ReactNode;
+  readonly onUserOpenEditor?: () => void;
+}) {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
   const [now, setNow] = useState(Date.now);
@@ -194,6 +366,7 @@ function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
   }, []);
   return (
     <SettingsPage>
+      {props.targetBanner}
       {targets.length === 0 ? (
         <Note>
           {props.mode === "bots"
@@ -202,7 +375,13 @@ function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
         </Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks key={target.environmentId} mode={props.mode} target={target} now={now} />
+        <EnvironmentTasks
+          key={target.environmentId}
+          mode={props.mode}
+          target={target}
+          now={now}
+          onUserOpenEditor={props.onUserOpenEditor}
+        />
       ))}
     </SettingsPage>
   );
@@ -401,6 +580,7 @@ function EnvironmentTasks(props: {
   readonly mode: AutomationListMode;
   readonly target: SettingsTarget;
   readonly now: number;
+  readonly onUserOpenEditor?: () => void;
 }) {
   const m = useMessages();
   const locale = useLocale();
@@ -410,7 +590,11 @@ function EnvironmentTasks(props: {
   const outdated = needsBotHostUpdate(props.target.serverConfig?.environment.databaseMigration);
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const data = AsyncResult.getOrElse(result, () => null);
+  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
+  const data =
+    props.mode === "bots" && result._tag !== "Success"
+      ? null
+      : AsyncResult.getOrElse(result, () => null);
   const {
     bots,
     triggersByBotId: triggers,
@@ -465,12 +649,14 @@ function EnvironmentTasks(props: {
       outcome,
     );
   };
-  const edit = (task: ScheduledTask) =>
+  const edit = (task: ScheduledTask) => {
+    props.onUserOpenEditor?.();
     navigation.push("ScheduledTask", {
       environmentId,
       taskId: task.id,
       ...(task.botId ? { botId: task.botId } : {}),
     });
+  };
 
   const renderTask = (task: ScheduledTask, ownerPaused = false) => (
     <View
@@ -540,9 +726,10 @@ function EnvironmentTasks(props: {
           icon="plus"
           title={m(msg("New Bot"))}
           disabled={!canOperate || outdated}
-          onPress={() =>
-            navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" })
-          }
+          onPress={() => {
+            props.onUserOpenEditor?.();
+            navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" });
+          }}
         />
         {botStatus === null ? null : (
           <TextBlock
@@ -557,22 +744,24 @@ function EnvironmentTasks(props: {
               bot={bot}
               environmentId={environmentId}
               allowed={canOperate}
-              onEdit={() =>
+              onEdit={() => {
+                props.onUserOpenEditor?.();
                 navigation.push("ScheduledTask", {
                   environmentId,
                   taskId: null,
                   botAction: "edit",
                   botId: bot.id,
-                })
-              }
-              onTrigger={() =>
+                });
+              }}
+              onTrigger={() => {
+                props.onUserOpenEditor?.();
                 navigation.push("ScheduledTask", {
                   environmentId,
                   taskId: null,
                   botAction: "trigger",
                   botId: bot.id,
-                })
-              }
+                });
+              }}
             />
             <View layout={{ paddingLeft: 18 }}>
               {triggers.get(bot.id)?.map((task) => renderTask(task, !bot.enabled))}
@@ -795,7 +984,10 @@ function ScheduledTaskEditor(props: {
   const targets = useAtomValue(settingsTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
   const sessionKey = props.sessionKey;
-  const session = useAtomValue(scheduledTaskEditorAtom);
+  const activeSession = useAtomValue(
+    scheduledTaskEditorSessionsAtom,
+    (sessions) => sessions.get(sessionKey) ?? null,
+  );
   const [initialDraft] = useState(() => {
     if (props.task) return editDraft(props.task);
     const project = defaultProjectForEnvironment(allProjects, props.initialEnvironmentId);
@@ -810,8 +1002,8 @@ function ScheduledTaskEditor(props: {
   // Picker and trigger screens share the draft. Keep the session alive across temporary
   // unmounts/restores; clear it only on explicit save, discard, or clean back navigation.
   useEffect(() => {
-    const existing = readScheduledTaskEditorSession();
-    if (existing !== null && existing.key === sessionKey) return;
+    const existing = readScheduledTaskEditorSession(sessionKey);
+    if (existing !== null) return;
     setScheduledTaskEditorSession({
       key: sessionKey,
       initialEnvironmentId: props.initialEnvironmentId,
@@ -821,7 +1013,6 @@ function ScheduledTaskEditor(props: {
     });
   }, [props.initialEnvironmentId, initialDraft, sessionKey]);
 
-  const activeSession = session !== null && session.key === sessionKey ? session : null;
   const environmentId = activeSession?.environmentId ?? props.initialEnvironmentId;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const draft: ScheduledTaskDraft = activeSession?.draft ?? initialDraft;
@@ -887,7 +1078,7 @@ function ScheduledTaskEditor(props: {
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
 
   const updateDraft = (update: (current: ScheduledTaskDraft) => ScheduledTaskDraft) =>
-    updateScheduledTaskEditorDraft(update);
+    updateScheduledTaskEditorDraft(update, sessionKey);
   const updateSchedule = (patch: Partial<ScheduleDraft>) =>
     updateDraft((current) => ({ ...current, schedule: { ...current.schedule, ...patch } }));
 
@@ -1152,10 +1343,9 @@ function ScheduledTaskEditor(props: {
   };
 
   const save = async () => {
-    const currentSession = readScheduledTaskEditorSession();
-    const currentDraft = currentSession?.key === sessionKey ? currentSession.draft : draft;
-    const currentEnvId =
-      currentSession?.key === sessionKey ? currentSession.environmentId : environmentId;
+    const currentSession = readScheduledTaskEditorSession(sessionKey);
+    const currentDraft = currentSession?.draft ?? draft;
+    const currentEnvId = currentSession?.environmentId ?? environmentId;
     if (
       !canOperate ||
       submissionPending.current ||

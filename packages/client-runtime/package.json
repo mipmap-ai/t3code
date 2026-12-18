@@ -153,6 +153,10 @@
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"
     },
+    "./bot-settings-navigation": {
+      "types": "./src/botSettingsNavigation.ts",
+      "default": "./src/botSettingsNavigation.ts"
+    },
     "./bot-trigger-draft": {
       "types": "./src/botTriggerDraft.ts",
       "default": "./src/botTriggerDraft.ts"
@@ -820,6 +824,10 @@
     "./pull-request-references": {
       "types": "./src/pullRequestReferences.ts",
       "default": "./src/pullRequestReferences.ts"
+    },
+    "./bot-settings-target": {
+      "types": "./src/botSettingsTarget.ts",
+      "default": "./src/botSettingsTarget.ts"
     }
   },
   "scripts": {

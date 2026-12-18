@@ -37,6 +37,7 @@ import {
 } from "@t3tools/contracts";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
@@ -45,6 +46,10 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import {
+  forgetBotSettingsNavigationMessage,
+  recordBotSettingsNavigationMessage,
+} from "../botSettingsNavigation.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -900,6 +905,34 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   );
   const resend = input.resendAfterSocketLoss ?? true;
   const maxResends = input.resendUntilAnswered ? Infinity : undefined;
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const trackBotSettingsTurn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    input.message.idleCompaction !== undefined
+      ? effect
+      : Clock.currentTimeMillis.pipe(
+          Effect.tap((nowMs) =>
+            Effect.sync(() =>
+              recordBotSettingsNavigationMessage(
+                supervisor.target.environmentId,
+                input.threadId,
+                input.message.messageId,
+                nowMs,
+              ),
+            ),
+          ),
+          Effect.andThen(effect),
+          Effect.onError((cause) =>
+            isLostTransportCause(cause)
+              ? Effect.void
+              : Effect.sync(() =>
+                  forgetBotSettingsNavigationMessage(
+                    supervisor.target.environmentId,
+                    input.threadId,
+                    input.message.messageId,
+                  ),
+                ),
+          ),
+        );
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
@@ -954,12 +987,54 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         attachments,
       },
     });
-    return yield* resend ? resendAfterSocketLoss(launch, maxResends) : launch;
+    return yield* trackBotSettingsTurn(resend ? resendAfterSocketLoss(launch, maxResends) : launch);
   }
 
   const requestedMode = input.dispatchMode ?? "auto";
   if (requestedMode === "start") {
-    return yield* dispatchMessage(
+    return yield* trackBotSettingsTurn(
+      dispatchMessage(
+        {
+          type: "message.dispatch",
+          commandId,
+          createdBy: "user",
+          creationSource: input.creationSource ?? "web",
+          threadId: input.threadId,
+          messageId: input.message.messageId,
+          ...(input.manualContinuationOfRunId === undefined
+            ? {}
+            : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
+          text:
+            input.manualContinuationOfRunId !== undefined &&
+            input.message.text.trim().length === 0 &&
+            attachments.length === 0
+              ? MANUAL_CONTINUATION_FALLBACK_TEXT
+              : input.message.text,
+          ...(context ? { context } : {}),
+          ...(input.message.idleCompaction === undefined
+            ? {}
+            : { idleCompaction: input.message.idleCompaction }),
+          attachments,
+          ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
+          ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+          ...(input.sourceProposedPlan === undefined
+            ? {}
+            : { sourcePlanRef: input.sourceProposedPlan }),
+          ...(input.freshContext ? { freshContext: true } : {}),
+          dispatchMode: { type: "start_immediately" },
+        },
+        resend,
+        maxResends,
+      ),
+    );
+  }
+
+  const dispatchMode =
+    requestedMode === "queue"
+      ? ({ type: "queue_after_active" } as const)
+      : ({ type: "start_immediately" } as const);
+  return yield* trackBotSettingsTurn(
+    dispatchMessage(
       {
         type: "message.dispatch",
         commandId,
@@ -967,15 +1042,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
-        ...(input.manualContinuationOfRunId === undefined
-          ? {}
-          : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
-        text:
-          input.manualContinuationOfRunId !== undefined &&
-          input.message.text.trim().length === 0 &&
-          attachments.length === 0
-            ? MANUAL_CONTINUATION_FALLBACK_TEXT
-            : input.message.text,
+        text: input.message.text,
         ...(context ? { context } : {}),
         ...(input.message.idleCompaction === undefined
           ? {}
@@ -987,42 +1054,12 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
         ...(input.freshContext ? { freshContext: true } : {}),
-        dispatchMode: { type: "start_immediately" },
+        ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
+        dispatchMode,
       },
       resend,
       maxResends,
-    );
-  }
-
-  const dispatchMode =
-    requestedMode === "queue"
-      ? ({ type: "queue_after_active" } as const)
-      : ({ type: "start_immediately" } as const);
-  return yield* dispatchMessage(
-    {
-      type: "message.dispatch",
-      commandId,
-      createdBy: "user",
-      creationSource: input.creationSource ?? "web",
-      threadId: input.threadId,
-      messageId: input.message.messageId,
-      text: input.message.text,
-      ...(context ? { context } : {}),
-      ...(input.message.idleCompaction === undefined
-        ? {}
-        : { idleCompaction: input.message.idleCompaction }),
-      attachments,
-      ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
-      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
-      ...(input.sourceProposedPlan === undefined
-        ? {}
-        : { sourcePlanRef: input.sourceProposedPlan }),
-      ...(input.freshContext ? { freshContext: true } : {}),
-      ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
-      dispatchMode,
-    },
-    resend,
-    maxResends,
+    ),
   );
 });
 

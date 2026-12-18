@@ -16,6 +16,10 @@ Ask in a regular Ultra thread.
 
 You can follow up with **“The one that handles the patio lights. Show me its triggers.”** If two Bots look alike, identify the machine or project before asking Ultra to change one. Search covers the current environment and reachable linked environments that allow access. An offline host may have more results.
 
+To open the editor from any regular thread, ask **“Take me to Joker’s settings.”** If you have two Bots named Joker, specify the machine. Keep the thread in front while Ultra finds the Bot. The editor opens on the device you asked from. Opening it leaves the Bot and its schedule unchanged.
+
+If the editor doesn’t open, check that the device is connected to the Bot’s machine and open **Settings → Bots → Edit** there. You can also ask **“What is Joker set up to do?”** to get an answer in chat.
+
 To run a Bot yourself, open **New Thread**, type `@` and select its name, or use the Bot picker below the composer. Enter the assignment and choose **Run Bot**. The locked controls show which choices come from the Bot. Its runs open as regular Ultra conversations.
 
 ## Give a Bot a job

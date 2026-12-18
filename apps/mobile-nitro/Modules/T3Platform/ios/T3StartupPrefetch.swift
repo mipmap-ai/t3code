@@ -338,7 +338,7 @@ public final class T3StartupPrefetch: @unchecked Sendable {
       URLQueryItem(name: "orchestrationProtocol", value: "2"),
       URLQueryItem(name: "frameParts", value: "1"),
       URLQueryItem(name: "ackWindow", value: "4"),
-      URLQueryItem(name: "clientCapabilities", value: "settingsSecretReferences,httpUsageLimitSources"),
+      URLQueryItem(name: "clientCapabilities", value: "settingsSecretReferences,httpUsageLimitSources,botSettingsRequests"),
     ]
     return components.url
   }

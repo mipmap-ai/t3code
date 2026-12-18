@@ -5137,6 +5137,12 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       kind: Schema.Literal("synchronized"),
     }),
     Schema.Struct({
+      kind: Schema.Literal("bot-settings-request"),
+      messageId: MessageId,
+      environmentId: EnvironmentId,
+      botId: TrimmedNonEmptyString,
+    }),
+    Schema.Struct({
       kind: Schema.Literal("snapshot"),
       snapshotSequence: NonNegativeInt,
       projection: OrchestrationV2ThreadProjection,

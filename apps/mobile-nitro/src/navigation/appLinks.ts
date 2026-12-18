@@ -91,6 +91,12 @@ export type SettingsLinkScreen =
   | { readonly name: "ServerSettings"; readonly page: ServerSettingsPage }
   | { readonly name: "ScheduledTaskNew"; readonly environmentId?: string }
   | {
+      readonly name: "Bots";
+      readonly environmentId?: string;
+      readonly botId?: string;
+      readonly taskId?: string;
+    }
+  | {
       readonly name: Exclude<
         keyof SettingsRoutes,
         | "Environment"
@@ -98,6 +104,7 @@ export type SettingsLinkScreen =
         | "ServerSettings"
         | "VoiceModels"
         | "CloudVoice"
+        | "Bots"
         | "ScheduledTask"
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"
@@ -111,8 +118,8 @@ export type SettingsLinkScreen =
       >;
     };
 
-/** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`) and hosted universal links. */
-const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?):\/*/i;
+/** Custom schemes (`t3nitro`, `t3nitro-dev`, `t3code`, `t3code-dev`, `t3code-preview`, `ultra`) and hosted universal links. */
+const APP_SCHEME = /^(?:t3nitro(?:-dev)?|t3code(?:-dev|-preview)?|ultra):\/*/i;
 const HOSTED_UNIVERSAL_LINK = /^https:\/\/app\.t3\.codes(?:\/|$|\?|#)/i;
 const IGNORED_LIFECYCLE_LINK =
   /:\/\/(?:expo-development-client|expo-sharing|incoming-share)(?:\/|$|\?|#)/i;
@@ -338,6 +345,20 @@ export function parseAppLink(href: string): AppLink | null {
       const page = segments[0] === "connections" ? "environment-new" : (segments[1] ?? "");
       const screen = segments.length <= 2 ? SETTINGS_PAGES[page] : undefined;
       if (!screen) return null;
+      if (screen.name === "Bots") {
+        const environmentId = query.get("environmentId")?.trim();
+        const botId = query.get("botId")?.trim();
+        const taskId = query.get("taskId")?.trim();
+        return {
+          kind: "settings",
+          screen: {
+            name: "Bots",
+            ...(environmentId ? { environmentId } : {}),
+            ...(botId ? { botId } : {}),
+            ...(taskId ? { taskId } : {}),
+          },
+        };
+      }
       if (screen.name !== "AddEnvironment") return { kind: "settings", screen };
       // The form is only filled in; the user still reads the address and taps Add.
       const pairingUrl = query.get("pairingUrl")?.trim();

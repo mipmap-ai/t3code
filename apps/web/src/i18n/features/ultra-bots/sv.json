@@ -13,6 +13,7 @@
     ["webhookDenial"],
     " Switch this trigger to a schedule, or pause it, to save."
   ],
+  "0bd38e43e166ff96": ["Du har inte behörighet att redigera bottar på ", ["label"], "."],
   "0c82c03b03c7dccb": "Triggers",
   "0d5a8db9857cff62": [
     [
@@ -86,12 +87,18 @@
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "Inga botar hittades",
+  "6842a370abbc5ece": [
+    "Den här botten har tagits bort eller är inte tillgänglig på ",
+    ["label"],
+    "."
+  ],
   "69336e5ce586f3dd": "Enter a positive whole run time",
   "6a674118513788c7": "Hantera alla",
   "6b663395a9f6aeb5": "Ange ett namn och ett giltigt schema.",
   "6d876c60a2f14d6e": "Could not save Bot",
   "6e2456239deaa882": "day",
   "71b578af6a19f196": "Svar skickas till den aktuella sessionen.",
+  "7288ca18c1067a21": "Botten är inte tillgänglig",
   "72cebef04af929fc": [
     [
       "count",

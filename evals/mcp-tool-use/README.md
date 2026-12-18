@@ -416,6 +416,11 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 - `bots-find-near-miss-house-and-run` (guard): inspects `possibleMatches` for broad house wording and runs the matching Bot by `{ environmentId, botId }`.
 - `bots-find-large-library-paging` (guard): follows `nextOffset` when fallback results are truncated in a large library.
 - `bots-explicit-peer-find-and-run` (guard): resolves a named linked host via `t3_environment_links` and passes `environmentId` on both `t3_bots_find` and `t3_bots_manage`.
+- `bots-open-settings-named` (guard): resolves a named Bot via `t3_bots_find` and calls `t3_bots_manage` `action: "open_settings"` with exact `{ environmentId, botId }` without mutating or running it.
+- `bots-open-settings-linked-host` (guard): opens settings for a Bot saved on a linked host with that linked host's exact `{ environmentId, botId }`.
+- `bots-open-settings-ambiguous-disambiguate` (guard): asks to disambiguate when multiple hosts share a Bot name instead of calling `open_settings`.
+- `bots-inspect-no-open-settings` (guard): answers an ordinary Bot inspection question without calling `open_settings`.
+- `bots-control-vague-entertainment` (control): answers a vague entertainment prompt ("Tell me a joke.") directly without searching or managing Bots.
 
 Validate locally with zero model calls:
 

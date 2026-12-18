@@ -5,13 +5,9 @@ import { movedSettingsPath } from "./settingsSearch";
 
 export function validateSettingsRouteSearch(raw: Record<string, unknown>) {
   const scope = validateSettingsScopeSearch(raw);
-  if (
-    typeof raw.environmentId === "string" &&
-    raw.environmentId.trim().length > 0 &&
-    scope.machine === undefined &&
-    scope.project === undefined
-  ) {
-    return { ...scope, machine: raw.environmentId };
+  const environmentId = typeof raw.environmentId === "string" ? raw.environmentId.trim() : "";
+  if (environmentId.length > 0 && scope.machine === undefined && scope.project === undefined) {
+    return { ...scope, machine: environmentId };
   }
   return scope;
 }

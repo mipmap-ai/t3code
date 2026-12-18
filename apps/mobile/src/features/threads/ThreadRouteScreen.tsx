@@ -67,6 +67,7 @@ import { Platform, Pressable, View } from "react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { isAppActive, useAppActive } from "../../lib/appState";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
@@ -136,6 +137,11 @@ import {
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
 import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
+import {
+  nextBotSettingsRequestId,
+  useThreadBotSettingsNavigation,
+} from "../settings/botSettingsNavigation";
+import { openSettings } from "../settings/settings-navigation";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import type { InspectorContent } from "../layout/inspector-panes";
 import {
@@ -515,6 +521,29 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   }
   const routeThreadShown = selectedThread !== null && selectedThreadKey === routeThreadKey;
   const focused = useIsFocused();
+  const appActive = useAppActive();
+  const closeInspectorSheet = use(InspectorSheetContext);
+  const routeThreadId = threadIdRaw === null ? null : ThreadId.make(threadIdRaw);
+  useThreadBotSettingsNavigation({
+    environmentId,
+    threadId: routeThreadId,
+    isFocused: focused,
+    isAppActive: appActive,
+    canNavigateNow: () => navigation.isFocused() && isAppActive(),
+    onOpen: (target) => {
+      const targetParams = {
+        environmentId: String(target.environmentId),
+        botId: target.botId,
+        requestId: nextBotSettingsRequestId(),
+      };
+      const open = () => openSettings(navigation, "SettingsBots", targetParams);
+      if (closeInspectorSheet !== null) {
+        closeInspectorSheet(open);
+      } else {
+        open();
+      }
+    },
+  });
   const reopening =
     routeName === "Thread" &&
     !props.inspectorPresentation &&

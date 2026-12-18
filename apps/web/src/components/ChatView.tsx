@@ -169,7 +169,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { BackgroundThreadContext } from "./chat/backgroundThread";
+import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { useBotSettingsNavigation } from "./chat/useBotSettingsNavigation";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -2068,6 +2069,19 @@ export default function ChatView(props: ChatViewProps) {
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  const hiddenThread = use(HiddenThreadContext);
+  useBotSettingsNavigation({
+    environmentId,
+    threadId,
+    visible:
+      activeThread !== undefined &&
+      !hiddenThread &&
+      !isDuplicateView &&
+      (embedded
+        ? parentPanel.visible !== false
+        : (!rightPanelMaximized && !(shouldUsePlanSidebarSheet && rightPanelOpen)) ||
+          renderedRightPanelSurface?.kind === "duplicate"),
+  });
   const ownerDocument = view.document;
   const scriptKeybindings =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
@@ -3955,6 +3969,7 @@ export default function ChatView(props: ChatViewProps) {
     hostRef: scopeThreadRef(environmentId, threadId),
     openToolDiff: onOpenToolDiffStable,
     runShellCommand: runSideChatShellCommandStable,
+    visible: rightPanelOpen,
   };
 
   if (!activeThread) {

@@ -22,6 +22,15 @@ import {
   resolvePendingThreadPromptLink,
   takeThreadPromptLink,
 } from "../features/prompt-links/threadPromptLink.ts";
+import {
+  nextBotSettingsRequestId,
+  parseBotSettingsTarget,
+  planNitroBotSettingsNavigation,
+} from "../features/settings/botSettingsNavigation.logic.ts";
+import {
+  readScheduledTaskEditorSession,
+  scheduledTaskEditorHasChanges,
+} from "../features/settings/scheduledTaskDraft.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
 import type { TabRoutes } from "../routes.ts";
@@ -383,6 +392,21 @@ function resolveScheduledTaskEnvironmentId(preferred?: string): EnvironmentId | 
   return connected?.entry.target.environmentId ?? ordered[0]?.entry.target.environmentId ?? null;
 }
 
+/** Opens Settings > Bots targeting an exact `(environmentId, botId)` without changing user defaults. */
+export function openBotSettingsTarget(target: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+}): void {
+  openAppLink({
+    kind: "settings",
+    screen: {
+      name: "Bots",
+      environmentId: target.environmentId,
+      botId: target.botId,
+    },
+  });
+}
+
 /** Opens the screen `link` names, after the navigation tree mounts if it has not yet. */
 export function openAppLink(link: AppLink): void {
   if (container === null || !container.isReady()) {
@@ -586,6 +610,89 @@ export function openAppLink(link: AppLink): void {
             route.name === "ScheduledTask" &&
             routeParams(route).environmentId === environmentId &&
             routeParams(route).taskId === null,
+        );
+        return;
+      }
+      if (link.screen.name === "Bots") {
+        const parsed = parseBotSettingsTarget(link.screen);
+        if (parsed !== null) {
+          const stack = stackOf("SettingsTab");
+          const activeEditor = readScheduledTaskEditorSession();
+          const hasDirtyScheduledTaskEditor =
+            activeEditor !== null &&
+            (scheduledTaskEditorHasChanges(activeEditor) ||
+              Boolean(activeEditor.draft.botSaveFailure));
+          const plan = planNitroBotSettingsNavigation({
+            target: parsed,
+            requestId: nextBotSettingsRequestId(),
+            settingsStack:
+              stack === undefined
+                ? undefined
+                : {
+                    key: stack.key,
+                    index: stack.index,
+                    routes: stack.routes.map((route) => ({
+                      key: route.key,
+                      name: route.name,
+                      params: routeParams(route),
+                    })),
+                  },
+            hasDirtyScheduledTaskEditor,
+          });
+          switch (plan.kind) {
+            case "navigate-initial":
+              container.navigate("Tabs", {
+                screen: "SettingsTab",
+                params: { screen: "Bots", params: plan.params, initial: false },
+              });
+              return;
+            case "focus-tab":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              return;
+            case "update-top-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              // Replace the whole target so an old taskId or host cannot leak into this request.
+              container.dispatch({
+                type: "REPLACE_PARAMS",
+                payload: { params: plan.params },
+                source: plan.routeKey,
+                target: plan.stackKey,
+              });
+              return;
+            case "pop-clean-editor-to-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              container.dispatch({
+                type: "NAVIGATE",
+                payload: { name: "Bots", params: plan.params, pop: true },
+                target: plan.stackKey,
+              });
+              return;
+            case "push-bots":
+              container.navigate("Tabs", { screen: "SettingsTab" });
+              container.dispatch({
+                type: "PUSH",
+                payload: { name: "Bots", params: plan.params },
+                target: plan.stackKey,
+              });
+              return;
+          }
+        }
+        const botListParams = {
+          ...(link.screen.environmentId
+            ? { environmentId: EnvironmentId.make(link.screen.environmentId) }
+            : {}),
+          ...(link.screen.taskId ? { taskId: link.screen.taskId } : {}),
+        };
+        showDetailInTab(
+          "SettingsTab",
+          {
+            name: "Bots",
+            ...(Object.keys(botListParams).length > 0 ? { params: botListParams } : {}),
+          },
+          [],
+          (route) =>
+            route.name === "Bots" &&
+            JSON.stringify(route.params ?? {}) === JSON.stringify(botListParams),
         );
         return;
       }

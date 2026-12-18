@@ -63,6 +63,7 @@ import {
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
+import { useSuppressAndroidHomeFab } from "../home/FabScrollContext";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import type { MenuAction } from "@react-native-menu/menu";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
@@ -88,7 +89,12 @@ import {
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { MessageResolver } from "../../i18n/messages";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useFocusEffect, useNavigation, usePreventRemove } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+  usePreventRemove,
+} from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -136,6 +142,7 @@ import {
   toggleBotSkill,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers";
+import { buildBotEditEditorState } from "./botSettingsNavigation";
 import { BotTriggerEditor } from "./components/BotTriggerEditor";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -276,6 +283,7 @@ function FormField(props: {
   readonly disabled?: boolean;
   readonly placeholder?: string;
   readonly borderTop?: boolean;
+  readonly inputClassName?: string;
 }) {
   return (
     <View
@@ -293,7 +301,7 @@ function FormField(props: {
         keyboardType={props.keyboardType}
         placeholder={props.placeholder}
         placeholderTextColorClassName="accent-foreground-muted"
-        className="min-h-8 font-sans text-base text-foreground"
+        className={props.inputClassName ?? "min-h-8 font-sans text-base text-foreground"}
       />
     </View>
   );
@@ -511,15 +519,32 @@ function PickerRow(props: {
 
 type AutomationListMode = "bots" | "scheduledTasks";
 
-export function SettingsBotsRouteScreen() {
-  return <SettingsAutomationListRouteScreen mode="bots" />;
+export function SettingsBotsRouteScreen(props?: {
+  readonly targetBanner?: ReactNode;
+  readonly onUserOpenEditor?: () => void;
+}) {
+  return (
+    <SettingsAutomationListRouteScreen
+      mode="bots"
+      targetBanner={props?.targetBanner}
+      onUserOpenEditor={props?.onUserOpenEditor}
+    />
+  );
 }
 
 export function SettingsScheduledTasksRouteScreen() {
   return <SettingsAutomationListRouteScreen mode="scheduledTasks" />;
 }
 
-function SettingsAutomationListRouteScreen({ mode }: { readonly mode: AutomationListMode }) {
+function SettingsAutomationListRouteScreen({
+  mode,
+  targetBanner,
+  onUserOpenEditor,
+}: {
+  readonly mode: AutomationListMode;
+  readonly targetBanner?: ReactNode;
+  readonly onUserOpenEditor?: () => void;
+}) {
   const gt = useGT();
   const [now, setNow] = useState(Date.now);
   useFocusEffect(() => {
@@ -557,6 +582,7 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
         contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {targetBanner}
         {visibleEnvironments.length > 0 ? (
           visibleEnvironments.map((environment) => (
             <EnvironmentTasks
@@ -574,7 +600,21 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                       .map((member) => member.project.id) ?? [])
               }
               onCreate={(action, existingTriggers) => {
+                onUserOpenEditor?.();
                 const baseDraft = draftForEnvironment(environment.environmentId);
+                if (action?.kind === "edit") {
+                  startEditor(
+                    buildBotEditEditorState({
+                      environmentId: environment.environmentId,
+                      environmentLabel: environment.label,
+                      baseDraft,
+                      bot: action.bot,
+                      triggers: existingTriggers ?? [],
+                    }),
+                  );
+                  navigation.navigate("SettingsScheduledTaskEdit");
+                  return;
+                }
                 const preset = action ? botPreset(action) : {};
                 const botExtras =
                   action?.kind === "new"
@@ -586,25 +626,7 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                         botSaveFailure: null,
                         botTriggerErrors: undefined,
                       }
-                    : action?.kind === "edit"
-                      ? (() => {
-                          const loadedTriggers = (existingTriggers ?? []).map(
-                            taskToBotTriggerDraft,
-                          );
-                          const botTriggerBaselines = Object.fromEntries(
-                            loadedTriggers.map((entry) => [entry.id, entry]),
-                          );
-                          return {
-                            botDraftId: action.bot.id,
-                            botBaseline: action.bot,
-                            botTriggers: loadedTriggers,
-                            botTriggerBaselines,
-                            removedBotTriggerIds: [],
-                            botSaveFailure: null,
-                            botTriggerErrors: undefined,
-                          };
-                        })()
-                      : {};
+                    : {};
                 startEditor({
                   environmentId: environment.environmentId,
                   environmentLabel: environment.label,
@@ -614,13 +636,10 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                     ...botExtras,
                   },
                 });
-                navigation.navigate(
-                  action?.kind === "edit"
-                    ? "SettingsScheduledTaskEdit"
-                    : "SettingsScheduledTaskNew",
-                );
+                navigation.navigate("SettingsScheduledTaskNew");
               }}
               onEdit={(task) => {
+                onUserOpenEditor?.();
                 startEditor({
                   environmentId: environment.environmentId,
                   environmentLabel: environment.label,
@@ -694,7 +713,11 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
   } | null>(null);
   const [nestedTriggerDirty, setNestedTriggerDirty] = useState(false);
   const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
+  const isFocused = useIsFocused();
   const draft = editor?.draft;
+  const isBotOrTriggerEditor =
+    draft?.bot !== undefined || Boolean(draft?.task?.botId || draft?.triggerBotId);
+  useSuppressAndroidHomeFab(isFocused && isBotOrTriggerEditor);
   const title =
     editingTrigger !== null
       ? editingTrigger.index < 0
@@ -1779,6 +1802,7 @@ function TaskForm({
               disabled={saving}
               value={draft.title}
               placeholder={gt`Give your Bot a name`}
+              inputClassName="min-h-[44px] font-sans text-base text-foreground android:min-h-[48px]"
               onChange={(title) => setDraft((current) => ({ ...current, title }))}
             />
             {promptField}
@@ -1979,13 +2003,14 @@ function TaskForm({
                     value={customSkillInput}
                     readOnly={saving}
                     onChangeText={setCustomSkillInput}
+                    textAlignVertical="center"
                     placeholder={gt`Add skill by name`}
                     placeholderTextColorClassName="accent-foreground-muted"
-                    className="min-h-9 min-w-0 flex-1 font-sans text-base text-foreground"
+                    className="min-h-[44px] min-w-0 flex-1 font-sans text-base text-foreground android:min-h-[48px]"
                   />
-                  <Button
+                  <BotActionButton
                     label={gt`Add`}
-                    size="compact"
+                    accessibilityLabel={gt`Add skill`}
                     disabled={saving || !customSkillInput.trim()}
                     onPress={() => {
                       const trimmed = customSkillInput.trim();

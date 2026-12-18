@@ -2,29 +2,47 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  AuthSessionId,
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  GuestMessageId,
+  GuestShareId,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   MessageId,
+  OrchestrationV2SubscribeThreadInput,
+  OrchestrationV2ThreadStreamItem,
   ProjectId,
   ProviderInstanceId,
   RunId,
   type ScheduledTaskError,
   ScheduledTaskId,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
   type BotCommand,
   type ManagedPolicyDocument,
   type ManagedPolicySummary,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
   type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -36,6 +54,9 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as ToolFailures from "../mcp/ToolFailures.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { readWsClientCapabilities, subscribeOrchestrationV2Thread } from "../ws.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -69,6 +90,10 @@ const FENCED_THREAD_ID = ThreadId.make("thread-fenced-1");
 const BOT_DISABLED_THREAD_ID = ThreadId.make("thread-bot-disabled");
 const BOT_SELF_THREAD_ID = ThreadId.make("thread-bot-self");
 const BOT_ALL_THREAD_ID = ThreadId.make("thread-bot-all");
+const decodeSubscribeThreadInput = Schema.decodeEffect(OrchestrationV2SubscribeThreadInput);
+const threadStreamItemJsonCodec = Schema.toCodecJson(OrchestrationV2ThreadStreamItem);
+const encodeThreadStreamItem = Schema.encodeEffect(threadStreamItemJsonCodec);
+const decodeThreadStreamItem = Schema.decodeEffect(threadStreamItemJsonCodec);
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -165,6 +190,13 @@ function createHarness(options?: {
   readonly httpClient?: HttpClient.HttpClient;
   readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
   readonly extraThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly runsByThread?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2Run>>;
+  readonly turnItemsByThread?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>;
+  readonly messagesByThread?: ReadonlyMap<
+    ThreadId,
+    ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>
+  >;
+  readonly onMessageLookup?: () => Effect.Effect<void>;
   readonly cloudEnabled?: boolean;
   readonly wrapScheduledTaskService?: (
     base: ScheduledTaskService.ScheduledTaskService["Service"],
@@ -259,6 +291,48 @@ function createHarness(options?: {
     } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+      getThreadRecords: (id: ThreadId) =>
+        Effect.succeed({
+          runs: options?.runsByThread?.get(id) ?? [],
+          turnItems: options?.turnItemsByThread?.get(id) ?? [],
+        }),
+      getMessagesById: (id: ThreadId, messageIds: ReadonlyArray<MessageId>) => {
+        const stored = options?.messagesByThread?.get(id);
+        const found = new Map<MessageId, OrchestrationV2ConversationMessage>();
+        if (stored !== undefined) {
+          for (const messageId of messageIds) {
+            const message = stored.get(messageId);
+            if (message !== undefined) found.set(messageId, message);
+          }
+        }
+        return Effect.as(options?.onMessageLookup?.() ?? Effect.void, found);
+      },
+      ensureLegacyTranscript: () => Effect.void,
+      getThreadSnapshot: (id: ThreadId) =>
+        Effect.succeed({
+          snapshotSequence: 0,
+          projection: {
+            thread: {
+              ...(shells.get(id) ?? makeThreadShell(id)),
+              createdBy: "user",
+              creationSource: "web",
+            },
+            runs: [],
+            runAttempts: [],
+            messages: [],
+            turnItems: [],
+            visibleTurnItems: [],
+            subagents: [],
+            plans: [],
+            checkpoints: [],
+            contextHandoffs: [],
+            runtimeRequests: [],
+            providerThreads: [],
+            providerTurns: [],
+            providerSessions: [],
+          },
+        }),
+      streamStoredEventsFrom: () => Stream.never,
       dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
       sendToThread: ({ threadId }: { readonly threadId: ThreadId }) => {
         launchCounter += 1;
@@ -268,6 +342,11 @@ function createHarness(options?: {
         });
       },
     } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+    ThreadViewers.layer,
+    Layer.succeed(
+      OrchestrationEventStore.OrchestrationEventStore,
+      {} as unknown as OrchestrationEventStore.OrchestrationEventStore["Service"],
+    ),
     Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
       launch: (input: {
         readonly threadId?: ThreadId;
@@ -3141,5 +3220,1033 @@ it.effect(
       // Total triggers on thread1Bot: thread1 + thread2 + selfBot = 3 (zero duplicates from retries).
       expect(listed.tasks.filter((task) => task.botId === thread1BotId)).toHaveLength(3);
     }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "open_settings validates active user thread, filters live stream to originating session, supports local + linked hosts without peer activation or mutation, and preserves offline name lookup",
+  () => {
+    const now = DateTime.nowUnsafe();
+    const sharedBotId = "bot-joker-shared";
+    const userMsgId = MessageId.make("msg-user-open-settings");
+    const mobileSteerMsgId = MessageId.make("msg-mobile-steer-open-settings");
+    const promotedSteerMsgId = MessageId.make("msg-web-promoted-steer");
+    const unreadSteerMsgId = MessageId.make("msg-mobile-unread-steer");
+    const agentSteerMsgId = MessageId.make("msg-agent-midturn-steer");
+    const notifSteerMsgId = MessageId.make("msg-notif-midturn-steer");
+    const agentMsgId = MessageId.make("msg-agent-mcp");
+    const guestMsgId = MessageId.make("msg-guest");
+    const scheduledMsgId = MessageId.make("msg-scheduled");
+    const idleThreadId = ThreadId.make("thread-idle-bg");
+    const agentRunThreadId = ThreadId.make("thread-agent-run");
+    const guestRunThreadId = ThreadId.make("thread-guest-run");
+    const scheduledRunThreadId = ThreadId.make("thread-scheduled-run");
+    const originSession = AuthSessionId.make("session-origin-device");
+    const otherSession = AuthSessionId.make("session-other-device");
+    const peerSession = AuthSessionId.make("session-peer-device");
+
+    const makeRun = (
+      threadId: ThreadId,
+      runId: RunId,
+      userMessageId: MessageId,
+      status: OrchestrationV2Run["status"] = "running",
+    ): OrchestrationV2Run =>
+      ({
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId: PROVIDER_ID,
+        modelSelection: DEFAULT_MODEL,
+        providerThreadId: null,
+        userMessageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: null,
+        checkpointId: null,
+        contextHandoffId: null,
+      }) as OrchestrationV2Run;
+
+    const makeUserMessage = (
+      threadId: ThreadId,
+      id: MessageId,
+      overrides: Partial<OrchestrationV2ConversationMessage> = {},
+    ): OrchestrationV2ConversationMessage =>
+      ({
+        id,
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: "user",
+        text: "Take me to Joker's settings",
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: "user",
+        creationSource: "web",
+        ...overrides,
+      }) as OrchestrationV2ConversationMessage;
+
+    const runsByThread = new Map<ThreadId, ReadonlyArray<OrchestrationV2Run>>([
+      [USER_THREAD_ID, [makeRun(USER_THREAD_ID, RunId.make(`run:${USER_THREAD_ID}`), userMsgId)]],
+      [
+        LOW_MODE_THREAD_ID,
+        [
+          makeRun(
+            LOW_MODE_THREAD_ID,
+            RunId.make(`run:${LOW_MODE_THREAD_ID}`),
+            MessageId.make("msg-low-user"),
+          ),
+        ],
+      ],
+      [
+        agentRunThreadId,
+        [makeRun(agentRunThreadId, RunId.make(`run:${agentRunThreadId}`), agentMsgId)],
+      ],
+      [
+        guestRunThreadId,
+        [makeRun(guestRunThreadId, RunId.make(`run:${guestRunThreadId}`), guestMsgId)],
+      ],
+      [
+        scheduledRunThreadId,
+        [makeRun(scheduledRunThreadId, RunId.make(`run:${scheduledRunThreadId}`), scheduledMsgId)],
+      ],
+    ]);
+
+    const messagesByThread = new Map<
+      ThreadId,
+      ReadonlyMap<MessageId, OrchestrationV2ConversationMessage>
+    >([
+      [
+        USER_THREAD_ID,
+        new Map([
+          [userMsgId, makeUserMessage(USER_THREAD_ID, userMsgId)],
+          [
+            mobileSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, mobileSteerMsgId, { creationSource: "mobile" }),
+          ],
+          [
+            promotedSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, promotedSteerMsgId, { creationSource: "web" }),
+          ],
+          [
+            unreadSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, unreadSteerMsgId, { creationSource: "mobile" }),
+          ],
+          [
+            agentSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, agentSteerMsgId, {
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ],
+        ]),
+      ],
+      [
+        LOW_MODE_THREAD_ID,
+        new Map([
+          [
+            MessageId.make("msg-low-user"),
+            makeUserMessage(LOW_MODE_THREAD_ID, MessageId.make("msg-low-user"), {
+              creationSource: "mobile",
+            }),
+          ],
+        ]),
+      ],
+      [
+        agentRunThreadId,
+        new Map([
+          [
+            agentMsgId,
+            makeUserMessage(agentRunThreadId, agentMsgId, {
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          ],
+        ]),
+      ],
+      [
+        guestRunThreadId,
+        new Map([
+          [
+            guestMsgId,
+            makeUserMessage(guestRunThreadId, guestMsgId, {
+              context: {
+                version: 1,
+                records: [],
+                guest: {
+                  guestMessageId: GuestMessageId.make("guest-1"),
+                  name: "Guest",
+                  text: "Take me to Joker's settings",
+                  shareId: GuestShareId.make("share-1"),
+                },
+              },
+            }),
+          ],
+        ]),
+      ],
+      [
+        scheduledRunThreadId,
+        new Map([
+          [
+            scheduledMsgId,
+            makeUserMessage(scheduledRunThreadId, scheduledMsgId, {
+              scheduledTaskId: ScheduledTaskId.make("task-bg"),
+            }),
+          ],
+        ]),
+      ],
+    ]);
+
+    const remoteHarness = createHarness({
+      environmentId: ENV_REMOTE,
+      environmentLabel: "Studio Mac",
+      env: {},
+    });
+
+    const remoteScope: McpInvocationContext.McpInvocationScope = {
+      environmentId: ENV_REMOTE,
+      requestNamespace: "peer-link:main",
+      thread: undefined,
+      client: {
+        sessionId: "peer-session-main",
+        label: "Command Center",
+        access: "read-only",
+        linked: true,
+      },
+      issuedAt: 1,
+      capabilities: new Set(["orchestration"]),
+    };
+
+    const peerBotSettingsEvents: Array<OrchestrationV2ThreadStreamItem> = [];
+    const userScope = makeThreadScope(USER_THREAD_ID);
+    const lowModeScope = makeThreadScope(LOW_MODE_THREAD_ID);
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        // 1. Wire contract schema, connection capability handshake & codec roundtrip.
+        const decodedSub = yield* decodeSubscribeThreadInput({
+          threadId: USER_THREAD_ID,
+        });
+        expect(decodedSub).toEqual({ threadId: USER_THREAD_ID });
+        const capableClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${SETTINGS_SECRET_REFERENCES_CAPABILITY},${HTTP_USAGE_LIMIT_SOURCES_CAPABILITY},${BOT_SETTINGS_REQUESTS_CAPABILITY}`,
+          ),
+        );
+        const legacyClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${SETTINGS_SECRET_REFERENCES_CAPABILITY},${HTTP_USAGE_LIMIT_SOURCES_CAPABILITY}`,
+          ),
+        );
+        const bareClient = readWsClientCapabilities(
+          new URL("ws://127.0.0.1:3777/ws?orchestrationProtocol=2"),
+        );
+        const mismatchedTokenClient = readWsClientCapabilities(
+          new URL(
+            `ws://127.0.0.1:3777/ws?orchestrationProtocol=2&${CLIENT_CAPABILITIES_QUERY_PARAM}=${BOT_SETTINGS_REQUESTS_CAPABILITY}Extra`,
+          ),
+        );
+        expect(capableClient.botSettingsRequests).toBe(true);
+        expect(legacyClient.botSettingsRequests).toBe(false);
+        expect(bareClient.botSettingsRequests).toBe(false);
+        expect(mismatchedTokenClient.botSettingsRequests).toBe(false);
+        const encodedNav = yield* encodeThreadStreamItem({
+          kind: "bot-settings-request",
+          messageId: userMsgId,
+          environmentId: ENV_REMOTE,
+          botId: sharedBotId,
+        });
+        expect(yield* decodeThreadStreamItem(encodedNav)).toEqual({
+          kind: "bot-settings-request",
+          messageId: userMsgId,
+          environmentId: ENV_REMOTE,
+          botId: sharedBotId,
+        });
+
+        // Build isolated remote peer context and seed matching botId on peer host.
+        const inventory = Effect.gen(function* () {
+          const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+          const { bots, tasks } = yield* schedules.list();
+          return { bots, tasks };
+        });
+        const seedTrigger = (title: string) =>
+          Effect.gen(function* () {
+            const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+            yield* schedules.upsert({
+              botId: sharedBotId,
+              title,
+              prompt: "Check the saved assignment",
+              enabled: false,
+              schedule: { type: "interval", everyMs: 3_600_000 },
+              projectId: PROJECT_ID,
+              threadId: null,
+              threadMode: "new_thread",
+              workspaceStrategy: { type: "root" },
+              modelSelection: DEFAULT_MODEL,
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+            });
+          });
+        const peerCtx = yield* Layer.build(remoteHarness.fullLayer);
+        const remoteSeedScope = makeThreadScope(USER_THREAD_ID, { environmentId: ENV_REMOTE });
+        yield* Effect.gen(function* () {
+          const createdRemote = yield* remoteHarness.callTool<BotManageResult>(
+            remoteSeedScope,
+            "t3_bots_manage",
+            {
+              action: "create",
+              botId: sharedBotId,
+              name: "Joker",
+              instructions: "REMOTE SECRET INSTRUCTION — must never leak",
+              projectId: PROJECT_ID,
+            },
+          );
+          expect(createdRemote.ok).toBe(true);
+          yield* seedTrigger("Remote check");
+          // Even if a viewer is subscribed on the peer host, forwarded calls must never activate peer UI.
+          const remoteViewers = yield* ThreadViewers.ThreadViewers;
+          const peerQueue = yield* remoteViewers.openBotSettingsQueue(USER_THREAD_ID, peerSession);
+          yield* Stream.fromQueue(peerQueue).pipe(
+            Stream.runForEach((req) =>
+              Effect.sync(() => {
+                peerBotSettingsEvents.push({ kind: "bot-settings-request", ...req });
+              }),
+            ),
+            Effect.forkScoped,
+          );
+        }).pipe(Effect.provide(peerCtx));
+
+        const turnItemsByThread = new Map<ThreadId, ReadonlyArray<OrchestrationV2TurnItem>>();
+        let peerEntered: Deferred.Deferred<void> | undefined;
+        let peerGate: Deferred.Deferred<void> | undefined;
+        const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+          call: (_scope, tool, environmentId, params) => {
+            if (environmentId !== ENV_REMOTE) {
+              return Effect.fail({
+                _tag: "OrchestratorMcpFailure",
+                code: "orchestration_error",
+                message: `Unexpected environment ${environmentId}`,
+              } as never);
+            }
+            const { environmentId: _ignored, ...forwardedArgs } = params as Record<string, unknown>;
+            return Effect.gen(function* () {
+              if (peerEntered !== undefined) yield* Deferred.succeed(peerEntered, undefined);
+              if (peerGate !== undefined) yield* Deferred.await(peerGate);
+              const outcome = yield* remoteHarness.callTool<unknown>(
+                remoteScope,
+                tool.name as "t3_bots_find" | "t3_bots_manage",
+                forwardedArgs,
+              );
+              if (!outcome.ok) {
+                return yield* Effect.fail({
+                  _tag: "OrchestratorMcpFailure",
+                  code: outcome.error.code ?? "orchestration_error",
+                  message: outcome.error.message ?? "Peer failed",
+                } as never);
+              }
+              return outcome.value as never;
+            }).pipe(Effect.provide(peerCtx));
+          },
+          readThread: () => Effect.die("unused"),
+          interruptThread: () => Effect.die("unused"),
+          waitForThread: () => Effect.die("unused"),
+          links: () =>
+            Effect.succeed({
+              environmentId: ENV_LOCAL,
+              links: [
+                {
+                  environmentId: ENV_REMOTE,
+                  label: "Studio Mac",
+                  status: "reachable" as const,
+                  access: "read-only" as const,
+                  expiresAt: "2027-01-01T00:00:00.000Z",
+                  lastError: null,
+                },
+              ],
+              notListed: "",
+            }),
+        };
+
+        let onMessageLookup: Effect.Effect<void> = Effect.void;
+        const localHarness = createHarness({
+          environmentId: ENV_LOCAL,
+          environmentLabel: "Main Mac",
+          onMessageLookup: () => onMessageLookup,
+          env: {},
+          peerForwarding,
+          extraThreads: [
+            makeThreadShell(idleThreadId, { activeRunId: null }),
+            makeThreadShell(agentRunThreadId),
+            makeThreadShell(guestRunThreadId),
+            makeThreadShell(scheduledRunThreadId),
+          ],
+          runsByThread,
+          turnItemsByThread,
+          messagesByThread,
+        });
+        const localCtx = yield* Layer.build(localHarness.fullLayer);
+
+        yield* Effect.gen(function* () {
+          const createdLocal = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            {
+              action: "create",
+              botId: sharedBotId,
+              name: "Joker",
+              instructions: "LOCAL SECRET INSTRUCTION — must never leak",
+              projectId: PROJECT_ID,
+            },
+          );
+          expect(createdLocal.ok).toBe(true);
+          yield* seedTrigger("Local check");
+          const beforeLocal = yield* inventory;
+          const beforeRemote = yield* inventory.pipe(Effect.provide(peerCtx));
+          expect(beforeLocal.bots?.map((bot) => bot.id)).toEqual([sharedBotId]);
+          expect(beforeRemote.bots?.map((bot) => bot.id)).toEqual([sharedBotId]);
+          expect(beforeLocal.tasks.map((task) => task.title)).toEqual(["Local check"]);
+          expect(beforeRemote.tasks.map((task) => task.title)).toEqual(["Remote check"]);
+
+          // 2. Offline name lookup works when Jev semantic model is unconfigured.
+          const offlineFind = yield* localHarness.callTool<BotFindResult>(
+            userScope,
+            "t3_bots_find",
+            { query: "Joker's settings", includeLinked: false },
+          );
+          expect(offlineFind.ok).toBe(true);
+          if (!offlineFind.ok) return;
+          expect(offlineFind.value.source).toBe("fallback");
+          expect(offlineFind.value.matches.map((m) => [m.environmentId, m.botId, m.name])).toEqual([
+            [ENV_LOCAL, sharedBotId, "Joker"],
+          ]);
+
+          // 3. Subscribe live thread streams: originating capable, other-device capable, legacy non-capable, and unauthenticated capable.
+          const viewers = yield* ThreadViewers.ThreadViewers;
+          viewers.recordUserMessageSession(USER_THREAD_ID, userMsgId, originSession);
+
+          const originReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const otherReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const unoptedReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const unauthenticatedReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+
+          const originStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { sessionId: originSession, clientCapabilities: capableClient },
+          );
+          const otherStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { sessionId: otherSession, clientCapabilities: capableClient },
+          );
+          const unoptedStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { sessionId: originSession, clientCapabilities: legacyClient },
+          );
+          const unauthenticatedStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { clientCapabilities: capableClient },
+          );
+
+          const originFiber = yield* originStream.pipe(
+            Stream.runForEach((item) => Queue.offer(originReceived, item)),
+            Effect.forkScoped,
+          );
+          yield* otherStream.pipe(
+            Stream.runForEach((item) => Queue.offer(otherReceived, item)),
+            Effect.forkScoped,
+          );
+          yield* unoptedStream.pipe(
+            Stream.runForEach((item) => Queue.offer(unoptedReceived, item)),
+            Effect.forkScoped,
+          );
+          yield* unauthenticatedStream.pipe(
+            Stream.runForEach((item) => Queue.offer(unauthenticatedReceived, item)),
+            Effect.forkScoped,
+          );
+
+          // Drain initial [snapshot, synchronized] on each subscriber before issuing navigation.
+          for (const q of [
+            originReceived,
+            otherReceived,
+            unoptedReceived,
+            unauthenticatedReceived,
+          ]) {
+            const first = yield* Queue.take(q);
+            expect(first.kind).toBe("snapshot");
+            const second = yield* Queue.take(q);
+            expect(second.kind).toBe("synchronized");
+          }
+
+          // Local open_settings succeeds without mutating or exposing instructions.
+          const localNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            {
+              action: "open_settings",
+              environmentId: ENV_LOCAL,
+              botId: sharedBotId,
+            },
+          );
+          expect(localNav.ok).toBe(true);
+          if (!localNav.ok) return;
+          expect(localNav.value.environmentId).toBe(ENV_LOCAL);
+          expect(localNav.value.botId).toBe(sharedBotId);
+          expect(localNav.value.bot).toBeUndefined();
+          expect(localNav.value.navigation?.status).toBe("requested");
+          expect(localNav.value.navigation?.deliveredClients).toBe(1);
+          expect(localNav.value.navigation?.botName).toBe("Joker");
+          expect(JSON.stringify(localNav.value)).not.toContain("LOCAL SECRET INSTRUCTION");
+
+          const localItem = yield* Queue.take(originReceived);
+          expect(localItem).toEqual({
+            kind: "bot-settings-request",
+            messageId: userMsgId,
+            environmentId: ENV_LOCAL,
+            botId: sharedBotId,
+          });
+
+          // 4. Forwarded open_settings targets remote host, reaches requesting host, and never activates peer UI.
+          const remoteNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            {
+              action: "open_settings",
+              environmentId: ENV_REMOTE,
+              botId: sharedBotId,
+            },
+          );
+          expect(remoteNav.ok).toBe(true);
+          if (!remoteNav.ok) return;
+          expect(remoteNav.value.environmentId).toBe(ENV_REMOTE);
+          expect(remoteNav.value.environmentLabel).toBe("Studio Mac");
+          expect(remoteNav.value.botId).toBe(sharedBotId);
+          expect(remoteNav.value.bot).toBeUndefined();
+          expect(remoteNav.value.navigation?.status).toBe("requested");
+          expect(remoteNav.value.navigation?.deliveredClients).toBe(1);
+          expect(JSON.stringify(remoteNav.value)).not.toContain("REMOTE SECRET INSTRUCTION");
+
+          const remoteItem = yield* Queue.take(originReceived);
+          expect(remoteItem).toEqual({
+            kind: "bot-settings-request",
+            messageId: userMsgId,
+            environmentId: ENV_REMOTE,
+            botId: sharedBotId,
+          });
+          expect(peerBotSettingsEvents).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          expect(yield* Queue.clear(unoptedReceived)).toEqual([]);
+          expect(yield* Queue.clear(unauthenticatedReceived)).toEqual([]);
+
+          // 4b. Mid-turn steer attribution requires confirmed provider delivery, fails closed while delivery is pending/running/unconfirmed, supports delivered human & promoted steers, keeps automated callers excluded, and blocks stale delayed linked replies.
+          const sql = yield* SqlClient.SqlClient;
+          const nowIso = DateTime.formatIso(now);
+          const userRunId = RunId.make(`run:${USER_THREAD_ID}`);
+          const clearSteerOutbox = () =>
+            sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${USER_THREAD_ID}`;
+          const upsertSteerOutbox = (
+            effectId: string,
+            messageId: MessageId,
+            status: "pending" | "running" | "succeeded" | "failed" | "cancelled",
+          ) => {
+            const payloadJson = JSON.stringify({
+              type: "provider-turn.steer",
+              providerSessionId: `session:${USER_THREAD_ID}`,
+              providerThreadId: `provider-thread:${USER_THREAD_ID}`,
+              providerTurnId: `provider-turn:${userRunId}`,
+              messageId,
+            });
+            return sql`
+              INSERT INTO orchestration_v2_effect_outbox (
+                effect_id,
+                command_id,
+                thread_id,
+                effect_type,
+                payload_json,
+                status,
+                attempt_count,
+                available_at,
+                created_at,
+                updated_at,
+                completed_at
+              )
+              VALUES (
+                ${effectId},
+                ${`cmd:${effectId}`},
+                ${USER_THREAD_ID},
+                'provider-turn.steer',
+                ${payloadJson},
+                ${status},
+                ${status === "pending" ? 0 : 1},
+                ${nowIso},
+                ${nowIso},
+                ${nowIso},
+                ${status === "pending" || status === "running" ? null : nowIso}
+              )
+              ON CONFLICT(effect_id) DO UPDATE SET
+                status = excluded.status,
+                attempt_count = excluded.attempt_count,
+                updated_at = excluded.updated_at,
+                completed_at = excluded.completed_at
+            `;
+          };
+          const makeSteerItem = (
+            messageId: MessageId,
+            ordinal: number,
+            overrides: Partial<
+              Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>
+            > = {},
+          ): OrchestrationV2TurnItem =>
+            ({
+              id: IdAllocator.derive.userTurnItem({ messageId }),
+              threadId: USER_THREAD_ID,
+              runId: userRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "user_message",
+              messageId,
+              inputIntent: "steer",
+              text: "Take me to Joker's settings",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "mobile",
+              ...overrides,
+            }) as OrchestrationV2TurnItem;
+          viewers.recordUserMessageSession(USER_THREAD_ID, mobileSteerMsgId, otherSession);
+          viewers.recordUserMessageSession(USER_THREAD_ID, promotedSteerMsgId, originSession);
+          viewers.recordUserMessageSession(USER_THREAD_ID, unreadSteerMsgId, otherSession);
+
+          // A second device can submit a steer while the final sender lookup is still awaiting its result.
+          for (const environmentId of [ENV_LOCAL, ENV_REMOTE]) {
+            for (const status of ["pending", "running"] as const) {
+              let reads = 0;
+              onMessageLookup = Effect.gen(function* () {
+                if (++reads === 2) {
+                  yield* upsertSteerOutbox(
+                    "effect:steer:during-lookup",
+                    mobileSteerMsgId,
+                    status,
+                  ).pipe(Effect.orDie);
+                  turnItemsByThread.set(USER_THREAD_ID, [
+                    makeSteerItem(userMsgId, 100, {
+                      inputIntent: "turn_start",
+                      creationSource: "web",
+                    }),
+                    makeSteerItem(mobileSteerMsgId, 105),
+                  ]);
+                }
+              });
+              const interrupted = yield* localHarness.callTool<BotManageResult>(
+                userScope,
+                "t3_bots_manage",
+                { action: "open_settings", environmentId, botId: sharedBotId },
+              );
+              onMessageLookup = Effect.void;
+              expect(reads).toBe(2);
+              expect(interrupted.ok).toBe(false);
+              if (!interrupted.ok) expect(interrupted.error.code).toBe("parent_not_active");
+              expect(yield* Queue.clear(originReceived)).toEqual([]);
+              expect(yield* Queue.clear(otherReceived)).toEqual([]);
+              yield* clearSteerOutbox();
+              turnItemsByThread.delete(USER_THREAD_ID);
+            }
+          }
+
+          // Orchestrator writes steer items as completed before provider delivery; fail closed when unconfirmed, pending, running, or failed.
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(mobileSteerMsgId, 105),
+          ]);
+          const unconfirmedSteerNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(unconfirmedSteerNav.ok).toBe(false);
+          if (!unconfirmedSteerNav.ok) {
+            expect(unconfirmedSteerNav.error.code).toBe("parent_not_active");
+          }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          for (const unsettledStatus of ["pending", "running", "failed"] as const) {
+            yield* upsertSteerOutbox("effect:steer:mobile-1", mobileSteerMsgId, unsettledStatus);
+            const blocked = yield* localHarness.callTool<BotManageResult>(
+              userScope,
+              "t3_bots_manage",
+              { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+            );
+            expect(blocked.ok).toBe(false);
+            if (!blocked.ok) {
+              expect(blocked.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
+
+          // An older failed steer must not veto a newer confirmed turn or promotion.
+          const failedMessageId = MessageId.make("msg-failed-earlier");
+          yield* upsertSteerOutbox("effect:steer:failed-earlier", failedMessageId, "failed");
+          // Once provider delivery succeeds, confirmed human steer takes ownership while a provider-buffered unread steer does not.
+          yield* upsertSteerOutbox("effect:steer:mobile-1", mobileSteerMsgId, "succeeded");
+          yield* upsertSteerOutbox("effect:steer:unread-1", unreadSteerMsgId, "succeeded");
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(failedMessageId, 103),
+            makeSteerItem(mobileSteerMsgId, 105),
+            makeSteerItem(unreadSteerMsgId, 106, { status: "pending" }),
+          ]);
+          const steerNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(steerNav.ok).toBe(true);
+          expect(yield* Queue.take(otherReceived)).toEqual({
+            kind: "bot-settings-request",
+            messageId: mobileSteerMsgId,
+            environmentId: ENV_LOCAL,
+            botId: sharedBotId,
+          });
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+
+          // Promoted queued steer fails closed while pending/running and routes exclusively to the promoting device once succeeded.
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(failedMessageId, 103),
+            makeSteerItem(mobileSteerMsgId, 105),
+            makeSteerItem(promotedSteerMsgId, 106, {
+              inputIntent: "promoted_queued_to_steer",
+              creationSource: "web",
+            }),
+          ]);
+          for (const unsettledStatus of ["pending", "running"] as const) {
+            yield* upsertSteerOutbox(
+              "effect:steer:promoted-1",
+              promotedSteerMsgId,
+              unsettledStatus,
+            );
+            const promotedBlocked = yield* localHarness.callTool<BotManageResult>(
+              userScope,
+              "t3_bots_manage",
+              { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+            );
+            expect(promotedBlocked.ok).toBe(false);
+            if (!promotedBlocked.ok) {
+              expect(promotedBlocked.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
+          yield* upsertSteerOutbox("effect:steer:promoted-1", promotedSteerMsgId, "succeeded");
+          const promotedNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(promotedNav.ok).toBe(true);
+          expect(yield* Queue.take(originReceived)).toEqual({
+            kind: "bot-settings-request",
+            messageId: promotedSteerMsgId,
+            environmentId: ENV_LOCAL,
+            botId: sharedBotId,
+          });
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          // Automated mid-turn steers (MCP agent messages and steered notifications) fail closed while unsettled and deny once delivered.
+          yield* clearSteerOutbox();
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(agentSteerMsgId, 107, { createdBy: "agent", creationSource: "mcp" }),
+          ]);
+          yield* upsertSteerOutbox("effect:steer:agent-1", agentSteerMsgId, "running");
+          const automatedUnsettledDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(automatedUnsettledDenied.ok).toBe(false);
+          if (!automatedUnsettledDenied.ok) {
+            expect(automatedUnsettledDenied.error.code).toBe("parent_not_active");
+          }
+          yield* upsertSteerOutbox("effect:steer:agent-1", agentSteerMsgId, "succeeded");
+          const automatedSteerDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(automatedSteerDenied.ok).toBe(false);
+          if (!automatedSteerDenied.ok) {
+            expect(automatedSteerDenied.error.code).toBe("capability_denied");
+          }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          yield* clearSteerOutbox();
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            {
+              id: IdAllocator.derive.userTurnItem({ messageId: notifSteerMsgId }),
+              threadId: USER_THREAD_ID,
+              runId: userRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 108,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "notification",
+              source: { kind: "subagent" },
+              outcome: "completed",
+              summary: "Delegated task finished",
+              detail: "",
+            } as OrchestrationV2TurnItem,
+          ]);
+          yield* upsertSteerOutbox("effect:steer:notif-1", notifSteerMsgId, "running");
+          const notifUnsettledDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(notifUnsettledDenied.ok).toBe(false);
+          if (!notifUnsettledDenied.ok) {
+            expect(notifUnsettledDenied.error.code).toBe("parent_not_active");
+          }
+          yield* upsertSteerOutbox("effect:steer:notif-1", notifSteerMsgId, "succeeded");
+          const notifSteerDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(notifSteerDenied.ok).toBe(false);
+          if (!notifSteerDenied.ok) {
+            expect(notifSteerDenied.error.code).toBe("capability_denied");
+          }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          // Delayed linked reply rejects both unsettled and confirmed steers arriving mid-flight without navigating either device.
+          for (const midFlightSteerStatus of ["running", "succeeded"] as const) {
+            yield* clearSteerOutbox();
+            turnItemsByThread.set(USER_THREAD_ID, [
+              makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            ]);
+            peerEntered = yield* Deferred.make<void>();
+            peerGate = yield* Deferred.make<void>();
+            const delayedRemoteFiber = yield* Effect.forkScoped(
+              localHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
+                action: "open_settings",
+                environmentId: ENV_REMOTE,
+                botId: sharedBotId,
+              }),
+            );
+            yield* Deferred.await(peerEntered);
+            yield* upsertSteerOutbox(
+              `effect:steer:delayed-${midFlightSteerStatus}`,
+              mobileSteerMsgId,
+              midFlightSteerStatus,
+            );
+            turnItemsByThread.set(USER_THREAD_ID, [
+              makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+              makeSteerItem(mobileSteerMsgId, 109),
+            ]);
+            yield* Deferred.succeed(peerGate, undefined);
+            const delayedRemoteResult = yield* Fiber.join(delayedRemoteFiber);
+            expect(delayedRemoteResult.ok).toBe(false);
+            if (!delayedRemoteResult.ok) {
+              expect(delayedRemoteResult.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
+          peerEntered = undefined;
+          peerGate = undefined;
+          yield* clearSteerOutbox();
+          turnItemsByThread.delete(USER_THREAD_ID);
+
+          // Late subscriber receives no replayed bot-settings-request.
+          const lateReceived = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const lateStream = yield* subscribeOrchestrationV2Thread(
+            {
+              threadId: USER_THREAD_ID,
+              requestCompletionMarker: true,
+            },
+            { sessionId: originSession, clientCapabilities: capableClient },
+          );
+          const lateFiber = yield* lateStream.pipe(
+            Stream.runForEach((item) => Queue.offer(lateReceived, item)),
+            Effect.forkScoped,
+          );
+          expect((yield* Queue.take(lateReceived)).kind).toBe("snapshot");
+          expect((yield* Queue.take(lateReceived)).kind).toBe("synchronized");
+          expect(yield* Queue.clear(lateReceived)).toEqual([]);
+          yield* Fiber.interrupt(lateFiber);
+
+          // Originating client leaves (other device still subscribed): honest no_active_client fallback.
+          yield* Fiber.interrupt(originFiber);
+          const noClientNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            {
+              action: "open_settings",
+              environmentId: ENV_LOCAL,
+              botId: sharedBotId,
+            },
+          );
+          expect(noClientNav.ok).toBe(true);
+          if (!noClientNav.ok) return;
+          const noClientResult = {
+            environmentId: ENV_LOCAL,
+            environmentLabel: "Main Mac",
+            botId: sharedBotId,
+            navigation: {
+              status: "no_active_client",
+              botName: "Joker",
+              deliveredClients: 0,
+              message:
+                'Verified Bot "Joker" (bot-joker-shared) on Main Mac (env-local), but no active client supporting Bot settings navigation is currently viewing this thread from the requesting session. No UI change occurred and no Bot settings were modified or run. Open Bots -> "Joker" on Main Mac.',
+            },
+          };
+          expect(noClientNav.value).toStrictEqual(noClientResult);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          // Non-mutating lower-mode thread: fails closed (no_active_client, zero broadcast) when originating session is unknown.
+          const unknownOriginQueue = yield* viewers.openBotSettingsQueue(
+            LOW_MODE_THREAD_ID,
+            originSession,
+          );
+          const lowModeNav = yield* localHarness.callTool<BotManageResult>(
+            lowModeScope,
+            "t3_bots_manage",
+            {
+              action: "open_settings",
+              environmentId: ENV_LOCAL,
+              botId: sharedBotId,
+            },
+          );
+          expect(lowModeNav.ok).toBe(true);
+          if (!lowModeNav.ok) return;
+          expect(lowModeNav.value).toStrictEqual(noClientResult);
+          expect(yield* Queue.clear(unknownOriginQueue)).toEqual([]);
+
+          // 5. Denied / stale / invalid callers are rejected without emitting anything.
+          const missingEnv = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", botId: sharedBotId },
+          );
+          expect(missingEnv.ok).toBe(false);
+          if (!missingEnv.ok) expect(missingEnv.error.code).toBe("invalid_request");
+
+          const missingBot = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: "bot-missing" },
+          );
+          expect(missingBot.ok).toBe(false);
+          if (!missingBot.ok) expect(missingBot.error.code).toBe("invalid_request");
+
+          const outsideClientScope: McpInvocationContext.McpInvocationScope = {
+            environmentId: ENV_LOCAL,
+            requestNamespace: "outside-cli",
+            thread: undefined,
+            client: { sessionId: "cli-1", label: "CLI", access: "full-access" },
+            issuedAt: 1,
+            capabilities: new Set(["orchestration"]),
+          };
+          const outsideDenied = yield* localHarness.callTool<BotManageResult>(
+            outsideClientScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(outsideDenied.ok).toBe(false);
+          if (!outsideDenied.ok) {
+            expect(outsideDenied.error.code).toBe("thread_credential_required");
+          }
+
+          const subagentDenied = yield* localHarness.callTool<BotManageResult>(
+            makeThreadScope(SUBAGENT_THREAD_ID),
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(subagentDenied.ok).toBe(false);
+          if (!subagentDenied.ok) expect(subagentDenied.error.code).toBe("capability_denied");
+
+          const fencedDenied = yield* localHarness.callTool<BotManageResult>(
+            makeThreadScope(FENCED_THREAD_ID),
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(fencedDenied.ok).toBe(false);
+          if (!fencedDenied.ok) expect(fencedDenied.error.code).toBe("capability_denied");
+
+          const idleDenied = yield* localHarness.callTool<BotManageResult>(
+            makeThreadScope(idleThreadId),
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(idleDenied.ok).toBe(false);
+          if (!idleDenied.ok) expect(idleDenied.error.code).toBe("parent_not_active");
+
+          for (const nonUserThread of [agentRunThreadId, guestRunThreadId, scheduledRunThreadId]) {
+            const denied = yield* localHarness.callTool<BotManageResult>(
+              makeThreadScope(nonUserThread),
+              "t3_bots_manage",
+              { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+            );
+            expect(denied.ok).toBe(false);
+            if (!denied.ok) expect(denied.error.code).toBe("capability_denied");
+          }
+
+          // Opening either editor leaves both full definitions, assignments, and run histories intact.
+          expect(yield* inventory).toStrictEqual(beforeLocal);
+          expect(yield* inventory.pipe(Effect.provide(peerCtx))).toStrictEqual(beforeRemote);
+          const remoteHistory = yield* remoteHarness
+            .callTool<BotManageResult>(remoteSeedScope, "t3_bots_manage", {
+              action: "history",
+              environmentId: ENV_REMOTE,
+              botId: sharedBotId,
+            })
+            .pipe(Effect.provide(peerCtx));
+          expect(remoteHistory.ok).toBe(true);
+          if (remoteHistory.ok) expect(remoteHistory.value.runs).toEqual([]);
+          const history = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "history", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(history.ok).toBe(true);
+          if (history.ok) expect(history.value.runs).toEqual([]);
+        }).pipe(Effect.provide(localCtx));
+      }),
+    );
   },
 );

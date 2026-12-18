@@ -112,6 +112,7 @@ export function BotTriggerDraftEditor({
   webhookDenial,
   disabled = false,
   submitLabel,
+  onUnsavedChangesChange,
   onCancel,
   onRemove,
   onApply,
@@ -129,6 +130,7 @@ export function BotTriggerDraftEditor({
   readonly webhookDenial: string | undefined;
   readonly disabled?: boolean;
   readonly submitLabel: string;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onCancel: () => void;
   readonly onRemove?: (() => void) | undefined;
   readonly onApply: (draft: BotTriggerDraft) => void;
@@ -153,8 +155,10 @@ export function BotTriggerDraftEditor({
     hasAdvancedWebhookOptions(initialDraft),
   );
 
-  const patch = (update: Partial<BotTriggerDraft>) =>
+  const patch = (update: Partial<BotTriggerDraft>) => {
     setDraft((current) => ({ ...current, ...update, dirty: true }));
+    onUnsavedChangesChange?.(true);
+  };
 
   const zoneLabel = scheduleTimeZoneLabel(timeZone);
   const preview = computeBotTriggerActivePreview(draft, {
@@ -769,6 +773,7 @@ export function BotTriggerDraftEditor({
               onClick={() => {
                 if (!confirmRemove) {
                   setConfirmRemove(true);
+                  onUnsavedChangesChange?.(true);
                   return;
                 }
                 onRemove();
