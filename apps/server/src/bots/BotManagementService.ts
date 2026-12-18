@@ -203,6 +203,14 @@ function readBotCloudMode(bot: ExtendedUltraBot): BotCloudMode | undefined {
   return bot.cloudMode === "pinned" || bot.cloudMode === "any" ? bot.cloudMode : undefined;
 }
 
+function readBotNotifications(bot: ExtendedUltraBot): UltraBot["notifications"] {
+  return bot.notifications === "attention" ||
+    bot.notifications === "all" ||
+    bot.notifications === "off"
+    ? bot.notifications
+    : undefined;
+}
+
 function readBotFeatures(listed: ExtendedScheduledTaskListResult): BotFeatures {
   return {
     skills: listed.botFeatures?.skills === true,
@@ -951,6 +959,7 @@ const make = Effect.gen(function* () {
     );
     const skills = readBotSkills(bot);
     const cloudMode = readBotCloudMode(bot);
+    const notifications = readBotNotifications(bot);
     return {
       environmentId: scope.environmentId,
       environmentLabel: envLabel,
@@ -961,6 +970,7 @@ const make = Effect.gen(function* () {
       projectTitle: projectTitles.get(bot.projectId) ?? null,
       ...(skills.length > 0 ? { skills } : {}),
       ...(cloudMode === undefined ? {} : { cloudMode }),
+      ...(notifications === undefined ? {} : { notifications }),
       triggerCount: botTriggers.length,
       triggers: botTriggers.map(toTriggerInspect),
       instructions: bot.instructions,
@@ -1755,6 +1765,9 @@ const make = Effect.gen(function* () {
               limitMinutes: input.limitMinutes ?? null,
               ...(normalizedSkills.length > 0 ? { skills: normalizedSkills } : {}),
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
+              ...(input.notifications === undefined || input.notifications === null
+                ? {}
+                : { notifications: input.notifications }),
             };
 
             const createOutcome = yield* scheduledTasksInternal
@@ -1887,6 +1900,14 @@ const make = Effect.gen(function* () {
               );
             }
 
+            const existingNotifications = readBotNotifications(existing);
+            const nextNotifications =
+              input.notifications === undefined
+                ? existingNotifications
+                : input.notifications === null
+                  ? undefined
+                  : input.notifications;
+
             const merged: ExtendedUltraBot = {
               id: existing.id,
               name: input.name ?? existing.name,
@@ -1908,6 +1929,7 @@ const make = Effect.gen(function* () {
                 input.limitMinutes === undefined ? existing.limitMinutes : input.limitMinutes,
               ...(nextSkills.length > 0 ? { skills: nextSkills } : {}),
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
+              ...(nextNotifications === undefined ? {} : { notifications: nextNotifications }),
             };
 
             const patchFields = new Set<BotSavePatchField>();
@@ -1924,6 +1946,7 @@ const make = Effect.gen(function* () {
             if (input.limitMinutes !== undefined) patchFields.add("limitMinutes");
             if (input.skills !== undefined) patchFields.add("skills");
             if (input.cloudMode !== undefined) patchFields.add("cloudMode");
+            if (input.notifications !== undefined) patchFields.add("notifications");
 
             yield* scheduledTasksInternal
               .botCommand(

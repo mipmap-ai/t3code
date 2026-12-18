@@ -48,6 +48,7 @@ import {
   payload,
   type PushBody,
   resetPayload,
+  shouldNotifyBot,
   UltraPush,
 } from "./UltraPush.ts";
 
@@ -604,6 +605,8 @@ describe("Ultra push", () => {
               questionContext: () => Effect.succeed(null),
               watch: () => Effect.succeed(false),
               recheck: () => Effect.succeed(false),
+              botAction: () => Effect.succeed(false),
+              notifyBot: () => Effect.succeed({ delivered: false }),
               register: (id, registration) =>
                 Effect.sync(() => {
                   writes.push(id + registration.platform);
@@ -874,5 +877,42 @@ describe("Ultra scheduled releases", () => {
         );
         for (const field of ["project", "detail", "image"]) assert.notProperty(hidden, field);
       }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
+  it.effect("filters bot notifications by policy and includes botId on rich bot alerts", () =>
+    Effect.gen(function* () {
+      assert.isTrue(shouldNotifyBot(undefined, "failed"));
+      assert.isTrue(shouldNotifyBot(undefined, "question"));
+      assert.isTrue(shouldNotifyBot(undefined, "approval"));
+      assert.isFalse(shouldNotifyBot(undefined, "completed"));
+      assert.isFalse(shouldNotifyBot(undefined, "progress"));
+      assert.isTrue(shouldNotifyBot("all", "completed"));
+      assert.isTrue(shouldNotifyBot("all", "progress"));
+      assert.isFalse(shouldNotifyBot("off", "failed"));
+      assert.isFalse(shouldNotifyBot("off", "question"));
+
+      const rich = {
+        ...first,
+        rich: true,
+        preferences: { ...first.preferences, previews: true },
+      } as const;
+      const failedBot = yield* payload(
+        {
+          ...notice,
+          kind: "failed",
+          botId: "bot-1",
+          botName: "Ultra TestFlight",
+          customDetail: "git status timed out",
+        },
+        rich,
+        context,
+        { project: "◇ Ultra TestFlight" },
+      );
+      assert.deepInclude(failedBot, {
+        botId: "bot-1",
+        project: "◇ Ultra TestFlight",
+        detail: "git status timed out",
+      });
+    }).pipe(Effect.provide(NodeCrypto.layer)),
   );
 });

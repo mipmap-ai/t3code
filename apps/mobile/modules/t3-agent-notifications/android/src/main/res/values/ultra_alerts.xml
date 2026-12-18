@@ -20,4 +20,6 @@
     <string name="ultra_blocked">Verification blocked</string>
     <string name="ultra_usage_reset_title">Usage limit reset early</string>
     <string name="ultra_usage_reset_message">A usage limit is available again.</string>
+    <string name="ultra_bot_investigate">Investigate</string>
+    <string name="ultra_bot_pause">Pause bot</string>
 </resources>

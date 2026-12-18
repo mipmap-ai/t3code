@@ -338,6 +338,19 @@ NodeTest.test(
     NodeAssert.equal(large.aps["mutable-content"], undefined);
     const fail = await sendRich({ kind: "failed", runId, detail: "Test failed" });
     NodeAssert.equal(fail.aps.alert.body, "Test failed");
+    NodeAssert.equal(fail.aps.category, "ULTRA_FAILED");
+    const botFail = await sendRich({
+      kind: "failed",
+      runId,
+      botId: "bot-testflight",
+      detail: "git status timed out",
+    });
+    NodeAssert.equal(botFail.aps.category, "ULTRA_BOT_FAILED");
+    NodeAssert.equal(botFail.body.botId, "bot-testflight");
+    NodeAssert.equal(
+      (await send({ ...ios, ...rich, kind: "failed", runId, botId: "bad id" })).status,
+      400,
+    );
     const result = await sendRich({
       kind: "failed",
       runId,

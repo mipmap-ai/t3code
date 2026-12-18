@@ -24,6 +24,22 @@ const handlers = {
       return { watching: input.watch !== null };
     }),
   ),
+  t3_bots_notify: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.requireThreadScope(
+        yield* McpInvocationContext.McpInvocationContext,
+        "t3_bots_notify",
+      );
+      if (scope.thread.subagent) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Bot notifications can only be sent from a top-level thread.",
+        });
+      }
+      const push = yield* UltraPush;
+      return yield* push.notifyBot(scope.thread.threadId, input);
+    }),
+  ),
   send_to_user: McpToolAccess.actsAsCaller((input) =>
     Effect.succeed({
       sentMessage: input.message,

@@ -10,6 +10,14 @@ export interface OutcomeRecheck {
   readonly kind: "completed" | "failed";
 }
 
+export interface BotPushActionIntent {
+  readonly threadId: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly action: "investigate" | "retry" | "pause";
+  readonly eventId: string;
+}
+
 export interface UltraNotificationAction {
   readonly target: ThreadRequestFocus;
   readonly eventId: string;
@@ -174,11 +182,18 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
   return null;
 }
 
+const BOT_PUSH_ACTIONS: Record<string, BotPushActionIntent["action"]> = {
+  "ultra.bot.investigate": "investigate",
+  "ultra.bot.retry": "retry",
+  "ultra.bot.pause": "pause",
+};
+
 export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
   readonly recheck?: (input: OutcomeRecheck) => void;
+  readonly botAction?: (input: BotPushActionIntent) => void;
 }): UltraNotificationAction | null {
   const data = dataFromNotificationResponse(input.response);
   const responseId =
@@ -187,6 +202,41 @@ export function routeAgentNotificationResponseOnce(input: {
       : identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
     return null;
+  }
+  if (
+    data?.rich === "1" &&
+    data.deepLink === undefined &&
+    data.kind === "failed" &&
+    validId(data.environmentId) &&
+    validId(data.threadId) &&
+    validId(data.botId) &&
+    typeof data.eventId === "string" &&
+    /^[a-f0-9]{64}$/.test(data.eventId) &&
+    responseId &&
+    typeof input.response === "object" &&
+    input.response !== null &&
+    "actionIdentifier" in input.response &&
+    typeof input.response.actionIdentifier === "string" &&
+    input.botAction
+  ) {
+    const action = BOT_PUSH_ACTIONS[input.response.actionIdentifier];
+    if (action) {
+      const environmentId = EnvironmentId.make(data.environmentId);
+      const threadId = ThreadId.make(data.threadId);
+      input.handledResponseIds.add(responseId);
+      if (action === "investigate") {
+        const deepLink = extractAgentNotificationDeepLink(input.response);
+        if (deepLink) input.navigate(deepLink);
+      }
+      input.botAction({
+        environmentId,
+        threadId,
+        botId: data.botId,
+        action,
+        eventId: data.eventId,
+      });
+      return null;
+    }
   }
   if (
     data?.rich === "1" &&

@@ -109,6 +109,21 @@ export const requestRecheck = Effect.fn("ultra.recheck")(function* (
   return (yield* post({ threadId, runId })) === 204;
 });
 
+export const requestBotPushAction = Effect.fn("ultra.botAction")(function* (
+  prepared: PreparedConnection,
+  input: {
+    readonly threadId: string;
+    readonly botId: string;
+    readonly action: "investigate" | "retry" | "pause";
+    readonly eventId: string;
+  },
+) {
+  const base = directPushBase(prepared);
+  if (!base) return false;
+  const post = yield* makePost(prepared, base + "/api/ultra/push/bot-action");
+  return (yield* post(input)) === 204;
+});
+
 const decodeContext = Schema.decodeUnknownEffect(Schema.NullOr(UltraQuestionContext));
 export const fetchQuestionContext = Effect.fn("ultra.questionContext")(function* (
   prepared: PreparedConnection,

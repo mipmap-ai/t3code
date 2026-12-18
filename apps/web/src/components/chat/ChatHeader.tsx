@@ -4,6 +4,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
+import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -16,7 +17,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon } from "lucide-react";
+import { BotIcon, ChevronDownIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -36,7 +37,8 @@ import { useProjects } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentQuery } from "../../state/query";
 import { ThreadTagsControl } from "./ThreadTagsControl";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -171,14 +173,8 @@ export const ChatHeader = memo(function ChatHeader({
       document.fonts.removeEventListener("loadingdone", measure);
       stopObserving();
     };
-  }, [
-    // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
-    activeProjectName,
-    activeThreadTitle,
-    parentThreadLink,
-    interfaceFont,
-    isRenamingTitle,
-  ]);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
+  }, [activeProjectName, activeThreadTitle, parentThreadLink, interfaceFont, isRenamingTitle]);
   const renameCommittedRef = useRef(false);
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
@@ -303,6 +299,9 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
+        {isServerThread && activeThreadTitle.startsWith("◇ ") ? (
+          <ChatHeaderBotBadge environmentId={activeThreadEnvironmentId} title={activeThreadTitle} />
+        ) : null}
         {activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
@@ -469,3 +468,38 @@ export const ChatHeader = memo(function ChatHeader({
     </div>
   );
 });
+
+function ChatHeaderBotBadge({
+  environmentId,
+  title,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly title: string;
+}) {
+  const gt = useGT();
+  const query = useEnvironmentQuery(
+    serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+  );
+  const bot = threadBot(title, query.data?.bots);
+  const label = bot ? gt`Bot · ${{ name: bot.name }}` : gt`Bot thread`;
+  return (
+    <WorkspaceBreadcrumbItem className="shrink-0">
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            className="inline-flex items-center text-muted-foreground"
+          />
+        }
+        label={label}
+      >
+        <BotIcon
+          aria-hidden
+          className="size-3.5 shrink-0"
+          style={bot ? { color: botColor(bot.id) } : undefined}
+        />
+      </SharedTooltipTrigger>
+    </WorkspaceBreadcrumbItem>
+  );
+}
