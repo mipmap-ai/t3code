@@ -3,7 +3,7 @@ import {
   type BotResult,
   CommandId,
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -22,10 +22,13 @@ import {
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
   type ThreadId,
+  type TurnItemId,
   type UltraBot,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -378,24 +381,65 @@ function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessag
   );
 }
 
-function isDeliveredRunInputItem(
+type SteerOutboxStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
+
+interface SteerDeliveryOutboxState {
+  readonly hasUnsettledSteer: boolean;
+  readonly latestSteerStatusByMessageId: ReadonlyMap<string, SteerOutboxStatus>;
+  readonly latestSteerStatusByTurnItemId: ReadonlyMap<TurnItemId, SteerOutboxStatus>;
+  readonly hasUnsettledRestartForActiveRun: boolean;
+  readonly latestRestartStatusForActiveRun: SteerOutboxStatus | undefined;
+}
+
+type RunInputDeliveryState = "ignore" | "unread" | "unconfirmed" | "delivered";
+
+function classifyRunInputItem(
   item: OrchestrationV2TurnItem,
   activeRun: OrchestrationV2Run,
-): boolean {
-  if (item.runId !== activeRun.id || item.status !== "completed") return false;
+  steerOutbox: SteerDeliveryOutboxState | null,
+): RunInputDeliveryState {
+  if (item.runId !== activeRun.id) return "ignore";
+  if (
+    activeRun.rootNodeId !== null &&
+    item.nodeId !== null &&
+    item.nodeId !== activeRun.rootNodeId
+  ) {
+    return "ignore";
+  }
   if (item.type === "user_message") {
-    if (item.messageId.startsWith("async-answer:")) return false;
-    return (
-      item.messageId === activeRun.userMessageId ||
-      item.inputIntent === "steer" ||
-      item.inputIntent === "promoted_queued_to_steer"
-    );
+    if (
+      item.messageId.startsWith("async-answer:") ||
+      item.messageId.startsWith("approval-feedback:")
+    ) {
+      return "ignore";
+    }
+    const isSteerIntent =
+      item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer";
+    if (item.messageId === activeRun.userMessageId) {
+      if (item.status !== "completed") return "unread";
+      if (!isSteerIntent) return "delivered";
+      return steerOutbox?.latestRestartStatusForActiveRun === "succeeded"
+        ? "delivered"
+        : "unconfirmed";
+    }
+    if (!isSteerIntent) return "ignore";
+    if (item.status !== "completed") return "unread";
+    return steerOutbox?.latestSteerStatusByMessageId.get(item.messageId) === "succeeded"
+      ? "delivered"
+      : "unconfirmed";
   }
   if (item.type === "notification") {
     // Steered automated notifications and delegated wakes use nativeItemRef:null and a non-system source.
-    return item.nativeItemRef === null && item.source.kind !== "system";
+    if (item.nativeItemRef !== null || item.source.kind === "system") return "ignore";
+    if (item.status !== "completed") return "unread";
+    if (item.id === IdAllocator.derive.userTurnItem({ messageId: activeRun.userMessageId })) {
+      return "delivered";
+    }
+    return steerOutbox?.latestSteerStatusByTurnItemId.get(item.id) === "succeeded"
+      ? "delivered"
+      : "unconfirmed";
   }
-  return false;
+  return "ignore";
 }
 
 interface CallerProvenance {
@@ -966,6 +1010,63 @@ const make = Effect.gen(function* () {
     return CommandId.make(`command:mcp:bot-trigger:${Hex.encode(hash)}`);
   });
 
+  const readSteerDeliveryOutbox = Effect.fn("BotManagementService.readSteerDeliveryOutbox")(
+    function* (threadId: ThreadId, activeRunId: RunId) {
+      if (Option.isNone(sqlClient)) return null;
+      const sql = sqlClient.value;
+      const rows = yield* sql<{
+        readonly effect_type: string;
+        readonly status: SteerOutboxStatus;
+        readonly message_id: string | null;
+        readonly run_id: string | null;
+      }>`
+        SELECT
+          effect_type,
+          status,
+          json_extract(payload_json, '$.messageId') AS message_id,
+          json_extract(payload_json, '$.runId') AS run_id
+        FROM orchestration_v2_effect_outbox
+        WHERE thread_id = ${threadId}
+          AND effect_type IN ('provider-turn.steer', 'provider-turn.restart')
+        ORDER BY rowid ASC
+      `.pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
+
+      let hasUnsettledSteer = false;
+      let hasUnsettledRestartForActiveRun = false;
+      let latestRestartStatusForActiveRun: SteerOutboxStatus | undefined;
+      const latestSteerStatusByMessageId = new Map<string, SteerOutboxStatus>();
+      const latestSteerStatusByTurnItemId = new Map<TurnItemId, SteerOutboxStatus>();
+
+      for (const row of rows) {
+        if (row.effect_type === "provider-turn.steer") {
+          if (row.status === "pending" || row.status === "running") {
+            hasUnsettledSteer = true;
+          }
+          if (typeof row.message_id === "string") {
+            latestSteerStatusByMessageId.set(row.message_id, row.status);
+            latestSteerStatusByTurnItemId.set(
+              IdAllocator.derive.userTurnItem({ messageId: MessageId.make(row.message_id) }),
+              row.status,
+            );
+          }
+        } else if (row.effect_type === "provider-turn.restart" && row.run_id === activeRunId) {
+          if (row.status === "pending" || row.status === "running") {
+            hasUnsettledRestartForActiveRun = true;
+          }
+          latestRestartStatusForActiveRun = row.status;
+        }
+      }
+
+      return {
+        hasUnsettledSteer,
+        latestSteerStatusByMessageId,
+        latestSteerStatusByTurnItemId,
+        hasUnsettledRestartForActiveRun,
+        latestRestartStatusForActiveRun,
+      } satisfies SteerDeliveryOutboxState;
+    },
+  );
+
   const resolveOpenSettingsCaller = Effect.fn("BotManagementService.resolveOpenSettingsCaller")(
     function* (
       scope: McpInvocationContext.McpInvocationScope,
@@ -1012,6 +1113,8 @@ const make = Effect.gen(function* () {
         );
       }
 
+      // Read outbox state before turn items so a steer settling between reads cannot confirm retroactively.
+      const steerOutbox = yield* readSteerDeliveryOutbox(shell.id, shell.activeRunId);
       const records = yield* threads
         .getThreadRecords(shell.id, ["runs", "turnItems"], {
           runIds: [shell.activeRunId],
@@ -1045,9 +1148,36 @@ const make = Effect.gen(function* () {
         );
       }
 
-      const deliveredInputs = runTurnItems
-        .filter((item) => isDeliveredRunInputItem(item, activeRun))
-        .sort((left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id));
+      if (
+        steerOutbox !== null &&
+        (steerOutbox.hasUnsettledSteer ||
+          steerOutbox.hasUnsettledRestartForActiveRun ||
+          (activeRun.status === "starting" &&
+            steerOutbox.latestRestartStatusForActiveRun !== undefined &&
+            steerOutbox.latestRestartStatusForActiveRun !== "succeeded"))
+      ) {
+        return yield* fail(
+          "parent_not_active",
+          "A mid-turn steer is still being delivered to the active turn; skipped opening Bot settings.",
+        );
+      }
+
+      const deliveredInputs: Array<OrchestrationV2TurnItem> = [];
+      for (const item of runTurnItems) {
+        const delivery = classifyRunInputItem(item, activeRun, steerOutbox);
+        if (delivery === "unconfirmed") {
+          return yield* fail(
+            "parent_not_active",
+            "A mid-turn steer has not confirmed provider delivery yet; skipped opening Bot settings.",
+          );
+        }
+        if (delivery === "delivered") {
+          deliveredInputs.push(item);
+        }
+      }
+      deliveredInputs.sort(
+        (left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id),
+      );
       let resolvedMessageId = activeRun.userMessageId;
       if (deliveredInputs.length > 0) {
         const latestInput = deliveredInputs.at(-1)!;

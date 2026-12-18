@@ -20,7 +20,6 @@ import {
   ScheduledTaskId,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
-  TurnItemId,
   type BotCommand,
   type ManagedPolicyDocument,
   type ManagedPolicySummary,
@@ -31,6 +30,7 @@ import {
   type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -3229,8 +3229,10 @@ it.effect(
     const sharedBotId = "bot-joker-shared";
     const userMsgId = MessageId.make("msg-user-open-settings");
     const mobileSteerMsgId = MessageId.make("msg-mobile-steer-open-settings");
+    const promotedSteerMsgId = MessageId.make("msg-web-promoted-steer");
     const unreadSteerMsgId = MessageId.make("msg-mobile-unread-steer");
     const agentSteerMsgId = MessageId.make("msg-agent-midturn-steer");
+    const notifSteerMsgId = MessageId.make("msg-notif-midturn-steer");
     const agentMsgId = MessageId.make("msg-agent-mcp");
     const guestMsgId = MessageId.make("msg-guest");
     const scheduledMsgId = MessageId.make("msg-scheduled");
@@ -3324,6 +3326,10 @@ it.effect(
           [
             mobileSteerMsgId,
             makeUserMessage(USER_THREAD_ID, mobileSteerMsgId, { creationSource: "mobile" }),
+          ],
+          [
+            promotedSteerMsgId,
+            makeUserMessage(USER_THREAD_ID, promotedSteerMsgId, { creationSource: "web" }),
           ],
           [
             unreadSteerMsgId,
@@ -3712,8 +3718,58 @@ it.effect(
           expect(yield* Queue.clear(unoptedReceived)).toEqual([]);
           expect(yield* Queue.clear(unauthenticatedReceived)).toEqual([]);
 
-          // 4b. Mid-turn direct mobile steer routes only to the steering device; pending/automated steers never misattribute; delayed linked reply rejects stale turn/message identity.
+          // 4b. Mid-turn steer attribution requires confirmed provider delivery, fails closed while delivery is pending/running/unconfirmed, supports delivered human & promoted steers, keeps automated callers excluded, and blocks stale delayed linked replies.
+          const sql = yield* SqlClient.SqlClient;
+          const nowIso = DateTime.formatIso(now);
           const userRunId = RunId.make(`run:${USER_THREAD_ID}`);
+          const clearSteerOutbox = () =>
+            sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${USER_THREAD_ID}`;
+          const upsertSteerOutbox = (
+            effectId: string,
+            messageId: MessageId,
+            status: "pending" | "running" | "succeeded" | "failed" | "cancelled",
+          ) => {
+            const payloadJson = JSON.stringify({
+              type: "provider-turn.steer",
+              providerSessionId: `session:${USER_THREAD_ID}`,
+              providerThreadId: `provider-thread:${USER_THREAD_ID}`,
+              providerTurnId: `provider-turn:${userRunId}`,
+              messageId,
+            });
+            return sql`
+              INSERT INTO orchestration_v2_effect_outbox (
+                effect_id,
+                command_id,
+                thread_id,
+                effect_type,
+                payload_json,
+                status,
+                attempt_count,
+                available_at,
+                created_at,
+                updated_at,
+                completed_at
+              )
+              VALUES (
+                ${effectId},
+                ${`cmd:${effectId}`},
+                ${USER_THREAD_ID},
+                'provider-turn.steer',
+                ${payloadJson},
+                ${status},
+                ${status === "pending" ? 0 : 1},
+                ${nowIso},
+                ${nowIso},
+                ${nowIso},
+                ${status === "pending" || status === "running" ? null : nowIso}
+              )
+              ON CONFLICT(effect_id) DO UPDATE SET
+                status = excluded.status,
+                attempt_count = excluded.attempt_count,
+                updated_at = excluded.updated_at,
+                completed_at = excluded.completed_at
+            `;
+          };
           const makeSteerItem = (
             messageId: MessageId,
             ordinal: number,
@@ -3722,7 +3778,7 @@ it.effect(
             > = {},
           ): OrchestrationV2TurnItem =>
             ({
-              id: TurnItemId.make(`turn-item:${messageId}:${ordinal}`),
+              id: IdAllocator.derive.userTurnItem({ messageId }),
               threadId: USER_THREAD_ID,
               runId: userRunId,
               nodeId: null,
@@ -3746,7 +3802,44 @@ it.effect(
               ...overrides,
             }) as OrchestrationV2TurnItem;
           viewers.recordUserMessageSession(USER_THREAD_ID, mobileSteerMsgId, otherSession);
+          viewers.recordUserMessageSession(USER_THREAD_ID, promotedSteerMsgId, originSession);
           viewers.recordUserMessageSession(USER_THREAD_ID, unreadSteerMsgId, otherSession);
+
+          // Orchestrator writes steer items as completed before provider delivery; fail closed when unconfirmed, pending, running, or failed.
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(mobileSteerMsgId, 105),
+          ]);
+          const unconfirmedSteerNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(unconfirmedSteerNav.ok).toBe(false);
+          if (!unconfirmedSteerNav.ok) {
+            expect(unconfirmedSteerNav.error.code).toBe("parent_not_active");
+          }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          for (const unsettledStatus of ["pending", "running", "failed"] as const) {
+            yield* upsertSteerOutbox("effect:steer:mobile-1", mobileSteerMsgId, unsettledStatus);
+            const blocked = yield* localHarness.callTool<BotManageResult>(
+              userScope,
+              "t3_bots_manage",
+              { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+            );
+            expect(blocked.ok).toBe(false);
+            if (!blocked.ok) {
+              expect(blocked.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
+
+          // Once provider delivery succeeds, confirmed human steer takes ownership while a provider-buffered unread steer does not.
+          yield* upsertSteerOutbox("effect:steer:mobile-1", mobileSteerMsgId, "succeeded");
+          yield* upsertSteerOutbox("effect:steer:unread-1", unreadSteerMsgId, "succeeded");
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
             makeSteerItem(mobileSteerMsgId, 105),
@@ -3766,10 +3859,65 @@ it.effect(
           });
           expect(yield* Queue.clear(originReceived)).toEqual([]);
 
+          // Promoted queued steer fails closed while pending/running and routes exclusively to the promoting device once succeeded.
+          turnItemsByThread.set(USER_THREAD_ID, [
+            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            makeSteerItem(mobileSteerMsgId, 105),
+            makeSteerItem(promotedSteerMsgId, 106, {
+              inputIntent: "promoted_queued_to_steer",
+              creationSource: "web",
+            }),
+          ]);
+          for (const unsettledStatus of ["pending", "running"] as const) {
+            yield* upsertSteerOutbox(
+              "effect:steer:promoted-1",
+              promotedSteerMsgId,
+              unsettledStatus,
+            );
+            const promotedBlocked = yield* localHarness.callTool<BotManageResult>(
+              userScope,
+              "t3_bots_manage",
+              { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+            );
+            expect(promotedBlocked.ok).toBe(false);
+            if (!promotedBlocked.ok) {
+              expect(promotedBlocked.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
+          yield* upsertSteerOutbox("effect:steer:promoted-1", promotedSteerMsgId, "succeeded");
+          const promotedNav = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(promotedNav.ok).toBe(true);
+          expect(yield* Queue.take(originReceived)).toEqual({
+            kind: "bot-settings-request",
+            messageId: promotedSteerMsgId,
+            environmentId: ENV_LOCAL,
+            botId: sharedBotId,
+          });
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          // Automated mid-turn steers (MCP agent messages and steered notifications) fail closed while unsettled and deny once delivered.
+          yield* clearSteerOutbox();
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
             makeSteerItem(agentSteerMsgId, 107, { createdBy: "agent", creationSource: "mcp" }),
           ]);
+          yield* upsertSteerOutbox("effect:steer:agent-1", agentSteerMsgId, "running");
+          const automatedUnsettledDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(automatedUnsettledDenied.ok).toBe(false);
+          if (!automatedUnsettledDenied.ok) {
+            expect(automatedUnsettledDenied.error.code).toBe("parent_not_active");
+          }
+          yield* upsertSteerOutbox("effect:steer:agent-1", agentSteerMsgId, "succeeded");
           const automatedSteerDenied = yield* localHarness.callTool<BotManageResult>(
             userScope,
             "t3_bots_manage",
@@ -3779,34 +3927,94 @@ it.effect(
           if (!automatedSteerDenied.ok) {
             expect(automatedSteerDenied.error.code).toBe("capability_denied");
           }
+          expect(yield* Queue.clear(originReceived)).toEqual([]);
+          expect(yield* Queue.clear(otherReceived)).toEqual([]);
 
+          yield* clearSteerOutbox();
           turnItemsByThread.set(USER_THREAD_ID, [
             makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            {
+              id: IdAllocator.derive.userTurnItem({ messageId: notifSteerMsgId }),
+              threadId: USER_THREAD_ID,
+              runId: userRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 108,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "notification",
+              source: { kind: "subagent" },
+              outcome: "completed",
+              summary: "Delegated task finished",
+              detail: "",
+            } as OrchestrationV2TurnItem,
           ]);
-          peerEntered = yield* Deferred.make<void>();
-          peerGate = yield* Deferred.make<void>();
-          const delayedRemoteFiber = yield* Effect.forkScoped(
-            localHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
-              action: "open_settings",
-              environmentId: ENV_REMOTE,
-              botId: sharedBotId,
-            }),
+          yield* upsertSteerOutbox("effect:steer:notif-1", notifSteerMsgId, "running");
+          const notifUnsettledDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
           );
-          yield* Deferred.await(peerEntered);
-          turnItemsByThread.set(USER_THREAD_ID, [
-            makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
-            makeSteerItem(mobileSteerMsgId, 108),
-          ]);
-          yield* Deferred.succeed(peerGate, undefined);
-          const delayedRemoteResult = yield* Fiber.join(delayedRemoteFiber);
-          expect(delayedRemoteResult.ok).toBe(false);
-          if (!delayedRemoteResult.ok) {
-            expect(delayedRemoteResult.error.code).toBe("parent_not_active");
+          expect(notifUnsettledDenied.ok).toBe(false);
+          if (!notifUnsettledDenied.ok) {
+            expect(notifUnsettledDenied.error.code).toBe("parent_not_active");
+          }
+          yield* upsertSteerOutbox("effect:steer:notif-1", notifSteerMsgId, "succeeded");
+          const notifSteerDenied = yield* localHarness.callTool<BotManageResult>(
+            userScope,
+            "t3_bots_manage",
+            { action: "open_settings", environmentId: ENV_LOCAL, botId: sharedBotId },
+          );
+          expect(notifSteerDenied.ok).toBe(false);
+          if (!notifSteerDenied.ok) {
+            expect(notifSteerDenied.error.code).toBe("capability_denied");
           }
           expect(yield* Queue.clear(originReceived)).toEqual([]);
           expect(yield* Queue.clear(otherReceived)).toEqual([]);
+
+          // Delayed linked reply rejects both unsettled and confirmed steers arriving mid-flight without navigating either device.
+          for (const midFlightSteerStatus of ["running", "succeeded"] as const) {
+            yield* clearSteerOutbox();
+            turnItemsByThread.set(USER_THREAD_ID, [
+              makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+            ]);
+            peerEntered = yield* Deferred.make<void>();
+            peerGate = yield* Deferred.make<void>();
+            const delayedRemoteFiber = yield* Effect.forkScoped(
+              localHarness.callTool<BotManageResult>(userScope, "t3_bots_manage", {
+                action: "open_settings",
+                environmentId: ENV_REMOTE,
+                botId: sharedBotId,
+              }),
+            );
+            yield* Deferred.await(peerEntered);
+            yield* upsertSteerOutbox(
+              `effect:steer:delayed-${midFlightSteerStatus}`,
+              mobileSteerMsgId,
+              midFlightSteerStatus,
+            );
+            turnItemsByThread.set(USER_THREAD_ID, [
+              makeSteerItem(userMsgId, 100, { inputIntent: "turn_start", creationSource: "web" }),
+              makeSteerItem(mobileSteerMsgId, 109),
+            ]);
+            yield* Deferred.succeed(peerGate, undefined);
+            const delayedRemoteResult = yield* Fiber.join(delayedRemoteFiber);
+            expect(delayedRemoteResult.ok).toBe(false);
+            if (!delayedRemoteResult.ok) {
+              expect(delayedRemoteResult.error.code).toBe("parent_not_active");
+            }
+            expect(yield* Queue.clear(originReceived)).toEqual([]);
+            expect(yield* Queue.clear(otherReceived)).toEqual([]);
+          }
           peerEntered = undefined;
           peerGate = undefined;
+          yield* clearSteerOutbox();
           turnItemsByThread.delete(USER_THREAD_ID);
 
           // Late subscriber receives no replayed bot-settings-request.
