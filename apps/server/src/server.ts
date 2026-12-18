@@ -213,6 +213,7 @@ import {
   relayHookBaseUrl,
   ScheduledTaskWebhookOrigin,
 } from "./scheduledTasks/ScheduledTaskService.ts";
+import * as BotSearchProfiles from "./bots/BotSearchProfiles.ts";
 import * as UltraBotCloud from "./scheduledTasks/UltraBotCloud.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -1423,6 +1424,7 @@ const layerMakeServer = Layer.unwrap(
     const layerServerApplication = Layer.mergeAll(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
+      BotSearchProfiles.layer,
       layerRoutes,
       layerHttpListening,
       layerDesktopReadySignal,

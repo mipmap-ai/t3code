@@ -39,3 +39,46 @@ describe("generateTranscriptionPostProcessing", () => {
     );
   });
 });
+
+describe("generateThreadTitle maxTitleChars", () => {
+  const longProfile =
+    "Diagnoses CI build failures, test regressions, and release pipelines. Also inspects home WLED porch lights and smart-home patio lighting for malfunctions and outages.";
+
+  it("truncates standard thread titles at 120 chars when maxTitleChars is omitted", async () => {
+    const textGeneration = fromRunner("test", (request) =>
+      decodeJsonReply(
+        request,
+        "test",
+        JSON.stringify({ title: longProfile, needsRefinement: false }),
+      ),
+    );
+    const result = await textGeneration
+      .generateThreadTitle({
+        cwd: "/",
+        message: "Fix build failure",
+        modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+      })
+      .pipe(Effect.runPromise);
+    expect(result.title.length).toBeLessThanOrEqual(120);
+    expect(result.title.endsWith("...")).toBe(true);
+  });
+
+  it("preserves full Bot search profiles up to maxTitleChars (240) without 120-char truncation", async () => {
+    const textGeneration = fromRunner("test", (request) =>
+      decodeJsonReply(
+        request,
+        "test",
+        JSON.stringify({ title: longProfile, needsRefinement: false }),
+      ),
+    );
+    const result = await textGeneration
+      .generateThreadTitle({
+        cwd: "/",
+        message: "Prism Bot evidence",
+        maxTitleChars: 240,
+        modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+      })
+      .pipe(Effect.runPromise);
+    expect(result.title).toBe(longProfile);
+  });
+});

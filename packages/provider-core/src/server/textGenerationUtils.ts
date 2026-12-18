@@ -59,24 +59,44 @@ export function sanitizePrTitle(raw: string): string {
 
 const MAX_THREAD_TITLE_CHARS = 120;
 
-export function sanitizeThreadTitle(raw: string): string {
+function trimCustomTextToLimit(text: string, limit: number): string {
+  const slice = sliceWholeGraphemes(text, limit);
+  const sentenceCut = Math.max(
+    slice.lastIndexOf(". "),
+    slice.lastIndexOf("! "),
+    slice.lastIndexOf("? "),
+  );
+  if (sentenceCut >= Math.floor(limit * 0.5)) {
+    return slice.slice(0, sentenceCut + 1).trim();
+  }
+  const wordSlice = sliceWholeGraphemes(text, Math.max(1, limit - 3));
+  const lastSpace = wordSlice.lastIndexOf(" ");
+  const cut = lastSpace >= Math.floor(limit * 0.6) ? wordSlice.slice(0, lastSpace) : wordSlice;
+  return `${cut.trimEnd()}...`;
+}
+
+export function sanitizeThreadTitle(raw: string, maxChars?: number): string {
   // Unwrap a JSON-formatted title before truncation can cut off the closing brace.
   const decoded = decodeJsonThreadTitle(raw);
   const title = Option.isSome(decoded) ? decoded.value.title : raw;
-  const normalized = title
-    .trim()
-    .split(/\r?\n/g)[0]
-    ?.trim()
-    .replace(/^(['"`])((?:(?!\1).)*)\1$/, "$2")
+  const hasCustomLimit = maxChars !== undefined && Number.isFinite(maxChars);
+  const limit = hasCustomLimit ? Math.max(4, Math.floor(maxChars)) : MAX_THREAD_TITLE_CHARS;
+  const candidate = hasCustomLimit ? title.trim() : (title.trim().split(/\r?\n/g)[0]?.trim() ?? "");
+  const normalized = candidate
+    .replace(/^(['"`])((?:(?!\1).)*)\1$/s, "$2")
     .trim()
     .replace(/\s+/g, " ");
 
   if (!normalized || normalized.trim().length === 0) {
-    return "New thread";
+    return hasCustomLimit ? "" : "New thread";
   }
 
-  if (normalized.length <= MAX_THREAD_TITLE_CHARS) {
+  if (normalized.length <= limit) {
     return normalized;
+  }
+
+  if (hasCustomLimit) {
+    return trimCustomTextToLimit(normalized, limit);
   }
 
   return `${sliceWholeGraphemes(normalized, MAX_THREAD_TITLE_CHARS - 3).trimEnd()}...`;
