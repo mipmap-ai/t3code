@@ -72,7 +72,7 @@ import {
   WebhookIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
@@ -220,6 +220,47 @@ interface BotFormState {
   readonly cloudMode: BotCloudMode | undefined;
 }
 
+interface BotEditorDraftState {
+  readonly botDirty: boolean;
+  readonly botSaveError: string | null;
+  readonly skillInput: string;
+  readonly triggers: ReadonlyArray<BotTriggerDraft>;
+  readonly removedTriggers: ReadonlyArray<{
+    readonly id: ScheduledTaskId;
+    readonly title: string;
+  }>;
+  readonly partialFailures: ReadonlyArray<BotTriggerSaveFailure>;
+  readonly activeTrigger: {
+    readonly index: number;
+    readonly draft: BotTriggerDraft;
+  } | null;
+}
+
+function hasBotEditorUnsavedChanges(state: BotEditorDraftState, saving: boolean): boolean {
+  return (
+    saving ||
+    state.botDirty ||
+    state.botSaveError !== null ||
+    state.skillInput.length > 0 ||
+    state.triggers.some((trigger) => trigger.dirty) ||
+    state.removedTriggers.length > 0 ||
+    state.partialFailures.length > 0 ||
+    state.activeTrigger !== null
+  );
+}
+
+interface BotTriggerDialogUnsavedState {
+  readonly draftDirty: boolean;
+  readonly actionFailed: boolean;
+}
+
+function hasBotTriggerDialogUnsavedChanges(
+  state: BotTriggerDialogUnsavedState,
+  saving: boolean,
+): boolean {
+  return saving || state.draftDirty || state.actionFailed;
+}
+
 function BotEditorForm({
   initialEnvironmentId,
   initialBot,
@@ -293,7 +334,6 @@ function BotEditorForm({
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
 
   const [persistedBot, setPersistedBot] = useState<UltraBot | null>(initialBot);
-  const [botDirty, setBotDirty] = useState(initialBot === null);
   const [form, setForm] = useState<BotFormState>(() =>
     initialBot
       ? {
@@ -327,43 +367,41 @@ function BotEditorForm({
           cloudMode: undefined,
         },
   );
-  const [triggers, setTriggers] = useState<ReadonlyArray<BotTriggerDraft>>(() =>
-    initialTriggers.map(taskToBotTriggerDraft),
-  );
-  const [removedTriggers, setRemovedTriggers] = useState<
-    ReadonlyArray<{ readonly id: ScheduledTaskId; readonly title: string }>
-  >([]);
-  const [activeTrigger, setActiveTrigger] = useState<{
-    readonly index: number;
-    readonly draft: BotTriggerDraft;
-  } | null>(null);
+  const [draftState, setDraftState] = useState<BotEditorDraftState>(() => ({
+    botDirty: initialBot === null,
+    botSaveError: null,
+    skillInput: "",
+    triggers: initialTriggers.map(taskToBotTriggerDraft),
+    removedTriggers: [],
+    partialFailures: [],
+    activeTrigger: null,
+  }));
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [skillInput, setSkillInput] = useState("");
-  const [botSaveError, setBotSaveError] = useState<string | null>(null);
-  const [partialFailures, setPartialFailures] = useState<ReadonlyArray<BotTriggerSaveFailure>>([]);
   const submissionPending = useRef(false);
 
-  const hasUnsavedChanges =
-    saving ||
-    botDirty ||
-    botSaveError !== null ||
-    skillInput.length > 0 ||
-    triggers.some((trigger) => trigger.dirty) ||
-    removedTriggers.length > 0 ||
-    partialFailures.length > 0 ||
-    activeTrigger !== null;
-  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
-    onUnsavedChangesChange?.(dirty);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports computed Bot and child trigger draft dirtiness before paint so deep-link reconciliation never discards edits
-  useLayoutEffect(() => {
-    reportUnsavedChanges(hasUnsavedChanges);
-  }, [hasUnsavedChanges]);
+  const {
+    botDirty,
+    botSaveError,
+    skillInput,
+    triggers,
+    removedTriggers,
+    partialFailures,
+    activeTrigger,
+  } = draftState;
+
+  const commitDraftState = (patch: Partial<BotEditorDraftState>, nextSaving?: boolean) => {
+    const resolvedSaving = nextSaving ?? saving;
+    const next: BotEditorDraftState = { ...draftState, ...patch };
+    setDraftState((current) => ({ ...current, ...patch }));
+    if (nextSaving !== undefined) {
+      setSaving(nextSaving);
+    }
+    onUnsavedChangesChange?.(hasBotEditorUnsavedChanges(next, resolvedSaving));
+  };
 
   const updateForm = (patch: Partial<BotFormState>) => {
     setForm((current) => ({ ...current, ...patch }));
-    setBotDirty(true);
-    setBotSaveError(null);
+    commitDraftState({ botDirty: true, botSaveError: null });
   };
 
   const selectedProjectId = form.projectId || projects[0]?.id || "";
@@ -450,8 +488,12 @@ function BotEditorForm({
 
   const addSkillName = (raw: string) => {
     const next = normalizeBotSkills([...form.skills, raw]);
-    if (next.length !== form.skills.length) updateForm({ skills: next });
-    setSkillInput("");
+    if (next.length !== form.skills.length) {
+      setForm((current) => ({ ...current, skills: next }));
+      commitDraftState({ botDirty: true, botSaveError: null, skillInput: "" });
+      return;
+    }
+    commitDraftState({ skillInput: "" });
   };
 
   const removeSkillName = (name: string) => {
@@ -465,7 +507,7 @@ function BotEditorForm({
       index < 0
         ? createEmptyBotTriggerDraft(randomUUID, { mode: "interval", nowMs })
         : triggers[index]!;
-    setActiveTrigger({ index, draft });
+    commitDraftState({ activeTrigger: { index, draft } });
   };
 
   if (activeTrigger !== null) {
@@ -486,27 +528,36 @@ function BotEditorForm({
         webhookDenial={webhookDenial}
         disabled={saving}
         submitLabel={activeTrigger.index < 0 ? gt`Add trigger` : gt`Done`}
-        onCancel={() => setActiveTrigger(null)}
+        onCancel={() => commitDraftState({ activeTrigger: null })}
         onRemove={
           activeTrigger.index >= 0
             ? () => {
                 const target = triggers[activeTrigger.index];
-                if (target) {
-                  setTriggers((current) => current.filter((item) => item.id !== target.id));
-                  if (target.persisted) {
-                    const title =
-                      resolvedTitles.get(target.id) ?? (target.name.trim() || gt`Trigger`);
-                    setRemovedTriggers((current) =>
-                      current.some((item) => item.id === target.id)
-                        ? current
-                        : [...current, { id: target.id, title }],
-                    );
-                  }
-                  setPartialFailures((current) =>
-                    current.filter((failure) => failure.triggerId !== target.id),
-                  );
+                if (!target) {
+                  commitDraftState({ activeTrigger: null });
+                  return;
                 }
-                setActiveTrigger(null);
+                const nextTriggers = triggers.filter((item) => item.id !== target.id);
+                const nextRemovedTriggers =
+                  target.persisted && !removedTriggers.some((item) => item.id === target.id)
+                    ? [
+                        ...removedTriggers,
+                        {
+                          id: target.id,
+                          title:
+                            resolvedTitles.get(target.id) ?? (target.name.trim() || gt`Trigger`),
+                        },
+                      ]
+                    : removedTriggers;
+                const nextPartialFailures = partialFailures.filter(
+                  (failure) => failure.triggerId !== target.id,
+                );
+                commitDraftState({
+                  triggers: nextTriggers,
+                  removedTriggers: nextRemovedTriggers,
+                  partialFailures: nextPartialFailures,
+                  activeTrigger: null,
+                });
               }
             : undefined
         }
@@ -516,15 +567,18 @@ function BotEditorForm({
             dirty:
               activeTrigger.index < 0 || updated.legacySubMinuteInterval ? true : updated.dirty,
           };
-          setTriggers((current) =>
+          const nextTriggers =
             activeTrigger.index < 0
-              ? [...current, marked]
-              : current.map((item, idx) => (idx === activeTrigger.index ? marked : item)),
+              ? [...triggers, marked]
+              : triggers.map((item, idx) => (idx === activeTrigger.index ? marked : item));
+          const nextPartialFailures = partialFailures.filter(
+            (failure) => failure.triggerId !== marked.id,
           );
-          setPartialFailures((current) =>
-            current.filter((failure) => failure.triggerId !== marked.id),
-          );
-          setActiveTrigger(null);
+          commitDraftState({
+            triggers: nextTriggers,
+            partialFailures: nextPartialFailures,
+            activeTrigger: null,
+          });
         }}
       />
     );
@@ -663,8 +717,7 @@ function BotEditorForm({
     }
 
     submissionPending.current = true;
-    setSaving(true);
-    setBotSaveError(null);
+    commitDraftState({ botSaveError: null }, true);
 
     const execution = await executeBotSave({
       botPersisted: persistedBot !== null,
@@ -706,33 +759,42 @@ function BotEditorForm({
       },
     });
 
-    setSaving(false);
     submissionPending.current = false;
 
+    const nextBotDirty = execution.botSaved ? false : botDirty;
     if (execution.botSaved) {
       setPersistedBot(botToSave);
-      setBotDirty(false);
     }
-    if (execution.savedTriggerIds.length > 0) {
-      const savedSet = new Set(execution.savedTriggerIds);
-      setTriggers((current) =>
-        current.map((item) =>
-          savedSet.has(item.id)
-            ? reconcileSavedBotTriggerDraft(
-                item,
-                savedScheduleById.get(item.id),
-                savedTitleById.get(item.id),
-              )
-            : item,
-        ),
-      );
-    }
-    if (execution.deletedTriggerIds.length > 0) {
-      const deletedSet = new Set(execution.deletedTriggerIds);
-      setRemovedTriggers((current) => current.filter((item) => !deletedSet.has(item.id)));
-    }
+    const savedSet =
+      execution.savedTriggerIds.length > 0 ? new Set(execution.savedTriggerIds) : null;
+    const nextTriggers =
+      savedSet !== null
+        ? triggers.map((item) =>
+            savedSet.has(item.id)
+              ? reconcileSavedBotTriggerDraft(
+                  item,
+                  savedScheduleById.get(item.id),
+                  savedTitleById.get(item.id),
+                )
+              : item,
+          )
+        : triggers;
+    const deletedSet =
+      execution.deletedTriggerIds.length > 0 ? new Set(execution.deletedTriggerIds) : null;
+    const nextRemovedTriggers =
+      deletedSet !== null
+        ? removedTriggers.filter((item) => !deletedSet.has(item.id))
+        : removedTriggers;
     if (execution.botError !== null) {
-      setBotSaveError(execution.botError);
+      commitDraftState(
+        {
+          botDirty: nextBotDirty,
+          botSaveError: execution.botError,
+          triggers: nextTriggers,
+          removedTriggers: nextRemovedTriggers,
+        },
+        false,
+      );
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -742,7 +804,16 @@ function BotEditorForm({
       );
       return;
     }
-    setPartialFailures(execution.failures);
+    commitDraftState(
+      {
+        botDirty: nextBotDirty,
+        botSaveError: null,
+        triggers: nextTriggers,
+        removedTriggers: nextRemovedTriggers,
+        partialFailures: execution.failures,
+      },
+      false,
+    );
     if (execution.failures.length > 0) {
       return;
     }
@@ -1088,11 +1159,11 @@ function BotEditorForm({
                           disabled={saving}
                           aria-label={gt`Enable ${{ title }}`}
                           onCheckedChange={(enabled) => {
-                            setTriggers((current) =>
-                              current.map((item) =>
+                            commitDraftState({
+                              triggers: triggers.map((item) =>
                                 item.id === trigger.id ? { ...item, enabled, dirty: true } : item,
                               ),
-                            );
+                            });
                           }}
                         />
                         <Button
@@ -1425,7 +1496,9 @@ function BotEditorForm({
                                 placeholder={gt`Add a skill name`}
                                 disabled={form.skills.length >= MAX_BOT_SKILLS}
                                 value={skillInput}
-                                onChange={(event) => setSkillInput(event.target.value)}
+                                onChange={(event) =>
+                                  commitDraftState({ skillInput: event.target.value })
+                                }
                                 onKeyDown={(event) => {
                                   if (event.key === "Enter" && skillInput.trim()) {
                                     event.preventDefault();
@@ -1586,18 +1659,24 @@ function BotTriggerDialogForm({
       ? taskToBotTriggerDraft(task)
       : createEmptyBotTriggerDraft(randomUUID, { mode: "interval", nowMs }),
   );
-  const [draftDirty, setDraftDirty] = useState(task === null);
-  const [actionFailed, setActionFailed] = useState(false);
+  const [unsavedState, setUnsavedState] = useState<BotTriggerDialogUnsavedState>(() => ({
+    draftDirty: initialDraft.dirty,
+    actionFailed: false,
+  }));
   const submissionPending = useRef(false);
 
-  const hasUnsavedChanges = saving || draftDirty || actionFailed;
-  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
-    onUnsavedChangesChange?.(dirty);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports computed trigger draft dirtiness before paint so deep-link reconciliation never discards edits
-  useLayoutEffect(() => {
-    reportUnsavedChanges(hasUnsavedChanges);
-  }, [hasUnsavedChanges]);
+  const commitUnsavedState = (
+    patch: Partial<BotTriggerDialogUnsavedState>,
+    nextSaving?: boolean,
+  ) => {
+    const resolvedSaving = nextSaving ?? saving;
+    const next: BotTriggerDialogUnsavedState = { ...unsavedState, ...patch };
+    setUnsavedState((current) => ({ ...current, ...patch }));
+    if (nextSaving !== undefined) {
+      setSaving(nextSaving);
+    }
+    onUnsavedChangesChange?.(hasBotTriggerDialogUnsavedChanges(next, resolvedSaving));
+  };
 
   const liveTask = task
     ? (tasksQuery.data?.tasks.find((entry) => entry.id === task.id) ?? task)
@@ -1629,7 +1708,7 @@ function BotTriggerDialogForm({
     );
     const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
     if (signatureResolution.kind === "conflict") {
-      setActionFailed(true);
+      commitUnsavedState({ actionFailed: true });
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -1653,13 +1732,11 @@ function BotTriggerDialogForm({
     });
     if (!input) return;
     submissionPending.current = true;
-    setSaving(true);
-    setActionFailed(false);
+    commitUnsavedState({ actionFailed: false }, true);
     const result = await upsertTask({ environmentId, input });
-    setSaving(false);
     if (result._tag === "Failure") {
       submissionPending.current = false;
-      setActionFailed(true);
+      commitUnsavedState({ actionFailed: true }, false);
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add(
           stackedThreadToast({
@@ -1671,19 +1748,18 @@ function BotTriggerDialogForm({
       }
       return;
     }
+    commitUnsavedState({ actionFailed: false }, false);
     onClose();
   };
 
   const removeSingle = async () => {
     if (!task || !canOperate || !connected || submissionPending.current || saving) return;
     submissionPending.current = true;
-    setSaving(true);
-    setActionFailed(false);
+    commitUnsavedState({ actionFailed: false }, true);
     const result = await deleteTask({ environmentId, input: { id: task.id } });
-    setSaving(false);
     if (result._tag === "Failure") {
       submissionPending.current = false;
-      setActionFailed(true);
+      commitUnsavedState({ actionFailed: true }, false);
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add(
           stackedThreadToast({
@@ -1695,6 +1771,7 @@ function BotTriggerDialogForm({
       }
       return;
     }
+    commitUnsavedState({ actionFailed: false }, false);
     onClose();
   };
 
@@ -1713,7 +1790,7 @@ function BotTriggerDialogForm({
       webhookDenial={webhookDenial}
       disabled={saving || !connected || !canOperate}
       submitLabel={gt`Save trigger`}
-      onUnsavedChangesChange={setDraftDirty}
+      onUnsavedChangesChange={(dirty) => commitUnsavedState({ draftDirty: dirty })}
       onCancel={onClose}
       onRemove={task ? () => void removeSingle() : undefined}
       onApply={(draft) => void saveSingle(draft)}

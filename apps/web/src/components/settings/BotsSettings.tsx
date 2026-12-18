@@ -299,6 +299,23 @@ export function BotsSettings(target: {
             }
           : null;
 
+  const reportLinkedModalDirty =
+    botModal !== null && botModal.deepLinkKey !== null
+      ? (dirty: boolean) => {
+          const modalKind = botModal.kind;
+          const modalDeepLinkKey = botModal.deepLinkKey;
+          const modalRevision = botModal.revision;
+          setBotModal((current) =>
+            current?.kind === modalKind &&
+            current.deepLinkKey === modalDeepLinkKey &&
+            current.revision === modalRevision &&
+            current.dirty !== dirty
+              ? { ...current, dirty }
+              : current,
+          );
+        }
+      : undefined;
+
   return (
     <SettingsPageContainer>
       <SettingsSection {...setting("bots")} variant="plain">
@@ -442,22 +459,7 @@ export function BotsSettings(target: {
           bot={botModal.bot}
           initialTriggers={botModal.triggers}
           unavailableNotice={modalUnavailableNotice}
-          onUnsavedChangesChange={
-            botModal.deepLinkKey !== null
-              ? (dirty) => {
-                  const modalDeepLinkKey = botModal.deepLinkKey;
-                  const modalRevision = botModal.revision;
-                  setBotModal((current) =>
-                    current?.kind === "bot" &&
-                    current.deepLinkKey === modalDeepLinkKey &&
-                    current.revision === modalRevision &&
-                    current.dirty !== dirty
-                      ? { ...current, dirty }
-                      : current,
-                  );
-                }
-              : undefined
-          }
+          onUnsavedChangesChange={reportLinkedModalDirty}
           onClose={closeModal}
         />
       ) : null}
@@ -467,22 +469,7 @@ export function BotsSettings(target: {
           environmentId={botModal.environmentId}
           bot={botModal.bot}
           task={botModal.task}
-          onUnsavedChangesChange={
-            botModal.deepLinkKey !== null
-              ? (dirty) => {
-                  const modalDeepLinkKey = botModal.deepLinkKey;
-                  const modalRevision = botModal.revision;
-                  setBotModal((current) =>
-                    current?.kind === "trigger" &&
-                    current.deepLinkKey === modalDeepLinkKey &&
-                    current.revision === modalRevision &&
-                    current.dirty !== dirty
-                      ? { ...current, dirty }
-                      : current,
-                  );
-                }
-              : undefined
-          }
+          onUnsavedChangesChange={reportLinkedModalDirty}
           onClose={closeModal}
         />
       ) : null}

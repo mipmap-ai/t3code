@@ -32,13 +32,7 @@ import {
   SlidersHorizontalIcon,
   WebhookIcon,
 } from "lucide-react";
-import {
-  type ReactNode,
-  useEffectEvent,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -161,17 +155,10 @@ export function BotTriggerDraftEditor({
     hasAdvancedWebhookOptions(initialDraft),
   );
 
-  const patch = (update: Partial<BotTriggerDraft>) =>
+  const patch = (update: Partial<BotTriggerDraft>) => {
     setDraft((current) => ({ ...current, ...update, dirty: true }));
-
-  const hasUnsavedChanges = draft.dirty || confirmRemove;
-  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
-    onUnsavedChangesChange?.(dirty);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports trigger draft dirtiness before paint so deep-link reconciliation never discards edits
-  useLayoutEffect(() => {
-    reportUnsavedChanges(hasUnsavedChanges);
-  }, [hasUnsavedChanges]);
+    onUnsavedChangesChange?.(true);
+  };
 
   const zoneLabel = scheduleTimeZoneLabel(timeZone);
   const preview = computeBotTriggerActivePreview(draft, {
@@ -786,6 +773,7 @@ export function BotTriggerDraftEditor({
               onClick={() => {
                 if (!confirmRemove) {
                   setConfirmRemove(true);
+                  onUnsavedChangesChange?.(true);
                   return;
                 }
                 onRemove();
