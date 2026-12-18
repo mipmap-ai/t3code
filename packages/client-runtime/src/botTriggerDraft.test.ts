@@ -12,12 +12,18 @@ import {
   buildBotTriggerUpsertInput,
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
+  effectiveIntervalMsFromDraft,
   executeBotSave,
+  formatBotIntervalSummary,
   hasAdvancedWebhookOptions,
+  hasPreservedInterval,
   intervalFromEveryMs,
+  reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
   validateBotTriggerDraft,
+  validateDirtyBotTriggerDrafts,
 } from "./botTriggerDraft.ts";
 
 const projectId = ProjectId.make("project");
@@ -90,6 +96,93 @@ describe("botTriggerDraft", () => {
       unit: "minutes",
       legacySubMinute: true,
     });
+    expect(intervalFromEveryMs(90_000)).toEqual({
+      amount: "",
+      unit: "minutes",
+      legacySubMinute: false,
+    });
+  });
+
+  it("formats human-readable interval summaries including hours, days, minutes, and seconds", () => {
+    expect(formatBotIntervalSummary(30 * 60_000)).toBe("Every 30 minutes");
+    expect(formatBotIntervalSummary(6 * 60 * 60_000)).toBe("Every 6 hours");
+    expect(formatBotIntervalSummary(24 * 60 * 60_000)).toBe("Every 1 day");
+    expect(formatBotIntervalSummary(90_000)).toBe("Every 90 seconds");
+    expect(formatBotIntervalSummary(1_000)).toBe("Every 1 second");
+  });
+
+  it("uses persisted nextRunAt for existing interval previews until the interval changes", () => {
+    const nowMs = Date.parse("2026-12-17T10:00:00.000Z");
+    const persisted = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "interval", everyMs: 30 * 60_000 },
+      nextRunAt: "2026-12-17T10:03:00.000Z",
+    });
+
+    const unchanged = computeBotTriggerForecast(persisted, { nowMs });
+    expect(unchanged.runs.map((d) => d.toISOString())).toEqual([
+      "2026-12-17T10:03:00.000Z",
+      "2026-12-17T10:33:00.000Z",
+      "2026-12-17T11:03:00.000Z",
+    ]);
+
+    // Renaming keeps the persisted nextRunAt.
+    const renamed = computeBotTriggerForecast(
+      { ...persisted, name: "Renamed", dirty: true },
+      { nowMs },
+    );
+    expect(renamed.runs.map((d) => d.toISOString())).toEqual([
+      "2026-12-17T10:03:00.000Z",
+      "2026-12-17T10:33:00.000Z",
+      "2026-12-17T11:03:00.000Z",
+    ]);
+
+    // Changing the interval switches preview to now + new interval.
+    const changed = computeBotTriggerForecast(
+      { ...persisted, intervalAmount: "15", intervalUnit: "minutes", dirty: true },
+      { nowMs },
+    );
+    expect(changed.runs.map((d) => d.toISOString())).toEqual([
+      "2026-12-17T10:15:00.000Z",
+      "2026-12-17T10:30:00.000Z",
+      "2026-12-17T10:45:00.000Z",
+    ]);
+  });
+
+  it("preserves legacy non-whole-minute intervals such as 90 seconds on rename/edit with truthful previews", () => {
+    const nowMs = Date.parse("2026-12-17T10:00:00.000Z");
+    const task90s: ScheduledTask = {
+      ...baseTask,
+      schedule: { type: "interval", everyMs: 90_000 },
+      nextRunAt: "2026-12-17T10:01:30.000Z",
+    };
+    const draft = taskToBotTriggerDraft(task90s);
+    expect(hasPreservedInterval(draft)).toBe(true);
+    expect(effectiveIntervalMsFromDraft(draft)).toBe(90_000);
+    expect(validateBotTriggerDraft(draft)).toBeNull();
+
+    // Renaming preserves 90_000 ms (does not round to 2 minutes).
+    const renamed = { ...draft, name: "Fast check", dirty: true };
+    expect(botTriggerScheduleFromDraft(renamed)).toEqual({ type: "interval", everyMs: 90_000 });
+
+    const forecast = computeBotTriggerForecast(renamed, { nowMs });
+    expect(forecast.summary).toBe("Every 90 seconds");
+    expect(forecast.cadenceHint).toBe("960 per day");
+    expect(forecast.runs.map((d) => d.toISOString())).toEqual([
+      "2026-12-17T10:01:30.000Z",
+      "2026-12-17T10:03:00.000Z",
+      "2026-12-17T10:04:30.000Z",
+    ]);
+
+    // Explicitly entering a new interval replaces the preserved 90-second interval.
+    const edited = {
+      ...draft,
+      intervalAmount: "5",
+      intervalUnit: "minutes" as const,
+      preservedEveryMs: null,
+    };
+    expect(hasPreservedInterval(edited)).toBe(false);
+    expect(botTriggerScheduleFromDraft(edited)).toEqual({ type: "interval", everyMs: 5 * 60_000 });
   });
 
   it("validates interval bounds and computes live next runs", () => {
@@ -212,6 +305,157 @@ describe("botTriggerDraft", () => {
     expect(resolveBotTriggerTitle(second, all, { nowMs })).toBe("Every 30 minutes (3)");
     expect(resolveBotTriggerTitle(third, all, { nowMs })).toBe("Every 30 minutes (2)");
     expect(resolveBotTriggerTitle(fourth, all, { nowMs })).toBe("On webhook request");
+  });
+
+  it("reserves all explicit names before generating fallback titles and never leaks trigger assignments", () => {
+    const nowMs = Date.parse("2026-12-17T09:00:00.000Z");
+    const first = {
+      ...createEmptyBotTriggerDraft(() => "t-1", { mode: "interval", nowMs }),
+      assignment: "Confidential runbook secret-42",
+    };
+    const second = createEmptyBotTriggerDraft(() => "t-2", { mode: "interval", nowMs });
+    const explicit = {
+      ...createEmptyBotTriggerDraft(() => "t-3", { mode: "interval", nowMs }),
+      name: "Every 30 minutes",
+    };
+    const all = [first, second, explicit];
+
+    const firstTitle = resolveBotTriggerTitle(first, all, { nowMs });
+    const secondTitle = resolveBotTriggerTitle(second, all, { nowMs });
+    const explicitTitle = resolveBotTriggerTitle(explicit, all, { nowMs });
+
+    expect([firstTitle, secondTitle, explicitTitle]).toEqual([
+      "Every 30 minutes (2)",
+      "Every 30 minutes (3)",
+      "Every 30 minutes",
+    ]);
+    expect(firstTitle).not.toContain("secret-42");
+  });
+
+  it("prevents a stale webhook trigger draft from silently removing HMAC enabled on another device", () => {
+    const initialWebhookTask: ScheduledTask = {
+      ...baseTask,
+      schedule: { type: "webhook", signature: null },
+      webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: false },
+    };
+    const staleDraft = {
+      ...taskToBotTriggerDraft(initialWebhookTask),
+      name: "Renamed webhook",
+      dirty: true,
+    };
+    const liveTaskWithHmac: ScheduledTask = {
+      ...initialWebhookTask,
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      },
+      webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: true },
+    };
+
+    // Untouched signature preserves the live HMAC signature without wiping the stored secret.
+    expect(resolveBotTriggerWebhookSignatureConflict(staleDraft, liveTaskWithHmac)).toEqual({
+      kind: "preserve",
+      signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+    });
+    const preservedSchedule = botTriggerScheduleFromDraft(staleDraft, {
+      liveTask: liveTaskWithHmac,
+    });
+    expect(preservedSchedule).toMatchObject({
+      type: "webhook",
+      signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+    });
+    expect(
+      preservedSchedule?.type === "webhook" && preservedSchedule.signature != null
+        ? "secret" in preservedSchedule.signature
+        : true,
+    ).toBe(false);
+
+    // If the user toggled signature on then off after never seeing the remote HMAC, reject conflict.
+    const touchedOff = { ...staleDraft, signatureEnabled: false, signatureTouched: true };
+    expect(resolveBotTriggerWebhookSignatureConflict(touchedOff, liveTaskWithHmac)).toEqual({
+      kind: "conflict",
+    });
+    expect(botTriggerScheduleFromDraft(touchedOff, { liveTask: liveTaskWithHmac })).toBeNull();
+    expect(
+      buildBotTriggerUpsertInput({
+        bot,
+        draft: touchedOff,
+        title: "Renamed webhook",
+        creationSource: "web",
+        liveTask: liveTaskWithHmac,
+      }),
+    ).toBeNull();
+
+    // If the draft originally loaded with HMAC enabled and the user explicitly turns it off, allow removal.
+    const loadedWithHmac = taskToBotTriggerDraft(liveTaskWithHmac);
+    const intentionallyDisabled = {
+      ...loadedWithHmac,
+      signatureEnabled: false,
+      signatureTouched: true,
+      dirty: true,
+    };
+    expect(
+      resolveBotTriggerWebhookSignatureConflict(intentionallyDisabled, liveTaskWithHmac),
+    ).toEqual({
+      kind: "ok",
+    });
+    expect(
+      botTriggerScheduleFromDraft(intentionallyDisabled, { liveTask: liveTaskWithHmac }),
+    ).toMatchObject({
+      type: "webhook",
+      signature: null,
+    });
+  });
+
+  it("distinguishes prior Bot existence from a successful save when updating an existing Bot fails", async () => {
+    const saveBotMock = vi.fn(async () => ({ ok: false as const, error: "Conflict on Bot save" }));
+    const upsertMock = vi.fn(async () => ({ ok: true as const }));
+    const deleteMock = vi.fn(async () => ({ ok: true as const }));
+
+    const result = await executeBotSave({
+      botPersisted: true,
+      botDirty: true,
+      saveBot: saveBotMock,
+      triggers: [],
+      removedTriggers: [],
+      upsertTrigger: upsertMock,
+      deleteTrigger: deleteMock,
+    });
+
+    expect(saveBotMock).toHaveBeenCalledWith(false);
+    expect(result.botSaved).toBe(false);
+    expect(result.botPersisted).toBe(true);
+    expect(result.botError).toBe("Conflict on Bot save");
+  });
+
+  it("reconciles savedRunAt on partial save and validates only dirty triggers on retry after scheduled time", () => {
+    vi.stubEnv("TZ", "UTC");
+    const beforeMs = Date.parse("2026-12-17T10:00:00.000Z");
+    const afterMs = Date.parse("2026-12-17T10:10:00.000Z");
+
+    const onceDraft = {
+      ...createEmptyBotTriggerDraft(() => "once-1", { mode: "once", nowMs: beforeMs }),
+      runAt: "2026-12-17T10:05",
+      savedRunAt: "",
+    };
+    const failedDraft = createEmptyBotTriggerDraft(() => "int-2", {
+      mode: "interval",
+      nowMs: beforeMs,
+    });
+    const savedSchedule = botTriggerScheduleFromDraft(onceDraft)!;
+    expect(savedSchedule).toEqual({ type: "once", runAt: "2026-12-17T10:05:00.000Z" });
+
+    // Reconcile the once trigger after first save succeeded while sibling failed.
+    const reconciledOnce = reconcileSavedBotTriggerDraft(onceDraft, savedSchedule);
+    expect(reconciledOnce.persisted).toBe(true);
+    expect(reconciledOnce.dirty).toBe(false);
+    expect(reconciledOnce.savedRunAt).toBe("2026-12-17T10:05:00.000Z");
+
+    // After 10:05 has passed, retry validation ignores clean triggers and even direct validation accepts unchanged savedRunAt.
+    expect(validateBotTriggerDraft(reconciledOnce, { nowMs: afterMs })).toBeNull();
+    expect(
+      validateDirtyBotTriggerDrafts([reconciledOnce, failedDraft], { nowMs: afterMs }),
+    ).toBeNull();
   });
 
   it("executes partial saves cleanly and retries without duplicating the Bot or saved triggers", async () => {

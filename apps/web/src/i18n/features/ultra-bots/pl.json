@@ -74,6 +74,11 @@
   "5add23578869bd8e": "Choose a compatible host",
   "5f16cde442b6c0ca": "Removal was interrupted.",
   "5fd3e9d8430ef53c": "W kolejce",
+  "6476aeb0fcd06dab": [
+    "Inne urządzenie włączyło weryfikację podpisu webhooka dla „",
+    ["title"],
+    "”. Otwórz go ponownie, aby przejrzeć ustawienia przed zapisaniem."
+  ],
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "Nie znaleziono botów",
@@ -99,6 +104,11 @@
   "795f6b613f378165": "Usuń",
   "79c9709e46a90a89": "Interval unit",
   "7a4dc76257521d0c": "Zarządzaj własnymi",
+  "7cb8746074b9652b": [
+    "Zachowywanie obecnego interwału (",
+    ["interval"],
+    "). Wpisz nowy interwał poniżej, aby go zmienić."
+  ],
   "7d0b77f5a0a6e80e": "Wyzwalacz",
   "7f2c81bf240ca118": "Szukaj botów",
   "8009e8a7a07c3320": "On webhook request",
@@ -140,10 +150,23 @@
   "a6921bb5c480ef18": "Usuń załączniki, aby uruchomić bota",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
+  "a76df78aea78955b": "Inne urządzenie włączyło weryfikację podpisu dla tego wyzwalacza. Jego bieżące ustawienia podpisu zostaną zachowane, dopóki nie otworzysz go ponownie.",
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Tryb zatwierdzania",
   "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
+  "b08d76138a9ffcfe": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " sekundy"],
+        "many": [["count"], " sekund"],
+        "one": [["count"], " sekunda"],
+        "other": [["count"], " sekund"]
+      }
+    ]
+  ],
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
   "b3e96afa793ade4e": "Next run",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],

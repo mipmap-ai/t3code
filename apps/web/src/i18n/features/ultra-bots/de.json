@@ -74,6 +74,11 @@
   "5add23578869bd8e": "Choose a compatible host",
   "5f16cde442b6c0ca": "Removal was interrupted.",
   "5fd3e9d8430ef53c": "In der Warteschlange",
+  "6476aeb0fcd06dab": [
+    "Ein anderes Gerät hat die Webhook-Signaturprüfung für „",
+    ["title"],
+    "“ aktiviert. Öffne den Auslöser vor dem Speichern erneut, um die Einstellungen zu prüfen."
+  ],
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "Keine Bots gefunden",
@@ -99,6 +104,11 @@
   "795f6b613f378165": "Entfernen",
   "79c9709e46a90a89": "Interval unit",
   "7a4dc76257521d0c": "Nur eigene verwalten",
+  "7cb8746074b9652b": [
+    "Vorhandenes Intervall wird beibehalten (",
+    ["interval"],
+    "). Gib unten ein neues Intervall ein, um es zu ändern."
+  ],
   "7d0b77f5a0a6e80e": "Auslöser",
   "7f2c81bf240ca118": "Bots suchen",
   "8009e8a7a07c3320": "On webhook request",
@@ -140,10 +150,21 @@
   "a6921bb5c480ef18": "Entferne Anhänge, um einen Bot zu starten",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
+  "a76df78aea78955b": "Ein anderes Gerät hat die Signaturprüfung für diesen Auslöser aktiviert. Die aktuellen Signatureinstellungen bleiben erhalten, bis du ihn erneut öffnest.",
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Genehmigungsmodus",
   "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
+  "b08d76138a9ffcfe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Sekunde"],
+        "other": [["count"], " Sekunden"]
+      }
+    ]
+  ],
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
   "b3e96afa793ade4e": "Next run",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],

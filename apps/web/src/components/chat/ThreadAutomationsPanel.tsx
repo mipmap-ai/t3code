@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
@@ -52,7 +53,9 @@ function taskScheduleLine(
 ) {
   return (
     <>
-      {scheduleLabel(task.schedule, timestampFormat, timeZone, task.nextRunAt, resolve)}
+      {task.botId && task.schedule.type === "interval"
+        ? formatBotIntervalSummary(task.schedule.everyMs, resolve)
+        : scheduleLabel(task.schedule, timestampFormat, timeZone, task.nextRunAt, resolve)}
       {task.blockedByPolicy !== undefined ? (
         ` · ${task.blockedByPolicy}`
       ) : task.enabled && task.nextRunAt !== null ? (

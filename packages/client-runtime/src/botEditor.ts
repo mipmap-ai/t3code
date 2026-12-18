@@ -210,9 +210,10 @@ export function saveBot(
         : undefined;
   const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
-    name: input.title,
+    // Never derive name or description from standing instructions so private prompts stay out of catalogs.
+    name: input.title.trim() || "Bot",
     instructions: input.prompt,
-    description: fields.description ?? "",
+    description: fields.description?.trim() ?? "",
     limitMinutes,
     scheduling: fields.scheduling ?? "disabled",
     threadMode: input.threadMode ?? "new_thread",

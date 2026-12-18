@@ -20,9 +20,11 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
-  validateBotTriggerDraft,
+  validateDirtyBotTriggerDrafts,
   type BotOperationOutcome,
   type BotTriggerDraft,
   type BotTriggerSaveFailure,
@@ -52,6 +54,7 @@ import {
   type ScheduledTaskId,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
+  type ScheduledTaskUpsertSchedule,
   type UltraBot,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -406,20 +409,17 @@ function BotEditorForm({
         timeZone,
         locale,
         timestampFormat,
+        preferSavedWhenClean: true,
         resolve: messages,
       }),
     );
   }
-  const invalidTriggerError = triggers
-    .map((trigger) =>
-      validateBotTriggerDraft(trigger, {
-        offersOnce: offersOnce || trigger.persisted,
-        webhookDenial,
-        nowMs,
-        resolve: messages,
-      }),
-    )
-    .find((err) => err !== null);
+  const invalidTriggerError = validateDirtyBotTriggerDrafts(triggers, {
+    offersOnce,
+    webhookDenial,
+    nowMs,
+    resolve: messages,
+  });
 
   const failureByTriggerId = new Map(
     partialFailures.map((failure) => [failure.triggerId, failure] as const),
@@ -487,7 +487,11 @@ function BotEditorForm({
             : undefined
         }
         onApply={(updated) => {
-          const marked: BotTriggerDraft = { ...updated, dirty: true };
+          const marked: BotTriggerDraft = {
+            ...updated,
+            dirty:
+              activeTrigger.index < 0 || updated.legacySubMinuteInterval ? true : updated.dirty,
+          };
           setTriggers((current) =>
             activeTrigger.index < 0
               ? [...current, marked]
@@ -591,8 +595,25 @@ function BotEditorForm({
       readonly title: string;
       readonly input: ScheduledTaskUpsertInput;
     }> = [];
+    const savedScheduleById = new Map<ScheduledTaskId, ScheduledTaskUpsertSchedule>();
+    const liveTasksById = new Map(
+      (tasksQuery.data?.tasks ?? []).map((task) => [task.id, task] as const),
+    );
     for (const draft of triggers) {
+      if (!draft.dirty) continue;
       const title = resolvedTitles.get(draft.id) ?? (draft.name.trim() || gt`Trigger`);
+      const liveTask = liveTasksById.get(draft.id) ?? null;
+      const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
+      if (signatureResolution.kind === "conflict") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Trigger`,
+            description: gt`Another device enabled webhook signature verification for "${{ title }}". Reopen it to review before saving.`,
+          }),
+        );
+        return;
+      }
       const input = buildBotTriggerUpsertInput({
         bot: botToSave,
         draft,
@@ -600,6 +621,7 @@ function BotEditorForm({
         creationSource: "web",
         offersThreadModes,
         runtimeMode: clampedTriggerRuntime,
+        liveTask,
       });
       if (!input) {
         toastManager.add(
@@ -611,6 +633,7 @@ function BotEditorForm({
         );
         return;
       }
+      savedScheduleById.set(draft.id, input.schedule);
       preparedTriggers.push({ draft, title, input });
     }
 
@@ -670,16 +693,7 @@ function BotEditorForm({
       setTriggers((current) =>
         current.map((item) =>
           savedSet.has(item.id)
-            ? {
-                ...item,
-                persisted: true,
-                dirty: false,
-                signatureSecret: "",
-                hasStoredSecret:
-                  item.signatureEnabled &&
-                  (item.hasStoredSecret || item.signatureSecret.trim() !== ""),
-                savedFilters: item.filters,
-              }
+            ? reconcileSavedBotTriggerDraft(item, savedScheduleById.get(item.id))
             : item,
         ),
       );
@@ -747,7 +761,7 @@ function BotEditorForm({
     missingRequired ||
     limitInvalid ||
     modeDenial !== undefined ||
-    invalidTriggerError !== undefined;
+    invalidTriggerError !== null;
 
   const recap = botBlocked
     ? gt`Choose a compatible host`
@@ -776,7 +790,7 @@ function BotEditorForm({
   return (
     <>
       <DialogHeader>
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3 pe-6">
           <div className="flex min-w-0 items-center gap-3">
             <span
               className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white"
@@ -970,6 +984,8 @@ function BotEditorForm({
               <div className="space-y-2">
                 {triggers.map((trigger, index) => {
                   const title = resolvedTitles.get(trigger.id) ?? gt`Trigger`;
+                  const liveTask =
+                    tasksQuery.data?.tasks.find((task) => task.id === trigger.id) ?? null;
                   const forecast = computeBotTriggerForecast(trigger, {
                     nowMs,
                     timeZone,
@@ -978,6 +994,8 @@ function BotEditorForm({
                     timestampFormat,
                     offersOnce: offersOnce || trigger.persisted,
                     webhookDenial,
+                    persistedNextRunAt: liveTask?.nextRunAt,
+                    preferSavedWhenClean: true,
                     resolve: messages,
                   });
                   const firstRun = forecast.runs[0];
@@ -1021,7 +1039,7 @@ function BotEditorForm({
                             {trigger.assignment.trim()}
                           </p>
                         ) : null}
-                        {forecast.error ? (
+                        {trigger.dirty && forecast.error ? (
                           <p className="mt-0.5 text-xs text-destructive">{forecast.error}</p>
                         ) : triggerFailure ? (
                           <p className="mt-0.5 text-xs text-destructive">
@@ -1566,6 +1584,17 @@ function BotTriggerDialogForm({
         resolve: messages,
       },
     );
+    const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
+    if (signatureResolution.kind === "conflict") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not save trigger`,
+          description: gt`Another device enabled webhook signature verification for "${{ title }}". Reopen it to review before saving.`,
+        }),
+      );
+      return;
+    }
     const clampedRuntime =
       clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, bot.runtimeMode) ??
       bot.runtimeMode;
@@ -1576,6 +1605,7 @@ function BotTriggerDialogForm({
       creationSource: "web",
       offersThreadModes,
       runtimeMode: clampedRuntime,
+      liveTask,
     });
     if (!input) return;
     submissionPending.current = true;

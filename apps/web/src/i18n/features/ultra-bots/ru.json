@@ -74,6 +74,11 @@
   "5add23578869bd8e": "Choose a compatible host",
   "5f16cde442b6c0ca": "Removal was interrupted.",
   "5fd3e9d8430ef53c": "В очереди",
+  "6476aeb0fcd06dab": [
+    "Другое устройство включило проверку подписи вебхука для «",
+    ["title"],
+    "». Откройте его снова, чтобы проверить перед сохранением."
+  ],
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "Боты не найдены",
@@ -99,6 +104,11 @@
   "795f6b613f378165": "Удалить",
   "79c9709e46a90a89": "Interval unit",
   "7a4dc76257521d0c": "Управлять своими",
+  "7cb8746074b9652b": [
+    "Сохраняется текущий интервал (",
+    ["interval"],
+    "). Введите новый интервал ниже, чтобы изменить его."
+  ],
   "7d0b77f5a0a6e80e": "Триггер",
   "7f2c81bf240ca118": "Поиск ботов",
   "8009e8a7a07c3320": "On webhook request",
@@ -140,10 +150,23 @@
   "a6921bb5c480ef18": "Удалите вложения для запуска бота",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",
+  "a76df78aea78955b": "Другое устройство включило проверку подписи для этого триггера. Его текущие настройки подписи будут сохранены, пока вы не откроете его снова.",
   "aba3f673b73d9a9a": "days",
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Режим подтверждения",
   "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
+  "b08d76138a9ffcfe": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " секунды"],
+        "many": [["count"], " секунд"],
+        "one": [["count"], " секунда"],
+        "other": [["count"], " секунды"]
+      }
+    ]
+  ],
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
   "b3e96afa793ade4e": "Next run",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],

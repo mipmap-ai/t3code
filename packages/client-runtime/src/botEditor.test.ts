@@ -179,4 +179,23 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     expect(clearedOnNewHost?.bot).not.toHaveProperty("skills");
     expect(clearedOnNewHost?.bot).not.toHaveProperty("cloudMode");
   });
+
+  it("never derives automatic name or description from standing instructions when omitted", () => {
+    const secretInstructions = "Use internal token alpha-99 to audit private repo.";
+    const saved = saveBot(
+      { bot: null, description: "   " },
+      {
+        ...baseUpsert,
+        title: "   " as ScheduledTaskUpsertInput["title"],
+        prompt: secretInstructions,
+      },
+      () => "bot-neutral",
+      { skills: true, cloud: true },
+    );
+    expect(saved?.bot.name).toBe("Bot");
+    expect(saved?.bot.description).toBe("");
+    expect(saved?.bot.name).not.toContain("alpha-99");
+    expect(saved?.bot.description).not.toContain("alpha-99");
+    expect(saved?.bot.instructions).toBe(secretInstructions);
+  });
 });

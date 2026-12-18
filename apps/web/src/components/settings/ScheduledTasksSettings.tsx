@@ -5,6 +5,7 @@ import {
   incompleteTrigger,
   schedulingLabels,
 } from "@t3tools/client-runtime/bot-editor";
+import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
@@ -982,14 +983,16 @@ function ScheduledTaskRow({
       status={
         <div className="flex flex-wrap items-center gap-2">
           <span>
-            {scheduleLabel(
-              task.schedule,
-              timestampFormat,
-              timeZone,
-              task.nextRunAt,
-              messages,
-              locale,
-            )}{" "}
+            {task.botId && task.schedule.type === "interval"
+              ? formatBotIntervalSummary(task.schedule.everyMs, messages)
+              : scheduleLabel(
+                  task.schedule,
+                  timestampFormat,
+                  timeZone,
+                  task.nextRunAt,
+                  messages,
+                  locale,
+                )}{" "}
             ·{" "}
             {task.blockedByPolicy !== undefined ? (
               task.blockedByPolicy

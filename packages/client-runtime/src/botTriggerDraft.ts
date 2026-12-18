@@ -8,6 +8,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
   type ScheduledTaskUpsertSchedule,
+  type ScheduledTaskWebhookSignature,
   type UltraBot,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -70,6 +71,17 @@ export interface BotTriggerDraft {
   readonly intervalUnit: BotIntervalUnit;
   /** True when editing a legacy task whose saved interval was below 1 minute. */
   readonly legacySubMinuteInterval: boolean;
+  /** Persisted interval duration in ms when loaded/saved; used to detect actual interval changes. */
+  readonly savedEveryMs?: number | null | undefined;
+  /**
+   * Non-whole-minute persisted interval (>= 1 min, e.g. 90_000 ms) preserved verbatim on rename/edit
+   * until the user explicitly enters a new interval.
+   */
+  readonly preservedEveryMs?: number | null | undefined;
+  /** Persisted `task.nextRunAt` ISO timestamp, used for truthful interval previews until changed. */
+  readonly savedNextRunAt?: string | null | undefined;
+  /** Persisted `task.enabled` state when loaded/saved, so re-enabling a paused interval resets preview. */
+  readonly savedEnabled?: boolean | undefined;
   readonly timeOfDay: string;
   readonly weekdays: ReadonlyArray<number>;
   /** Local date and time as a `datetime-local` input value, such as 2026-12-18T09:00. */
@@ -77,6 +89,10 @@ export interface BotTriggerDraft {
   /** Stored ISO run time, preserved across DST fall-back hours when unedited or in the same hour. */
   readonly savedRunAt: string;
   readonly signatureEnabled: boolean;
+  /** Whether HMAC signature verification was enabled when this draft was loaded/saved. */
+  readonly savedSignatureEnabled?: boolean | undefined;
+  /** True once the user explicitly modified signature controls in this draft. */
+  readonly signatureTouched?: boolean | undefined;
   readonly signatureHeader: string;
   readonly signatureEncoding: "hex" | "base64";
   readonly signaturePrefix: string;
@@ -112,11 +128,11 @@ export function intervalFromEveryMs(everyMs: number): {
   if (Number.isInteger(minutes) && minutes % 60 === 0) {
     return { amount: String(minutes / 60), unit: "hours", legacySubMinute: false };
   }
-  return {
-    amount: String(Math.max(1, Math.round(minutes))),
-    unit: "minutes",
-    legacySubMinute: false,
-  };
+  if (Number.isInteger(minutes)) {
+    return { amount: String(minutes), unit: "minutes", legacySubMinute: false };
+  }
+  // Preserve non-whole-minute intervals (e.g. 90 seconds) without rounding to whole minutes.
+  return { amount: "", unit: "minutes", legacySubMinute: false };
 }
 
 export function intervalMinutesFromDraft(
@@ -129,6 +145,35 @@ export function intervalMinutesFromDraft(
   const totalMinutes = amount * BOT_INTERVAL_UNIT_MINUTES[draft.intervalUnit];
   if (!Number.isSafeInteger(totalMinutes) || totalMinutes > MAX_BOT_INTERVAL_MINUTES) return null;
   return totalMinutes;
+}
+
+export function hasPreservedInterval(
+  draft: Pick<BotTriggerDraft, "mode" | "intervalAmount" | "intervalUnit" | "preservedEveryMs">,
+): boolean {
+  return (
+    draft.mode === "interval" &&
+    draft.preservedEveryMs != null &&
+    Number.isSafeInteger(draft.preservedEveryMs) &&
+    draft.preservedEveryMs >= MIN_SCHEDULED_TASK_INTERVAL_MS &&
+    draft.intervalAmount.trim() === "" &&
+    draft.intervalUnit === "minutes"
+  );
+}
+
+export function effectiveIntervalMsFromDraft(
+  draft: Pick<BotTriggerDraft, "intervalAmount" | "intervalUnit" | "preservedEveryMs">,
+): number | null {
+  if (
+    draft.preservedEveryMs != null &&
+    Number.isSafeInteger(draft.preservedEveryMs) &&
+    draft.preservedEveryMs >= MIN_SCHEDULED_TASK_INTERVAL_MS &&
+    draft.intervalAmount.trim() === "" &&
+    draft.intervalUnit === "minutes"
+  ) {
+    return draft.preservedEveryMs;
+  }
+  const minutes = intervalMinutesFromDraft(draft);
+  return minutes === null ? null : minutes * 60_000;
 }
 
 export function createEmptyBotTriggerDraft(
@@ -149,11 +194,17 @@ export function createEmptyBotTriggerDraft(
     intervalAmount: "30",
     intervalUnit: "minutes",
     legacySubMinuteInterval: false,
+    savedEveryMs: null,
+    preservedEveryMs: null,
+    savedNextRunAt: null,
+    savedEnabled: false,
     timeOfDay: "10:00",
     weekdays: [1, 2, 3, 4, 5],
     runAt: toLocalDateTimeInput(suggested),
     savedRunAt: "",
     signatureEnabled: false,
+    savedSignatureEnabled: false,
+    signatureTouched: false,
     ...BOT_WEBHOOK_SIGNATURE_DEFAULTS,
     signatureSecret: "",
     hasStoredSecret: false,
@@ -173,11 +224,18 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     schedule.type === "interval"
       ? intervalFromEveryMs(schedule.everyMs)
       : { amount: "30", unit: "minutes" as const, legacySubMinute: false };
+  const preservedEveryMs =
+    schedule.type === "interval" &&
+    schedule.everyMs >= MIN_SCHEDULED_TASK_INTERVAL_MS &&
+    schedule.everyMs % 60_000 !== 0
+      ? schedule.everyMs
+      : null;
   const weekdays =
     schedule.type === "fixed_time" && schedule.weekdays && schedule.weekdays.length > 0
       ? [...new Set(schedule.weekdays)].filter((day) => day >= 0 && day <= 6).sort((a, b) => a - b)
       : [0, 1, 2, 3, 4, 5, 6];
   const savedOnce = schedule.type === "once" ? parseIsoDate(schedule.runAt) : null;
+  const hasSavedSignature = schedule.type === "webhook" && schedule.signature !== null;
   return {
     id: task.id,
     persisted: true,
@@ -189,6 +247,10 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     intervalAmount: interval.amount,
     intervalUnit: interval.unit,
     legacySubMinuteInterval: interval.legacySubMinute,
+    savedEveryMs: schedule.type === "interval" ? schedule.everyMs : null,
+    preservedEveryMs,
+    savedNextRunAt: task.nextRunAt,
+    savedEnabled: task.enabled,
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay.padStart(5, "0") : "10:00",
     weekdays,
     runAt: savedOnce ? toLocalDateTimeInput(savedOnce) : "",
@@ -201,6 +263,8 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
           signaturePrefix: schedule.signature.prefix,
         }
       : { signatureEnabled: false, ...BOT_WEBHOOK_SIGNATURE_DEFAULTS }),
+    savedSignatureEnabled: hasSavedSignature,
+    signatureTouched: false,
     signatureSecret: "",
     hasStoredSecret: schedule.type === "webhook" && task.webhook?.hasSecret === true,
     maxDeliveryAgeMinutes:
@@ -287,7 +351,7 @@ export function validateBotTriggerDraft(
 ): string | null {
   const resolve = options?.resolve ?? mFallback;
   if (draft.mode === "interval") {
-    if (intervalMinutesFromDraft(draft) === null) {
+    if (effectiveIntervalMsFromDraft(draft) === null) {
       return resolve(msg("Choose a whole interval between 1 minute and 3,650 days."));
     }
     return null;
@@ -356,14 +420,69 @@ export function validateBotTriggerDraft(
   return null;
 }
 
+export function validateDirtyBotTriggerDrafts(
+  triggers: ReadonlyArray<BotTriggerDraft>,
+  options?: {
+    readonly offersOnce?: boolean | undefined;
+    readonly webhookDenial?: string | undefined;
+    readonly nowMs?: number | undefined;
+    readonly resolve?: M | undefined;
+  },
+): string | null {
+  for (const trigger of triggers) {
+    if (!trigger.dirty) continue;
+    const error = validateBotTriggerDraft(trigger, {
+      ...options,
+      offersOnce:
+        options?.offersOnce === undefined ? undefined : options.offersOnce || trigger.persisted,
+    });
+    if (error !== null) return error;
+  }
+  return null;
+}
+
+export type BotTriggerWebhookSignatureResolution =
+  | { readonly kind: "ok" }
+  | { readonly kind: "preserve"; readonly signature: ScheduledTaskWebhookSignature }
+  | { readonly kind: "conflict" };
+
+/**
+ * Prevents a stale client draft from silently stripping HMAC signature verification that another
+ * device enabled after the draft was opened.
+ */
+export function resolveBotTriggerWebhookSignatureConflict(
+  draft: Pick<
+    BotTriggerDraft,
+    "persisted" | "mode" | "signatureEnabled" | "savedSignatureEnabled" | "signatureTouched"
+  >,
+  liveTask?: ScheduledTask | null,
+): BotTriggerWebhookSignatureResolution {
+  if (!draft.persisted || !liveTask) return { kind: "ok" };
+  const liveSignature = liveTask.schedule.type === "webhook" ? liveTask.schedule.signature : null;
+  if (liveSignature === null) return { kind: "ok" };
+  if (draft.mode !== "webhook") {
+    return draft.savedSignatureEnabled === true ? { kind: "ok" } : { kind: "conflict" };
+  }
+  if (!draft.signatureTouched) {
+    return { kind: "preserve", signature: liveSignature };
+  }
+  if (!draft.signatureEnabled && draft.savedSignatureEnabled !== true) {
+    return { kind: "conflict" };
+  }
+  return { kind: "ok" };
+}
+
 export function botTriggerScheduleFromDraft(
   draft: BotTriggerDraft,
+  options?: { readonly liveTask?: ScheduledTask | null | undefined },
 ): ScheduledTaskUpsertSchedule | null {
   if (validateBotTriggerDraft(draft) !== null) return null;
+  const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, options?.liveTask);
+  if (signatureResolution.kind === "conflict") return null;
   if (draft.mode === "interval") {
-    const minutes = intervalMinutesFromDraft(draft);
-    if (minutes === null) return null;
-    return { type: "interval", everyMs: minutes * 60_000 };
+    const everyMs = effectiveIntervalMsFromDraft(draft);
+    if (everyMs === null) return null;
+    return { type: "interval", everyMs };
   }
   if (draft.mode === "fixed") {
     const uniqueDays = [...new Set(draft.weekdays)]
@@ -395,16 +514,24 @@ export function botTriggerScheduleFromDraft(
     ? Number(draft.coalesceWindowSeconds)
     : undefined;
   const secret = draft.signatureSecret.trim();
+  const signature =
+    signatureResolution.kind === "preserve"
+      ? {
+          header: signatureResolution.signature.header,
+          encoding: signatureResolution.signature.encoding,
+          prefix: signatureResolution.signature.prefix,
+        }
+      : draft.signatureEnabled
+        ? {
+            header: draft.signatureHeader.trim(),
+            encoding: draft.signatureEncoding,
+            prefix: draft.signaturePrefix,
+            ...(secret ? { secret } : {}),
+          }
+        : null;
   return {
     type: "webhook",
-    signature: draft.signatureEnabled
-      ? {
-          header: draft.signatureHeader.trim(),
-          encoding: draft.signatureEncoding,
-          prefix: draft.signaturePrefix,
-          ...(secret ? { secret } : {}),
-        }
-      : null,
+    signature,
     maxDeliveryAgeMinutes,
     ...(replayKey || coalesceKey || coalesceWindowSeconds !== undefined
       ? {
@@ -513,6 +640,27 @@ export function formatBotIntervalAmount(
   );
 }
 
+export function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): string {
+  if (everyMs > 0 && everyMs % 86_400_000 === 0) {
+    return formatBotIntervalAmount(everyMs / 86_400_000, "days", resolve);
+  }
+  if (everyMs > 0 && everyMs % 3_600_000 === 0) {
+    return formatBotIntervalAmount(everyMs / 3_600_000, "hours", resolve);
+  }
+  if (everyMs > 0 && everyMs % 60_000 === 0) {
+    return formatBotIntervalAmount(everyMs / 60_000, "minutes", resolve);
+  }
+  const seconds = Math.max(1, Math.round(everyMs / 1_000));
+  return resolve(
+    msg`${plural({ count: seconds }, { one: part`${{ count: seconds }} second`, other: part`${{ count: seconds }} seconds` })}`,
+  );
+}
+
+export function formatBotIntervalSummary(everyMs: number, resolve: M = mFallback): string {
+  const every = formatBotIntervalMs(everyMs, resolve);
+  return resolve(msg`Every ${{ every }}`);
+}
+
 export interface BotTriggerForecast {
   readonly runs: ReadonlyArray<Date>;
   readonly summary: string;
@@ -530,6 +678,8 @@ export function computeBotTriggerForecast(
     readonly timestampFormat?: TimestampFormat;
     readonly offersOnce?: boolean;
     readonly webhookDenial?: string | undefined;
+    readonly persistedNextRunAt?: string | null | undefined;
+    readonly preferSavedWhenClean?: boolean | undefined;
     readonly resolve?: M;
   },
 ): BotTriggerForecast {
@@ -545,22 +695,46 @@ export function computeBotTriggerForecast(
   });
 
   if (draft.mode === "interval") {
-    const minutes = intervalMinutesFromDraft(draft);
-    if (error !== null || minutes === null) {
+    const useSavedLegacySubMinute =
+      options.preferSavedWhenClean === true &&
+      draft.persisted &&
+      !draft.dirty &&
+      draft.legacySubMinuteInterval &&
+      draft.savedEveryMs != null &&
+      draft.savedEveryMs > 0;
+    const everyMs = useSavedLegacySubMinute
+      ? draft.savedEveryMs
+      : effectiveIntervalMsFromDraft(draft);
+    if ((error !== null && !useSavedLegacySubMinute) || everyMs === null) {
       return { runs: [], summary: resolve(msg("Interval")), cadenceHint: "", error };
     }
-    const amount = Number(draft.intervalAmount.trim());
-    const every = formatBotIntervalAmount(amount, draft.intervalUnit, resolve);
-    const summary = resolve(msg`Every ${{ every }}`);
-    const runs = Array.from({ length: count }, (_, index) =>
-      dateFromMs(options.nowMs + (index + 1) * minutes * 60_000),
-    );
+    const summary = formatBotIntervalSummary(everyMs, resolve);
+    const intervalUnchanged =
+      draft.persisted &&
+      draft.savedEveryMs != null &&
+      everyMs === draft.savedEveryMs &&
+      draft.enabled &&
+      draft.savedEnabled !== false;
+    const rawPersistedNext =
+      options.persistedNextRunAt !== undefined
+        ? (options.persistedNextRunAt ?? "")
+        : (draft.savedNextRunAt ?? "");
+    const persistedNextRun = intervalUnchanged ? parseIsoDate(rawPersistedNext) : null;
+    const runs =
+      persistedNextRun !== null && persistedNextRun.getTime() >= options.nowMs
+        ? Array.from({ length: count }, (_, index) =>
+            dateFromMs(persistedNextRun.getTime() + index * everyMs),
+          )
+        : Array.from({ length: count }, (_, index) =>
+            dateFromMs(options.nowMs + (index + 1) * everyMs),
+          );
+    const dayMs = 86_400_000;
     const cadenceHint =
-      1440 % minutes === 0
-        ? resolve(msg`${{ count: 1440 / minutes }} per day`)
-        : minutes > 1440
+      dayMs % everyMs === 0
+        ? resolve(msg`${{ count: dayMs / everyMs }} per day`)
+        : everyMs > dayMs
           ? summary
-          : resolve(msg`≈ ${{ count: (1440 / minutes).toFixed(1) }} per day`);
+          : resolve(msg`≈ ${{ count: (dayMs / everyMs).toFixed(1) }} per day`);
     return { runs, summary, cadenceHint, error: null };
   }
 
@@ -626,6 +800,7 @@ export function resolveBotTriggerTitle(
     readonly timeZone?: string | undefined;
     readonly locale?: string;
     readonly timestampFormat?: TimestampFormat;
+    readonly preferSavedWhenClean?: boolean | undefined;
     readonly resolve?: M;
   },
 ): string {
@@ -633,14 +808,17 @@ export function resolveBotTriggerTitle(
   if (custom.length > 0) return custom;
   const base =
     computeBotTriggerForecast(draft, { ...options, count: 1 }).summary.trim() || "Trigger";
+  // Reserve every explicit sibling title up front so earlier unnamed siblings never collide
+  // with an explicit name that appears later in the list.
   const used = new Set<string>();
   for (const sibling of siblings) {
-    if (sibling.id === draft.id) break;
+    if (sibling.id === draft.id) continue;
     const siblingCustom = sibling.name.trim();
-    if (siblingCustom.length > 0) {
-      used.add(siblingCustom.toLowerCase());
-      continue;
-    }
+    if (siblingCustom.length > 0) used.add(siblingCustom.toLowerCase());
+  }
+  for (const sibling of siblings) {
+    if (sibling.id === draft.id) break;
+    if (sibling.name.trim().length > 0) continue;
     const siblingBase =
       computeBotTriggerForecast(sibling, { ...options, count: 1 }).summary.trim() || "Trigger";
     let candidate = siblingBase;
@@ -650,11 +828,6 @@ export function resolveBotTriggerTitle(
       suffix += 1;
     }
     used.add(candidate.toLowerCase());
-  }
-  for (const sibling of siblings) {
-    if (sibling.id === draft.id) continue;
-    const siblingCustom = sibling.name.trim();
-    if (siblingCustom.length > 0) used.add(siblingCustom.toLowerCase());
   }
   let resolved = base;
   let suffix = 2;
@@ -672,8 +845,9 @@ export function buildBotTriggerUpsertInput(params: {
   readonly creationSource: OrchestrationV2CreationSource;
   readonly offersThreadModes?: boolean;
   readonly runtimeMode?: RuntimeMode;
+  readonly liveTask?: ScheduledTask | null | undefined;
 }): ScheduledTaskUpsertInput | null {
-  const schedule = botTriggerScheduleFromDraft(params.draft);
+  const schedule = botTriggerScheduleFromDraft(params.draft, { liveTask: params.liveTask });
   if (schedule === null) return null;
   const title = params.title.trim();
   if (title.length === 0) return null;
@@ -696,6 +870,76 @@ export function buildBotTriggerUpsertInput(params: {
   };
 }
 
+/**
+ * Reconciles a trigger draft immediately after its upsert succeeds (including during a partial
+ * Bot save where a sibling trigger failed), preserving baselines like `savedRunAt` so a retry
+ * after the scheduled time never fails validation on already-saved clean triggers.
+ */
+export function reconcileSavedBotTriggerDraft(
+  draft: BotTriggerDraft,
+  savedSchedule?: ScheduledTaskUpsertSchedule,
+): BotTriggerDraft {
+  const nextSavedRunAt =
+    draft.mode === "once"
+      ? savedSchedule?.type === "once"
+        ? savedSchedule.runAt
+        : (resolveOnceInstant(draft)?.toISOString() ?? draft.savedRunAt)
+      : "";
+  const nextEveryMs =
+    draft.mode === "interval"
+      ? savedSchedule?.type === "interval"
+        ? savedSchedule.everyMs
+        : effectiveIntervalMsFromDraft(draft)
+      : null;
+  const intervalChanged =
+    draft.mode === "interval" &&
+    (nextEveryMs !== draft.savedEveryMs || draft.enabled !== draft.savedEnabled);
+  const nextPreservedEveryMs =
+    draft.mode === "interval" &&
+    nextEveryMs !== null &&
+    nextEveryMs >= MIN_SCHEDULED_TASK_INTERVAL_MS &&
+    nextEveryMs % 60_000 !== 0
+      ? nextEveryMs
+      : null;
+  const nextWebhookState =
+    draft.mode === "webhook" && savedSchedule?.type === "webhook"
+      ? savedSchedule.signature != null
+        ? {
+            signatureEnabled: true,
+            signatureHeader: savedSchedule.signature.header,
+            signatureEncoding: savedSchedule.signature.encoding,
+            signaturePrefix: savedSchedule.signature.prefix,
+            hasStoredSecret: true,
+            savedSignatureEnabled: true,
+          }
+        : {
+            signatureEnabled: false,
+            hasStoredSecret: false,
+            savedSignatureEnabled: false,
+          }
+      : {
+          hasStoredSecret:
+            draft.signatureEnabled &&
+            (draft.hasStoredSecret || draft.signatureSecret.trim() !== ""),
+          savedSignatureEnabled: draft.mode === "webhook" && draft.signatureEnabled,
+        };
+  return {
+    ...draft,
+    persisted: true,
+    dirty: false,
+    savedEnabled: draft.enabled,
+    savedRunAt: nextSavedRunAt,
+    savedEveryMs: nextEveryMs,
+    preservedEveryMs: nextPreservedEveryMs,
+    legacySubMinuteInterval: false,
+    savedNextRunAt: intervalChanged ? null : (draft.savedNextRunAt ?? null),
+    ...nextWebhookState,
+    signatureTouched: false,
+    signatureSecret: "",
+    savedFilters: draft.filters,
+  };
+}
+
 export interface BotTriggerSaveFailure {
   readonly triggerId: ScheduledTaskId;
   readonly title: string;
@@ -704,7 +948,10 @@ export interface BotTriggerSaveFailure {
 }
 
 export interface BotSaveExecutionResult {
+  /** True only when `saveBot` ran and succeeded during this attempt. */
   readonly botSaved: boolean;
+  /** True when the Bot exists on the server after this attempt (prior existence or newly created). */
+  readonly botPersisted?: boolean;
   readonly botError: string | null;
   readonly savedTriggerIds: ReadonlyArray<ScheduledTaskId>;
   readonly deletedTriggerIds: ReadonlyArray<ScheduledTaskId>;
@@ -736,18 +983,21 @@ export async function executeBotSave(params: {
   readonly upsertTrigger: (input: ScheduledTaskUpsertInput) => Promise<BotOperationOutcome>;
   readonly deleteTrigger: (id: ScheduledTaskId) => Promise<BotOperationOutcome>;
 }): Promise<BotSaveExecutionResult> {
-  let botSaved = params.botPersisted;
+  let botPersisted = params.botPersisted;
+  let botSaved = false;
   if (!params.botPersisted || params.botDirty) {
     const botOutcome = await params.saveBot(!params.botPersisted);
     if (!botOutcome.ok) {
       return {
-        botSaved,
+        botSaved: false,
+        botPersisted,
         botError: botOutcome.error,
         savedTriggerIds: [],
         deletedTriggerIds: [],
         failures: [],
       };
     }
+    botPersisted = true;
     botSaved = true;
   }
 
@@ -782,5 +1032,5 @@ export async function executeBotSave(params: {
     }
   }
 
-  return { botSaved, botError: null, savedTriggerIds, deletedTriggerIds, failures };
+  return { botSaved, botPersisted, botError: null, savedTriggerIds, deletedTriggerIds, failures };
 }

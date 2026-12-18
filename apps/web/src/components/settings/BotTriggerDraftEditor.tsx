@@ -2,7 +2,9 @@ import {
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
   computeBotTriggerForecast,
+  formatBotIntervalSummary,
   hasAdvancedWebhookOptions,
+  hasPreservedInterval,
   intervalMinutesFromDraft,
   toLocalDateTimeInput,
   type BotIntervalUnit,
@@ -98,10 +100,12 @@ function formatSlotTime(
   locale: string,
   timestampFormat: TimestampFormat,
   timeZone?: string,
+  showSeconds = false,
 ): string {
   const options: Intl.DateTimeFormatOptions = {
     hour: timestampFormat === "24-hour" ? "2-digit" : "numeric",
     minute: "2-digit",
+    ...(showSeconds ? { second: "2-digit" } : {}),
     hour12:
       timestampFormat === "24-hour" ? false : timestampFormat === "12-hour" ? true : undefined,
     ...(timeZone ? { timeZone } : {}),
@@ -215,9 +219,19 @@ export function BotTriggerDraftEditor({
     timestampFormat,
     offersOnce,
     webhookDenial,
+    persistedNextRunAt: liveTask?.nextRunAt,
     resolve: messages,
   });
 
+  const preservedCustomInterval = hasPreservedInterval(draft) ? draft.preservedEveryMs! : null;
+  const liveSignatureAddedRemotely =
+    draft.persisted &&
+    !draft.signatureTouched &&
+    draft.mode === "webhook" &&
+    !draft.signatureEnabled &&
+    liveTask?.schedule.type === "webhook" &&
+    liveTask.schedule.signature !== null;
+  const showSlotSeconds = forecast.runs.some((runDate) => runDate.getSeconds() !== 0);
   const intervalMinutes = intervalMinutesFromDraft(draft);
   const amountNum = Number(draft.intervalAmount.trim());
   const isSingular = amountNum === 1;
@@ -238,7 +252,7 @@ export function BotTriggerDraftEditor({
   return (
     <>
       <DialogHeader>
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start justify-between gap-3 pe-6">
           <div className="min-w-0 space-y-1">
             <DialogTitle>{isNew ? gt`New trigger` : gt`Edit trigger`}</DialogTitle>
             <DialogDescription>{subHeading}</DialogDescription>
@@ -286,6 +300,7 @@ export function BotTriggerDraftEditor({
                 const suggested = next === "once" && !draft.runAt ? nextLocalHour(nowMs) : null;
                 patch({
                   mode: next,
+                  ...(next !== "interval" ? { preservedEveryMs: null } : {}),
                   ...(suggested === null
                     ? {}
                     : {
@@ -328,6 +343,11 @@ export function BotTriggerDraftEditor({
                     </T>
                   </p>
                 ) : null}
+                {preservedCustomInterval !== null ? (
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {gt`Keeping existing interval (${{ interval: formatBotIntervalSummary(preservedCustomInterval, messages) }}). Enter a new interval below to change it.`}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-sm text-muted-foreground">
                     <T>Run every</T>
@@ -340,7 +360,10 @@ export function BotTriggerDraftEditor({
                       value={Number.isFinite(amountNum) && amountNum >= 1 ? amountNum : null}
                       onValueChange={(value) => {
                         if (value !== null && Number.isFinite(value)) {
-                          patch({ intervalAmount: String(Math.max(1, Math.round(value))) });
+                          patch({
+                            intervalAmount: String(Math.max(1, Math.round(value))),
+                            preservedEveryMs: null,
+                          });
                         }
                       }}
                     >
@@ -348,8 +371,14 @@ export function BotTriggerDraftEditor({
                         <NumberFieldDecrement aria-label={gt`Decrease interval`} />
                         <NumberFieldInput
                           aria-label={gt`Interval amount`}
+                          placeholder={preservedCustomInterval !== null ? gt`Unchanged` : undefined}
                           value={draft.intervalAmount}
-                          onChange={(event) => patch({ intervalAmount: event.target.value })}
+                          onChange={(event) =>
+                            patch({
+                              intervalAmount: event.target.value,
+                              preservedEveryMs: null,
+                            })
+                          }
                         />
                         <NumberFieldIncrement aria-label={gt`Increase interval`} />
                       </NumberFieldGroup>
@@ -360,7 +389,7 @@ export function BotTriggerDraftEditor({
                       value={draft.intervalUnit}
                       onValueChange={(value) => {
                         if (value === "minutes" || value === "hours" || value === "days") {
-                          patch({ intervalUnit: value });
+                          patch({ intervalUnit: value, preservedEveryMs: null });
                         }
                       }}
                     >
@@ -394,6 +423,7 @@ export function BotTriggerDraftEditor({
                           patch({
                             intervalAmount: String(preset.amount),
                             intervalUnit: preset.unit,
+                            preservedEveryMs: null,
                           })
                         }
                       >
@@ -593,16 +623,31 @@ export function BotTriggerDraftEditor({
                           <Switch
                             id="bot-trigger-signature"
                             checked={draft.signatureEnabled}
-                            onCheckedChange={(signatureEnabled) => patch({ signatureEnabled })}
+                            onCheckedChange={(signatureEnabled) =>
+                              patch({ signatureEnabled, signatureTouched: true })
+                            }
                           />
                         </div>
+                        {liveSignatureAddedRemotely ? (
+                          <p className="text-xs text-muted-foreground" role="status">
+                            <T>
+                              Another device enabled signature verification for this trigger. Its
+                              current signature settings will be preserved unless you reopen it.
+                            </T>
+                          </p>
+                        ) : null}
                         {draft.signatureEnabled ? (
                           <div className="grid gap-3 sm:grid-cols-2">
                             <TriggerField label={gt`Header`} htmlFor="bot-trigger-signature-header">
                               <Input
                                 id="bot-trigger-signature-header"
                                 value={draft.signatureHeader}
-                                onChange={(event) => patch({ signatureHeader: event.target.value })}
+                                onChange={(event) =>
+                                  patch({
+                                    signatureHeader: event.target.value,
+                                    signatureTouched: true,
+                                  })
+                                }
                               />
                             </TriggerField>
                             <TriggerField label={gt`Prefix`} htmlFor="bot-trigger-signature-prefix">
@@ -610,7 +655,12 @@ export function BotTriggerDraftEditor({
                                 id="bot-trigger-signature-prefix"
                                 value={draft.signaturePrefix}
                                 placeholder={gt`None`}
-                                onChange={(event) => patch({ signaturePrefix: event.target.value })}
+                                onChange={(event) =>
+                                  patch({
+                                    signaturePrefix: event.target.value,
+                                    signatureTouched: true,
+                                  })
+                                }
                               />
                             </TriggerField>
                             <TriggerField
@@ -622,6 +672,7 @@ export function BotTriggerDraftEditor({
                                 onValueChange={(value) =>
                                   patch({
                                     signatureEncoding: value === "base64" ? "base64" : "hex",
+                                    signatureTouched: true,
                                   })
                                 }
                               >
@@ -643,7 +694,12 @@ export function BotTriggerDraftEditor({
                                 placeholder={
                                   draft.hasStoredSecret ? gt`Unchanged` : gt`Shared secret`
                                 }
-                                onChange={(event) => patch({ signatureSecret: event.target.value })}
+                                onChange={(event) =>
+                                  patch({
+                                    signatureSecret: event.target.value,
+                                    signatureTouched: true,
+                                  })
+                                }
                               />
                             </TriggerField>
                           </div>
@@ -706,7 +762,13 @@ export function BotTriggerDraftEditor({
                           }
                         />
                         <span className="truncate text-sm font-medium tabular-nums text-foreground">
-                          {formatSlotTime(runDate, locale, timestampFormat, displayZone)}
+                          {formatSlotTime(
+                            runDate,
+                            locale,
+                            timestampFormat,
+                            displayZone,
+                            showSlotSeconds,
+                          )}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate pl-3 text-xs text-muted-foreground">

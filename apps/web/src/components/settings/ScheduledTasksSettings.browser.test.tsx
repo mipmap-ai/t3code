@@ -516,6 +516,169 @@ describe("ScheduledTasksSettings", () => {
     expect(state.bot).not.toHaveBeenCalled();
   });
 
+  it("keeps edits dirty when updating an existing Bot fails so retrying re-dispatches the Bot update", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-retry",
+        name: "Ops Bot",
+        description: "",
+        instructions: "Initial instructions",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.bot
+      .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "Temporary host error" })))
+      .mockReturnValueOnce(Effect.succeed({ runs: [] }));
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Updated instructions",
+    );
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await expect.element(page.getByText("Could not save Bot")).toBeVisible();
+    await expect.element(page.getByText(/Temporary host error/).first()).toBeVisible();
+    expect(state.bot).toHaveBeenCalledTimes(1);
+
+    // Retry must still dispatch the Bot update rather than silently closing with botDirty=false.
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.bot).toHaveBeenCalledTimes(2));
+    expect(state.bot).toHaveBeenLastCalledWith(expect.anything(), {
+      environmentId,
+      input: {
+        type: "save",
+        create: false,
+        bot: expect.objectContaining({
+          id: "bot-retry",
+          instructions: "Updated instructions",
+          description: "",
+        }),
+      },
+    });
+  });
+
+  it("shows human-readable durations for Bot triggers in directory and preserves 90-second intervals and remote HMAC on edit", async () => {
+    const selection = setupEffortTask();
+    state.bots = [
+      {
+        id: "bot-dur",
+        name: "Health Bot",
+        description: "",
+        instructions: "Check health",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    const botSixHour: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-6h"),
+      title: "Six-hour sweep",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "interval", everyMs: 6 * 60 * 60_000 },
+    };
+    const botNinetySec: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-90s"),
+      title: "Fast probe",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "interval", everyMs: 90_000 },
+    };
+    const botWebhook: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("bot-hook"),
+      title: "Deploy hook",
+      botId: "bot-dur",
+      threadId: null,
+      schedule: { type: "webhook", signature: null },
+      webhook: { path: "/api/hooks/bot-hook/tok", url: null, hasSecret: false },
+    };
+    const standaloneSixHour: ScheduledTask = {
+      ...task,
+      id: ScheduledTaskId.make("standalone-6h"),
+      title: "Standalone six-hour",
+      schedule: { type: "interval", everyMs: 6 * 60 * 60_000 },
+    };
+    state.tasks = [standaloneSixHour, botSixHour, botNinetySec, botWebhook];
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    // Bot directory uses human-readable hours/seconds while standalone keeps existing formatting.
+    await expect.element(screen.getByText(/Every 6 hours/)).toBeVisible();
+    await expect.element(screen.getByText(/Every 90 seconds/)).toBeVisible();
+    await expect.element(screen.getByText(/Every 360 min/)).toBeVisible();
+
+    // Open Edit Bot while Deploy hook has no HMAC, then simulate another device enabling HMAC.
+    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+
+    state.tasks = state.tasks.map((entry) =>
+      entry.id === botWebhook.id
+        ? {
+            ...entry,
+            schedule: {
+              type: "webhook",
+              signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+            },
+            webhook: { path: "/api/hooks/bot-hook/tok", url: null, hasSecret: true },
+          }
+        : entry,
+    );
+
+    // Rename the 90-second trigger without touching its interval.
+    await page.getByRole("button", { name: "Edit Fast probe" }).click();
+    await expect
+      .element(page.getByText(/Keeping existing interval \(Every 90 seconds\)/))
+      .toBeVisible();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Fast probe v2");
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
+    // Rename the webhook trigger without touching signature controls.
+    await page.getByRole("button", { name: "Edit Deploy hook" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Deploy hook v2");
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(2));
+
+    expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: botNinetySec.id,
+        title: "Fast probe v2",
+        schedule: { type: "interval", everyMs: 90_000 },
+      }),
+    });
+    expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({
+        id: botWebhook.id,
+        title: "Deploy hook v2",
+        schedule: expect.objectContaining({
+          type: "webhook",
+          signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+        }),
+      }),
+    });
+  });
+
   it("only deletes a scheduled task after confirmation, including after cancelling", async () => {
     setup();
     await using screen = await render(
