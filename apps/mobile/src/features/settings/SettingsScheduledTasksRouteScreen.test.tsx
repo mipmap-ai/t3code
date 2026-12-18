@@ -8,7 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
-import { act, type ReactNode } from "react";
+import { act, isValidElement, type ReactElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -18,7 +18,17 @@ const { Children, mocks } = vi.hoisted(() => ({
     upsert: vi.fn(),
     botCommand: vi.fn(),
     deleteTask: vi.fn(),
+    setEnabled: vi.fn(),
+    runNow: vi.fn(),
     alert: vi.fn(),
+    menus: [] as Array<{
+      readonly accessible?: boolean;
+      readonly accessibilityRole?: string;
+      readonly accessibilityLabel?: string;
+      readonly className?: string;
+      readonly actions: readonly { id: string; title: string }[];
+      readonly children?: ReactNode;
+    }>,
     tasks: [] as ScheduledTask[],
     bots: [] as import("@t3tools/contracts").UltraBot[],
     botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
@@ -60,13 +70,20 @@ vi.mock("react-native", () => ({
     onPress,
     disabled,
     accessibilityLabel,
+    className,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
+    className?: string;
   }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
+    <button
+      aria-label={accessibilityLabel}
+      className={className}
+      disabled={disabled}
+      onClick={onPress}
+    >
       {children}
     </button>
   ),
@@ -98,18 +115,29 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   ENVIRONMENT_MACHINE_SYMBOLS: {},
 }));
 vi.mock("../../components/ui/Menu", () => ({
-  Menu: ({
-    actions,
-    onPressAction,
-  }: {
+  Menu: (props: {
+    accessible?: boolean;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    className?: string;
     actions: readonly { id: string; title: string }[];
     onPressAction: (event: { nativeEvent: { event: string } }) => void;
-  }) =>
-    actions.map(({ id, title }) => (
-      <button key={id} onClick={() => onPressAction({ nativeEvent: { event: id } })}>
+    children?: ReactNode;
+  }) => {
+    mocks.menus.push({
+      accessible: props.accessible,
+      accessibilityRole: props.accessibilityRole,
+      accessibilityLabel: props.accessibilityLabel,
+      className: props.className,
+      actions: props.actions,
+      children: props.children,
+    });
+    return props.actions.map(({ id, title }) => (
+      <button key={id} onClick={() => props.onPressAction({ nativeEvent: { event: id } })}>
         Select {title}
       </button>
-    )),
+    ));
+  },
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./components/SettingsScreen", () => ({
@@ -228,6 +256,8 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: {
     scheduledTasksLive: () => ({}),
     upsertScheduledTask: { permissionAtom: () => Atom.make(true), __kind: "upsert" },
+    setScheduledTaskEnabled: { __kind: "setEnabled" },
+    runScheduledTaskNow: { __kind: "runNow" },
     deleteScheduledTask: { __kind: "delete" },
     botCommand: { __kind: "bot" },
   },
@@ -251,7 +281,11 @@ vi.mock("../../state/use-atom-command", () => ({
       ? mocks.botCommand
       : atom?.__kind === "delete"
         ? mocks.deleteTask
-        : mocks.upsert,
+        : atom?.__kind === "setEnabled"
+          ? mocks.setEnabled
+          : atom?.__kind === "runNow"
+            ? mocks.runNow
+            : mocks.upsert,
 }));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
@@ -282,6 +316,9 @@ beforeEach(() => {
   mocks.upsert.mockReset();
   mocks.botCommand.mockReset();
   mocks.deleteTask.mockReset();
+  mocks.setEnabled.mockReset();
+  mocks.runNow.mockReset();
+  mocks.menus = [];
   mocks.bots = [];
   mocks.botFeatures = undefined;
   mocks.providers = [];
@@ -291,6 +328,8 @@ beforeEach(() => {
   mocks.upsert.mockResolvedValue({ _tag: "Success" });
   mocks.botCommand.mockResolvedValue({ _tag: "Success", value: { runs: [] } });
   mocks.deleteTask.mockResolvedValue({ _tag: "Success" });
+  mocks.setEnabled.mockResolvedValue({ _tag: "Success" });
+  mocks.runNow.mockResolvedValue({ _tag: "Success" });
   const task: ScheduledTask = {
     id: ScheduledTaskId.make("task"),
     title: "Task",
@@ -1506,5 +1545,156 @@ describe("scheduled task batched edits", () => {
     const taskDraft = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
     expect(taskDraft?.task).toBeNull();
     expect(taskDraft?.bot).toBeUndefined();
+  });
+
+  it("renders single >=48dp Android / >=44pt iOS accessible Menu targets for Bot triggers and ordinary tasks, plus Bot-scoped expanded actions", async () => {
+    const bot = {
+      id: "bot:light",
+      name: "Home lights",
+      instructions: "Check lights.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const botTrigger: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-light"),
+      botId: bot.id,
+      title: "Light check",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      projectId: bot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: bot.modelSelection,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const standaloneTask: ScheduledTask = {
+      ...botTrigger,
+      id: ScheduledTaskId.make("task-nightly"),
+      botId: undefined,
+      title: "Nightly check",
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [botTrigger, standaloneTask];
+
+    mocks.menus = [];
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsBotsRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+
+    const botTriggerMenu = mocks.menus.find(
+      (menu) => menu.accessibilityLabel === "Actions for Light check",
+    );
+    expect(botTriggerMenu).toBeDefined();
+    expect(botTriggerMenu?.accessible).toBe(true);
+    expect(botTriggerMenu?.accessibilityRole).toBe("button");
+    expect(botTriggerMenu?.className).toContain("min-h-[44px]");
+    expect(botTriggerMenu?.className).toContain("min-w-[44px]");
+    expect(botTriggerMenu?.className).toContain("android:min-h-[48px]");
+    expect(botTriggerMenu?.className).toContain("android:min-w-[48px]");
+    expect(isValidElement(botTriggerMenu?.children)).toBe(true);
+    const botTriggerChild = botTriggerMenu?.children as ReactElement<{
+      accessible?: boolean;
+      importantForAccessibility?: string;
+      className?: string;
+    }>;
+    // Plain View child (not Pressable) prevents Android's overlapping unnamed native clickable.
+    expect(botTriggerChild.type).toBe(Children);
+    expect(botTriggerChild.props.accessible).toBe(false);
+    expect(botTriggerChild.props.importantForAccessibility).toBe("no-hide-descendants");
+    expect(botTriggerChild.props.className).toContain("min-h-[44px]");
+    expect(botTriggerChild.props.className).toContain("min-w-[44px]");
+    expect(botTriggerChild.props.className).toContain("android:min-h-[48px]");
+    expect(botTriggerChild.props.className).toContain("android:min-w-[48px]");
+
+    const editTriggerBtn = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.getAttribute("aria-label") === "Edit Light check",
+    );
+    expect(editTriggerBtn?.className).toContain("min-h-[44px]");
+    expect(editTriggerBtn?.className).toContain("android:min-h-[48px]");
+
+    // Trigger menu actions still dispatch normally
+    await act(async () => {
+      button("Select Pause").click();
+      button("Select Run now").click();
+    });
+    expect(mocks.setEnabled).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-light", enabled: false },
+    });
+    expect(mocks.runNow).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-light" },
+    });
+
+    // Expanding the Bot card exposes Bot-scoped accessible names for all analogous actions
+    const botCardHeader = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Home lightsEnabled"),
+    );
+    if (!botCardHeader) throw new Error("Missing Bot card header button");
+    act(() => botCardHeader.click());
+    expect(container.querySelector('button[aria-label="Run now, Home lights"]')?.textContent).toBe(
+      "Run now",
+    );
+    expect(container.querySelector('button[aria-label="Pause, Home lights"]')?.textContent).toBe(
+      "Pause",
+    );
+    expect(container.querySelector('button[aria-label="Remove, Home lights"]')?.textContent).toBe(
+      "Remove",
+    );
+    expect(
+      container.querySelector('button[aria-label="Run history, Home lights"]')?.textContent,
+    ).toBe("Run history");
+
+    // Ordinary scheduled task page keeps the same accessible Menu wrapper and actions
+    mocks.menus = [];
+    mocks.setEnabled.mockClear();
+    mocks.runNow.mockClear();
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTasksRouteScreen />
+        </RegistryContext.Provider>,
+      ),
+    );
+    const taskMenu = mocks.menus.find(
+      (menu) => menu.accessibilityLabel === "Actions for Nightly check",
+    );
+    if (!taskMenu || !isValidElement(taskMenu.children)) {
+      throw new Error("Missing task menu");
+    }
+    expect(taskMenu.accessible).toBe(true);
+    expect(taskMenu.accessibilityRole).toBe("button");
+    expect(taskMenu.className).toContain("android:min-h-[48px]");
+    expect(taskMenu.className).toContain("android:min-w-[48px]");
+    expect(taskMenu.children.type).toBe(Children);
+    await act(async () => {
+      button("Select Pause").click();
+    });
+    expect(mocks.setEnabled).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "task-nightly", enabled: false },
+    });
   });
 });

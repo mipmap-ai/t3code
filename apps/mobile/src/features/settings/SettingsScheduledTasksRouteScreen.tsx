@@ -336,18 +336,22 @@ function SelectRow(props: {
       </View>
     );
   }
+  const accessibilityLabel = gt`${{ label: props.label }}, ${{ value: props.value }}`;
   return (
     <Menu
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       actions={props.actions}
       onPressAction={({ nativeEvent }) => props.onSelect(nativeEvent.event)}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`${{ label: props.label }}, ${{ value: props.value }}`}
+      <View
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
         className={
           props.borderTop
-            ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
-            : "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
+            ? "min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3"
+            : "min-h-14 flex-row items-center gap-3 px-4 py-3"
         }
       >
         <Text textRole="body" className="text-foreground">
@@ -360,7 +364,7 @@ function SelectRow(props: {
           tintColorClassName="accent-chevron"
           type="monochrome"
         />
-      </Pressable>
+      </View>
     </Menu>
   );
 }
@@ -1161,10 +1165,9 @@ function TaskForm({
       );
       return;
     }
+    const fallbackRuntimeMode = ownerBot?.runtimeMode ?? draft.runtimeMode;
     const effectiveRuntimeMode =
-      clampManagedRuntimeMode(config?.managedPolicy, ownerBot?.runtimeMode ?? draft.runtimeMode) ??
-      ownerBot?.runtimeMode ??
-      draft.runtimeMode;
+      clampManagedRuntimeMode(config?.managedPolicy, fallbackRuntimeMode) ?? fallbackRuntimeMode;
     const syntheticBot: UltraBot = ownerBot ?? {
       id: triggerBotId,
       name: draft.title || m(msg("Bots")),
@@ -1930,8 +1933,8 @@ function TaskForm({
                   key={skillName}
                   className={
                     index === 0 && discoveredSkills.length === 0
-                      ? "min-h-12 flex-row items-center gap-3 px-4 py-2"
-                      : "min-h-12 flex-row items-center gap-3 border-t border-border-subtle px-4 py-2"
+                      ? "min-h-12 flex-row items-center gap-3 py-1 pl-4 pr-1"
+                      : "min-h-12 flex-row items-center gap-3 border-t border-border-subtle py-1 pl-4 pr-1"
                   }
                 >
                   <Text
@@ -1946,14 +1949,13 @@ function TaskForm({
                       accessibilityRole="button"
                       accessibilityLabel={gt`Remove skill ${{ name: skillName }}`}
                       disabled={saving}
-                      hitSlop={8}
                       onPress={() =>
                         setDraft((current) => ({
                           ...current,
                           skills: toggleBotSkill(current.skills, skillName),
                         }))
                       }
-                      className="active:opacity-70"
+                      className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]"
                     >
                       <SymbolView
                         name="xmark"
@@ -3088,28 +3090,33 @@ function MobileBot({
           />
           <BotActionButton
             label={m(msg("Run now"))}
+            accessibilityLabel={`${m(msg("Run now"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "run", id: bot.id, assignment })}
           />
           <BotActionButton
             label={bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}
+            accessibilityLabel={`${bot.enabled ? m(msg("Pause")) : m(msg("Enable"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "setEnabled", id: bot.id, enabled: !bot.enabled })}
           />
           <BotActionButton
             label={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
+            accessibilityLabel={`${confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
           />
           {confirm ? (
             <BotActionButton
               label={m(msg("Cancel"))}
+              accessibilityLabel={`${m(msg("Cancel"))}, ${bot.name}`}
               disabled={!allowed || busy}
               onPress={() => setConfirm(false)}
             />
           ) : null}
           <BotActionButton
             label={m(msg("Run history"))}
+            accessibilityLabel={`${m(msg("Run history"))}, ${bot.name}`}
             disabled={!allowed || busy}
             onPress={() => void act({ type: "history", id: bot.id, offset: 0 })}
           />
@@ -3152,6 +3159,7 @@ function MobileBot({
           {runs.length > 0 && runs.length % 50 === 0 ? (
             <BotActionButton
               label={m(msg("Load more"))}
+              accessibilityLabel={`${m(msg("Load more"))}, ${bot.name}`}
               disabled={!allowed || busy}
               onPress={() => void act({ type: "history", id: bot.id, offset: runs.length })}
             />
@@ -3231,108 +3239,115 @@ function EnvironmentTasks({
     );
   };
 
-  const renderTask = (task: ScheduledTask, index: number) => (
-    <View
-      key={task.id}
-      className={
-        index === 0
-          ? "flex-row items-start gap-1 px-4 py-3"
-          : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
-      }
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Edit ${{ title: task.title }}`}
-        onPress={() => {
-          onEdit(task);
-        }}
-        className="min-w-0 flex-1 gap-1 active:opacity-70"
-      >
-        <Text textRole="body" className="text-foreground" numberOfLines={1}>
-          {task.botId ? m(msg("Trigger")) + " · " : ""}
-          {task.title}
-        </Text>
-        <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-          {!task.enabled
-            ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
-            : task.nextRunAt
-              ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
-              : describeSchedule(task, tasks.data?.timeZone, m, locale)}
-        </Text>
-        {task.blockedByPolicy ? (
-          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-            {task.blockedByPolicy}
-          </Text>
-        ) : null}
-        {task.lastRunError ? (
-          <Text className="text-sm text-danger-foreground" numberOfLines={2}>
-            <T>
-              Last run failed: <Var>{task.lastRunError}</Var>
-            </T>
-          </Text>
-        ) : null}
-      </Pressable>
-      <Menu
-        actions={[
-          { id: "edit", title: gt`Edit` },
-          ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
-            ? [{ id: "thread", title: gt`Open thread` }]
-            : []),
-          {
-            id: "toggle",
-            title: task.enabled ? gt`Pause` : gt`Resume`,
-            attributes: { disabled: !canOperate },
-          },
-          ...(task.schedule.type === "webhook"
-            ? []
-            : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
-          {
-            id: "delete",
-            title: gt`Delete`,
-            attributes: { destructive: true, disabled: !canOperate },
-          },
-        ]}
-        onPressAction={({ nativeEvent }) => {
-          const action = nativeEvent.event;
-          if (action === "edit") {
-            onEdit(task);
-          } else if (action === "thread" && task.threadId !== null) {
-            selectDetail({
-              name: "Thread",
-              params: {
-                environmentId: String(environmentId),
-                threadId: String(task.threadId),
-              },
-            });
-          } else if (action === "delete") {
-            Dialog.alert(gt`Delete task?`, task.title, [
-              { text: gt`Cancel`, style: "cancel" },
-              {
-                text: gt`Delete`,
-                style: "destructive",
-                onPress: () => void act(task, "delete"),
-              },
-            ]);
-          } else if (action === "toggle" || action === "run") {
-            void act(task, action);
-          }
-        }}
+  const renderTask = (task: ScheduledTask, index: number) => {
+    const actionsLabel = gt`Actions for ${{ title: task.title }}`;
+    return (
+      <View
+        key={task.id}
+        className={
+          index === 0
+            ? "flex-row items-start gap-1 px-4 py-3"
+            : "flex-row items-start gap-1 border-t border-border-subtle px-4 py-3"
+        }
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Actions for ${{ title: task.title }}`}
-          className="h-11 w-11 items-center justify-center"
+          accessibilityLabel={gt`Edit ${{ title: task.title }}`}
+          onPress={() => {
+            onEdit(task);
+          }}
+          className="min-h-[44px] min-w-0 flex-1 justify-center gap-1 active:opacity-70 android:min-h-[48px]"
         >
-          <SymbolView
-            name="ellipsis"
-            size={18}
-            tintColorClassName="accent-icon"
-            type="monochrome"
-          />
+          <Text textRole="body" className="text-foreground" numberOfLines={1}>
+            {task.botId ? m(msg("Trigger")) + " · " : ""}
+            {task.title}
+          </Text>
+          <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+            {!task.enabled
+              ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
+              : task.nextRunAt
+                ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
+                : describeSchedule(task, tasks.data?.timeZone, m, locale)}
+          </Text>
+          {task.blockedByPolicy ? (
+            <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+              {task.blockedByPolicy}
+            </Text>
+          ) : null}
+          {task.lastRunError ? (
+            <Text className="text-sm text-danger-foreground" numberOfLines={2}>
+              <T>
+                Last run failed: <Var>{task.lastRunError}</Var>
+              </T>
+            </Text>
+          ) : null}
         </Pressable>
-      </Menu>
-    </View>
-  );
+        <Menu
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={actionsLabel}
+          className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+          actions={[
+            { id: "edit", title: gt`Edit` },
+            ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
+              ? [{ id: "thread", title: gt`Open thread` }]
+              : []),
+            {
+              id: "toggle",
+              title: task.enabled ? gt`Pause` : gt`Resume`,
+              attributes: { disabled: !canOperate },
+            },
+            ...(task.schedule.type === "webhook"
+              ? []
+              : [{ id: "run", title: gt`Run now`, attributes: { disabled: !canOperate } }]),
+            {
+              id: "delete",
+              title: gt`Delete`,
+              attributes: { destructive: true, disabled: !canOperate },
+            },
+          ]}
+          onPressAction={({ nativeEvent }) => {
+            const action = nativeEvent.event;
+            if (action === "edit") {
+              onEdit(task);
+            } else if (action === "thread" && task.threadId !== null) {
+              selectDetail({
+                name: "Thread",
+                params: {
+                  environmentId: String(environmentId),
+                  threadId: String(task.threadId),
+                },
+              });
+            } else if (action === "delete") {
+              Dialog.alert(gt`Delete task?`, task.title, [
+                { text: gt`Cancel`, style: "cancel" },
+                {
+                  text: gt`Delete`,
+                  style: "destructive",
+                  onPress: () => void act(task, "delete"),
+                },
+              ]);
+            } else if (action === "toggle" || action === "run") {
+              void act(task, action);
+            }
+          }}
+        >
+          <View
+            accessible={false}
+            importantForAccessibility="no-hide-descendants"
+            className="min-h-[44px] min-w-[44px] shrink-0 items-center justify-center android:min-h-[48px] android:min-w-[48px]"
+          >
+            <SymbolView
+              name="ellipsis"
+              size={18}
+              tintColorClassName="accent-icon"
+              type="monochrome"
+            />
+          </View>
+        </Menu>
+      </View>
+    );
+  };
   return (
     <SettingsSection
       title={environment.label}
