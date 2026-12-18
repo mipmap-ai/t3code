@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 
+import { BOT_MANAGE_TOOL_NAME } from "../bots/BotSchemas.ts";
 import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -187,7 +188,12 @@ const make = Effect.gen(function* () {
       });
     }
     if (typeof args.clientRequestId === "string") {
-      args.clientRequestId = yield* scopedRequestId(scope.requestNamespace, args.clientRequestId);
+      // A thread can retry Bot creation after the provider session has been replaced.
+      const namespace =
+        toolName === BOT_MANAGE_TOOL_NAME
+          ? McpInvocationContext.stableRequestCallerIdentity(scope)
+          : scope.requestNamespace;
+      args.clientRequestId = yield* scopedRequestId(namespace, args.clientRequestId);
     }
     // So a message sent there names the thread that sent it, even to a client that cannot reach here.
     const sender =
