@@ -11,7 +11,11 @@ import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  ThreadTitleGenerationInput,
+  ThreadTitleGenerationResult,
+} from "@t3tools/provider-core/server/textGeneration";
 import { TextGenerationError } from "@t3tools/contracts";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -37,7 +41,18 @@ export type {
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
 
-export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
+export interface ServerThreadTitleGenerationInput extends ThreadTitleGenerationInput {
+  /** When true, fail instead of silently rerouting to another provider/model if the requested selection is unavailable or exhausted. */
+  readonly disableFallback?: boolean | undefined;
+}
+
+export interface ServerTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
+  readonly generateThreadTitle: (
+    input: ServerThreadTitleGenerationInput,
+  ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
+}
+
+export class TextGeneration extends Context.Service<TextGeneration, ServerTextGeneration>()(
   "t3/textGeneration/TextGeneration",
 ) {}
 
@@ -82,6 +97,7 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    options?: { readonly disableFallback?: boolean | undefined },
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
@@ -115,7 +131,21 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    const exhausted = exhaustedUsageWindow(selected, now, selection.model);
+    if (
+      options?.disableFallback === true &&
+      (unusable ||
+        exhausted ||
+        selected === undefined ||
+        selected.status === "error" ||
+        !isProviderAvailable(selected))
+    ) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+      });
+    }
+    if (unusable || exhausted) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -218,26 +248,28 @@ export const make = Effect.gen(function* () {
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
+      const { disableFallback, ...providerInput } = input;
       return generate(
         "generateThreadTitle",
-        input.modelSelection,
-        input.projectId,
+        providerInput.modelSelection,
+        providerInput.projectId,
         (textGeneration, modelSelection) =>
           Effect.gen(function* () {
             const linkedContext =
-              input.linkedContext ??
-              (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
+              providerInput.linkedContext ??
+              (yield* ThreadTitleLinks.resolveThreadTitleLinks(providerInput).pipe(
                 Effect.provideService(
                   SourceControlProviderRegistry.SourceControlProviderRegistry,
                   sourceControl,
                 ),
               ));
             return yield* textGeneration.generateThreadTitle({
-              ...input,
+              ...providerInput,
               linkedContext,
               modelSelection,
             });
           }),
+        { disableFallback },
       );
     }),
   });

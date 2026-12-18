@@ -6,7 +6,9 @@ import {
   IsoDateTime,
   type ManagedPolicyDocument,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   type ScheduledTask,
   ScheduledTaskId,
   type ScheduledTaskListResult,
@@ -33,6 +35,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { UltraBotCloud } from "../scheduledTasks/UltraBotCloud.ts";
@@ -149,12 +155,65 @@ function makeFakeSettingsLayer(settings: ServerSettings = DEFAULT_SERVER_SETTING
 interface HarnessOptions {
   readonly initial: ScheduledTaskListResult;
   readonly generate: (
-    input: TextGeneration.ThreadTitleGenerationInput,
+    input: TextGeneration.ServerThreadTitleGenerationInput,
   ) => Effect.Effect<TextGeneration.ThreadTitleGenerationResult, TextGenerationError>;
   readonly profileOptions?: BotSearchProfileOptions;
   readonly settings?: ServerSettings;
   readonly policy?: ManagedPolicyDocument;
   readonly projectTitles?: Readonly<Record<string, string>>;
+  readonly providers?: ReadonlyArray<ServerProvider>;
+}
+
+function makeFakeProviderRegistryLayer(providers: ReadonlyArray<ServerProvider>) {
+  const byId = new Map(
+    providers.map((provider) => [
+      provider.instanceId,
+      {
+        instanceId: provider.instanceId,
+        snapshot: { getSnapshot: Effect.succeed(provider) },
+      },
+    ]),
+  );
+  return Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    getInstance: (instanceId: ProviderInstanceId) => Effect.succeed(byId.get(instanceId)),
+    listInstances: Effect.succeed([...byId.values()]),
+  } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
+}
+
+function makeServerProvider(
+  instanceId: string,
+  overrides: Partial<ServerProvider> = {},
+): ServerProvider {
+  const id = ProviderInstanceId.make(instanceId);
+  return {
+    instanceId: id,
+    driver: ProviderDriverKind.make(instanceId),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: NOW_ISO,
+    slashCommands: [],
+    skills: [],
+    models: [
+      {
+        slug: "gpt-5",
+        name: "GPT-5",
+        isCustom: false,
+        supportsTextGeneration: true,
+        capabilities: null,
+      },
+      {
+        slug: "claude-haiku-4-5",
+        name: "Claude Haiku 4.5",
+        isCustom: false,
+        supportsTextGeneration: true,
+        capabilities: null,
+      },
+    ],
+    ...overrides,
+  } as ServerProvider;
 }
 
 function syncUltraBotsTable(bots: ReadonlyArray<UltraBot>) {
@@ -182,7 +241,7 @@ function makeSyntheticHarness(options: HarnessOptions) {
     yield* syncUltraBotsTable(options.initial.bots ?? []);
     const currentSnapshot = yield* Ref.make(options.initial);
     const updates = yield* PubSub.unbounded<ScheduledTaskListResult>();
-    const calls = yield* Ref.make<Array<TextGeneration.ThreadTitleGenerationInput>>([]);
+    const calls = yield* Ref.make<Array<TextGeneration.ServerThreadTitleGenerationInput>>([]);
 
     const fakeScheduledTasks = Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
       list: () => Ref.get(currentSnapshot),
@@ -199,7 +258,7 @@ function makeSyntheticHarness(options: HarnessOptions) {
     } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]);
 
     const fakeTextGeneration = Layer.succeed(TextGeneration.TextGeneration, {
-      generateThreadTitle: (input: TextGeneration.ThreadTitleGenerationInput) =>
+      generateThreadTitle: (input: TextGeneration.ServerThreadTitleGenerationInput) =>
         Ref.update(calls, (prev) => [...prev, input]).pipe(Effect.andThen(options.generate(input))),
     } as unknown as TextGeneration.TextGeneration["Service"]);
 
@@ -211,6 +270,13 @@ function makeSyntheticHarness(options: HarnessOptions) {
         Effect.asVoid,
       );
 
+    const runnerDeps = Layer.mergeAll(
+      fakeScheduledTasks,
+      fakeTextGeneration,
+      makeFakeSettingsLayer(options.settings),
+      makeFakeProjectStore(options.projectTitles),
+      ManagedPolicy.layerTest(options.policy),
+    );
     const runnerLayer = layerWithOptions({
       debounce: "200 millis",
       concurrency: 2,
@@ -220,13 +286,9 @@ function makeSyntheticHarness(options: HarnessOptions) {
       ...options.profileOptions,
     }).pipe(
       Layer.provide(
-        Layer.mergeAll(
-          fakeScheduledTasks,
-          fakeTextGeneration,
-          makeFakeSettingsLayer(options.settings),
-          makeFakeProjectStore(options.projectTitles),
-          ManagedPolicy.layerTest(options.policy),
-        ),
+        options.providers
+          ? Layer.merge(runnerDeps, makeFakeProviderRegistryLayer(options.providers))
+          : runnerDeps,
       ),
     );
 
@@ -1185,7 +1247,7 @@ describe("BotSearchProfiles", () => {
       "handles rapid Bot + immediate trigger creation, in-flight edits, trigger edits, and deletion via real ScheduledTaskService.subscribeList()",
       () =>
         Effect.gen(function* () {
-          const calls = yield* Ref.make<Array<TextGeneration.ThreadTitleGenerationInput>>([]);
+          const calls = yield* Ref.make<Array<TextGeneration.ServerThreadTitleGenerationInput>>([]);
           const warnings: Array<string> = [];
           const warningLogger = Logger.make((options) => {
             if (options.logLevel === "Warn" || options.logLevel === "Error") {
@@ -1398,6 +1460,409 @@ describe("BotSearchProfiles", () => {
             }),
           );
         }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+  });
+
+  describe("bounded Bot execution model fallback on repeated rate limits", () => {
+    const PRIMARY_MODEL = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model: "claude-haiku-4-5",
+    } as const;
+    const BOT_MODEL = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5",
+    } as const;
+    const baseSettingsWithClaudePrimary: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      textGenerationModelSelection: PRIMARY_MODEL,
+    };
+
+    it.effect(
+      "recovers on the Bot's own eligible execution model after repeated transient 429s and disables general fallback",
+      () =>
+        Effect.gen(function* () {
+          const bot = makeBot("bot-fallback-recover", {
+            name: "Incident Triage",
+            instructions: "Monitor pager alerts and summarize service incidents for on-call.",
+            modelSelection: BOT_MODEL,
+          });
+          const expectedSummary =
+            "Tracks pager alerts, triages service incidents, and summarizes root causes for on-call engineers.";
+
+          const harness = yield* makeSyntheticHarness({
+            initial: { bots: [bot], tasks: [] },
+            settings: baseSettingsWithClaudePrimary,
+            providers: [makeServerProvider("claudeAgent"), makeServerProvider("codex")],
+            profileOptions: {
+              debounce: "100 millis",
+              initialRetryDelay: "5 seconds",
+              maxRetryDelay: "5 minutes",
+              maxRetryAttempts: 6,
+            },
+            generate: (input) => {
+              if (input.modelSelection.instanceId === PRIMARY_MODEL.instanceId) {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail:
+                      "API Error: Request rejected (429) · rate_limit_error. Please try again later.",
+                  }),
+                );
+              }
+              return Effect.succeed({ title: expectedSummary });
+            },
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(harness.runnerLayer);
+              yield* flushFiber;
+
+              // Attempt 1 (primary) -> 429
+              yield* TestClock.adjust("100 millis");
+              yield* flushFiber;
+              // Attempt 2 (primary, after 5s) -> 429
+              yield* TestClock.adjust("5 seconds");
+              yield* flushFiber;
+              // Attempt 3 (Bot's own execution model, after 10s) -> recovers!
+              yield* TestClock.adjust("10 seconds");
+              yield* flushFiber;
+
+              const recorded = yield* Ref.get(harness.calls);
+              assert.strictEqual(recorded.length, 3);
+              assert.deepStrictEqual(recorded[0]!.modelSelection, PRIMARY_MODEL);
+              assert.isUndefined(recorded[0]!.disableFallback);
+              assert.deepStrictEqual(recorded[1]!.modelSelection, PRIMARY_MODEL);
+              assert.isUndefined(recorded[1]!.disableFallback);
+              assert.deepStrictEqual(recorded[2]!.modelSelection, BOT_MODEL);
+              assert.strictEqual(recorded[2]!.disableFallback, true);
+
+              const profiles = yield* readCurrentBotSearchProfiles([bot], []);
+              assert.strictEqual(profiles.get(bot.id), expectedSummary);
+
+              // No further retries after recovery.
+              yield* TestClock.adjust("1 hour");
+              yield* flushFiber;
+              assert.strictEqual((yield* Ref.get(harness.calls)).length, 3);
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+
+    it.effect(
+      "uses the Bot execution fallback at most once per fingerprint and resumes primary retries if fallback fails",
+      () =>
+        Effect.gen(function* () {
+          const bot = makeBot("bot-fallback-once", {
+            name: "Deploy Auditor",
+            instructions: "Audit production deploys and flag unexpected configuration drift.",
+            modelSelection: BOT_MODEL,
+          });
+          const expectedSummary =
+            "Audits production deployments and detects unexpected configuration drift.";
+          let primaryCalls = 0;
+
+          const harness = yield* makeSyntheticHarness({
+            initial: { bots: [bot], tasks: [] },
+            settings: baseSettingsWithClaudePrimary,
+            providers: [makeServerProvider("claudeAgent"), makeServerProvider("codex")],
+            profileOptions: {
+              debounce: "100 millis",
+              initialRetryDelay: "5 seconds",
+              maxRetryDelay: "5 minutes",
+              maxRetryAttempts: 6,
+            },
+            generate: (input) => {
+              if (input.modelSelection.instanceId === BOT_MODEL.instanceId) {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "429: Temporary rate limit on fallback model.",
+                  }),
+                );
+              }
+              primaryCalls += 1;
+              if (primaryCalls <= 3) {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "429: rate_limit_error on primary model.",
+                  }),
+                );
+              }
+              return Effect.succeed({ title: expectedSummary });
+            },
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(harness.runnerLayer);
+              yield* flushFiber;
+
+              yield* TestClock.adjust("100 millis"); // Attempt 1 (primary) -> 429
+              yield* flushFiber;
+              yield* TestClock.adjust("5 seconds"); // Attempt 2 (primary) -> 429
+              yield* flushFiber;
+              yield* TestClock.adjust("10 seconds"); // Attempt 3 (bot fallback) -> fails
+              yield* flushFiber;
+              yield* TestClock.adjust("20 seconds"); // Attempt 4 (primary) -> 429
+              yield* flushFiber;
+              yield* TestClock.adjust("40 seconds"); // Attempt 5 (primary) -> succeeds
+              yield* flushFiber;
+
+              const recorded = yield* Ref.get(harness.calls);
+              assert.strictEqual(recorded.length, 5);
+              assert.deepStrictEqual(
+                recorded.map((c) => c.modelSelection.instanceId),
+                [
+                  PRIMARY_MODEL.instanceId,
+                  PRIMARY_MODEL.instanceId,
+                  BOT_MODEL.instanceId,
+                  PRIMARY_MODEL.instanceId,
+                  PRIMARY_MODEL.instanceId,
+                ],
+              );
+
+              const profiles = yield* readCurrentBotSearchProfiles([bot], []);
+              assert.strictEqual(profiles.get(bot.id), expectedSummary);
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+
+    it.effect(
+      "never falls back on auth/billing/plan/suspect failures or when Bot model is ineligible",
+      () =>
+        Effect.gen(function* () {
+          const authBot = makeBot("bot-auth-fail", {
+            name: "Auth Fail Bot",
+            modelSelection: BOT_MODEL,
+          });
+          const suspectBot = makeBot("bot-suspect", {
+            name: "Suspect Output Bot",
+            modelSelection: BOT_MODEL,
+          });
+          const disabledForProjectBot = makeBot("bot-project-disabled", {
+            name: "Project Disabled Bot",
+            projectId: PROJECT_B,
+            modelSelection: BOT_MODEL,
+          });
+          const exhaustedBot = makeBot("bot-exhausted", {
+            name: "Exhausted Provider Bot",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("exhaustedProvider"),
+              model: "gpt-5",
+            },
+          });
+          const nonTextCapableBot = makeBot("bot-non-text", {
+            name: "Non Text Capable Bot",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("nonTextProvider"),
+              model: "gpt-5",
+            },
+          });
+
+          const bots = [
+            authBot,
+            suspectBot,
+            disabledForProjectBot,
+            exhaustedBot,
+            nonTextCapableBot,
+          ];
+          const settingsWithProjectRestriction: ServerSettings = {
+            ...baseSettingsWithClaudePrimary,
+            projectSettingsOverrides: {
+              ...baseSettingsWithClaudePrimary.projectSettingsOverrides,
+              [PROJECT_B]: {
+                providerInstances: {
+                  [BOT_MODEL.instanceId]: { enabled: false },
+                },
+              },
+            },
+          };
+
+          const harness = yield* makeSyntheticHarness({
+            initial: { bots, tasks: [] },
+            settings: settingsWithProjectRestriction,
+            providers: [
+              makeServerProvider("claudeAgent"),
+              makeServerProvider("codex"),
+              makeServerProvider("exhaustedProvider", {
+                usageLimits: {
+                  checkedAt: NOW_ISO,
+                  windows: [
+                    {
+                      id: "5h",
+                      kind: "session",
+                      label: "5h",
+                      usedPercent: 100,
+                      resetsAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                    },
+                  ],
+                },
+              }),
+              makeServerProvider("nonTextProvider", {
+                models: [
+                  {
+                    slug: "gpt-5",
+                    name: "GPT-5",
+                    isCustom: false,
+                    supportsTextGeneration: false,
+                    capabilities: null,
+                  },
+                ],
+              }),
+            ],
+            profileOptions: {
+              debounce: "100 millis",
+              concurrency: 5,
+              initialRetryDelay: "5 seconds",
+              maxRetryDelay: "5 minutes",
+              maxRetryAttempts: 3,
+            },
+            generate: (input) => {
+              if (input.message.includes(authBot.name)) {
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generateThreadTitle",
+                    detail: "401 Unauthorized: invalid API key",
+                  }),
+                );
+              }
+              if (input.message.includes(suspectBot.name)) {
+                return Effect.succeed({ title: "" });
+              }
+              return Effect.fail(
+                new TextGenerationError({
+                  operation: "generateThreadTitle",
+                  detail: "429: rate_limit_error",
+                }),
+              );
+            },
+          });
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(harness.runnerLayer);
+              yield* flushFiber;
+
+              yield* TestClock.adjust("100 millis");
+              yield* flushFiber;
+              yield* TestClock.adjust("5 seconds");
+              yield* flushFiber;
+              yield* TestClock.adjust("10 seconds");
+              yield* flushFiber;
+
+              const recorded = yield* Ref.get(harness.calls);
+              // Every single call must have stayed on PRIMARY_MODEL — never fell back!
+              for (const call of recorded) {
+                assert.deepStrictEqual(call.modelSelection, PRIMARY_MODEL);
+                assert.isUndefined(call.disableFallback);
+              }
+              // Auth and suspect stopped after 1 attempt.
+              assert.strictEqual(
+                recorded.filter((c) => c.message.includes(authBot.name)).length,
+                1,
+              );
+              assert.strictEqual(
+                recorded.filter((c) => c.message.includes(suspectBot.name)).length,
+                1,
+              );
+              // Ineligible bots kept retrying on primary (3 attempts).
+              assert.strictEqual(
+                recorded.filter((c) => c.message.includes(disabledForProjectBot.name)).length,
+                3,
+              );
+              assert.strictEqual(
+                recorded.filter((c) => c.message.includes(exhaustedBot.name)).length,
+                3,
+              );
+              assert.strictEqual(
+                recorded.filter((c) => c.message.includes(nonTextCapableBot.name)).length,
+                3,
+              );
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
+    );
+
+    it.effect(
+      "TextGeneration.generateThreadTitle with disableFallback never silently reroutes to another provider",
+      () =>
+        Effect.gen(function* () {
+          let reroutedCalls = 0;
+          const disabledProvider = makeServerProvider("codex", { enabled: false });
+          const healthyOtherProvider = makeServerProvider("claudeAgent", { enabled: true });
+
+          const fakeRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+            getInstance: (instanceId: ProviderInstanceId) => {
+              const snapshot =
+                instanceId === disabledProvider.instanceId
+                  ? disabledProvider
+                  : instanceId === healthyOtherProvider.instanceId
+                    ? healthyOtherProvider
+                    : undefined;
+              if (!snapshot) return Effect.undefined;
+              return Effect.succeed({
+                instanceId,
+                snapshot: { getSnapshot: Effect.succeed(snapshot) },
+                textGeneration: {
+                  generateThreadTitle: () => {
+                    reroutedCalls += 1;
+                    return Effect.succeed({ title: "Should not be called" });
+                  },
+                },
+              });
+            },
+            listInstances: Effect.succeed([
+              {
+                instanceId: disabledProvider.instanceId,
+                snapshot: { getSnapshot: Effect.succeed(disabledProvider) },
+              },
+              {
+                instanceId: healthyOtherProvider.instanceId,
+                snapshot: { getSnapshot: Effect.succeed(healthyOtherProvider) },
+              },
+            ]),
+          } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
+
+          const textGenLayer = Layer.effect(
+            TextGeneration.TextGeneration,
+            TextGeneration.make,
+          ).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                fakeRegistry,
+                makeFakeSettingsLayer(DEFAULT_SERVER_SETTINGS),
+                Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
+                  listProviders: Effect.succeed([]),
+                } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
+                Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, {
+                  execute: <A, E, R>(_id: ProviderInstanceId, effect: Effect.Effect<A, E, R>) =>
+                    effect,
+                } as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"]),
+                Layer.succeed(TextGenerators.TextGenerators, {
+                  runner: () => Effect.undefined,
+                } as unknown as TextGenerators.TextGenerators["Service"]),
+              ),
+            ),
+          );
+
+          const exit = yield* Effect.gen(function* () {
+            const textGen = yield* TextGeneration.TextGeneration;
+            return yield* textGen.generateThreadTitle({
+              cwd: "/tmp",
+              message: "test",
+              linkedContext: "",
+              modelSelection: BOT_MODEL,
+              projectId: PROJECT_A,
+              disableFallback: true,
+            });
+          }).pipe(Effect.provide(textGenLayer), Effect.exit);
+
+          assert.strictEqual(exit._tag, "Failure");
+          assert.strictEqual(reroutedCalls, 0);
+        }),
     );
   });
 });
