@@ -2044,14 +2044,22 @@ export class BotControlPlane {
       this.touchHost(hostId, environmentId, timeZone, now);
       const clock = this.advanceClockSync(now);
 
-      // Immediately fence any active leases held by this host for owners that revoked its grant.
+      // A removed peer cannot poll again. Reconcile every outstanding lease before a
+      // healthy host claims work, even when the old lease outlasts the delivery window.
+      const grants = Object.fromEntries(
+        [...hostsConfig].map(([owner, record]) => [
+          owner,
+          [...record.allowedExecutors].filter((executor) => hostsConfig.has(executor)),
+        ]),
+      );
       this.fenceLeasedDispatches(
-        `claimed_by_host_id = ?
-         AND bot_id IN (
-           SELECT bot_id FROM bots
-           WHERE owner_host_id NOT IN (SELECT value FROM json_each(?))
+        `NOT EXISTS (
+           SELECT 1 FROM bots b
+           JOIN json_each(?) owners ON owners.key = b.owner_host_id
+           JOIN json_each(owners.value) executor ON executor.value = dispatches.claimed_by_host_id
+           WHERE b.bot_id = dispatches.bot_id
          )`,
-        [hostId, allowedOwnersJson],
+        [JSON.stringify(grants)],
         now,
         "Host executor grant revoked.",
       );

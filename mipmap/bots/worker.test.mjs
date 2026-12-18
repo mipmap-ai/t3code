@@ -2637,6 +2637,69 @@ NodeTest.test(
   },
 );
 
+for (const removeHost of [false, true]) {
+  NodeTest.test(
+    `owner reclaims an offline peer's lease after ${removeHost ? "host removal" : "grant revocation"}`,
+    async (t) => {
+      const fx = fixture(t);
+      const botId = "bot:offline-lease";
+      const taskId = "task:offline-lease";
+      const token = "tok_" + "v".repeat(32);
+      const bot = { botId, name: "Offline", enabled: true, cloudMode: "any" };
+      const trigger = {
+        taskId,
+        botId,
+        title: "Short lived",
+        enabled: true,
+        schedule: { type: "webhook", maxDeliveryAgeMinutes: 1, signature: null },
+      };
+      for (const [id, key] of [
+        ["host-a", SECRET_A],
+        ["host-b", SECRET_B],
+      ]) {
+        const sync = await fx.hostPost("/v1/hosts/sync", id, key, {
+          timeZone: "UTC",
+          bots: [bot],
+          triggers: [{ ...trigger, webhookToken: token }],
+        });
+        NodeAssert.equal(sync.status, 200);
+      }
+      NodeAssert.equal((await fx.webhookCall(taskId, token, { body: "{}" })).status, 202);
+      const poll = async (id, key) =>
+        (
+          await (
+            await fx.hostPost("/v1/hosts/poll", id, key, {
+              eligibleBotIds: [botId],
+              eligibleTaskIds: [taskId],
+              leaseMs: 120_000,
+            })
+          ).json()
+        ).dispatches;
+      const [offline] = await poll("host-b", SECRET_B);
+      NodeAssert.ok(offline);
+      fx.setHosts({ "host-a": SECRET_A, ...(removeHost ? {} : { "host-b": SECRET_B }) });
+      const [replacement] = await poll("host-a", SECRET_A);
+      NodeAssert.ok(replacement);
+      NodeAssert.equal(replacement.dispatchId, offline.dispatchId);
+      NodeAssert.notEqual(replacement.leaseToken, offline.leaseToken);
+      fx.setHosts({
+        "host-a": { secret: SECRET_A, allowedExecutors: ["host-b"] },
+        "host-b": SECRET_B,
+      });
+      NodeAssert.equal(
+        (
+          await fx.hostPost("/v1/hosts/renew", "host-b", SECRET_B, {
+            dispatchId: offline.dispatchId,
+            leaseToken: offline.leaseToken,
+          })
+        ).status,
+        409,
+      );
+      NodeAssert.deepEqual(await poll("host-b", SECRET_B), []);
+    },
+  );
+}
+
 NodeTest.test(
   "restricts canonical deletion to owner, tombstones on owner unlink/relink, and preserves offline any eligibility (Review 2)",
   async (t) => {
