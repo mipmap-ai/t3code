@@ -24,6 +24,7 @@ import {
   type ThreadId,
   type TurnItemId,
   type UltraBot,
+  botAutoSettle,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -977,6 +978,7 @@ const make = Effect.gen(function* () {
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,
       threadMode: bot.threadMode,
+      autoSettle: botAutoSettle(bot),
       scheduling: bot.scheduling,
       limitMinutes: bot.limitMinutes,
       canManage: canManageBot(provenance, bot, botTriggers),
@@ -1758,6 +1760,7 @@ const make = Effect.gen(function* () {
               runtimeMode,
               interactionMode,
               threadMode: input.threadMode ?? "new_thread",
+              ...(input.autoSettle === undefined ? {} : { autoSettle: input.autoSettle }),
               scheduling,
               limitMinutes: input.limitMinutes ?? null,
               ...(normalizedSkills.length > 0 ? { skills: normalizedSkills } : {}),
@@ -1916,6 +1919,11 @@ const make = Effect.gen(function* () {
               runtimeMode: nextRuntimeMode,
               interactionMode: nextInteractionMode,
               threadMode: input.threadMode ?? existing.threadMode,
+              ...(input.autoSettle !== undefined
+                ? { autoSettle: input.autoSettle }
+                : existing.autoSettle !== undefined
+                  ? { autoSettle: existing.autoSettle }
+                  : {}),
               scheduling: nextScheduling,
               limitMinutes:
                 input.limitMinutes === undefined ? existing.limitMinutes : input.limitMinutes,
@@ -1933,6 +1941,7 @@ const make = Effect.gen(function* () {
             if (input.runtimeMode !== undefined) patchFields.add("runtimeMode");
             if (input.interactionMode !== undefined) patchFields.add("interactionMode");
             if (input.threadMode !== undefined) patchFields.add("threadMode");
+            if (input.autoSettle !== undefined) patchFields.add("autoSettle");
             if (input.scheduling !== undefined) patchFields.add("scheduling");
             if (input.limitMinutes !== undefined) patchFields.add("limitMinutes");
             if (input.skills !== undefined) patchFields.add("skills");

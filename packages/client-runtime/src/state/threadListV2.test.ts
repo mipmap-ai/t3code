@@ -132,4 +132,51 @@ describe("buildThreadListV2Items", () => {
     expect(collapsedWithSelected.items.map((item) => item.thread.id)).toEqual([active!.id]);
     expect(collapsedWithSelected.activeCount).toBe(2);
   });
+
+  it("places active Bot threads under Active Bots and settled Bot threads under Settled", () => {
+    const activeBot = { ...active!, id: working!.id, title: "◇ Disk Cleanup" };
+    const settledBot = {
+      ...settledOther!,
+      title: "◇ Nightly Sync",
+      settledOverride: "settled" as const,
+    };
+    const pinnedBot = {
+      ...pinned!,
+      title: "◇ Pinned Bot",
+      pinnedAt: "2026-06-01T00:00:00.000Z",
+    };
+    const layout = buildThreadListV2Items({
+      threads: [active!, activeBot, settledBot, pinnedBot],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      activeBotsShelfExpanded: true,
+      settledShelfExpanded: true,
+    });
+
+    expect(layout).toMatchObject({
+      activeCount: 2,
+      activeBotsCount: 1,
+      activeBotsShelfHeaderIndex: 2,
+      settledCount: 1,
+      settledShelfHeaderIndex: 3,
+    });
+
+    const rows = buildThreadListV2ListItems({
+      ...layout,
+      pendingTasks: [],
+      showActiveHeader: true,
+      activeBotsShelfExpanded: true,
+      settledShelfExpanded: true,
+    });
+    expect(rows.map((row) => (row.type === "v2-thread" ? row.item.thread.id : row.type))).toEqual([
+      "v2-active-header",
+      pinnedBot.id,
+      active!.id,
+      "v2-active-bots-shelf",
+      activeBot.id,
+      "v2-settled-shelf",
+      settledBot.id,
+    ]);
+  });
 });

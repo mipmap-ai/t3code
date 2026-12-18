@@ -284,6 +284,7 @@ const Preferences = Schema.Struct({
   threadRowLayout: ThreadRowLayoutSchema,
   connectionTracesEnabled: Schema.Boolean,
   threadListActiveShelfExpanded: Schema.Boolean,
+  threadListActiveBotsShelfExpanded: Schema.Boolean,
   threadListWorkingShelfExpanded: Schema.Boolean,
   threadListCollapsedProjectFolders: Schema.Array(Schema.String),
   threadListSnoozedShelfExpanded: Schema.Boolean,
@@ -340,6 +341,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   threadRowLayout: {},
   connectionTracesEnabled: true,
   threadListActiveShelfExpanded: true,
+  threadListActiveBotsShelfExpanded: true,
   threadListWorkingShelfExpanded: false,
   threadListCollapsedProjectFolders: [],
   threadListSnoozedShelfExpanded: false,
@@ -489,6 +491,11 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Boolean,
       record.threadListActiveShelfExpanded,
       DEFAULT_PREFERENCES.threadListActiveShelfExpanded,
+    ),
+    threadListActiveBotsShelfExpanded: fieldOr(
+      Schema.Boolean,
+      record.threadListActiveBotsShelfExpanded,
+      DEFAULT_PREFERENCES.threadListActiveBotsShelfExpanded,
     ),
     threadListWorkingShelfExpanded: fieldOr(
       Schema.Boolean,

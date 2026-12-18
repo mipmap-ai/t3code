@@ -4,6 +4,7 @@ import {
   type OrchestrationV2Run,
   ScheduledTaskError,
   UltraBot,
+  botAutoSettle,
 } from "@t3tools/contracts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
@@ -139,12 +140,13 @@ export const make = Effect.gen(function* () {
         });
       }
       const instructions = formatBotWakeText(bot, chat.source ?? "");
+      const autoSettle = botAutoSettle(bot) ? 1 : 0;
       const [accepted] = yield* sql`
         INSERT INTO ultra_bot_runs(
-          message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context
+          message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context,auto_settle
         )
         SELECT ${message.id}, b.id, c.thread_id, r.run_id, ${message.text},
-               ${DateTime.formatIso(run.requestedAt)}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}
+               ${DateTime.formatIso(run.requestedAt)}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}, ${autoSettle}
         FROM ultra_bots b JOIN ultra_bot_chats c ON b.id = c.bot_id
         JOIN orchestration_v2_projection_runs r ON r.thread_id = c.thread_id
         WHERE c.thread_id = ${thread.id} AND b.definition = ${chat.definition}

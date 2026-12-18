@@ -25,6 +25,7 @@
       }
     ]
   ],
+  "0e02a90e03893958": "Auto-settle after run",
   "1004ba0541754f52": "Connect an environment to manage Bots.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
@@ -51,6 +52,7 @@
   "3079611f0353811f": "minutes",
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
+  "3206638940ff5e0b": "Move completed runs to Settled automatically. Failed or interrupted runs stay active.",
   "35ba446b79347ddf": "New Bot",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "New Bot",
@@ -87,6 +89,7 @@
   ],
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
+  "6742166bd11563d7": "Active Bots",
   "67d83fd9354e8cca": "No Bots found",
   "6842a370abbc5ece": ["This Bot was deleted or is not available on ", ["label"], "."],
   "69336e5ce586f3dd": "Enter a positive whole run time",

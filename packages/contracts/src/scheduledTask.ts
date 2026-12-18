@@ -280,6 +280,7 @@ export const UltraBot = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   threadMode: ScheduledTaskThreadMode,
+  autoSettle: Schema.optional(Schema.Boolean),
   scheduling: Schema.Literals(["disabled", "self", "all"]),
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   skills: Schema.optional(Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64))),
@@ -287,6 +288,11 @@ export const UltraBot = Schema.Struct({
   notifications: Schema.optional(UltraBotNotificationPolicy),
 });
 export type UltraBot = typeof UltraBot.Type;
+
+/** Auto-settle defaults on for `new_thread` runs and off for persistent single-thread Bots. */
+export function botAutoSettle(bot: Pick<UltraBot, "threadMode" | "autoSettle">): boolean {
+  return bot.autoSettle ?? bot.threadMode === "new_thread";
+}
 export const BotCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("save"), bot: UltraBot, create: Schema.Boolean }),
   Schema.Struct({

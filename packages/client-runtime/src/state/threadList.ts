@@ -28,7 +28,13 @@ import {
 export const THREAD_LIST_SETTLED_INITIAL_COUNT = 10;
 export const THREAD_LIST_SETTLED_PAGE_COUNT = 25;
 
-export type ThreadListSection = "pinned" | "active" | "working" | "snoozed" | "settled";
+export type ThreadListSection =
+  | "pinned"
+  | "active"
+  | "active-bots"
+  | "working"
+  | "snoozed"
+  | "settled";
 
 export interface EnvironmentLookup {
   readonly has: (environmentId: EnvironmentId) => boolean;
@@ -379,9 +385,11 @@ function routeThreadOnly<T extends Pick<EnvironmentThreadShell, "environmentId" 
 export interface DeriveThreadListShelvesInput<
   T extends Pick<EnvironmentThreadShell, "environmentId" | "id">,
 > {
+  readonly activeBotThreads?: readonly T[] | undefined;
   readonly workingThreads: readonly T[];
   readonly snoozedThreads: readonly T[];
   readonly settledThreads: readonly T[];
+  readonly activeBotsShelfExpanded?: boolean | undefined;
   readonly workingShelfExpanded: boolean;
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
@@ -398,6 +406,8 @@ export interface DerivedThreadListShelves<T> {
   readonly renderedSettledThreads: readonly T[];
   readonly visibleSnoozedThreads: readonly T[];
   readonly visibleWorkingThreads: readonly T[];
+  readonly visibleActiveBotThreads: readonly T[];
+  readonly activeBotsCount: number;
   readonly workingCount: number;
   readonly snoozedCount: number;
   readonly settledCount: number;
@@ -442,6 +452,11 @@ export function deriveThreadListShelves<
   const visibleSnoozedThreads = input.snoozedShelfExpanded
     ? input.snoozedThreads
     : routeThreadOnly(input.snoozedThreads, input.parkedRouteThreadKey);
+  const activeBotThreads = input.activeBotThreads ?? [];
+  const visibleActiveBotThreads =
+    input.activeBotsShelfExpanded !== false
+      ? activeBotThreads
+      : routeThreadOnly(activeBotThreads, input.workingRouteThreadKey);
   const visibleWorkingThreads = input.workingShelfExpanded
     ? input.workingThreads
     : routeThreadOnly(input.workingThreads, input.workingRouteThreadKey);
@@ -452,6 +467,8 @@ export function deriveThreadListShelves<
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleActiveBotThreads,
+    activeBotsCount: activeBotThreads.length,
     workingCount: input.workingThreads.length,
     snoozedCount: input.snoozedThreads.length,
     settledCount,

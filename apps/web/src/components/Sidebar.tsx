@@ -1,3 +1,4 @@
+import { isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -416,6 +417,7 @@ const TAG_SECTIONS_COLLAPSED_KEY = "t3code:sidebar:tag-sections-collapsed";
 const TagSectionKeys = Schema.Array(Schema.String);
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const ACTIVE_BOTS_SHELF_EXPANDED_KEY = "t3code:sidebar:active-bots-expanded";
 const ACTIVE_SHELF_EXPANDED_KEY = "t3code:sidebar:active-expanded";
 
 const inboxReturns = createInboxReturnTracker();
@@ -536,6 +538,11 @@ function useSidebarThreads(input: {
     false,
     Schema.Boolean,
   );
+  const [activeBotsShelfExpanded, setActiveBotsShelfExpanded] = useLocalStorage(
+    ACTIVE_BOTS_SHELF_EXPANDED_KEY,
+    true,
+    Schema.Boolean,
+  );
   const [storedActiveShelfExpanded, setActiveShelfExpanded] = useLocalStorage(
     ACTIVE_SHELF_EXPANDED_KEY,
     true,
@@ -605,8 +612,15 @@ function useSidebarThreads(input: {
     threadFilter,
   );
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const {
+    pinnedThreads,
+    activeThreads: allActiveThreads,
+    workingThreads,
+    snoozedThreads,
+    settledThreads,
+  } = partition;
+  const activeThreads = allActiveThreads.filter((thread) => !isBotThread(thread));
+  const activeBotThreads = allActiveThreads.filter((thread) => isBotThread(thread));
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -617,9 +631,11 @@ function useSidebarThreads(input: {
     visibleCount: settledVisibleCount,
   });
   const shelves = deriveThreadListShelves({
+    activeBotThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
+    activeBotsShelfExpanded,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -636,6 +652,7 @@ function useSidebarThreads(input: {
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleActiveBotThreads,
   } = shelves;
   const visibleActiveThreads = activeShelfExpanded
     ? activeThreads
@@ -673,6 +690,7 @@ function useSidebarThreads(input: {
     ...(projectFolders === null
       ? visibleActiveThreads
       : projectFolders.flatMap((folder) => folder.threads)),
+    ...visibleActiveBotThreads,
     ...visibleWorkingThreads,
     ...visibleSnoozedThreads,
     ...renderedSettledThreads,
@@ -683,6 +701,7 @@ function useSidebarThreads(input: {
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
     [activeThreads, "active"],
+    [activeBotThreads, "active-bots"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -695,6 +714,8 @@ function useSidebarThreads(input: {
     tagPartition: threadFilter === "all" ? rest : fullPartition,
     filterCounts,
     ...partition,
+    activeThreads,
+    activeBotThreads,
     threads,
     // Search reaches every thread, whatever the filter shows.
     searchableThreads: [
@@ -720,6 +741,8 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     setWorkingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+    activeBotsShelfExpanded,
+    toggleActiveBotsShelf: () => setActiveBotsShelfExpanded((value) => !value),
     activeShelfExpanded,
     toggleActiveShelf: () => setActiveShelfExpanded((value) => !value),
     projectFolders,
@@ -736,6 +759,7 @@ function useSidebarThreads(input: {
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleActiveBotThreads,
     visibleActiveThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
@@ -1425,6 +1449,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     pinnedThreads,
     draggableThreadKeys,
     activeThreads,
+    activeBotThreads,
     workingThreads,
     snoozedThreads,
     settledThreads,
@@ -1442,6 +1467,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     setWorkingShelfExpanded,
     toggleWorkingShelf,
+    activeBotsShelfExpanded,
+    toggleActiveBotsShelf,
     activeShelfExpanded,
     toggleActiveShelf,
     projectFolders,
@@ -1450,6 +1477,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
+    visibleActiveBotThreads,
     visibleActiveThreads,
     orderedThreadKeys: allOrderedThreadKeys,
     threadByKey,
@@ -1519,6 +1547,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       sections: [
         ["pinned", pinnedThreads],
         ["active", projectFolders === null && activeShelfExpanded ? visibleActiveThreads : []],
+        ["active-bots", activeBotsShelfExpanded ? visibleActiveBotThreads : []],
         ["working", workingShelfExpanded ? visibleWorkingThreads : []],
         ["snoozed", snoozedShelfExpanded ? visibleSnoozedThreads : []],
         ["settled", settledShelfExpanded ? renderedSettledThreads : []],
@@ -2380,7 +2409,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadFilter === "all" &&
     favoriteRows.length === 0 &&
     !hasProjectFolders &&
-    pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
+    pinnedThreads.length +
+      activeThreads.length +
+      activeBotThreads.length +
+      workingThreads.length +
+      snoozedThreads.length ===
       0 &&
     (settledCount === 0 || scopedProjectGroups.length > 0);
   const showEmptyState = useComposerDraftStore(
@@ -2441,6 +2474,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ...rowsOf(visibleActiveThreads, "active"),
         );
       }
+      if (activeBotThreads.length > 0) {
+        items.push(
+          { kind: "marker", marker: "active-bots-header" },
+          ...rowsOf(visibleActiveBotThreads, "active-bots"),
+        );
+      }
       if (workingThreads.length > 0) {
         items.push(
           { kind: "marker", marker: "working-header" },
@@ -2454,6 +2493,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !hasProjectFolders &&
       pinnedThreads.length +
         activeThreads.length +
+        activeBotThreads.length +
         workingThreads.length +
         snoozedThreads.length +
         settledCount ===
@@ -2468,6 +2508,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const activeRows = rowsOf(visibleActiveThreads, "active");
     items.push({ kind: "marker", marker: "active-placeholder" });
     items.push(...activeRows);
+    if (activeBotThreads.length > 0) {
+      items.push({ kind: "marker", marker: "active-bots-header" });
+      items.push(...rowsOf(visibleActiveBotThreads, "active-bots"));
+    }
     if (workingThreads.length > 0) {
       items.push({ kind: "marker", marker: "working-header" });
       items.push(...rowsOf(visibleWorkingThreads, "working"));
@@ -2531,6 +2575,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const listMotionPass = { layoutKey: listMotionLayoutKey, animate: listMotionAnimate };
   const shelfLayoutKey = [
     activeShelfExpanded,
+    activeBotsShelfExpanded,
     workingShelfExpanded,
     snoozedShelfExpanded,
     settledShelfExpanded,
@@ -3982,7 +4027,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
                       const isCard =
-                        section === "active" || section === "pinned" || section === "working";
+                        section === "active" ||
+                        section === "active-bots" ||
+                        section === "pinned" ||
+                        section === "working";
                       const outline = outlines.get(threadKey);
                       const rowVariant = outline
                         ? "outline"
@@ -4022,7 +4070,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           navigationParent={
                             outline?.id ??
                             folderRow ??
-                            (section === "working" || section === "snoozed" || section === "settled"
+                            (section === "active-bots" ||
+                            section === "working" ||
+                            section === "snoozed" ||
+                            section === "settled"
                               ? `shelf:${section}`
                               : undefined)
                           }
@@ -4342,12 +4393,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             />,
                           );
                           break;
+                        case "active-bots-header":
+                          items.push(
+                            <SidebarSectionHeader
+                              key="active-bots-shelf-header"
+                              marker="active-bots-header"
+                              className={cn(threadFilter !== "running" && "mt-auto")}
+                              label={gt({ context: "sidebar section" })`Active Bots`}
+                              count={activeBotThreads.length}
+                              toggle={{
+                                expanded: activeBotsShelfExpanded,
+                                onToggle: toggleActiveBotsShelf,
+                              }}
+                            />,
+                          );
+                          break;
                         case "working-header":
                           items.push(
                             <SidebarSectionHeader
                               key="working-shelf-header"
                               marker="working-header"
-                              className={cn(threadFilter !== "running" && "mt-auto")}
+                              className={cn(
+                                threadFilter !== "running" &&
+                                  activeBotThreads.length === 0 &&
+                                  "mt-auto",
+                              )}
                               label={gt({ context: "sidebar section" })`Working`}
                               count={workingThreads.length}
                               toggle={{
@@ -4362,7 +4432,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <SidebarSectionHeader
                               key="snoozed-shelf-header"
                               marker="snoozed-header"
-                              className={cn(workingThreads.length === 0 && "mt-auto")}
+                              className={cn(
+                                activeBotThreads.length + workingThreads.length === 0 && "mt-auto",
+                              )}
                               label={gt({ context: "sidebar section" })`Snoozed`}
                               count={snoozedThreads.length}
                               toggle={{
@@ -4378,7 +4450,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               key="settled-shelf-header"
                               marker="settled-header"
                               className={cn(
-                                workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
+                                activeBotThreads.length +
+                                  workingThreads.length +
+                                  snoozedThreads.length ===
+                                  0 && "mt-auto",
                               )}
                               label={gt({ context: "sidebar section" })`Settled`}
                               count={settledCount}

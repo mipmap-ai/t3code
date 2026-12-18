@@ -2167,11 +2167,33 @@ function TaskForm({
                     }
                     onSelect={(id) => {
                       if (id === "new_thread" || id === "continue" || id === "fresh_session") {
-                        setDraft((current) => ({ ...current, threadMode: id }));
+                        setDraft((current) => {
+                          const currentAutoSettle =
+                            current.autoSettle ?? current.threadMode === "new_thread";
+                          const matchesDefault =
+                            currentAutoSettle === (current.threadMode === "new_thread");
+                          return {
+                            ...current,
+                            threadMode: id,
+                            ...(matchesDefault ? { autoSettle: id === "new_thread" } : {}),
+                          };
+                        });
                       }
                     }}
                   />
                 ) : null}
+                <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+                  <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+                    {gt`Auto-settle after run`}
+                  </Text>
+                  <ThemedSwitch
+                    accessibilityLabel={gt`Auto-settle after run`}
+                    value={draft.autoSettle ?? draft.threadMode === "new_thread"}
+                    onValueChange={(autoSettle) =>
+                      setDraft((current) => ({ ...current, autoSettle }))
+                    }
+                  />
+                </View>
                 <FormField
                   label={m(msg("Maximum run time (minutes)"))}
                   placeholder={m(msg("No limit"))}

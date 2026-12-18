@@ -20,6 +20,7 @@
     ]
   ],
   "0d98f8a24dd4fd7e": "Skills (optional)",
+  "0e02a90e03893958": "Auto-settle after run",
   "0f9749e966e8230f": "Unverändert",
   "106aa337e893a76e": "Läuft, wenn eine Anfrage eintrifft",
   "116db6a9506a917c": "Auslöser-Aufgabe",
@@ -49,6 +50,16 @@
   "2b4faf9a64f7168c": "Wiederholen am",
   "2f8c7afff475f9fa": "Auslöser",
   "3079611f0353811f": "Minuten",
+  "31a44770d49b6ae1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active bot thread"],
+        "other": [["count"], " active bot threads"]
+      }
+    ]
+  ],
   "3245c3d5a462059a": [["name"], " bearbeiten"],
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Neuer Bot",
@@ -138,11 +149,13 @@
   "8df1d16b2255e3a3": "Ausführungsmodus",
   "8e946af2ec660847": "Das Zusammenführungsfenster muss eine ganze Zahl in Sekunden von 10 bis 3600 sein.",
   "90e2974b49e4d135": "Aktiviert",
+  "914f0beb0a3055ea": "Collapses the active bot threads.",
   "925848566ad490cc": "Cloud-Webhooks erfordern, dass der Absender mit Tailscale verbunden ist.",
   "96ae1a4686bba54a": "Optionale Aufgabe für diesen Auslöser",
   "975af68260d69cfa": "Diese Umgebung benötigt ein Update für Bots. Aktualisiere den Host oder wähle eine andere Umgebung.",
   "994b91007546766e": "Die Cloud stellt Ausführungen für jeden geeigneten Online-Host in die Warteschlange. Ein anderer Host benötigt eine passende Kopie dieses Bots. Bitte Ultra, eine einzurichten. Cloud-Webhooks erfordern, dass der Absender mit Tailscale verbunden ist.",
   "9b383f94f8f2773c": ["Werktags um ", ["time"]],
+  "9b66117e7ddcb1e5": "Expands the active bot threads.",
   "9be1d7c9ef31f723": "Intervallwert",
   "9d05421baf6e6d4b": "Lokal",
   "9e735f799fa2dfb1": "Wähle eine Uhrzeit und mindestens einen Tag.",
@@ -212,6 +225,7 @@
     ]
   ],
   "deee0e9781734029": "Cloud · Beliebiger geeigneter Host",
+  "df7c03d3ea5a30eb": "Active Bots",
   "e2f56531e1033f91": "Fehlgeschlagene Auslöser erneut speichern, ohne diesen Bot zu duplizieren",
   "e3bda7841c254d9e": "Diese Umgebung nutzt eine ältere Version ohne Unterstützung für einmalige Zeitpläne.",
   "e42fd25c651cf773": "Deaktiviert",

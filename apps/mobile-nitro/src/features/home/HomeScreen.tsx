@@ -181,7 +181,7 @@ import {
 } from "./ThreadListRow.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 
-type ShelfKind = "working" | "snoozed" | "settled";
+type ShelfKind = "activeBots" | "working" | "snoozed" | "settled";
 
 const SELECTION_DISMISS_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [
   "back",
@@ -242,6 +242,7 @@ type Rows = {
 };
 
 const SHELF_PREFERENCE = {
+  activeBots: "threadListActiveBotsShelfExpanded",
   working: "threadListWorkingShelfExpanded",
   snoozed: "threadListSnoozedShelfExpanded",
   settled: "threadListSettledShelfExpanded",
@@ -889,6 +890,7 @@ function ChatsContent() {
   ]);
   const {
     threadListActiveShelfExpanded: activeShelfExpanded,
+    threadListActiveBotsShelfExpanded: activeBotsShelfExpanded,
     threadListWorkingShelfExpanded: workingShelfExpanded,
     threadListSnoozedShelfExpanded: snoozedShelfExpanded,
     threadListSettledShelfExpanded: settledShelfExpanded,
@@ -911,6 +913,7 @@ function ChatsContent() {
         settledLimit: settledVisibleCount,
         now: layoutTime,
         activeShelfExpanded,
+        activeBotsShelfExpanded,
         workingShelfEnabled,
         workingShelfExpanded,
         projectFolders,
@@ -935,6 +938,7 @@ function ChatsContent() {
       settledVisibleCount,
       layoutTime,
       activeShelfExpanded,
+      activeBotsShelfExpanded,
       workingShelfEnabled,
       workingShelfExpanded,
       projectFolders,
@@ -966,6 +970,9 @@ function ChatsContent() {
         projectFolders: layout.projectFolders,
         activeCount: layout.activeCount,
         activeShelfExpanded,
+        activeBotsCount: layout.activeBotsCount,
+        activeBotsShelfExpanded,
+        activeBotsShelfHeaderIndex: layout.activeBotsShelfHeaderIndex,
         workingCount: layout.workingCount,
         workingShelfExpanded,
         workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -985,6 +992,7 @@ function ChatsContent() {
       layout,
       pendingTasks,
       activeShelfExpanded,
+      activeBotsShelfExpanded,
       workingShelfExpanded,
       snoozedShelfExpanded,
       settledShelfExpanded,
@@ -1440,11 +1448,13 @@ function ChatsContent() {
         });
       } else {
         const kind: ShelfKind =
-          entry.type === "v2-working-shelf"
-            ? "working"
-            : entry.type === "v2-snoozed-shelf"
-              ? "snoozed"
-              : "settled";
+          entry.type === "v2-active-bots-shelf"
+            ? "activeBots"
+            : entry.type === "v2-working-shelf"
+              ? "working"
+              : entry.type === "v2-snoozed-shelf"
+                ? "snoozed"
+                : "settled";
         listRows.push({
           type: "shelf",
           key: entry.key,

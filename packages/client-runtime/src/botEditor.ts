@@ -1,12 +1,13 @@
 import { Atom } from "effect/reactivity";
-import type {
-  BotCommand,
-  BotRun,
-  EnvironmentId,
-  ScheduledTask,
-  ScheduledTaskListResult,
-  ScheduledTaskUpsertInput,
-  UltraBot,
+import {
+  botAutoSettle,
+  type BotCommand,
+  type BotRun,
+  type EnvironmentId,
+  type ScheduledTask,
+  type ScheduledTaskListResult,
+  type ScheduledTaskUpsertInput,
+  type UltraBot,
 } from "@t3tools/contracts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
 import { msg } from "gt-i18n";
@@ -100,6 +101,7 @@ export type BotEditorFields = {
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
   readonly limit?: string;
+  readonly autoSettle?: boolean | undefined;
   readonly scheduling?: UltraBot["scheduling"];
   readonly skills?: readonly string[] | undefined;
   readonly cloudMode?: BotCloudMode | undefined;
@@ -147,6 +149,10 @@ export function botColor(id: string) {
 }
 
 // Thread shells only carry the launch title. Don't guess an owner after a rename or a name collision.
+export function isBotThread(thread: { readonly title: string }): boolean {
+  return thread.title.startsWith("◇ ");
+}
+
 export function threadBot(title: string, bots: readonly UltraBot[] | undefined) {
   if (!title.startsWith("◇ ")) return;
   const name = title.slice(2);
@@ -195,6 +201,7 @@ export function botPreset(action: BotAction) {
     modelSelectionIsExplicit: true,
     runtimeMode: bot.runtimeMode,
     threadMode: bot.threadMode,
+    autoSettle: botAutoSettle(bot),
     enabled: trigger || bot.enabled,
     limit: String(bot.limitMinutes ?? ""),
     scheduling: bot.scheduling,
@@ -235,6 +242,7 @@ export function saveBot(
     limitMinutes,
     scheduling: fields.scheduling ?? "disabled",
     threadMode: input.threadMode ?? "new_thread",
+    ...(fields.autoSettle !== undefined ? { autoSettle: fields.autoSettle } : {}),
     enabled: input.enabled,
     projectId: input.projectId,
     modelSelection: input.modelSelection,

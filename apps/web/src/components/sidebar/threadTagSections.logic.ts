@@ -5,7 +5,13 @@ import {
   type ThreadTagColors,
 } from "@t3tools/contracts";
 
-export type SidebarStatusSection = "pinned" | "active" | "working" | "snoozed" | "settled";
+export type SidebarStatusSection =
+  | "pinned"
+  | "active"
+  | "active-bots"
+  | "working"
+  | "snoozed"
+  | "settled";
 
 export interface TaggableSidebarThread {
   readonly key: string;
@@ -37,7 +43,12 @@ export interface SidebarTagLayout<Thread extends TaggableSidebarThread> {
 
 /** Card rows in status sections; Settled and Snoozed rows are one line. */
 function statusSectionUsesCards(section: SidebarStatusSection): boolean {
-  return section === "pinned" || section === "active" || section === "working";
+  return (
+    section === "pinned" ||
+    section === "active" ||
+    section === "active-bots" ||
+    section === "working"
+  );
 }
 
 export type SidebarTagRowSize = "card" | "slim";

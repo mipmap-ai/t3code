@@ -5,6 +5,7 @@ import {
   type RuntimeMode,
   ScheduledTaskError,
   UltraBot,
+  botAutoSettle,
   type BotCommand,
   type BotResult,
   type BotRun,
@@ -56,6 +57,7 @@ function applyBotPatch(
   const nextSkills = has("skills") ? incoming.skills : live.skills;
   const nextCloudMode = has("cloudMode") ? incoming.cloudMode : live.cloudMode;
   const nextNotifications = has("notifications") ? incoming.notifications : live.notifications;
+  const nextAutoSettle = has("autoSettle") ? incoming.autoSettle : live.autoSettle;
   return normalizeBot({
     id: live.id,
     name: has("name") ? incoming.name : live.name,
@@ -67,6 +69,7 @@ function applyBotPatch(
     runtimeMode: has("runtimeMode") ? incoming.runtimeMode : live.runtimeMode,
     interactionMode: has("interactionMode") ? incoming.interactionMode : live.interactionMode,
     threadMode: has("threadMode") ? incoming.threadMode : live.threadMode,
+    ...(nextAutoSettle === undefined ? {} : { autoSettle: nextAutoSettle }),
     scheduling: has("scheduling") ? incoming.scheduling : live.scheduling,
     limitMinutes: has("limitMinutes") ? incoming.limitMinutes : live.limitMinutes,
     ...(nextSkills === undefined ? {} : { skills: nextSkills }),
@@ -341,8 +344,9 @@ export const makeBots = Effect.gen(function* () {
         ON CONFLICT(thread_id) DO UPDATE SET source=excluded.source
         WHERE ultra_bot_chats.bot_id=excluded.bot_id`;
       if (!chat && !prior) {
-        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context)
-          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${formatBotWakeText(bot, sourceContext)})`;
+        const autoSettle = botAutoSettle(bot) ? 1 : 0;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle)
+          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${formatBotWakeText(bot, sourceContext)},${autoSettle})`;
       }
       let runId: RunId;
       if (reuse && threadId === target) {
@@ -411,17 +415,40 @@ export const makeBots = Effect.gen(function* () {
       thread_id: ThreadId;
       run_id: RunId;
       status: string;
-      limit_minutes: number;
+      limit_minutes: number | null;
+      timed_out: number;
+      auto_settle: number;
     }>`
-    SELECT b.message_id,b.thread_id,r.run_id,r.status,b.limit_minutes FROM ultra_bot_runs b
+    SELECT b.message_id,b.thread_id,r.run_id,r.status,b.limit_minutes,b.timed_out,b.auto_settle FROM ultra_bot_runs b
     LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
     JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
-    WHERE b.limit_minutes IS NOT NULL AND b.timed_out=0`;
+    WHERE (b.limit_minutes IS NOT NULL AND b.timed_out=0) OR b.auto_settle=1`;
     for (const row of rows) {
       if (["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(row.status)) {
-        yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL WHERE message_id=${row.message_id}`;
+        if (row.status === "completed" && row.timed_out === 0 && row.auto_settle === 1) {
+          const shell = yield* threads.getThreadShell(row.thread_id);
+          if (
+            shell &&
+            shell.deletedAt === null &&
+            shell.archivedAt === null &&
+            shell.pinnedAt === null &&
+            shell.settledOverride !== "settled" &&
+            shell.activeRunId === null &&
+            shell.latestRunId === row.run_id
+          ) {
+            yield* threads
+              .dispatch({
+                type: "thread.settle",
+                commandId: CommandId.make("bot-auto-settle:" + row.run_id),
+                threadId: row.thread_id,
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+          }
+        }
+        yield* sql`UPDATE ultra_bot_runs SET limit_minutes=NULL, auto_settle=0 WHERE message_id=${row.message_id}`;
         continue;
       }
+      if (row.limit_minutes === null || row.timed_out !== 0) continue;
       const shell = yield* threads.getThreadShell(row.thread_id);
       if (!shell) continue;
       const {
@@ -443,7 +470,7 @@ export const makeBots = Effect.gen(function* () {
         })
         .pipe(Effect.orElseSucceed(() => null));
       if (result?.type === "interrupt_requested")
-        yield* sql`UPDATE ultra_bot_runs SET timed_out=1 WHERE message_id=${row.message_id}`;
+        yield* sql`UPDATE ultra_bot_runs SET timed_out=1, auto_settle=0 WHERE message_id=${row.message_id}`;
     }
   });
 

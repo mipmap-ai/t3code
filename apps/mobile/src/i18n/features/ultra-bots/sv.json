@@ -20,6 +20,7 @@
     ]
   ],
   "0d98f8a24dd4fd7e": "Färdigheter (valfritt)",
+  "0e02a90e03893958": "Auto-settle after run",
   "0f9749e966e8230f": "Oförändrad",
   "106aa337e893a76e": "Körs när en begäran kommer in",
   "116db6a9506a917c": "Utlösarens uppdrag",
@@ -49,6 +50,16 @@
   "2b4faf9a64f7168c": "Upprepa på",
   "2f8c7afff475f9fa": "Utlösare",
   "3079611f0353811f": "minuter",
+  "31a44770d49b6ae1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active bot thread"],
+        "other": [["count"], " active bot threads"]
+      }
+    ]
+  ],
   "3245c3d5a462059a": ["Redigera ", ["name"]],
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Ny bot",
@@ -142,11 +153,13 @@
   "8df1d16b2255e3a3": "Körningsläge",
   "8e946af2ec660847": "Sammanfogningsfönstret måste vara hela sekunder från 10 till 3600.",
   "90e2974b49e4d135": "Aktiverad",
+  "914f0beb0a3055ea": "Collapses the active bot threads.",
   "925848566ad490cc": "Moln-webhooks kräver att avsändaren är ansluten till Tailscale.",
   "96ae1a4686bba54a": "Valfritt uppdrag för den här utlösaren",
   "975af68260d69cfa": "Miljön behöver uppdateras för att stödja botar. Uppdatera värden eller välj en annan miljö.",
   "994b91007546766e": "Molnet köar körningar för valfri behörig värd online. En annan värd behöver en matchande kopia av den här Boten. Be Ultra att konfigurera en. Molnwebhooks kräver att avsändaren är ansluten till Tailscale.",
   "9b383f94f8f2773c": ["Vardagar kl. ", ["time"]],
+  "9b66117e7ddcb1e5": "Expands the active bot threads.",
   "9be1d7c9ef31f723": "Intervallvärde",
   "9d05421baf6e6d4b": "Lokalt",
   "9e735f799fa2dfb1": "Välj en tid och minst en dag.",
@@ -216,6 +229,7 @@
     ]
   ],
   "deee0e9781734029": "Moln · Valfri behörig värd",
+  "df7c03d3ea5a30eb": "Active Bots",
   "e2f56531e1033f91": "Försök spara misslyckade utlösare igen utan att duplicera boten",
   "e3bda7841c254d9e": "Den här miljön kör en äldre version som inte stöder engångsscheman.",
   "e42fd25c651cf773": "Inaktiverad",
