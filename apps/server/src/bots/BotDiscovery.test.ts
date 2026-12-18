@@ -271,6 +271,75 @@ it.effect(
 
       expect(exact.matches.map((m) => m.botId)).toEqual(["bot-315"]);
 
+      // Explicit possessive/phrase name mentions protect duplicate Bots across semantic & lexical paths without stopword false positives.
+      const namedCandidates: ReadonlyArray<BotDiscoveryIndexedCandidate> = [
+        makeCandidate(1, "Joker", "Primary standup jokes bot.", { botId: "joker-1" }),
+        makeCandidate(2, "Joker", "Secondary backup jokes bot.", { botId: "joker-2" }),
+        makeCandidate(3, "Settings", "Audits system settings."),
+        makeCandidate(4, "Setting", "Single setting helper."),
+        makeCandidate(5, "Take", "Takes quick morning notes."),
+        makeCandidate(6, "My Bot", "General assistant."),
+        makeCandidate(7, "Router", "Checks Wi-Fi settings every morning."),
+        makeCandidate(8, "Atlas", "Maps deployment regions.", { botId: "atlas-1" }),
+      ];
+      const skewedJokerClient = mockHttpClient(({ body }) => {
+        const parsed = body as {
+          readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+        };
+        const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+        for (const [key, q] of Object.entries(parsed.questions)) {
+          answers[key] = {
+            type: "noul",
+            noul: q.instructions.includes("Primary standup jokes") ? 0.95 : 0.05,
+          };
+        }
+        return { status: 200, body: { answers } };
+      });
+      for (const query of [
+        "Joker’s settings",
+        "Take me to Joker's settings",
+        "take me to jokers settings page",
+      ]) {
+        const semanticNamed = yield* discoverBots({
+          query,
+          candidates: namedCandidates,
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, skewedJokerClient),
+          Effect.provideService(HostProcess.Environment, {
+            TYPESAFE_BASE_URL: "https://typesafe.example.test",
+            TYPESAFE_API_KEY: "fixture-key",
+          }),
+        );
+        expect(semanticNamed.source).toBe("jev");
+        expect(semanticNamed.matches.map((m) => m.botId)).toEqual(["joker-1", "joker-2"]);
+
+        const lexicalNamed = yield* discoverBots({
+          query,
+          candidates: namedCandidates,
+        }).pipe(Effect.provideService(HostProcess.Environment, {}));
+        expect(lexicalNamed.source).toBe("fallback");
+        expect(lexicalNamed.matches.map((m) => m.botId)).toEqual(["joker-1", "joker-2"]);
+      }
+      // Do not globally strip trailing "s" from names like "Atlas".
+      const atlasNotStripped = yield* discoverBots({
+        query: "take me to atla settings page",
+        candidates: namedCandidates,
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, skewedJokerClient),
+        Effect.provideService(HostProcess.Environment, {
+          TYPESAFE_BASE_URL: "https://typesafe.example.test",
+          TYPESAFE_API_KEY: "fixture-key",
+        }),
+      );
+      expect(atlasNotStripped.matches.map((m) => m.botId)).not.toContain("atlas-1");
+
+      const bareSettings = yield* discoverBots({
+        query: "Settings",
+        candidates: namedCandidates,
+      }).pipe(Effect.provideService(HostProcess.Environment, {}));
+      expect(bareSettings.source).toBe("fallback");
+      expect(bareSettings.matches.map((match) => match.botId)).toEqual(["bot-3", "bot-4", "bot-7"]);
+
       const page1 = yield* discoverBots({
         candidates: largeLibrary,
         offset: 0,

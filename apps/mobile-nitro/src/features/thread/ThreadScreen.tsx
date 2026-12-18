@@ -70,11 +70,14 @@ import {
 } from "nitro-ui-renderer";
 
 import { m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
+import { openBotSettingsTarget } from "../../navigation/rootNavigation.ts";
 import {
   SplitInspector,
   type SplitInspectorConfig,
   useCanUseInspectorSheet,
   useCanUseSplitInspector,
+  useInspectorPane,
   useOptionalSplitView,
 } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -107,6 +110,7 @@ import {
 } from "../../state/threads.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
+import { currentAppState } from "../../platform/deviceSignals.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
 import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -129,6 +133,7 @@ import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands
 import { prewarmMarkdown } from "../markdown/Markdown.tsx";
 import { PendingReviewComments } from "../review/PendingReviewComments.tsx";
 import { ThreadReviewScreen } from "../review/ThreadReviewScreen.tsx";
+import { useAppActive, useThreadBotSettingsNavigation } from "../settings/botSettingsNavigation.ts";
 import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
 import { ThreadTerminalScreen } from "../terminal/ThreadTerminalScreen.tsx";
 import { useThreadTerminalMenu } from "../terminal/useThreadTerminalMenu.ts";
@@ -393,6 +398,28 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const canUseInspectorColumn = useCanUseSplitInspector() && inspectorPreview === undefined;
   const canUseInspector = useCanUseInspectorSheet() && inspectorPreview === undefined;
   const split = useOptionalSplitView();
+  const focused = useIsFocused();
+  const appActive = useAppActive();
+  const inspectorPane = useInspectorPane();
+  useThreadBotSettingsNavigation({
+    environmentId,
+    threadId,
+    isFocused: focused,
+    isAppActive: appActive,
+    inspectorActive: inspectorPreview === undefined ? true : (inspectorPane?.active ?? false),
+    canNavigateNow: () =>
+      navigation.isFocused() &&
+      currentAppState() === "active" &&
+      (inspectorPreview === undefined || (inspectorPane?.active ?? false)),
+    onOpen: (target) => {
+      const open = () => openBotSettingsTarget(target);
+      if (inspectorPreview !== undefined && inspectorPane !== null) {
+        inspectorPane.closeAndRun(open);
+      } else {
+        open();
+      }
+    },
+  });
   const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
   const [inspectorTerminalId, setInspectorTerminalId] = useState<string | undefined>(undefined);
   const [previewTarget, setPreviewTarget] = useState<ThreadInspectorPreviewTarget | null>(null);

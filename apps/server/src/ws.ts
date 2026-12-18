@@ -82,6 +82,7 @@ import {
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
   CLIENT_CAPABILITIES_QUERY_PARAM,
   HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
@@ -1291,11 +1292,16 @@ function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   );
 }
 
-function readSettingsClient(url: URL) {
+export interface WsClientCapabilities extends ServerSettings.SettingsClient {
+  readonly botSettingsRequests?: boolean;
+}
+
+export function readWsClientCapabilities(url: URL): WsClientCapabilities {
   const capabilities = url.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [];
   return {
     secretReferences: capabilities.includes(SETTINGS_SECRET_REFERENCES_CAPABILITY),
     httpUsageLimitSources: capabilities.includes(HTTP_USAGE_LIMIT_SOURCES_CAPABILITY),
+    botSettingsRequests: capabilities.includes(BOT_SETTINGS_REQUESTS_CAPABILITY),
   };
 }
 
@@ -1401,21 +1407,33 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
 );
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: {
-    readonly threadId: ThreadId;
-    readonly afterSequence?: number;
-    readonly requestCompletionMarker?: boolean;
-    readonly acceptBoundedSnapshot?: boolean;
-    readonly acceptDeferredWork?: boolean;
-    readonly acceptDeferredTurns?: boolean;
-    readonly acceptCompactTurnItems?: boolean;
-    readonly acceptDedupedBodies?: boolean;
-    readonly acceptCompactIds?: boolean;
-    readonly acceptTextDeltas?: boolean;
-    readonly acceptCompactItemBodies?: boolean;
-    readonly acceptPrunedOffWindowMessages?: boolean;
-  }) {
+  function* (
+    input: {
+      readonly threadId: ThreadId;
+      readonly afterSequence?: number;
+      readonly requestCompletionMarker?: boolean;
+      readonly acceptBoundedSnapshot?: boolean;
+      readonly acceptDeferredWork?: boolean;
+      readonly acceptDeferredTurns?: boolean;
+      readonly acceptCompactTurnItems?: boolean;
+      readonly acceptDedupedBodies?: boolean;
+      readonly acceptCompactIds?: boolean;
+      readonly acceptTextDeltas?: boolean;
+      readonly acceptCompactItemBodies?: boolean;
+      readonly acceptPrunedOffWindowMessages?: boolean;
+    },
+    options?: {
+      readonly sessionId?: AuthSessionId;
+      readonly clientCapabilities?: Pick<WsClientCapabilities, "botSettingsRequests">;
+    },
+  ) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const botSettingsSessionId =
+      options?.clientCapabilities?.botSettingsRequests === true ? options.sessionId : undefined;
+    const botSettingsViewers =
+      botSettingsSessionId === undefined
+        ? undefined
+        : Option.getOrUndefined(yield* Effect.serviceOption(ThreadViewers.ThreadViewers));
     const dedupeBodies = input.acceptDedupedBodies === true;
     const textDeltas = input.acceptTextDeltas === true;
     const compactItemBodies = input.acceptCompactItemBodies === true;
@@ -1499,12 +1517,37 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
       liveAfterSequence: number,
-    ) =>
-      rpcInitialItems(
+    ) => {
+      const initial = rpcInitialItems(
         input.requestCompletionMarker === true
           ? [...items, { kind: "synchronized" as const }]
           : items,
-      ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
+      );
+      if (botSettingsViewers === undefined || botSettingsSessionId === undefined) {
+        return initial.pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
+      }
+      return Stream.unwrap(
+        Effect.map(
+          botSettingsViewers.openBotSettingsQueue(input.threadId, botSettingsSessionId),
+          (botSettingsQueue) =>
+            initial.pipe(
+              Stream.concat(
+                Stream.merge(
+                  eventStreamFrom(liveAfterSequence),
+                  Stream.fromQueue(botSettingsQueue).pipe(
+                    Stream.map((request): OrchestrationV2ThreadStreamItem => ({
+                      kind: "bot-settings-request",
+                      ...request,
+                    })),
+                  ),
+                  { haltStrategy: "left" },
+                ),
+              ),
+              withLiveDedupe,
+            ),
+        ),
+      );
+    };
 
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
@@ -2019,7 +2062,7 @@ export const layerWsRpc = (
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsClient: WsClientCapabilities,
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -2734,9 +2777,20 @@ export const layerWsRpc = (
                   ).pipe(Effect.provide(intakeContext)),
                 )
                 .pipe(
-                  Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
-                  ),
+                  Effect.tap((result) => {
+                    if (
+                      !result.replayed &&
+                      command.type === "message.dispatch" &&
+                      command.guestMessageId === undefined
+                    ) {
+                      threadViewers.recordUserMessageSession(
+                        command.threadId,
+                        command.messageId,
+                        currentSessionId,
+                      );
+                    }
+                    return result.replayed ? Effect.void : recordClientCommandAnalytics(command);
+                  }),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
                     if (cause._tag === "EnvironmentAuthorizationError") return cause;
@@ -3050,8 +3104,21 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   // A resumed launch is a retry of one already counted.
-                  Effect.tap((result) =>
-                    result.resumed
+                  Effect.tap((result) => {
+                    if (!result.resumed && input.initialMessage !== undefined) {
+                      const initialMessageId =
+                        input.initialMessage.messageId ??
+                        result.projection.runs[0]?.userMessageId ??
+                        result.projection.messages.find((message) => message.role === "user")?.id;
+                      if (initialMessageId !== undefined) {
+                        threadViewers.recordUserMessageSession(
+                          result.threadId,
+                          initialMessageId,
+                          currentSessionId,
+                        );
+                      }
+                    }
+                    return result.resumed
                       ? Effect.void
                       : analytics
                           .record("client.thread.started", {
@@ -3065,8 +3132,8 @@ export const layerWsRpc = (
                                 : analytics.record("client.turn.requested", originProps),
                             ),
                             Effect.ignore,
-                          ),
-                  ),
+                          );
+                  }),
                   Effect.map((result) => ({
                     ...result,
                     projection: projectThreadProjectionForWire(result.projection),
@@ -3155,7 +3222,12 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadViewers.view(input.threadId)),
-              Effect.andThen(subscribeOrchestrationV2Thread(input)),
+              Effect.andThen(
+                subscribeOrchestrationV2Thread(input, {
+                  sessionId: currentSessionId,
+                  clientCapabilities: settingsClient,
+                }),
+              ),
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput]: (input) =>
@@ -4899,7 +4971,7 @@ export const layer = Layer.unwrap(
               clientAnalyticsProps,
               serverBrowser,
               reportProfiles,
-              readSettingsClient(url.value),
+              readWsClientCapabilities(url.value),
               isDirectRouteRequest(request)
                 ? {
                     maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,

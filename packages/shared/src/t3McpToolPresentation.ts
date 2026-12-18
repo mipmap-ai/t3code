@@ -131,6 +131,11 @@ const PULL_REQUEST_SEARCH = tool(
   "pull-request",
 );
 
+const BOT_OPEN_SETTINGS = tool(
+  ["Open", "Opening", "Requested opening", "Bot settings"],
+  "schedule-list",
+);
+
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
@@ -564,6 +569,7 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (name === "t3_bots_manage" && fields?.action === "open_settings") return BOT_OPEN_SETTINGS;
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)
@@ -586,7 +592,7 @@ const ACTION_SUMMARIES: Readonly<
         ? "schedule-create"
         : action === "delete" || action === "delete_trigger"
           ? "schedule-delete"
-          : action === "inspect" || action === "history"
+          : action === "inspect" || action === "history" || action === "open_settings"
             ? "schedule-list"
             : "schedule-update",
 };

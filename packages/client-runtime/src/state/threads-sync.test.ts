@@ -1,15 +1,22 @@
 import {
+  BOT_SETTINGS_REQUESTS_CAPABILITY,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
+  CommandId,
   EnvironmentAuthorizationError,
   EnvironmentId,
   EventId,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
   MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
   OrchestrationV2ProjectedTurnItem,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RuntimeRequestId,
   RunId,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ThreadId,
   TurnItemId,
   type OrchestrationV2Subagent,
@@ -30,6 +37,7 @@ import * as Ref from "effect/Ref";
 import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
@@ -37,12 +45,19 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
+import { appendOrchestrationProtocol } from "../connection/compatibility.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import {
+  subscribeBotSettingsRequests,
+  type BotSettingsNavigationTarget,
+  type BotSettingsRequestStreamItem,
+} from "../botSettingsNavigation.ts";
+import { startThreadTurn } from "../operations/commands.ts";
 import { recordServerClock, toServerClock } from "../clock.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -90,7 +105,11 @@ const decodeProjectedTurnItem = Schema.decodeEffect(
   Schema.toCodecJson(OrchestrationV2ProjectedTurnItem),
 );
 
-type TestThreadInput = OrchestrationV2ThreadStreamItem | Error | typeof TEST_DEFECT;
+type TestThreadInput =
+  | OrchestrationV2ThreadStreamItem
+  | BotSettingsRequestStreamItem
+  | Error
+  | typeof TEST_DEFECT;
 
 function testSession(
   client: WsRpcProtocolClient,
@@ -141,6 +160,14 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   readonly getTurnItem?: (input: {
     readonly itemId: TurnItemId;
   }) => Effect.Effect<{ readonly item: OrchestrationV2TurnItem | null }>;
+  readonly dispatchCommand?: (
+    input: unknown,
+  ) => Effect.Effect<{ readonly sequence: number }, OrchestrationV2DispatchCommandError>;
+  readonly launchThread?: (input: unknown) => Effect.Effect<{
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly sequence: number;
+  }>;
   readonly streamFor?: (
     subscription: number,
   ) => Stream.Stream<OrchestrationV2ThreadStreamItem> | undefined;
@@ -155,6 +182,9 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
+  const lastSubscribeInput = yield* Ref.make<Readonly<Record<string, unknown>> | undefined>(
+    undefined,
+  );
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const removedThreads = yield* Ref.make<ReadonlyArray<ThreadId>>([]);
@@ -184,6 +214,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
           Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
           Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
+          Ref.set(lastSubscribeInput, input as Readonly<Record<string, unknown>>),
         ]).pipe(
           Effect.andThen(SubscriptionRef.updateAndGet(subscriptionCount, (count) => count + 1)),
           Effect.map(
@@ -195,6 +226,11 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
           ),
         ),
       ),
+    [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (input: unknown) =>
+      options?.dispatchCommand?.(input) ?? Effect.succeed({ sequence: 0 }),
+    [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input: unknown) =>
+      options?.launchThread?.(input) ??
+      Effect.succeed({ threadId: THREAD_ID, runId: RunId.make("run-launched"), sequence: 0 }),
     [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (input: { readonly itemId: TurnItemId }) =>
       options?.getTurnItem?.(input) ?? Effect.die("Unexpected getTurnItem request"),
   } as unknown as WsRpcProtocolClient;
@@ -326,6 +362,8 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
+    lastSubscribeInput,
+    supervisor,
     supervisorState,
     supervisorSession,
     savedThreads,
@@ -2431,5 +2469,215 @@ describe("EnvironmentThreads", () => {
       expect(yield* SubscriptionRef.get(harness.subscriptionCount)).toBe(2);
       expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(CACHED_SNAPSHOT_SEQUENCE + 4);
     }),
+  );
+
+  it.effect(
+    "opts into bot-settings-request and delivers live client-originated requests once without changing sequence or cursor",
+    () =>
+      Effect.gen(function* () {
+        const targetEnvironmentId = EnvironmentId.make("env-remote-bot-host");
+        const received: BotSettingsNavigationTarget[] = [];
+        const preSyncMessageId = MessageId.make("bot-nav-pre-sync");
+        const existingMessageId = MessageId.make("bot-nav-existing");
+        const newThreadMessageId = MessageId.make("bot-nav-new-thread");
+        const awayMessageId = MessageId.make("bot-nav-away");
+        const staleMessageId = MessageId.make("bot-nav-stale");
+        const rejectedMessageId = MessageId.make("bot-nav-rejected");
+        const otherDeviceMessageId = MessageId.make("bot-nav-other-device");
+
+        const harness = yield* makeHarness({
+          cached: BASE_PROJECTION,
+          completionMarker: true,
+          dispatchCommand: (command) =>
+            typeof command === "object" &&
+            command !== null &&
+            "messageId" in command &&
+            command.messageId === rejectedMessageId
+              ? Effect.fail(
+                  new OrchestrationV2DispatchCommandError({
+                    commandId: CommandId.make("cmd-bot-nav-rejected"),
+                    commandType: "message.dispatch",
+                    message: "Command rejected",
+                  }),
+                )
+              : Effect.succeed({ sequence: 0 }),
+        });
+        const sendTurn = (
+          messageId: MessageId,
+          bootstrap?: Parameters<typeof startThreadTurn>[0]["bootstrap"],
+        ) =>
+          startThreadTurn({
+            commandId: CommandId.make(`cmd-${messageId}`),
+            threadId: THREAD_ID,
+            message: {
+              messageId,
+              role: "user",
+              text: "Take me to Joker's settings",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            ...(bootstrap === undefined ? {} : { bootstrap }),
+          }).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, harness.supervisor),
+          );
+        const makeBotSettingsItem = (
+          messageId: MessageId,
+          botId: string,
+        ): BotSettingsRequestStreamItem => ({
+          kind: "bot-settings-request",
+          messageId,
+          environmentId: targetEnvironmentId,
+          botId,
+        });
+
+        let unsubscribe = subscribeBotSettingsRequests(
+          TARGET.environmentId,
+          THREAD_ID,
+          (target) => {
+            received.push(target);
+          },
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribe()));
+
+        yield* awaitSubscriptionCount(harness, 1);
+        const handshakeUrl = new URL(appendOrchestrationProtocol(TARGET.wsBaseUrl));
+        expect(
+          handshakeUrl.searchParams.get(CLIENT_CAPABILITIES_QUERY_PARAM)?.split(",") ?? [],
+        ).toEqual([
+          SETTINGS_SECRET_REFERENCES_CAPABILITY,
+          HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+          BOT_SETTINGS_REQUESTS_CAPABILITY,
+        ]);
+        const subscribeInput = yield* Ref.get(harness.lastSubscribeInput);
+        expect(subscribeInput).toBeDefined();
+        expect(Object.hasOwn(subscribeInput ?? {}, "acceptBotSettingsRequests")).toBe(false);
+
+        // Pre-sync items arriving before `synchronized` are ignored without changing sequence.
+        yield* sendTurn(preSyncMessageId);
+        yield* Queue.offerAll(harness.inputs, [
+          makeBotSettingsItem(preSyncMessageId, "bot-joker"),
+          synchronized(),
+        ]);
+        const initialLive = yield* awaitThreadState(
+          harness.observed,
+          (value) => value.status === "live",
+        );
+        expect(initialLive.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE);
+        expect(received).toEqual([]);
+
+        // Unmatched device ids are ignored; a throwing listener neither breaks sibling listeners nor the stream.
+        yield* sendTurn(existingMessageId);
+        const delivered = yield* Deferred.make<void>();
+        unsubscribe();
+        const unsubscribeThrowing = subscribeBotSettingsRequests(
+          TARGET.environmentId,
+          THREAD_ID,
+          () => {
+            throw new Error("listener failed");
+          },
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribeThrowing()));
+        unsubscribe = subscribeBotSettingsRequests(TARGET.environmentId, THREAD_ID, (target) => {
+          received.push(target);
+          Deferred.doneUnsafe(delivered, Exit.void);
+        });
+        yield* Queue.offerAll(harness.inputs, [
+          makeBotSettingsItem(otherDeviceMessageId, "bot-other"),
+          makeBotSettingsItem(existingMessageId, "bot-joker"),
+          makeBotSettingsItem(existingMessageId, "bot-joker"),
+        ]);
+        yield* Deferred.await(delivered);
+        unsubscribeThrowing();
+
+        // New-thread launch tracks eligibility too; re-subscribing never replays consumed items.
+        const secondDelivered = yield* Deferred.make<void>();
+        unsubscribe();
+        unsubscribe = subscribeBotSettingsRequests(TARGET.environmentId, THREAD_ID, (target) => {
+          received.push(target);
+          Deferred.doneUnsafe(secondDelivered, Exit.void);
+        });
+        yield* sendTurn(newThreadMessageId, {
+          createThread: {
+            projectId: ProjectId.make("project-1"),
+            title: "New thread",
+            modelSelection: BASE_PROJECTION.thread.modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt: "2026-06-20T00:00:00.000Z",
+          },
+        });
+        yield* Queue.offer(harness.inputs, makeBotSettingsItem(newThreadMessageId, "bot-joker-2"));
+        yield* Deferred.await(secondDelivered);
+
+        // Moving away consumes live requests silently; rejected sends and expired messages are ignored.
+        yield* sendTurn(awayMessageId);
+        unsubscribe();
+        yield* Queue.offerAll(harness.inputs, [
+          makeBotSettingsItem(awayMessageId, "bot-joker-away"),
+          titleUpdated("Away", CACHED_SNAPSHOT_SEQUENCE + 1),
+        ]);
+        yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.thread.title === "Away",
+        );
+        const rejection = yield* Effect.flip(sendTurn(rejectedMessageId));
+        expect(rejection).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+        expect(rejection).toMatchObject({
+          _tag: "OrchestrationV2DispatchCommandError",
+          commandId: "cmd-bot-nav-rejected",
+          commandType: "message.dispatch",
+          message: "Command rejected",
+        });
+
+        unsubscribe = subscribeBotSettingsRequests(TARGET.environmentId, THREAD_ID, (target) => {
+          received.push(target);
+        });
+        yield* Queue.offerAll(harness.inputs, [
+          makeBotSettingsItem(awayMessageId, "bot-joker-away"),
+          makeBotSettingsItem(rejectedMessageId, "bot-joker"),
+          titleUpdated("Before expiry", CACHED_SNAPSHOT_SEQUENCE + 2),
+        ]);
+        const beforeExpiry = yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.thread.title === "Before expiry",
+        );
+        expect(beforeExpiry.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 2);
+        expect(received).toEqual([
+          { environmentId: targetEnvironmentId, botId: "bot-joker" },
+          { environmentId: targetEnvironmentId, botId: "bot-joker-2" },
+        ]);
+
+        // Expiry is independent of disconnected listeners and send failures.
+        yield* sendTurn(staleMessageId);
+        yield* TestClock.adjust("11 minutes");
+        yield* Queue.offerAll(harness.inputs, [
+          makeBotSettingsItem(staleMessageId, "bot-joker"),
+          titleUpdated("After bot nav", CACHED_SNAPSHOT_SEQUENCE + 3),
+        ]);
+        const afterEvents = yield* awaitThreadState(
+          harness.observed,
+          (value) => Option.isSome(value.data) && value.data.value.thread.title === "After bot nav",
+        );
+        expect(afterEvents.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 3);
+        expect(received).toEqual([
+          { environmentId: targetEnvironmentId, botId: "bot-joker" },
+          { environmentId: targetEnvironmentId, botId: "bot-joker-2" },
+        ]);
+
+        // Ephemeral items never shift the reconnect resume cursor.
+        yield* harness.replaceSession;
+        yield* awaitSubscriptionCount(harness, 2);
+        expect(yield* Ref.get(harness.lastSubscribeAfterSequence)).toBe(
+          CACHED_SNAPSHOT_SEQUENCE + 3,
+        );
+      }).pipe(
+        Effect.provideService(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size)),
+        ),
+      ),
   );
 });
