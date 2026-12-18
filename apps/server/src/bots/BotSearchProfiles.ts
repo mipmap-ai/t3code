@@ -68,14 +68,14 @@ const isTextGenerationError = Schema.is(TextGenerationError);
 
 // Auth, permission, policy, billing, or hard-quota denials fail identically on retry, even with HTTP 429.
 const PERMANENT_PROVIDER_REFUSAL_RE =
-  /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient credits|credits exhausted|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
+  /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient credits|credits exhausted|no (?:remaining )?credits(?: remaining)?|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
 
 // An explicit plan block is different from an upsell alongside a temporary rate limit.
 const PLAN_REFUSAL_RE =
   /\b(?:monthly[-_ ]usage[-_ ](?:limit|cap)|plan[-_ ]upgrade[-_ ]required|upgrade[-_ ](?:(?:your|the)[-_ ])?plan[-_ ]to[-_ ](?:continue|resume|proceed))\b/iu;
 
 const TRANSIENT_RATE_LIMIT_RE =
-  /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|retry[-_ ]?after|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
+  /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
 
 const QUOTA_REFUSAL_RE = /\b(?:quota(?:[-_ ]?(?:exceeded|exhausted|limit))?|usage[-_ ]limit)\b/iu;
 
@@ -933,7 +933,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
   );
 
   const generateProfileForSnapshot = Effect.fn("BotSearchProfiles.generateProfileForSnapshot")(
-    function* (desired: DesiredBotSnapshot, tryBotExecutionFallback: boolean) {
+    function* (desired: DesiredBotSnapshot, fallbackPrimaryKey: string | null) {
       const baseSettings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -975,8 +975,11 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         }
       }
 
+      const primarySelection = modelSelection;
+      const primaryKey = `${primarySelection.instanceId}\0${primarySelection.model}`;
+
       let usedFallback = false;
-      if (tryBotExecutionFallback) {
+      if (fallbackPrimaryKey !== null && fallbackPrimaryKey === primaryKey) {
         const botSelection = desired.bot.modelSelection;
         const isDifferent =
           botSelection.instanceId !== modelSelection.instanceId ||
@@ -998,6 +1001,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         projectTitle,
       );
       const cwd = yield* resolveWorkingDirectory;
+      let dispatchedSelection = modelSelection;
 
       const generated = yield* textGeneration
         .generateThreadTitle({
@@ -1008,9 +1012,22 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
           maxTitleChars: MAX_PROFILE_CHARS,
           modelSelection,
           projectId: desired.bot.projectId,
+          onResolvedModelSelection: (resolved) => {
+            dispatchedSelection = resolved;
+          },
           ...(usedFallback ? { disableFallback: true } : {}),
         })
-        .pipe(Effect.mapError((error) => ({ error, usedFallback })));
+        .pipe(
+          Effect.mapError((error) => ({
+            error,
+            usedFallback,
+            primaryKey,
+            ranConfiguredPrimary:
+              !usedFallback &&
+              dispatchedSelection.instanceId === primarySelection.instanceId &&
+              dispatchedSelection.model === primarySelection.model,
+          })),
+        );
 
       return {
         summary: validateGeneratedBotSearchProfile(
@@ -1020,6 +1037,11 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
           redactedLiterals,
         ),
         usedFallback,
+        primaryKey,
+        ranConfiguredPrimary:
+          !usedFallback &&
+          dispatchedSelection.instanceId === primarySelection.instanceId &&
+          dispatchedSelection.model === primarySelection.model,
       };
     },
   );
@@ -1068,6 +1090,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
       }
 
       let consecutiveRateLimitFailures = 0;
+      let lastThrottledPrimaryKey: string | null = null;
       let usedBotExecutionFallback = false;
 
       for (let attempt = 0; ; attempt += 1) {
@@ -1076,45 +1099,105 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         );
         if (!stillValidBeforePermit) return;
 
-        const tryBotExecutionFallback =
+        const fallbackPrimaryKey: string | null =
           !usedBotExecutionFallback &&
-          consecutiveRateLimitFailures >= BOT_EXECUTION_FALLBACK_AFTER_RATE_LIMITS;
+          consecutiveRateLimitFailures >= BOT_EXECUTION_FALLBACK_AFTER_RATE_LIMITS
+            ? lastThrottledPrimaryKey
+            : null;
 
-        const outcome = yield* generationSemaphore.withPermits(1)(
-          Effect.gen(function* () {
-            const currentDesired = yield* stateLock.withPermits(1)(
-              Effect.sync(() =>
-                isStillCurrent(botId, fingerprint, token) ? latestDesired.get(botId) : undefined,
-              ),
-            );
-            if (currentDesired === undefined) {
-              return { _tag: "superseded" as const };
+        type AttemptOutcome =
+          | { readonly _tag: "superseded" }
+          | {
+              readonly _tag: "success";
+              readonly summary: string | null;
+              readonly usedFallback: boolean;
+              readonly primaryKey: string;
+              readonly ranConfiguredPrimary: boolean;
             }
-            return yield* generateProfileForSnapshot(currentDesired, tryBotExecutionFallback).pipe(
-              Effect.map(({ summary, usedFallback }) => ({
-                _tag: "success" as const,
-                summary,
-                usedFallback,
-              })),
-              Effect.catch((caught) => {
-                const isWrapped =
-                  typeof caught === "object" &&
-                  caught !== null &&
-                  "error" in caught &&
-                  "usedFallback" in caught;
-                return Effect.succeed({
-                  _tag: "error" as const,
-                  error: isWrapped ? caught.error : caught,
-                  usedFallback: isWrapped ? Boolean(caught.usedFallback) : false,
-                });
-              }),
-            );
-          }),
-        );
+          | {
+              readonly _tag: "error";
+              readonly error: unknown;
+              readonly usedFallback: boolean;
+              readonly primaryKey: string | null;
+              readonly ranConfiguredPrimary: boolean;
+            };
+
+        const attemptEffect: Effect.Effect<AttemptOutcome> = Effect.gen(function* () {
+          const currentDesired = yield* stateLock.withPermits(1)(
+            Effect.sync(() =>
+              isStillCurrent(botId, fingerprint, token) ? latestDesired.get(botId) : undefined,
+            ),
+          );
+          if (currentDesired === undefined) {
+            return { _tag: "superseded" as const };
+          }
+          return yield* generateProfileForSnapshot(currentDesired, fallbackPrimaryKey).pipe(
+            Effect.map(({ summary, usedFallback, primaryKey, ranConfiguredPrimary }) => ({
+              _tag: "success" as const,
+              summary,
+              usedFallback,
+              primaryKey,
+              ranConfiguredPrimary,
+            })),
+            Effect.catch((caught) => {
+              const isWrapped =
+                typeof caught === "object" &&
+                caught !== null &&
+                "error" in caught &&
+                "usedFallback" in caught;
+              return Effect.succeed({
+                _tag: "error" as const,
+                error: isWrapped ? caught.error : caught,
+                usedFallback: isWrapped ? Boolean(caught.usedFallback) : false,
+                primaryKey:
+                  isWrapped && "primaryKey" in caught && typeof caught.primaryKey === "string"
+                    ? caught.primaryKey
+                    : null,
+                ranConfiguredPrimary:
+                  isWrapped && "ranConfiguredPrimary" in caught
+                    ? Boolean(caught.ranConfiguredPrimary)
+                    : false,
+              });
+            }),
+          );
+        });
+        const outcome = yield* generationSemaphore.withPermits(1)(attemptEffect);
 
         if (outcome._tag === "superseded") return;
 
         if (outcome._tag === "success") {
+          if (outcome.summary === null && outcome.usedFallback) {
+            usedBotExecutionFallback = true;
+            const stillCurrentAfterFallback = yield* stateLock.withPermits(1)(
+              Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
+            );
+            if (!stillCurrentAfterFallback) return;
+
+            const inCooldown = attempt >= maxRetryAttempts;
+            const nextDelay = inCooldown
+              ? retryDelayForAttempt(
+                  attempt - maxRetryAttempts + 1,
+                  cooldownRetryMs,
+                  maxCooldownRetryMs,
+                )
+              : retryDelayForAttempt(attempt + 1, initialRetryMs, maxRetryMs);
+
+            yield* Effect.logWarning(
+              "Bot search profile fallback returned suspect or empty output; resuming primary retries.",
+            ).pipe(
+              Effect.annotateLogs({
+                botId,
+                fingerprintPrefix: fingerprint.slice(0, 15),
+                attempt: attempt + 1,
+                phase: inCooldown ? "cooldown" : "backoff",
+                nextRetryMs: Duration.toMillis(nextDelay),
+              }),
+            );
+
+            yield* Effect.sleep(nextDelay);
+            continue;
+          }
+
           const shouldCommit = yield* stateLock.withPermits(1)(
             Effect.sync(() => {
               if (!isStillCurrent(botId, fingerprint, token)) return "stale" as const;
@@ -1160,9 +1243,21 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         }
         const retryable = outcome.usedFallback ? true : isRetryableFailure(outcome.error);
         if (!outcome.usedFallback && retryable) {
-          consecutiveRateLimitFailures = isTransientRateLimitFailure(outcome.error)
-            ? consecutiveRateLimitFailures + 1
-            : 0;
+          if (
+            outcome.ranConfiguredPrimary &&
+            outcome.primaryKey !== null &&
+            isTransientRateLimitFailure(outcome.error)
+          ) {
+            if (outcome.primaryKey === lastThrottledPrimaryKey) {
+              consecutiveRateLimitFailures += 1;
+            } else {
+              lastThrottledPrimaryKey = outcome.primaryKey;
+              consecutiveRateLimitFailures = 1;
+            }
+          } else {
+            lastThrottledPrimaryKey = null;
+            consecutiveRateLimitFailures = 0;
+          }
         }
         const stillCurrentOnError = yield* stateLock.withPermits(1)(
           Effect.sync(() => {

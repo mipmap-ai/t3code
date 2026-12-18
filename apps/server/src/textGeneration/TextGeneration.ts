@@ -46,7 +46,14 @@ export type {
 export interface ServerThreadTitleGenerationInput extends ThreadTitleGenerationInput {
   /** When true, fail instead of silently rerouting to another provider/model if the requested selection is unavailable or exhausted. */
   readonly disableFallback?: boolean | undefined;
+  /** Optional observer called with the final resolved selection right before provider dispatch. */
+  readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
 }
+
+export const DisableModelFallback = Context.Reference<boolean>(
+  "t3/textGeneration/DisableModelFallback",
+  { defaultValue: () => false },
+);
 
 export interface ServerTextGeneration extends Omit<ProviderTextGeneration, "generateThreadTitle"> {
   readonly generateThreadTitle: (
@@ -99,7 +106,10 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
-    options?: { readonly disableFallback?: boolean | undefined },
+    options?: {
+      readonly disableFallback?: boolean | undefined;
+      readonly onResolvedModelSelection?: ((selection: ModelSelection) => void) | undefined;
+    },
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
@@ -108,6 +118,7 @@ export const make = Effect.gen(function* () {
       textGenerator !== undefined &&
       operation !== "generateReviewGuide"
     ) {
+      options?.onResolvedModelSelection?.(selection);
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
@@ -240,12 +251,16 @@ export const make = Effect.gen(function* () {
           "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
-    return yield* installationGate.execute(
+    options?.onResolvedModelSelection?.(selection);
+    const dispatch = installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
         Effect.flatMap((service) => invoke(service, selection)),
       ),
     );
+    return yield* options?.disableFallback === true
+      ? Effect.provideService(dispatch, DisableModelFallback, true)
+      : dispatch;
   });
   return TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
@@ -292,7 +307,7 @@ export const make = Effect.gen(function* () {
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
-      const { disableFallback, ...providerInput } = input;
+      const { disableFallback, onResolvedModelSelection, ...providerInput } = input;
       return generate(
         "generateThreadTitle",
         providerInput.modelSelection,
@@ -313,7 +328,7 @@ export const make = Effect.gen(function* () {
               modelSelection,
             });
           }),
-        { disableFallback },
+        { disableFallback, onResolvedModelSelection },
       );
     }),
   });

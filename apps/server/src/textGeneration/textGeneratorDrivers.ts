@@ -44,13 +44,36 @@ const MAX_MODEL_PAGES = 10;
 const MAX_ERROR_DETAIL_LENGTH = 300;
 
 const ApiErrorBody = Schema.Struct({
-  error: Schema.Struct({ message: Schema.String }),
+  error: Schema.Struct({
+    message: Schema.optional(Schema.NullOr(Schema.String)),
+    code: Schema.optional(Schema.NullOr(Schema.String)),
+    type: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
-const describeStatus = (label: string, status: number, message: string | undefined) => {
-  const reason =
-    status === 401 || status === 403
+const isInsufficientQuotaApiError = (
+  error:
+    | {
+        readonly code?: string | null | undefined;
+        readonly type?: string | null | undefined;
+      }
+    | undefined,
+): boolean => {
+  const code = error?.code?.trim().toLowerCase();
+  const type = error?.type?.trim().toLowerCase();
+  return code === "insufficient_quota" || type === "insufficient_quota";
+};
+
+const describeStatus = (
+  label: string,
+  status: number,
+  message: string | undefined,
+  insufficientQuota = false,
+) => {
+  const reason = insufficientQuota
+    ? "reported insufficient quota"
+    : status === 401 || status === 403
       ? "rejected the API key"
       : status === 404
         ? "couldn't find that model or endpoint"
@@ -96,11 +119,17 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
   );
   const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
   if (response.status < 200 || response.status >= 300) {
-    const message = decodeApiErrorBody(body).pipe((option) =>
-      option._tag === "Some" ? option.value.error.message : undefined,
+    const apiError = decodeApiErrorBody(body).pipe((option) =>
+      option._tag === "Some" ? option.value.error : undefined,
     );
+    const message = apiError?.message ?? undefined;
     return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
+      detail: describeStatus(
+        label,
+        response.status,
+        message,
+        isInsufficientQuotaApiError(apiError),
+      ),
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
