@@ -9,8 +9,25 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import {
+  createEmptyBotTriggerDraft,
+  taskToBotTriggerDraft,
+} from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  addBotSkill,
+  applyBotSaveResult,
+  commitBotTriggerList,
+  countInvalidBotTriggers,
+  isBotFieldsDirty,
+  mergeLiveWebhookFields,
+  normalizeFriendlyBotTrigger,
+  removeBotTriggerFromList,
+  toggleBotSkill,
+} from "./botFormHelpers";
+import {
   changeDraftProject,
+  createDraft,
   editDraft,
+  hasScheduledTaskDraftChanges,
   scheduledTaskDefaultModel,
   DEFAULT_SCHEDULE,
   scheduleDraftForTask,
@@ -182,5 +199,189 @@ describe("scheduled task worktree base", () => {
     const moved = changeDraftProject(bound, other);
     expect(moved.threadId).toBeNull();
     expect(changeDraftProject(moved, rootTask.projectId).threadId).toBe("thread-bound");
+  });
+});
+
+describe("bot editor trigger & skill helpers", () => {
+  it("tracks dirty triggers, explicit removals, skills, cloudMode, and partial-save retries", () => {
+    const base = createDraft(ProjectId.make("project"), {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+    });
+    const persisted = taskToBotTriggerDraft({
+      id: ScheduledTaskId.make("trig-1"),
+      botId: "bot-1",
+      title: "Morning",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60 * 60_000 },
+      projectId: ProjectId.make("project"),
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    });
+    const fresh = createEmptyBotTriggerDraft(() => "trig-2", {
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    // Untouched commit keeps persisted trigger clean; edit marks it dirty.
+    expect(commitBotTriggerList([persisted], 0, { ...persisted })[0]?.dirty).toBe(false);
+    expect(commitBotTriggerList([persisted], 0, { ...persisted, name: "Updated" })[0]?.dirty).toBe(
+      true,
+    );
+
+    // Removing unsaved draft emits no server delete; removing persisted trigger records explicit removal.
+    expect(removeBotTriggerFromList([fresh], [], 0, "Every 30 minutes").removed).toEqual([]);
+    expect(removeBotTriggerFromList([persisted, fresh], [], 0, "Morning").removed).toEqual([
+      { id: "trig-1", title: "Morning" },
+    ]);
+
+    // Draft change detection covers skills, cloudMode, triggers, and removals.
+    const initialBotDraft = { ...base, bot: null, botTriggers: [persisted], skills: [] };
+    expect(
+      hasScheduledTaskDraftChanges(initialBotDraft, {
+        ...initialBotDraft,
+        skills: addBotSkill(initialBotDraft.skills, "code-review"),
+      }),
+    ).toBe(true);
+    expect(
+      hasScheduledTaskDraftChanges(initialBotDraft, {
+        ...initialBotDraft,
+        cloudMode: "pinned",
+      }),
+    ).toBe(true);
+    expect(toggleBotSkill(["code-review"], "CODE-REVIEW")).toEqual([]);
+
+    // Partial save persists Bot and clears dirty only for succeeded trigger; retry sees bot unchanged.
+    const savedBot = {
+      id: "bot-1",
+      name: "Helper",
+      instructions: "Help",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const afterPartial = applyBotSaveResult(
+      {
+        ...base,
+        bot: null,
+        botBaseline: null,
+        botTriggers: [{ ...persisted, dirty: true }, fresh],
+        removedBotTriggerIds: [],
+      },
+      savedBot,
+      {
+        botSaved: true,
+        botError: null,
+        savedTriggerIds: [persisted.id],
+        deletedTriggerIds: [],
+        failures: [
+          {
+            triggerId: fresh.id,
+            title: "Every 30 minutes",
+            action: "upsert",
+            message: "Network timeout",
+          },
+        ],
+      },
+    );
+    expect(afterPartial.bot).toEqual(savedBot);
+    expect(isBotFieldsDirty(afterPartial.botBaseline, savedBot)).toBe(false);
+    expect(afterPartial.botTriggers?.[0]).toMatchObject({ persisted: true, dirty: false });
+    expect(afterPartial.botTriggers?.[1]).toMatchObject({ persisted: false, dirty: true });
+    expect(afterPartial.botTriggerErrors?.[fresh.id]).toBe("Network timeout");
+    expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
+  });
+
+  it("preserves live webhook signatures, updates savedRunAt on partial save, skips clean past once triggers, and normalizes 360 min to 6 hours", () => {
+    const unsignedWebhook: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-wh"),
+      botId: "bot-1",
+      title: "Hook",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "webhook", signature: null, maxDeliveryAgeMinutes: null, dedupe: {} },
+      projectId: ProjectId.make("project"),
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      webhook: { path: "/hooks/trig-wh", url: null, hasSecret: false },
+    };
+    const baseline = taskToBotTriggerDraft(unsignedWebhook);
+    const liveSigned: ScheduledTask = {
+      ...unsignedWebhook,
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+        maxDeliveryAgeMinutes: 30,
+        dedupe: { replayKey: "{{headers.id}}" },
+      },
+      webhook: { path: "/hooks/trig-wh", url: null, hasSecret: true },
+    };
+    const merged = mergeLiveWebhookFields({ ...baseline, name: "Renamed" }, liveSigned, baseline);
+    expect(merged).toMatchObject({
+      signatureEnabled: true,
+      signatureHeader: "x-hub-signature-256",
+      signatureEncoding: "hex",
+      signaturePrefix: "sha256=",
+      hasStoredSecret: true,
+      maxDeliveryAgeMinutes: "30",
+      replayKey: "{{headers.id}}",
+    });
+
+    const threeSixty = createEmptyBotTriggerDraft(() => "trig-360", {
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    expect(
+      normalizeFriendlyBotTrigger({
+        ...threeSixty,
+        intervalAmount: "360",
+        intervalUnit: "minutes",
+      }),
+    ).toMatchObject({ intervalAmount: "6", intervalUnit: "hours" });
+
+    // Clean persisted once trigger whose time has passed must not block retrying another trigger.
+    const cleanPastOnce = {
+      ...createEmptyBotTriggerDraft(() => "trig-once", {
+        mode: "once",
+        nowMs: Date.parse("2026-12-17T09:00:00Z"),
+      }),
+      persisted: true,
+      dirty: false,
+      savedRunAt: "2026-12-17T10:00:00.000Z",
+    };
+    expect(
+      countInvalidBotTriggers([cleanPastOnce], {
+        nowMs: Date.parse("2026-12-17T12:00:00Z"),
+        offersOnce: true,
+      }),
+    ).toBe(0);
   });
 });

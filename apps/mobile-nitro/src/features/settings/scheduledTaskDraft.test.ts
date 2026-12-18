@@ -1,5 +1,22 @@
 import { botPreset } from "@t3tools/client-runtime/bot-editor";
+import {
+  createEmptyBotTriggerDraft,
+  taskToBotTriggerDraft,
+} from "@t3tools/client-runtime/bot-trigger-draft";
 import { describe, expect, it } from "@effect/vitest";
+import { initializeGT, m } from "gt-i18n";
+import {
+  addBotSkill,
+  applyBotSaveResult,
+  commitBotTriggerList,
+  countInvalidBotTriggers,
+  isBotFieldsDirty,
+  mergeLiveWebhookFields,
+  normalizeFriendlyBotTrigger,
+  removeBotTriggerFromList,
+  toggleBotSkill,
+} from "./botFormHelpers.ts";
+import { describeSchedule } from "./scheduledTaskForm.ts";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   DEFAULT_SERVER_SETTINGS,
@@ -178,5 +195,222 @@ describe("scheduledTaskDraft", () => {
     expect(
       hasScheduledTaskDraftChanges(initial, { ...initial, runtimeMode: "approval-required" }),
     ).toBe(true);
+    expect(
+      hasScheduledTaskDraftChanges(initial, {
+        ...initial,
+        skills: addBotSkill(initial.skills, "review"),
+      }),
+    ).toBe(true);
+    expect(hasScheduledTaskDraftChanges(initial, { ...initial, cloudMode: "any" })).toBe(true);
+    expect(toggleBotSkill(["review"], "REVIEW")).toEqual([]);
+  });
+
+  it("tracks Bot triggers, explicit removals, and partial-save retry state cleanly", () => {
+    const base = createDraft(projectA, selection);
+    const persisted = taskToBotTriggerDraft({
+      id: ScheduledTaskId.make("trig-1"),
+      botId: "bot-1",
+      title: "Morning",
+      prompt: "Check logs",
+      enabled: true,
+      schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
+      projectId: projectA,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    });
+    const fresh = createEmptyBotTriggerDraft(() => "trig-2", {
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    expect(commitBotTriggerList([persisted], 0, { ...persisted })[0]?.dirty).toBe(false);
+    expect(
+      commitBotTriggerList([persisted], 0, { ...persisted, name: "Weekday check" })[0]?.dirty,
+    ).toBe(true);
+    expect(removeBotTriggerFromList([fresh], [], 0, "Every 30 minutes").removed).toEqual([]);
+    expect(removeBotTriggerFromList([persisted, fresh], [], 0, "Morning").removed).toEqual([
+      { id: "trig-1", title: "Morning" },
+    ]);
+
+    const savedBot = {
+      id: "bot-1",
+      name: "Monitor",
+      instructions: "Watch alerts",
+      description: "",
+      enabled: true,
+      projectId: projectA,
+      modelSelection: selection,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+      skills: ["review"],
+      cloudMode: "pinned" as const,
+    };
+    const afterPartial = applyBotSaveResult(
+      {
+        ...base,
+        bot: null,
+        botBaseline: null,
+        botTriggers: [{ ...persisted, dirty: true }, fresh],
+        removedBotTriggerIds: [{ id: ScheduledTaskId.make("trig-del"), title: "Old" }],
+      },
+      savedBot,
+      {
+        botSaved: true,
+        botError: null,
+        savedTriggerIds: [persisted.id],
+        deletedTriggerIds: [ScheduledTaskId.make("trig-del")],
+        failures: [
+          {
+            triggerId: fresh.id,
+            title: "Every 30 minutes",
+            action: "upsert",
+            message: "Server unavailable",
+          },
+        ],
+      },
+    );
+    expect(afterPartial.bot).toEqual(savedBot);
+    expect(isBotFieldsDirty(afterPartial.botBaseline, savedBot)).toBe(false);
+    expect(afterPartial.removedBotTriggerIds).toEqual([]);
+    expect(afterPartial.botTriggers?.[0]).toMatchObject({ persisted: true, dirty: false });
+    expect(afterPartial.botTriggers?.[1]).toMatchObject({ persisted: false, dirty: true });
+    expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
+  });
+
+  it("preserves live webhook auth, updates savedRunAt on partial once save, and uses friendly 6-hour interval summaries", async () => {
+    await initializeGT({ defaultLocale: "en", locales: ["en"] });
+    const unsignedWebhook: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-wh"),
+      botId: "bot-1",
+      title: "Hook",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "webhook", signature: null, maxDeliveryAgeMinutes: null, dedupe: {} },
+      projectId: projectA,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      webhook: { path: "/hooks/trig-wh", url: null, hasSecret: false },
+    };
+    const baseline = taskToBotTriggerDraft(unsignedWebhook);
+    const liveSigned: ScheduledTask = {
+      ...unsignedWebhook,
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+        maxDeliveryAgeMinutes: 60,
+        dedupe: { coalesceKey: "{{body.id}}" },
+      },
+      webhook: { path: "/hooks/trig-wh", url: null, hasSecret: true },
+    };
+    const merged = mergeLiveWebhookFields({ ...baseline, name: "Renamed" }, liveSigned, baseline);
+    expect(merged).toMatchObject({
+      signatureEnabled: true,
+      signatureHeader: "x-hub-signature-256",
+      hasStoredSecret: true,
+      maxDeliveryAgeMinutes: "60",
+      coalesceKey: "{{body.id}}",
+    });
+
+    const onceDraft = createEmptyBotTriggerDraft(() => "trig-once", {
+      mode: "once",
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    const failedDraft = createEmptyBotTriggerDraft(() => "trig-fail", {
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    const savedBot = {
+      id: "bot-1",
+      name: "Monitor",
+      instructions: "Watch alerts",
+      description: "",
+      enabled: true,
+      projectId: projectA,
+      modelSelection: selection,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const afterPartial = applyBotSaveResult(
+      {
+        ...createDraft(projectA, selection),
+        bot: null,
+        botBaseline: null,
+        botTriggers: [onceDraft, failedDraft],
+        removedBotTriggerIds: [],
+      },
+      savedBot,
+      {
+        botSaved: true,
+        botError: null,
+        savedTriggerIds: [onceDraft.id],
+        deletedTriggerIds: [],
+        failures: [
+          {
+            triggerId: failedDraft.id,
+            title: "Every 30 minutes",
+            action: "upsert",
+            message: "Timeout",
+          },
+        ],
+      },
+      undefined,
+      { [onceDraft.id]: { savedRunAt: "2026-12-17T10:00:00.000Z" } },
+    );
+    expect(afterPartial.botTriggers?.[0]).toMatchObject({
+      persisted: true,
+      dirty: false,
+      savedRunAt: "2026-12-17T10:00:00.000Z",
+    });
+    // Past scheduled time for the already-saved once trigger must not block retrying failedDraft.
+    expect(
+      countInvalidBotTriggers(afterPartial.botTriggers ?? [], {
+        nowMs: Date.parse("2026-12-17T12:00:00Z"),
+        offersOnce: true,
+      }),
+    ).toBe(0);
+
+    // Friendly interval summary: 360 min -> 6 hours in both editor draft and Bot list description.
+    expect(
+      normalizeFriendlyBotTrigger({
+        ...failedDraft,
+        intervalAmount: "360",
+        intervalUnit: "minutes",
+      }),
+    ).toMatchObject({ intervalAmount: "6", intervalUnit: "hours" });
+    expect(
+      describeSchedule(
+        { schedule: { type: "interval", everyMs: 360 * 60_000 }, nextRunAt: null },
+        undefined,
+        m,
+        "en-US",
+      ),
+    ).toBe("Every 6 hours");
   });
 });

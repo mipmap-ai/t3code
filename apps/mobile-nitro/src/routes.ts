@@ -350,6 +350,11 @@ export type SettingsRoutes = {
   };
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
+  ScheduledTaskTrigger: {
+    readonly index: number;
+    readonly botName: string;
+    readonly environmentLabel: string;
+  };
   Projects: undefined;
   Project: { readonly groupKey: string };
   About: undefined;

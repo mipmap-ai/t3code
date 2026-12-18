@@ -37,6 +37,7 @@ import { NotificationsScreen } from "./NotificationsScreen.tsx";
 import { ChatScreen, GeneralScreen, KeyboardScreen, LanguageScreen } from "./PreferencePages.tsx";
 import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
 import { ProvidersScreen } from "./ProvidersScreen.tsx";
+import { ScheduledTaskTriggerScreen } from "./BotTriggerScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
@@ -86,6 +87,7 @@ const StandardSourceControlProviderScreen = standardSettings(SourceControlProvid
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
+const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
 const StandardProjectScreen = standardSettings(ProjectScreen);
 const StandardAboutScreen = standardSettings(AboutScreen);
@@ -267,6 +269,13 @@ export function SettingsTab() {
         name="ScheduledTaskThread"
         component={ScheduledTaskThreadScreen}
         options={{ title: m(msg("Destination")) }}
+      />
+      <SettingsStack.Screen
+        name="ScheduledTaskTrigger"
+        component={StandardScheduledTaskTriggerScreen}
+        options={({ route }) => ({
+          title: route.params.index < 0 ? m(msg("New trigger")) : m(msg("Edit trigger")),
+        })}
       />
       <SettingsStack.Screen
         name="Projects"

@@ -101,6 +101,7 @@ export type SettingsLinkScreen =
         | "ScheduledTask"
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"
+        | "ScheduledTaskTrigger"
         | "Project"
         | "LicenseDetail"
         | "OverflowChats"
