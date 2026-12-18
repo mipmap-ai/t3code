@@ -186,6 +186,7 @@ export function useThreadListV2(input: {
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
   readonly activeShelfExpanded?: boolean;
+  readonly activeBotsShelfExpanded?: boolean;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListV2ProjectFolders | null;
@@ -326,6 +327,7 @@ export function useThreadListV2(input: {
         settledLimit: input.settledLimit,
         now: layoutTime,
         activeShelfExpanded: input.activeShelfExpanded,
+        activeBotsShelfExpanded: input.activeBotsShelfExpanded,
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
@@ -364,6 +366,7 @@ export function useThreadListV2(input: {
       input.settledLimit,
       layoutTime,
       input.activeShelfExpanded,
+      input.activeBotsShelfExpanded,
       workingShelfEnabled,
       input.workingShelfExpanded,
       projectFolders,
@@ -422,6 +425,9 @@ export function useThreadListV2(input: {
       projectFolders: layout.projectFolders,
       activeCount: layout.activeCount,
       activeShelfExpanded: input.activeShelfExpanded,
+      activeBotsCount: layout.activeBotsCount,
+      activeBotsShelfExpanded: input.activeBotsShelfExpanded,
+      activeBotsShelfHeaderIndex: layout.activeBotsShelfHeaderIndex,
       workingCount: layout.workingCount,
       workingShelfExpanded: input.workingShelfExpanded,
       workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -446,6 +452,7 @@ export function useThreadListV2(input: {
     layout,
     pendingTasks,
     input.activeShelfExpanded,
+    input.activeBotsShelfExpanded,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
     input.settledShelfExpanded,

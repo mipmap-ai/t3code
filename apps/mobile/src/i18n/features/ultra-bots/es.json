@@ -20,6 +20,7 @@
     ]
   ],
   "0d98f8a24dd4fd7e": "Habilidades (opcional)",
+  "0e02a90e03893958": "Auto-settle after run",
   "0f9749e966e8230f": "Sin cambios",
   "106aa337e893a76e": "Se ejecuta cuando llega una solicitud",
   "116db6a9506a917c": "Asignación del disparador",
@@ -49,6 +50,16 @@
   "2b4faf9a64f7168c": "Repetir en",
   "2f8c7afff475f9fa": "Disparadores",
   "3079611f0353811f": "minutos",
+  "31a44770d49b6ae1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active bot thread"],
+        "other": [["count"], " active bot threads"]
+      }
+    ]
+  ],
   "3245c3d5a462059a": ["Editar ", ["name"]],
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Nuevo bot",
@@ -138,11 +149,13 @@
   "8df1d16b2255e3a3": "Modo de ejecución",
   "8e946af2ec660847": "La ventana de agrupación debe ser un número entero de segundos entre 10 y 3600.",
   "90e2974b49e4d135": "Activado",
+  "914f0beb0a3055ea": "Collapses the active bot threads.",
   "925848566ad490cc": "Los webhooks en la nube requieren que el remitente esté conectado a Tailscale.",
   "96ae1a4686bba54a": "Asignación opcional para este disparador",
   "975af68260d69cfa": "Este entorno necesita una actualización para admitir Bots. Actualiza el servidor o elige otro entorno.",
   "994b91007546766e": "La nube pone en cola las ejecuciones para cualquier host en línea apto. Otro host necesita una copia coincidente de este Bot. Pídele a Ultra que configure una. Los webhooks en la nube requieren que el remitente esté conectado a Tailscale.",
   "9b383f94f8f2773c": ["Días laborables a las ", ["time"]],
+  "9b66117e7ddcb1e5": "Expands the active bot threads.",
   "9be1d7c9ef31f723": "Cantidad de intervalo",
   "9d05421baf6e6d4b": "Local",
   "9e735f799fa2dfb1": "Elige una hora y al menos un día.",
@@ -212,6 +225,7 @@
     ]
   ],
   "deee0e9781734029": "Nube · Cualquier host elegible",
+  "df7c03d3ea5a30eb": "Active Bots",
   "e2f56531e1033f91": "Reintenta guardar los disparadores fallidos sin duplicar este Bot",
   "e3bda7841c254d9e": "Este entorno ejecuta una versión anterior que no admite programaciones únicas.",
   "e42fd25c651cf773": "Desactivado",

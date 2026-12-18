@@ -150,6 +150,7 @@ import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
 import Migration0137 from "./Migrations/137_UltraBotCloudSyncState.ts";
 import Migration0138 from "./Migrations/138_UltraBotSearchProfiles.ts";
 import Migration0139 from "./Migrations/139_UltraBotConversations.ts";
+import Migration0140 from "./Migrations/140_UltraBotAutoSettle.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -292,6 +293,7 @@ const migrationEntries = [
   [137, "UltraBotCloudSyncState", Migration0137],
   [138, "UltraBotSearchProfiles", Migration0138],
   [139, "UltraBotConversations", Migration0139],
+  [140, "UltraBotAutoSettle", Migration0140],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

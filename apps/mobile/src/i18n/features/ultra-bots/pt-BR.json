@@ -20,6 +20,7 @@
     ]
   ],
   "0d98f8a24dd4fd7e": "Habilidades (opcional)",
+  "0e02a90e03893958": "Auto-settle after run",
   "0f9749e966e8230f": "Inalterado",
   "106aa337e893a76e": "Executa quando uma solicitação chega",
   "116db6a9506a917c": "Tarefa do gatilho",
@@ -49,6 +50,16 @@
   "2b4faf9a64f7168c": "Repetir em",
   "2f8c7afff475f9fa": "Gatilhos",
   "3079611f0353811f": "minutos",
+  "31a44770d49b6ae1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active bot thread"],
+        "other": [["count"], " active bot threads"]
+      }
+    ]
+  ],
   "3245c3d5a462059a": ["Editar ", ["name"]],
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Novo bot",
@@ -138,11 +149,13 @@
   "8df1d16b2255e3a3": "Modo de execução",
   "8e946af2ec660847": "A janela de agrupamento deve ser um número inteiro de segundos entre 10 e 3600.",
   "90e2974b49e4d135": "Ativado",
+  "914f0beb0a3055ea": "Collapses the active bot threads.",
   "925848566ad490cc": "Webhooks na nuvem exigem que o remetente esteja conectado ao Tailscale.",
   "96ae1a4686bba54a": "Tarefa opcional para este gatilho",
   "975af68260d69cfa": "Este ambiente precisa de uma atualização para usar Bots. Atualize o host ou escolha outro ambiente.",
   "994b91007546766e": "A nuvem coloca execuções na fila para qualquer host online elegível. Outro host precisa de uma cópia correspondente deste Bot. Peça ao Ultra para configurar uma. Os webhooks na nuvem exigem que o remetente esteja conectado ao Tailscale.",
   "9b383f94f8f2773c": ["Dias úteis às ", ["time"]],
+  "9b66117e7ddcb1e5": "Expands the active bot threads.",
   "9be1d7c9ef31f723": "Valor do intervalo",
   "9d05421baf6e6d4b": "Local",
   "9e735f799fa2dfb1": "Escolha um horário e pelo menos um dia.",
@@ -212,6 +225,7 @@
     ]
   ],
   "deee0e9781734029": "Nuvem · Qualquer host elegível",
+  "df7c03d3ea5a30eb": "Active Bots",
   "e2f56531e1033f91": "Tente salvar novamente os gatilhos com falha sem duplicar este Bot",
   "e3bda7841c254d9e": "Este ambiente executa uma versão antiga que não oferece suporte a agendamentos únicos.",
   "e42fd25c651cf773": "Desativado",

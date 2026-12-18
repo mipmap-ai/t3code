@@ -2271,7 +2271,17 @@ function ScheduledTaskEditor(props: {
                         )}
                         onSelect={(id) => {
                           if (id === "new_thread" || id === "continue" || id === "fresh_session") {
-                            updateDraft((current) => ({ ...current, threadMode: id }));
+                            updateDraft((current) => {
+                              const currentAutoSettle =
+                                current.autoSettle ?? current.threadMode === "new_thread";
+                              const matchesDefault =
+                                currentAutoSettle === (current.threadMode === "new_thread");
+                              return {
+                                ...current,
+                                threadMode: id,
+                                ...(matchesDefault ? { autoSettle: id === "new_thread" } : {}),
+                              };
+                            });
                           }
                         }}
                       />
@@ -2279,6 +2289,26 @@ function ScheduledTaskEditor(props: {
                   }
                 />
               ) : null}
+              <View
+                key="auto-settle"
+                layout={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  minHeight: 52,
+                  paddingLeft: 18,
+                  paddingRight: 18,
+                }}
+              >
+                <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+                  {m(msg("Auto-settle after run"))}
+                </Text>
+                <Switch
+                  value={draft.autoSettle ?? draft.threadMode === "new_thread"}
+                  disabled={disabled}
+                  onChange={(autoSettle) => updateDraft((current) => ({ ...current, autoSettle }))}
+                />
+              </View>
               <FormField
                 key="limit"
                 label={m(msg("Maximum run time (minutes)"))}

@@ -144,6 +144,7 @@ const BotDetailsSchema = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   threadMode: ScheduledTaskThreadMode,
+  autoSettle: Schema.Boolean,
   scheduling: BotSchedulingSchema,
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   triggers: Schema.Array(BotTriggerInspectSchema),
@@ -182,6 +183,10 @@ export const BotManageInput = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
+  autoSettle: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Auto-settle the Bot thread after a clean run. Defaults to true for new_thread and false for one-thread modes.",
+  }),
   scheduling: Schema.optional(BotSchedulingSchema),
   limitMinutes: Schema.optional(
     Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
