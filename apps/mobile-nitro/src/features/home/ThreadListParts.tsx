@@ -19,6 +19,7 @@ import { useTheme, type Theme } from "../../ui/theme.ts";
 const ACTIVE_LABEL = msg({ context: "thread list section" })`Active`;
 
 const SHELF_LABELS = {
+  activeBots: msg({ context: "thread list section" })`Active Bots`,
   working: msg({ context: "thread list section" })`Working`,
   snoozed: msg({ context: "thread list section" })`Snoozed`,
   settled: msg({ context: "thread list section" })`Settled`,
@@ -134,6 +135,7 @@ export function ShelfHeader(props: {
   const m = useMessages();
   const sidebarPane = props.sidebarPane === true;
   const edge = sidebarPane ? SIDEBAR_EDGE_INSET : 20;
+  const isActiveBots = props.kind === "activeBots";
   const isWorking = props.kind === "working";
   const isSnoozed = props.kind === "snoozed";
   const isSettled = props.kind === "settled";
@@ -141,6 +143,10 @@ export function ShelfHeader(props: {
   const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
   const ruleColor = sidebarPane ? theme.drawerBorder : theme.border;
   const chevronColor = sidebarPane ? theme.drawerForegroundMuted : theme.secondary;
+  const activeBotsPillBg = themeColorWithAlpha(
+    theme.online,
+    theme.appearance === "dark" ? 0.16 : 0.12,
+  );
   const workingPillBg = themeColorWithAlpha(
     theme.working,
     theme.appearance === "dark" ? 0.16 : 0.12,
@@ -174,6 +180,23 @@ export function ShelfHeader(props: {
             layout={{ width: 10, height: 10 }}
           />
         </View>
+      ) : isActiveBots ? (
+        <View
+          layout={{
+            width: 16,
+            height: 16,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <View
+            style={{
+              background: theme.online,
+              cornerRadius: 5,
+            }}
+            layout={{ width: 10, height: 10 }}
+          />
+        </View>
       ) : (
         <View
           layout={{
@@ -203,7 +226,13 @@ export function ShelfHeader(props: {
       </Text>
       <View
         style={{
-          background: isWorking ? workingPillBg : isSettled ? theme.dangerBackground : theme.subtle,
+          background: isActiveBots
+            ? activeBotsPillBg
+            : isWorking
+              ? workingPillBg
+              : isSettled
+                ? theme.dangerBackground
+                : theme.subtle,
           cornerRadius: 999,
         }}
         layout={{
@@ -216,7 +245,15 @@ export function ShelfHeader(props: {
         <Text
           fontSize={12}
           fontWeight="bold"
-          color={isWorking ? theme.working : isSettled ? theme.danger : mutedColor}
+          color={
+            isActiveBots
+              ? theme.online
+              : isWorking
+                ? theme.working
+                : isSettled
+                  ? theme.danger
+                  : mutedColor
+          }
           numberOfLines={1}
           iosRenderer="core-text"
         >

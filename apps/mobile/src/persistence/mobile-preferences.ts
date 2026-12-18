@@ -199,6 +199,7 @@ export interface Preferences {
   readonly threadListActiveShelfExpanded?: boolean;
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
+  readonly threadListActiveBotsShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
@@ -305,6 +306,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListActiveShelfExpanded?: boolean;
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
+    threadListActiveBotsShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
     threadListFilters?: ThreadListFilters;
@@ -520,6 +522,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.threadListSnoozedShelfExpanded === "boolean") {
     preferences.threadListSnoozedShelfExpanded = parsed.threadListSnoozedShelfExpanded;
+  }
+  if (typeof parsed.threadListActiveBotsShelfExpanded === "boolean") {
+    preferences.threadListActiveBotsShelfExpanded = parsed.threadListActiveBotsShelfExpanded;
   }
   if (typeof parsed.threadListWorkingShelfExpanded === "boolean") {
     preferences.threadListWorkingShelfExpanded = parsed.threadListWorkingShelfExpanded;

@@ -319,6 +319,7 @@ describe("native bot settings navigation", () => {
           modelSelectionIsExplicit: true,
           runtimeMode: targetBot.runtimeMode,
           threadMode: targetBot.threadMode,
+          autoSettle: true,
           enabled: true,
           limit: "",
           scheduling: "disabled" as const,

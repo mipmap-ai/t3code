@@ -577,6 +577,19 @@ const SHELF_COPY = {
     collapse: msg("Collapses the working threads."),
     expand: msg("Expands the working threads."),
   },
+  activeBots: {
+    label: msg({ context: "thread list section" })`Active Bots`,
+    count: ({ count }: { count: number }) =>
+      msg`${plural(
+        { count },
+        {
+          one: part`${{ count }} active bot thread`,
+          other: part`${{ count }} active bot threads`,
+        },
+      )}`,
+    collapse: msg("Collapses the active bot threads."),
+    expand: msg("Expands the active bot threads."),
+  },
   snoozed: {
     label: msg({ context: "thread list section" })`Snoozed`,
     count: ({ count }: { count: number }) =>
@@ -612,11 +625,14 @@ function ThreadListV2ShelfHeader(
   const { themeId, themeAppearance } = useAppearancePreferences();
   const copy = SHELF_COPY[props.kind];
   const sidebarPane = props.pane === "sidebar";
+  const isActiveBots = props.kind === "activeBots";
   const isWorking = props.kind === "working";
   const isSnoozed = props.kind === "snoozed";
   const isSettled = props.kind === "settled";
   const supernovaBand =
-    themeId === "supernova" ? SUPERNOVA_STATUS_BANDS[themeAppearance][props.kind] : null;
+    themeId === "supernova"
+      ? SUPERNOVA_STATUS_BANDS[themeAppearance][props.kind === "activeBots" ? "active" : props.kind]
+      : null;
   return (
     <View
       className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
@@ -667,7 +683,11 @@ function ThreadListV2ShelfHeader(
             <View
               className={cn(
                 "h-2.5 w-2.5 rounded-full",
-                isSnoozed ? "bg-warning-foreground" : "bg-danger-foreground",
+                isActiveBots
+                  ? "bg-online"
+                  : isSnoozed
+                    ? "bg-warning-foreground"
+                    : "bg-danger-foreground",
               )}
               style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
             />
@@ -721,6 +741,12 @@ function ThreadListV2ShelfHeader(
     </View>
   );
 }
+
+export const ThreadListV2ActiveBotsShelfHeader = memo(function ThreadListV2ActiveBotsShelfHeader(
+  props: ThreadListV2ShelfHeaderProps,
+) {
+  return <ThreadListV2ShelfHeader {...props} kind="activeBots" />;
+});
 
 export const ThreadListV2WorkingShelfHeader = memo(function ThreadListV2WorkingShelfHeader(
   props: ThreadListV2ShelfHeaderProps,

@@ -20,6 +20,7 @@
     ]
   ],
   "0d98f8a24dd4fd7e": "Compétences (facultatif)",
+  "0e02a90e03893958": "Auto-settle after run",
   "0f9749e966e8230f": "Inchangé",
   "106aa337e893a76e": "S'exécute lorsqu'une requête arrive",
   "116db6a9506a917c": "Mission du déclencheur",
@@ -49,6 +50,16 @@
   "2b4faf9a64f7168c": "Répéter le",
   "2f8c7afff475f9fa": "Déclencheurs",
   "3079611f0353811f": "minutes",
+  "31a44770d49b6ae1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active bot thread"],
+        "other": [["count"], " active bot threads"]
+      }
+    ]
+  ],
   "3245c3d5a462059a": ["Modifier ", ["name"]],
   "39715b5914ae70f2": [["summary"], " · ", ["status"]],
   "3a1e3ea77940f516": "Nouveau bot",
@@ -138,11 +149,13 @@
   "8df1d16b2255e3a3": "Mode d'exécution",
   "8e946af2ec660847": "La fenêtre de regroupement doit être un nombre entier de secondes entre 10 et 3600.",
   "90e2974b49e4d135": "Activé",
+  "914f0beb0a3055ea": "Collapses the active bot threads.",
   "925848566ad490cc": "Les webhooks cloud exigent que l’expéditeur soit connecté à Tailscale.",
   "96ae1a4686bba54a": "Mission facultative pour ce déclencheur",
   "975af68260d69cfa": "Une mise à jour est nécessaire pour utiliser les Bots dans cet environnement. Mettez à jour l’hôte ou choisissez un autre environnement.",
   "994b91007546766e": "Le cloud met en file d’attente les exécutions pour tout hôte en ligne éligible. Un autre hôte a besoin d’une copie correspondante de ce Bot. Demandez à Ultra d’en configurer une. Les webhooks cloud nécessitent que l’expéditeur soit connecté à Tailscale.",
   "9b383f94f8f2773c": ["En semaine à ", ["time"]],
+  "9b66117e7ddcb1e5": "Expands the active bot threads.",
   "9be1d7c9ef31f723": "Valeur de l'intervalle",
   "9d05421baf6e6d4b": "Local",
   "9e735f799fa2dfb1": "Choisissez une heure et au moins un jour.",
@@ -212,6 +225,7 @@
     ]
   ],
   "deee0e9781734029": "Cloud · Tout hôte éligible",
+  "df7c03d3ea5a30eb": "Active Bots",
   "e2f56531e1033f91": "Réessayez d'enregistrer les déclencheurs en échec sans dupliquer ce Bot",
   "e3bda7841c254d9e": "Cet environnement exécute une version antérieure qui ne prend pas en charge les planifications uniques.",
   "e42fd25c651cf773": "Désactivé",

@@ -19,13 +19,14 @@ import {
   isProviderSkillUserInvocable,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
-import type {
-  ModelSelection,
-  ScheduledTaskId,
-  ScheduledTaskUpsertSchedule,
-  ServerConfig,
-  ServerProviderSkill,
-  UltraBot,
+import {
+  botAutoSettle,
+  type ModelSelection,
+  type ScheduledTaskId,
+  type ScheduledTaskUpsertSchedule,
+  type ServerConfig,
+  type ServerProviderSkill,
+  type UltraBot,
 } from "@t3tools/contracts";
 import { msg, part, plural } from "gt-react-native";
 
@@ -80,6 +81,7 @@ function normalizedBotSignature(bot: UltraBotWithFeatures): string {
     bot.runtimeMode,
     bot.interactionMode,
     bot.threadMode,
+    botAutoSettle(bot),
     bot.scheduling,
     bot.limitMinutes,
     normalizeBotSkills(readBotSkills(bot)),

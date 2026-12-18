@@ -534,3 +534,105 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect(
+  "auto-settles completed new_thread Bot runs by default while keeping failed or opt-out runs active",
+  () => {
+    const settledThreads: ThreadId[] = [];
+    const runStatusByThread = new Map<ThreadId, string>();
+    const runIdByThread = new Map<ThreadId, RunId>();
+    let seq = 0;
+
+    const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+      launch: (input: {
+        readonly threadId: ThreadId;
+        readonly initialMessage?: { readonly messageId: MessageId };
+      }) =>
+        Effect.sync(() => {
+          seq += 1;
+          const runId = RunId.make(`run-as-${seq}`);
+          runIdByThread.set(input.threadId, runId);
+          return {
+            threadId: input.threadId,
+            projection: {
+              runs: [{ id: runId, userMessageId: input.initialMessage?.messageId }],
+            },
+          } as never;
+        }),
+    } as never);
+
+    const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+      getThreadShell: (threadId: ThreadId) =>
+        Effect.succeed({
+          id: threadId,
+          projectId: PROJECT_ID,
+          deletedAt: null,
+          archivedAt: null,
+          pinnedAt: null,
+          settledOverride: settledThreads.includes(threadId) ? "settled" : null,
+          activeRunId: null,
+          latestRunId: runIdByThread.get(threadId) ?? null,
+        } as never),
+      dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
+        Effect.sync(() => {
+          if (command.type === "thread.settle") settledThreads.push(command.threadId);
+          return undefined as never;
+        }),
+    } as never);
+
+    const layer = Layer.mergeAll(
+      Sqlite.layerMemory,
+      launchLayer,
+      threadsLayer,
+      NodeCrypto.layerSecureRandom,
+      Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
+      Layer.succeed(UltraBotCloud, null),
+    );
+
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const noopResume = () => Effect.void;
+
+      const defaultBot = makeBot("bot-auto-settle-default");
+      const optOutBot = { ...makeBot("bot-auto-settle-off"), autoSettle: false };
+      yield* bots.command({ type: "save", create: true, bot: defaultBot }, noopResume);
+      yield* bots.command({ type: "save", create: true, bot: optOutBot }, noopResume);
+
+      // 1. Default new_thread Bot completes cleanly -> auto-settled once.
+      const clean = yield* bots.command(
+        { type: "run", id: defaultBot.id, assignment: "Clean run" },
+        noopResume,
+      );
+      const cleanThreadId = clean.threadId!;
+      const cleanRunId = runIdByThread.get(cleanThreadId)!;
+      runStatusByThread.set(cleanThreadId, "completed");
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES(${cleanRunId}, ${cleanThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
+
+      // 2. Default new_thread Bot fails -> NOT settled.
+      const failed = yield* bots.command(
+        { type: "run", id: defaultBot.id, assignment: "Failed run" },
+        noopResume,
+      );
+      const failedThreadId = failed.threadId!;
+      const failedRunId = runIdByThread.get(failedThreadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES(${failedRunId}, ${failedThreadId}, 1, 'codex', 'failed', '2026-06-02T00:00:00.000Z', '{}')`;
+
+      // 3. Opt-out new_thread Bot completes cleanly -> NOT settled.
+      const optOut = yield* bots.command(
+        { type: "run", id: optOutBot.id, assignment: "Opt-out run" },
+        noopResume,
+      );
+      const optOutThreadId = optOut.threadId!;
+      const optOutRunId = runIdByThread.get(optOutThreadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES(${optOutRunId}, ${optOutThreadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '{}')`;
+
+      yield* bots.expire();
+
+      expect(settledThreads).toEqual([cleanThreadId]);
+    }).pipe(Effect.provide(layer));
+  },
+);

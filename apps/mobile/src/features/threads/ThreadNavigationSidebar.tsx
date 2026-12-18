@@ -96,6 +96,7 @@ import {
   ThreadListV2SnoozedShelfHeader,
   ThreadListV2FavoritesHeader,
   ThreadListV2ActiveHeader,
+  ThreadListV2ActiveBotsShelfHeader,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
@@ -328,6 +329,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const {
     loaded: shelfPreferencesLoaded,
     activeShelfExpanded,
+    activeBotsShelfExpanded,
     settledShelfExpanded,
     snoozedShelfExpanded,
     workingShelfEnabled,
@@ -335,6 +337,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     boringSidebarEnabled,
     collapsedProjectFolderKeys,
     toggleActiveShelf,
+    toggleActiveBotsShelf,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
@@ -406,6 +409,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     pendingOrder,
     shelfPreferencesLoaded,
     activeShelfExpanded,
+    activeBotsShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
     projectFolders,
@@ -713,6 +717,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             disabled={item.disabled}
             expanded={item.expanded}
             onToggle={toggleActiveShelf}
+            pane="sidebar"
+          />
+        );
+      case "v2-active-bots-shelf":
+        return (
+          <ThreadListV2ActiveBotsShelfHeader
+            count={item.count}
+            disabled={item.disabled}
+            expanded={item.expanded}
+            onToggle={toggleActiveBotsShelf}
             pane="sidebar"
           />
         );

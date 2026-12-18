@@ -42,6 +42,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  botAutoSettle,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
   ProviderInstanceId,
@@ -219,6 +220,7 @@ interface BotFormState {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly threadMode: ScheduledTaskThreadMode;
+  readonly autoSettle: boolean;
   readonly scheduling: UltraBot["scheduling"];
   readonly limit: string;
   readonly skills: ReadonlyArray<string>;
@@ -356,6 +358,7 @@ function BotEditorForm({
           runtimeMode: initialBot.runtimeMode,
           interactionMode: initialBot.interactionMode,
           threadMode: initialBot.threadMode,
+          autoSettle: botAutoSettle(initialBot),
           scheduling: initialBot.scheduling,
           limit: String(initialBot.limitMinutes ?? ""),
           skills: readBotSkills(initialBot),
@@ -371,6 +374,7 @@ function BotEditorForm({
           runtimeMode: "approval-required",
           interactionMode: "default",
           threadMode: "new_thread",
+          autoSettle: true,
           scheduling: "disabled",
           limit: "",
           skills: [],
@@ -682,6 +686,7 @@ function BotEditorForm({
       {
         bot: persistedBot,
         limit: form.limit,
+        autoSettle: form.autoSettle,
         scheduling: form.scheduling,
         skills: form.skills,
         cloudMode: form.cloudMode,
@@ -1479,7 +1484,14 @@ function BotEditorForm({
                     <Select
                       value={form.threadMode}
                       onValueChange={(value) => {
-                        if (value) updateForm({ threadMode: value as ScheduledTaskThreadMode });
+                        if (!value) return;
+                        const nextMode = value as ScheduledTaskThreadMode;
+                        const matchesDefault =
+                          form.autoSettle === (form.threadMode === "new_thread");
+                        updateForm({
+                          threadMode: nextMode,
+                          ...(matchesDefault ? { autoSettle: nextMode === "new_thread" } : {}),
+                        });
                       }}
                     >
                       <SelectTrigger size="sm" id="bot-editor-conversation">
@@ -1496,6 +1508,20 @@ function BotEditorForm({
                       </SelectPopup>
                     </Select>
                   </BotField>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 px-3 py-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <Label htmlFor="bot-editor-auto-settle">{gt`Auto-settle after run`}</Label>
+                      <p className="text-2xs text-muted-foreground">
+                        {gt`Move completed runs to Settled automatically. Failed or interrupted runs stay active.`}
+                      </p>
+                    </div>
+                    <Switch
+                      id="bot-editor-auto-settle"
+                      checked={form.autoSettle}
+                      onCheckedChange={(checked) => updateForm({ autoSettle: Boolean(checked) })}
+                    />
+                  </div>
 
                   <div className="space-y-1.5">
                     <div className="grid gap-3 sm:grid-cols-2">
