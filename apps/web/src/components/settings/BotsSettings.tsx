@@ -276,7 +276,7 @@ export function BotsSettings(target: {
   const botNotice =
     botLinkDismissed || modalUnavailableNotice !== undefined
       ? null
-      : botResolution.kind === "loading" && !botTargetShownInScope
+      : botResolution.kind === "loading" && (!botTargetShownInScope || linkedBotQuery.data !== null)
         ? {
             sectionTitle: gt`Bots`,
             title: gt`Loading Bots…`,

@@ -590,7 +590,11 @@ function EnvironmentTasks(props: {
   const outdated = needsBotHostUpdate(props.target.serverConfig?.environment.databaseMigration);
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const data = AsyncResult.getOrElse(result, () => null);
+  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
+  const data =
+    props.mode === "bots" && result._tag !== "Success"
+      ? null
+      : AsyncResult.getOrElse(result, () => null);
   const {
     bots,
     triggersByBotId: triggers,
