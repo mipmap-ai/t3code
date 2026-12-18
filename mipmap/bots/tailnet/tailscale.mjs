@@ -230,20 +230,6 @@ function normalizeExactProxyTarget(rawProxy) {
   };
 }
 
-function isLoopbackHostString(host) {
-  const lower = host.toLowerCase();
-  return (
-    lower === "127.0.0.1" ||
-    lower === "[::1]" ||
-    lower === "::1" ||
-    lower === "localhost" ||
-    lower === "0.0.0.0" ||
-    lower === "[::]" ||
-    lower === "::" ||
-    lower === ""
-  );
-}
-
 /**
  * Broadly detects ANY proxy target pointing at the gateway's listenPort,
  * regardless of scheme (http, https, http+insecure), path suffix, or query.
@@ -257,7 +243,7 @@ function proxyTargetsGatewayPort(rawProxy, listenPort) {
     const parsed = new URL(candidate);
     const defaultPort = parsed.protocol === "https:" ? 443 : 80;
     const port = parsed.port ? Number(parsed.port) : defaultPort;
-    if (port === listenPort && isLoopbackHostString(parsed.hostname)) {
+    if (port === listenPort) {
       return true;
     }
   } catch {
@@ -273,9 +259,8 @@ function tcpForwardTargetsGatewayPort(rawForward, listenPort) {
   if (trimmed.length === 0) return false;
   const lastColon = trimmed.lastIndexOf(":");
   if (lastColon === -1) return false;
-  const hostPart = trimmed.slice(0, lastColon);
-  const portPart = Number(trimmed.slice(lastColon + 1));
-  return portPart === listenPort && isLoopbackHostString(hostPart);
+  // Names, aliases, and IPv4-mapped IPv6 targets can all resolve to the same listener.
+  return Number(trimmed.slice(lastColon + 1)) === listenPort;
 }
 
 // Recursively fail closed on any Funnel, gateway TCPForward, or unexpected Web mount (including nested Foreground).

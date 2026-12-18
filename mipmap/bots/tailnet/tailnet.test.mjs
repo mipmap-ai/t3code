@@ -379,6 +379,14 @@ NodeTest.test(
       { ...env, ULTRA_BOTS_HOSTS_JSON: "" },
       { ...env, ULTRA_BOTS_HOSTS_JSON: "{}" },
       { ...env, ULTRA_BOTS_HOSTS_JSON: "not-json" },
+      {
+        ...env,
+        ULTRA_BOTS_HOSTS_JSON: `{"host-a":"invalid","host-a":"${HOST_SECRET_A}"}`,
+      },
+      {
+        ...env,
+        ULTRA_BOTS_GATEWAYS_JSON: `{"gw-mac-1":{"secret":"${HOST_SECRET_A}","secre\\u0074":"${GATEWAY_SECRET_1}"}}`,
+      },
       { ...env, ULTRA_BOTS_HOSTS_JSON: JSON.stringify({ "host-a": { secret: "weak" } }) },
       // Duplicate host secret across two hosts must fail closed!
       {
@@ -1112,10 +1120,11 @@ NodeTest.test(
           if (tsStatusMode === "tcp_forward_3786") {
             fx.serveJson.TCP["5555"] = { TCPForward: "127.0.0.1:3786" };
           }
-          if (tsStatusMode === "tcp_forward_nested") {
+          if (tsStatusMode.startsWith("tcp_forward_nested")) {
+            const host = tsStatusMode.split("/")[1] ?? "localhost";
             fx.serveJson.Foreground = {
               "session-1": {
-                TCP: { 5555: { TCPForward: "localhost:3786" } },
+                TCP: { 5555: { TCPForward: `${host}:3786` } },
               },
             };
           }
@@ -1287,6 +1296,8 @@ NodeTest.test(
       "funnel_nested_foreground",
       "tcp_forward_3786",
       "tcp_forward_nested",
+      "tcp_forward_nested/[::ffff:127.0.0.1]",
+      "tcp_forward_nested/[::ffff:7f00:1]",
       "path_suffix_target",
       "alternate_path_3786",
       "nested_web_3786",

@@ -153,11 +153,25 @@ export function normalizeServePathPrefix(rawServePath) {
   return withoutTrailing;
 }
 
+// JSON.parse silently discards duplicate fields. On valid JSON, each colon
+// outside a string represents one field, even with escaped names or nested grants.
+function jsonFieldCount(json) {
+  let count = 0;
+  let quoted = false;
+  for (let i = 0; i < json.length; i++) {
+    if (quoted && json[i] === "\\") i++;
+    else if (json[i] === '"') quoted = !quoted;
+    else if (!quoted && json[i] === ":") count++;
+  }
+  return count;
+}
+
 export function parseSecretMap(rawJson) {
   if (typeof rawJson !== "string" || rawJson.trim().length === 0) return null;
   let parsed;
   try {
     parsed = JSON.parse(rawJson);
+    if (jsonFieldCount(rawJson) !== jsonFieldCount(JSON.stringify(parsed))) return null;
   } catch {
     return null;
   }
