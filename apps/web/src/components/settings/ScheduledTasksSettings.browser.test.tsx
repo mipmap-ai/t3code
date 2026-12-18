@@ -66,6 +66,8 @@ const threadFamilyRead = {
 const state = vi.hoisted(() => ({
   connected: true,
   tasksLoaded: true,
+  taskError: null as string | null,
+  refreshTasks: vi.fn(),
   remove: vi.fn(),
   tasks: [] as ScheduledTask[],
   bots: [] as UltraBot[],
@@ -97,6 +99,8 @@ function taskList(id: string) {
 function setup() {
   state.connected = true;
   state.tasksLoaded = true;
+  state.taskError = null;
+  state.refreshTasks.mockReset();
   state.remove.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.tasks = [task];
   state.bots = [];
@@ -204,6 +208,14 @@ vi.mock(import("../../state/query"), async (original) => ({
   useEnvironmentQuery: ((request: unknown) => {
     const envId =
       request !== null && typeof request === "object" ? taskListEnvIds.get(request) : undefined;
+    if (envId && (!state.tasksLoaded || state.taskError)) {
+      return {
+        data: null,
+        error: state.taskError,
+        isPending: !state.taskError,
+        refresh: state.refreshTasks,
+      };
+    }
     return {
       data:
         request === null || request === threadFamilyRead
@@ -294,6 +306,57 @@ async function fillTitleAndPrompt() {
 }
 
 describe("BotsSettings", () => {
+  it("shows the host while Bots load and offers a retry after a failed request", async () => {
+    setup();
+    state.tasksLoaded = false;
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Loading Bots…")).toBeVisible();
+    state.taskError = "Laptop did not respond";
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByText("Could not load Bots")).toBeVisible();
+    await expect.element(screen.getByText("Laptop did not respond")).toBeVisible();
+    await screen.getByRole("button", { name: "Try again" }).click();
+    expect(state.refreshTasks).toHaveBeenCalledOnce();
+    state.taskError = null;
+    state.tasksLoaded = true;
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByRole("button", { name: "New Bot" })).toBeVisible();
+  });
+
+  it("keeps an open Bot draft when a late link resolves to a standalone task", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    await using screen = await render(
+      <BotsSettings environmentId={environmentId} taskId={task.id} />,
+      { router: "/settings/bots" },
+    );
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    const field = page.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(field, "Light keeper");
+    state.tasks = [task];
+    await screen.rerender(<BotsSettings environmentId={environmentId} taskId={task.id} />);
+    await expect.element(field).toHaveValue("Light keeper");
+    expect(screen.router?.state.location.pathname).toBe("/settings/bots");
+  });
+
+  it("keeps an open task draft when a late link resolves to a Bot trigger", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    await using screen = await render(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={task.id} />,
+      { router: "/settings/scheduled-tasks" },
+    );
+    await screen.getByRole("button", { name: "New task" }).click();
+    const field = page.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(field, "Check build");
+    state.tasks = [{ ...task, botId: "fixture" }];
+    await screen.rerender(
+      <ScheduledTasksSettings environmentId={environmentId} taskId={task.id} />,
+    );
+    await expect.element(field).toHaveValue("Check build");
+    expect(screen.router?.state.location.pathname).toBe("/settings/scheduled-tasks");
+  });
+
   it("renders dedicated Bots page without standalone tasks and creates a manual Bot with the selected reasoning and no description", async () => {
     const selection = setupEffortTask();
     await using screen = await render(<BotsSettings />, { router: "/settings/bots" });

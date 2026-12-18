@@ -115,6 +115,7 @@
   ],
   "7d0b77f5a0a6e80e": "トリガー",
   "7f2c81bf240ca118": "ボットを検索",
+  "7f8fc58d638874cb": "ボットを読み込めませんでした",
   "8009e8a7a07c3320": "On webhook request",
   "8645cbf5da1e5658": "Increase interval",
   "86df38dc79ddadb3": [
@@ -151,6 +152,7 @@
   "9ef8455e6cf766c3": "Advanced webhook options",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
   "a424940785c8ea2f": [["amount"], " hr"],
+  "a459a10851011fa8": "ボットを読み込み中…",
   "a6921bb5c480ef18": "ボットを実行するには添付ファイルを削除してください",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
   "a6ed44430f63c700": "Could not remove trigger",

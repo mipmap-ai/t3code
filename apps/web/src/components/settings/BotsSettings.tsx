@@ -70,7 +70,12 @@ export function BotsSettings(target: {
   const navigate = useNavigate({ from: "/settings/bots" });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects a standalone taskId deep link from /settings/bots to /settings/scheduled-tasks
   useEffect(() => {
-    if (redirectStandaloneTaskId === undefined || linkedEnvironmentId === undefined) return;
+    if (
+      botModal !== null ||
+      redirectStandaloneTaskId === undefined ||
+      linkedEnvironmentId === undefined
+    )
+      return;
     void navigate({
       to: "/settings/scheduled-tasks",
       search: (prev) => ({
@@ -80,7 +85,7 @@ export function BotsSettings(target: {
       }),
       replace: true,
     });
-  }, [linkedEnvironmentId, navigate, redirectStandaloneTaskId]);
+  }, [botModal, linkedEnvironmentId, navigate, redirectStandaloneTaskId]);
 
   // A `taskId` link opens its trigger editor once, the first time the trigger and owner Bot load.
   // An editor the user already opened wins: a late-loading link must not replace its draft.

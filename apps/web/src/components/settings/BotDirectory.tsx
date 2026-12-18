@@ -48,7 +48,7 @@ import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { matchesScheduledTaskScope } from "./scheduledTasksSettings.logic";
-import { SettingsSection } from "./settingsLayout";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 
 export function BotDirectory({
@@ -73,13 +73,32 @@ export function BotDirectory({
   const messages = useMessages();
   const outdated = needsBotHostUpdate(environment.serverConfig?.environment.databaseMigration);
   const { scope } = useSettingsScope();
-  const data = useEnvironmentQuery(
+  const { data, error, refresh } = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
     messages,
-  ).data;
+  );
   const allowed = useAtomValue(serverEnvironment.botCommand.permissionAtom(environmentId));
   const allProjects = useProjects();
-  if (!data) return null;
+  if (!data || error) {
+    return (
+      <SettingsSection title={gt`Bots` + " · " + environment.label}>
+        {error ? (
+          <SettingsRow
+            role="alert"
+            title={gt`Could not load Bots`}
+            description={error}
+            control={
+              <Button size="xs" variant="outline" onClick={() => refresh()}>
+                <T>Try again</T>
+              </Button>
+            }
+          />
+        ) : (
+          <SettingsRow role="status" title={gt`Loading Bots…`} />
+        )}
+      </SettingsSection>
+    );
+  }
   const { triggers } = groupBotTasks(data.tasks);
   const visibleBots = (data.bots ?? []).filter((bot) =>
     matchesScheduledTaskScope(scope, environmentId, bot.projectId),

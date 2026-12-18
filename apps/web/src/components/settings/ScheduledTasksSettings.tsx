@@ -351,7 +351,8 @@ export function ScheduledTasksSettings(target: {
   const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects saved or legacy Bot-trigger taskId URLs from /settings/scheduled-tasks to /settings/bots
   useEffect(() => {
-    if (redirectBotTaskId === undefined || linkedEnvironmentId === undefined) return;
+    if (editor !== null || redirectBotTaskId === undefined || linkedEnvironmentId === undefined)
+      return;
     void navigate({
       to: "/settings/bots",
       search: (prev) => ({
@@ -361,7 +362,7 @@ export function ScheduledTasksSettings(target: {
       }),
       replace: true,
     });
-  }, [linkedEnvironmentId, navigate, redirectBotTaskId]);
+  }, [editor, linkedEnvironmentId, navigate, redirectBotTaskId]);
   // A `taskId` link opens its editor once, the first time the task loads. The editor then owns
   // the session until close, so a disconnect that disables the query cannot drop unsaved edits.
   // An editor the user already opened wins: a late-loading link must not replace its draft.
