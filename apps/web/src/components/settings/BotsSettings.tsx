@@ -182,6 +182,7 @@ export function BotsSettings(target: {
                       task={task}
                       timeZone={timeZone}
                       environmentId={entry.environmentId}
+                      ownerPaused={!owner.enabled}
                       onEdit={() =>
                         setBotModal({
                           kind: "trigger",

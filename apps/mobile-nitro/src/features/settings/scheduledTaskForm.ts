@@ -356,3 +356,20 @@ export function formatNextScheduledTaskRun(
   });
   return resolve(msg`Next run ${{ date }} at ${{ time }}`);
 }
+
+export function taskSummary(
+  task: Pick<ScheduledTask, "enabled" | "schedule" | "nextRunAt" | "botId">,
+  timeZone: string | undefined,
+  now: number,
+  resolve: MessageResolver,
+  locale: string,
+  ownerPaused = false,
+): string {
+  const schedule = describeSchedule(task, timeZone, resolve, locale);
+  if (!task.enabled) return resolve(msg`${{ schedule }} · Paused`);
+  return !ownerPaused && task.nextRunAt
+    ? resolve(
+        msg`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, resolve) }}`,
+      )
+    : schedule;
+}

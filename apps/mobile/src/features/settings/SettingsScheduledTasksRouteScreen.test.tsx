@@ -1697,4 +1697,117 @@ describe("scheduled task batched edits", () => {
       input: { id: "task-nightly", enabled: false },
     });
   });
+
+  it("suppresses promised next run for triggers of a paused Bot while distinguishing independently paused triggers", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-10-22T20:12:00.000Z"));
+    try {
+      const nextRunAt = "2026-10-23T02:12:00.000Z";
+      const pausedBot = {
+        id: "bot:joker",
+        name: "Joker",
+        instructions: "Tell a joke.",
+        description: "",
+        enabled: false,
+        projectId: ProjectId.make("project"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        threadMode: "new_thread" as const,
+        scheduling: "disabled" as const,
+        limitMinutes: null,
+      };
+      const enabledTrigger: ScheduledTask = {
+        id: ScheduledTaskId.make("trig-joker-enabled"),
+        botId: pausedBot.id,
+        title: "Joke cadence",
+        prompt: "",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        projectId: pausedBot.projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: pausedBot.modelSelection,
+        runtimeMode: pausedBot.runtimeMode,
+        interactionMode: pausedBot.interactionMode,
+        createdBy: "user",
+        creationSource: "mobile",
+        createdAt: "2026-10-22T00:00:00.000Z",
+        updatedAt: "2026-10-22T00:00:00.000Z",
+        nextRunAt,
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+      };
+      const pausedTrigger: ScheduledTask = {
+        ...enabledTrigger,
+        id: ScheduledTaskId.make("trig-joker-paused"),
+        title: "Muted joke",
+        enabled: false,
+        nextRunAt: null,
+      };
+      const standaloneTask: ScheduledTask = {
+        ...enabledTrigger,
+        id: ScheduledTaskId.make("task-standalone"),
+        botId: undefined,
+        title: "Standalone cadence",
+      };
+      mocks.bots = [pausedBot];
+      mocks.tasks = [enabledTrigger, pausedTrigger, standaloneTask];
+
+      mocks.menus = [];
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsBotsRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+
+      const enabledRow = container.querySelector('button[aria-label="Edit Joke cadence · Joker"]');
+      const pausedRow = container.querySelector('button[aria-label="Edit Muted joke · Joker"]');
+      expect(enabledRow?.textContent).toBe("Trigger · Joke cadenceEvery 6 hours");
+      expect(enabledRow?.textContent).not.toContain("Next run");
+      expect(enabledRow?.textContent).not.toContain("Paused");
+      expect(pausedRow?.textContent).toBe("Trigger · Muted jokeEvery 6 hours · Paused");
+      expect(
+        mocks.menus
+          .find((menu) => menu.accessibilityLabel === "Actions for Joke cadence · Joker")
+          ?.actions.find((action) => action.id === "toggle")?.title,
+      ).toBe("Pause");
+      expect(
+        mocks.menus
+          .find((menu) => menu.accessibilityLabel === "Actions for Muted joke · Joker")
+          ?.actions.find((action) => action.id === "toggle")?.title,
+      ).toBe("Resume");
+
+      // Re-enabling the parent Bot restores the next run display.
+      mocks.bots = [{ ...pausedBot, enabled: true }];
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsBotsRouteScreen key="enabled" />
+          </RegistryContext.Provider>,
+        ),
+      );
+      expect(
+        container.querySelector('button[aria-label="Edit Joke cadence · Joker"]')?.textContent,
+      ).toContain("Every 6 hours · Next run");
+
+      // Standalone tasks keep showing their next run unaffected.
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTasksRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      expect(
+        container.querySelector('button[aria-label="Edit Standalone cadence"]')?.textContent,
+      ).toContain("Every 6 hours · Next run");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -3239,9 +3239,15 @@ function EnvironmentTasks({
     );
   };
 
-  const renderTask = (task: ScheduledTask, index: number, ownerName?: string) => {
-    const title = ownerName ? `${task.title} · ${ownerName}` : task.title;
+  const renderTask = (
+    task: ScheduledTask,
+    index: number,
+    owner?: { readonly name: string; readonly enabled: boolean },
+  ) => {
+    const title = owner ? `${task.title} · ${owner.name}` : task.title;
     const actionsLabel = gt`Actions for ${{ title }}`;
+    const schedule = describeSchedule(task, tasks.data?.timeZone, m, locale);
+    const ownerPaused = owner !== undefined && !owner.enabled;
     return (
       <View
         key={task.id}
@@ -3265,10 +3271,10 @@ function EnvironmentTasks({
           </Text>
           <Text className="text-sm text-foreground-muted" numberOfLines={2}>
             {!task.enabled
-              ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`
-              : task.nextRunAt
-                ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
-                : describeSchedule(task, tasks.data?.timeZone, m, locale)}
+              ? gt`${{ schedule }} · Paused`
+              : !ownerPaused && task.nextRunAt
+                ? gt`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
+                : schedule}
           </Text>
           {task.blockedByPolicy ? (
             <Text className="text-sm text-foreground-muted" numberOfLines={2}>
@@ -3401,7 +3407,7 @@ function EnvironmentTasks({
                   onTrigger={() => onCreate({ kind: "trigger", bot })}
                 />
                 <View className="pl-4">
-                  {triggers.get(bot.id)?.map((task, index) => renderTask(task, index, bot.name))}
+                  {triggers.get(bot.id)?.map((task, index) => renderTask(task, index, bot))}
                 </View>
               </View>
             ))

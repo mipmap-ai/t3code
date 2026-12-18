@@ -845,11 +845,13 @@ export function ScheduledTaskRow({
   environmentId,
   task,
   timeZone,
+  ownerPaused = false,
   onEdit,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
   readonly timeZone: string | undefined;
+  readonly ownerPaused?: boolean | undefined;
   readonly onEdit: () => void;
 }) {
   const messages = useMessages();
@@ -925,6 +927,8 @@ export function ScheduledTaskRow({
               task.blockedByPolicy
             ) : !task.enabled ? (
               gt`Paused`
+            ) : ownerPaused ? (
+              gt`Paused (Bot paused)`
             ) : isWebhook ? (
               gt`Listening`
             ) : task.nextRunAt ? (

@@ -77,7 +77,7 @@ import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
-import { type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useLocale, useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { providerWorkspaceSnapshotRefresh } from "../../state/providerWorkspace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -130,12 +130,11 @@ import {
 } from "./scheduledTaskDraft.ts";
 import {
   DAYS,
-  describeSchedule,
-  formatNextScheduledTaskRun,
   formatRunAtDate,
   formatRunAtTime,
   parseIntervalMinutes,
   scheduleFromDraft,
+  taskSummary,
   type ScheduleDraft,
   toggleWeekday,
   weekdayLabel,
@@ -207,22 +206,6 @@ function AutomationListScreen(props: { readonly mode: AutomationListMode }) {
       ))}
     </SettingsPage>
   );
-}
-
-function taskSummary(
-  task: ScheduledTask,
-  timeZone: string | undefined,
-  now: number,
-  resolve: MessageResolver,
-  locale: string,
-): string {
-  const schedule = describeSchedule(task, timeZone, resolve, locale);
-  if (!task.enabled) return resolve(msg`${{ schedule }} · Paused`);
-  return task.nextRunAt
-    ? resolve(
-        msg`${{ schedule }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, resolve) }}`,
-      )
-    : schedule;
 }
 
 function MobileBot({
@@ -489,7 +472,7 @@ function EnvironmentTasks(props: {
       ...(task.botId ? { botId: task.botId } : {}),
     });
 
-  const renderTask = (task: ScheduledTask) => (
+  const renderTask = (task: ScheduledTask, ownerPaused = false) => (
     <View
       key={task.id}
       layout={{
@@ -508,7 +491,7 @@ function EnvironmentTasks(props: {
           {task.title}
         </Text>
         <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-          {taskSummary(task, data?.timeZone, props.now, m, locale)}
+          {taskSummary(task, data?.timeZone, props.now, m, locale, ownerPaused)}
         </Text>
         {task.blockedByPolicy ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
@@ -591,7 +574,9 @@ function EnvironmentTasks(props: {
                 })
               }
             />
-            <View layout={{ paddingLeft: 18 }}>{triggers.get(bot.id)?.map(renderTask)}</View>
+            <View layout={{ paddingLeft: 18 }}>
+              {triggers.get(bot.id)?.map((task) => renderTask(task, !bot.enabled))}
+            </View>
           </View>
         ))}
       </GroupedSection>
@@ -606,7 +591,7 @@ function EnvironmentTasks(props: {
           {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
         />
       )}
-      {tasks.map(renderTask)}
+      {tasks.map((task) => renderTask(task))}
       {canOperate ? (
         <ActionRow
           key="new"

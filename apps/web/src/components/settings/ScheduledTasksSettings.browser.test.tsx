@@ -1003,6 +1003,61 @@ describe("BotsSettings", () => {
       input: expect.objectContaining({ title: "Every 30 minutes" }),
     });
   });
+
+  it("suppresses promised next run for triggers of a paused Bot while keeping cadence and individual trigger state clear", async () => {
+    const selection = setupEffortTask();
+    const nextRunAt = "2027-10-23T02:12:00.000Z";
+    const jokerBot = {
+      id: "bot-joker",
+      name: "Joker",
+      description: "",
+      instructions: "Tell a joke",
+      projectId,
+      modelSelection: selection,
+      enabled: false,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      limitMinutes: null,
+    };
+    state.bots = [jokerBot];
+    state.tasks = [
+      {
+        ...task,
+        id: ScheduledTaskId.make("joker-enabled"),
+        botId: jokerBot.id,
+        title: "Joke cadence",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        nextRunAt,
+        threadId: null,
+      },
+      {
+        ...task,
+        id: ScheduledTaskId.make("joker-paused"),
+        botId: jokerBot.id,
+        title: "Muted joke",
+        enabled: false,
+        schedule: { type: "interval", everyMs: 6 * 3_600_000 },
+        nextRunAt: null,
+        threadId: null,
+      },
+    ];
+
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Every 6 hours · Paused (Bot paused)")).toBeVisible();
+    await expect.element(screen.getByText("Every 6 hours · Paused", { exact: true })).toBeVisible();
+    expect(screen.getByText(/Next run/).query()).toBeNull();
+    await expect.element(screen.getByRole("switch", { name: "Enable Joke cadence" })).toBeChecked();
+    await expect
+      .element(screen.getByRole("switch", { name: "Enable Muted joke" }))
+      .not.toBeChecked();
+
+    state.bots = [{ ...jokerBot, enabled: true }];
+    await screen.rerender(<BotsSettings />);
+    await expect.element(screen.getByText(/Every 6 hours · Next run/)).toBeVisible();
+  });
 });
 
 describe("ScheduledTasksSettings", () => {
