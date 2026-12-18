@@ -3239,8 +3239,9 @@ function EnvironmentTasks({
     );
   };
 
-  const renderTask = (task: ScheduledTask, index: number) => {
-    const actionsLabel = gt`Actions for ${{ title: task.title }}`;
+  const renderTask = (task: ScheduledTask, index: number, ownerName?: string) => {
+    const title = ownerName ? `${task.title} · ${ownerName}` : task.title;
+    const actionsLabel = gt`Actions for ${{ title }}`;
     return (
       <View
         key={task.id}
@@ -3252,7 +3253,7 @@ function EnvironmentTasks({
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={gt`Edit ${{ title: task.title }}`}
+          accessibilityLabel={gt`Edit ${{ title }}`}
           onPress={() => {
             onEdit(task);
           }}
@@ -3399,7 +3400,9 @@ function EnvironmentTasks({
                   onEdit={() => onCreate({ kind: "edit", bot }, triggers.get(bot.id) ?? [])}
                   onTrigger={() => onCreate({ kind: "trigger", bot })}
                 />
-                <View className="pl-4">{triggers.get(bot.id)?.map(renderTask)}</View>
+                <View className="pl-4">
+                  {triggers.get(bot.id)?.map((task, index) => renderTask(task, index, bot.name))}
+                </View>
               </View>
             ))
           )}
@@ -3428,7 +3431,9 @@ function EnvironmentTasks({
               {projectIds === null ? gt`No scheduled tasks yet.` : gt`No tasks in this project.`}
             </Text>
           ) : (
-            <View className="border-t border-border-subtle">{visibleTasks.map(renderTask)}</View>
+            <View className="border-t border-border-subtle">
+              {visibleTasks.map((task, index) => renderTask(task, index))}
+            </View>
           )}
         </>
       )}

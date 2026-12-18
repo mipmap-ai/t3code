@@ -1604,7 +1604,7 @@ describe("scheduled task batched edits", () => {
     );
 
     const botTriggerMenu = mocks.menus.find(
-      (menu) => menu.accessibilityLabel === "Actions for Light check",
+      (menu) => menu.accessibilityLabel === "Actions for Light check · Home lights",
     );
     expect(botTriggerMenu).toBeDefined();
     expect(botTriggerMenu?.accessible).toBe(true);
@@ -1629,7 +1629,7 @@ describe("scheduled task batched edits", () => {
     expect(botTriggerChild.props.className).toContain("android:min-w-[48px]");
 
     const editTriggerBtn = Array.from(container.querySelectorAll("button")).find(
-      (el) => el.getAttribute("aria-label") === "Edit Light check",
+      (el) => el.getAttribute("aria-label") === "Edit Light check · Home lights",
     );
     expect(editTriggerBtn?.className).toContain("min-h-[44px]");
     expect(editTriggerBtn?.className).toContain("android:min-h-[48px]");
