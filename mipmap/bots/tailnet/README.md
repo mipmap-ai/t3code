@@ -116,7 +116,9 @@ Run the built-in fail-closed preflight check (verifies mode-`0600` config, Tails
 node mipmap/bots/tailnet/gateway.mjs --config ~/.config/ultra-bots/tailnet-gateway.json --check
 ```
 
-Install the LaunchAgent from `mipmap/bots/tailnet/launchd.plist.example`:
+Install the LaunchAgent from `mipmap/bots/tailnet/launchd.plist.example`. Keep
+`TAILSCALE_BE_CLI=1` in its environment. The macOS app executable can start in GUI mode
+under launchd even when an interactive shell returns valid status JSON.
 
 1. Copy `launchd.plist.example` to `~/Library/LaunchAgents/ai.mipmap.ultra.bots-tailnet-gateway.plist` and substitute the absolute `node` binary path, repo path, config path, `ULTRA_BOTS_TAILSCALE_BIN`, and log paths.
 2. Set permissions and load:
