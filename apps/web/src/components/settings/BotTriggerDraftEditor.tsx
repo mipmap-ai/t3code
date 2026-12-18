@@ -32,7 +32,13 @@ import {
   SlidersHorizontalIcon,
   WebhookIcon,
 } from "lucide-react";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffectEvent,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -112,6 +118,7 @@ export function BotTriggerDraftEditor({
   webhookDenial,
   disabled = false,
   submitLabel,
+  onUnsavedChangesChange,
   onCancel,
   onRemove,
   onApply,
@@ -129,6 +136,7 @@ export function BotTriggerDraftEditor({
   readonly webhookDenial: string | undefined;
   readonly disabled?: boolean;
   readonly submitLabel: string;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onCancel: () => void;
   readonly onRemove?: (() => void) | undefined;
   readonly onApply: (draft: BotTriggerDraft) => void;
@@ -155,6 +163,15 @@ export function BotTriggerDraftEditor({
 
   const patch = (update: Partial<BotTriggerDraft>) =>
     setDraft((current) => ({ ...current, ...update, dirty: true }));
+
+  const hasUnsavedChanges = draft.dirty || confirmRemove;
+  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
+    onUnsavedChangesChange?.(dirty);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports trigger draft dirtiness before paint so deep-link reconciliation never discards edits
+  useLayoutEffect(() => {
+    reportUnsavedChanges(hasUnsavedChanges);
+  }, [hasUnsavedChanges]);
 
   const zoneLabel = scheduleTimeZoneLabel(timeZone);
   const preview = computeBotTriggerActivePreview(draft, {

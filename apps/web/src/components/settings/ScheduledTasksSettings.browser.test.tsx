@@ -1489,6 +1489,121 @@ describe("BotsSettings", () => {
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
 
+    // 7. Untouched deep-linked trigger follows cross-host Bot/directory/Back navigation and obsolete-target removal,
+    // while edited trigger drafts and manual trigger editors stay protected.
+    const laptopTriggerId = ScheduledTaskId.make("laptop-joker-trigger");
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId, taskId: laptopTriggerId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+    await expect.element(page.getByText("Joker · Laptop", { exact: true })).toBeVisible();
+
+    // Navigating directly to ready host B Bot settings replaces the untouched trigger on host A, and Back restores it.
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Standing instructions" }))
+      .toHaveValue("Secondary linked-host joke");
+    await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
+    await act(() => router.history.back());
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+
+    // Navigating to host B Bot settings while permission is pending closes the untouched trigger and opens B on late grant.
+    await act(() => registry.set(permissions.get(secondaryId)!, false));
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    await expect.element(screen.getByText("Loading Bots…")).toBeVisible();
+    await act(() => registry.set(permissions.get(secondaryId)!, true));
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Standing instructions" }))
+      .toHaveValue("Secondary linked-host joke");
+    await act(() => router.history.back());
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+
+    // Navigating to host B's directory closes the untouched trigger; Back reopens it.
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { machine: secondaryId },
+      }),
+    );
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    await act(() => router.history.back());
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+
+    // Removing the obsolete trigger closes the untouched linked editor and shows the unavailability notice.
+    const laptopTasksSnapshot = state.tasksByEnv!.get(environmentId)!;
+    state.tasksByEnv!.set(
+      environmentId,
+      laptopTasksSnapshot.filter((entry) => entry.id !== laptopTriggerId),
+    );
+    await pushLiveUpdate();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    await expect.element(screen.getByText("Trigger unavailable")).toBeVisible();
+    state.tasksByEnv!.set(environmentId, laptopTasksSnapshot);
+    await pushLiveUpdate();
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+
+    // Edited deep-linked trigger draft stays protected across navigation to host B's Bot settings.
+    const deepTriggerName = page.getByRole("textbox", { name: "Trigger name" });
+    await userEvent.fill(deepTriggerName, "Edited laptop punchline");
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect.element(deepTriggerName).toHaveValue("Edited laptop punchline");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+
+    // Untouched manual trigger editor on host A stays protected across navigation to host B's Bot settings.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Laptop punchline" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Edit", exact: true }));
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Trigger name" }))
+      .toHaveValue("Laptop punchline");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+
     expect(state.bot).not.toHaveBeenCalled();
     expect(state.upsert).not.toHaveBeenCalled();
     expect(state.remove).not.toHaveBeenCalled();

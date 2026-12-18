@@ -43,7 +43,14 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
 }
 
 export function botDeepLinkKey(environmentId: EnvironmentId, botId: string): string {
-  return JSON.stringify([environmentId, botId]);
+  return JSON.stringify(["bot", environmentId, botId]);
+}
+
+export function triggerDeepLinkKey(
+  environmentId: EnvironmentId | undefined,
+  taskId: ScheduledTaskId,
+): string {
+  return JSON.stringify(["trigger", environmentId ?? null, taskId]);
 }
 
 export type BotDeepLinkResolution =
@@ -172,6 +179,77 @@ export function resolveBotDeepLink(input: {
   };
 }
 
+export type BotTriggerDeepLinkResolution =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loading"; readonly key: string }
+  | {
+      readonly kind: "trigger-ready";
+      readonly key: string;
+      readonly environmentId: EnvironmentId;
+      readonly bot: UltraBot;
+      readonly task: ScheduledTask;
+    }
+  | {
+      readonly kind: "unavailable";
+      readonly key: string;
+      readonly reason:
+        | "environment-missing"
+        | "environment-disconnected"
+        | "load-error"
+        | "trigger-missing";
+    };
+
+export type BotSettingsDeepLinkResolution = BotDeepLinkResolution | BotTriggerDeepLinkResolution;
+
+export function resolveTriggerDeepLink(input: {
+  readonly environmentId: EnvironmentId | undefined;
+  readonly taskId: ScheduledTaskId | undefined;
+  readonly environmentsReady: boolean;
+  readonly targetEnvironment: Pick<
+    EnvironmentPresentation,
+    "environmentId" | "connection" | "serverConfig"
+  > | null;
+  readonly queryData: Pick<ScheduledTaskListResult, "bots" | "tasks"> | null;
+  readonly queryError: string | null;
+  readonly task: ScheduledTask | undefined;
+  readonly owner: UltraBot | undefined;
+}): BotTriggerDeepLinkResolution {
+  if (input.taskId === undefined) {
+    return { kind: "idle" };
+  }
+  const key = triggerDeepLinkKey(input.environmentId, input.taskId);
+  if (input.environmentId === undefined || input.targetEnvironment === null) {
+    return input.environmentsReady
+      ? { kind: "unavailable", key, reason: "environment-missing" }
+      : { kind: "loading", key };
+  }
+  if (isEnvironmentConnecting(input.targetEnvironment)) {
+    return { kind: "loading", key };
+  }
+  const connected =
+    input.targetEnvironment.connection.phase === "connected" &&
+    input.targetEnvironment.serverConfig !== null;
+  if (!connected) {
+    return { kind: "unavailable", key, reason: "environment-disconnected" };
+  }
+  if (input.queryError !== null) {
+    return { kind: "unavailable", key, reason: "load-error" };
+  }
+  if (input.queryData === null) {
+    return { kind: "loading", key };
+  }
+  if (!input.task || !input.owner) {
+    return { kind: "unavailable", key, reason: "trigger-missing" };
+  }
+  return {
+    kind: "trigger-ready",
+    key,
+    environmentId: input.environmentId,
+    bot: input.owner,
+    task: input.task,
+  };
+}
+
 export interface BotDeepLinkModalSnapshot {
   readonly kind: "bot" | "trigger";
   readonly deepLinkKey: string | null;
@@ -183,11 +261,19 @@ export type BotDeepLinkModalAction =
   | { readonly type: "none" }
   | { readonly type: "close" }
   | {
-      readonly type: "open";
+      readonly type: "open-bot";
       readonly key: string;
       readonly environmentId: EnvironmentId;
       readonly bot: UltraBot;
       readonly triggers: ReadonlyArray<ScheduledTask>;
+      readonly snapshotKey: string;
+    }
+  | {
+      readonly type: "open-trigger";
+      readonly key: string;
+      readonly environmentId: EnvironmentId;
+      readonly bot: UltraBot;
+      readonly task: ScheduledTask;
       readonly snapshotKey: string;
     };
 
@@ -208,15 +294,55 @@ export function botDeepLinkSnapshotKey(
   ]);
 }
 
+export function triggerDeepLinkSnapshotKey(bot: UltraBot, task: ScheduledTask): string {
+  return JSON.stringify([
+    bot,
+    [
+      task.id,
+      task.botId ?? null,
+      task.title,
+      task.prompt,
+      task.enabled,
+      task.schedule,
+      task.webhook?.hasSecret ?? false,
+    ],
+  ]);
+}
+
+function openActionForResolution(
+  resolution: BotSettingsDeepLinkResolution,
+): Extract<BotDeepLinkModalAction, { readonly type: "open-bot" | "open-trigger" }> | null {
+  if (resolution.kind === "ready") {
+    return {
+      type: "open-bot",
+      key: resolution.key,
+      environmentId: resolution.environmentId,
+      bot: resolution.bot,
+      triggers: resolution.triggers,
+      snapshotKey: botDeepLinkSnapshotKey(resolution.bot, resolution.triggers),
+    };
+  }
+  if (resolution.kind === "trigger-ready") {
+    return {
+      type: "open-trigger",
+      key: resolution.key,
+      environmentId: resolution.environmentId,
+      bot: resolution.bot,
+      task: resolution.task,
+      snapshotKey: triggerDeepLinkSnapshotKey(resolution.bot, resolution.task),
+    };
+  }
+  return null;
+}
+
 export function reconcileBotDeepLinkModal(input: {
   readonly modal: BotDeepLinkModalSnapshot | null;
-  readonly resolution: BotDeepLinkResolution;
+  readonly resolution: BotSettingsDeepLinkResolution;
   readonly dismissedKey: string | undefined;
 }): BotDeepLinkModalAction {
   const { modal, resolution, dismissedKey } = input;
   const activeKey = resolution.kind === "idle" ? undefined : resolution.key;
-  const isProtectedModal =
-    modal !== null && (modal.kind !== "bot" || modal.deepLinkKey === null || modal.dirty);
+  const isProtectedModal = modal !== null && (modal.deepLinkKey === null || modal.dirty);
   if (isProtectedModal) {
     return { type: "none" };
   }
@@ -227,46 +353,23 @@ export function reconcileBotDeepLinkModal(input: {
       return { type: "close" };
     }
     if (modal.deepLinkKey !== activeKey) {
-      if (resolution.kind === "ready") {
-        return {
-          type: "open",
-          key: resolution.key,
-          environmentId: resolution.environmentId,
-          bot: resolution.bot,
-          triggers: resolution.triggers,
-          snapshotKey: botDeepLinkSnapshotKey(resolution.bot, resolution.triggers),
-        };
-      }
-      return { type: "close" };
+      return openActionForResolution(resolution) ?? { type: "close" };
     }
     if (resolution.kind === "unavailable") {
       return { type: "close" };
     }
-    if (resolution.kind === "ready") {
-      const nextSnapshotKey = botDeepLinkSnapshotKey(resolution.bot, resolution.triggers);
-      if (modal.snapshotKey !== nextSnapshotKey) {
-        return {
-          type: "open",
-          key: resolution.key,
-          environmentId: resolution.environmentId,
-          bot: resolution.bot,
-          triggers: resolution.triggers,
-          snapshotKey: nextSnapshotKey,
-        };
-      }
+    const nextOpen = openActionForResolution(resolution);
+    if (nextOpen !== null && modal.snapshotKey !== nextOpen.snapshotKey) {
+      return nextOpen;
     }
     return { type: "none" };
   }
 
-  if (!isDismissed && resolution.kind === "ready") {
-    return {
-      type: "open",
-      key: resolution.key,
-      environmentId: resolution.environmentId,
-      bot: resolution.bot,
-      triggers: resolution.triggers,
-      snapshotKey: botDeepLinkSnapshotKey(resolution.bot, resolution.triggers),
-    };
+  if (!isDismissed) {
+    const nextOpen = openActionForResolution(resolution);
+    if (nextOpen !== null) {
+      return nextOpen;
+    }
   }
   return { type: "none" };
 }

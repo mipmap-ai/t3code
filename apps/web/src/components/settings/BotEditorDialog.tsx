@@ -1499,11 +1499,13 @@ export function BotTriggerDialog({
   environmentId,
   bot,
   task,
+  onUnsavedChangesChange,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: UltraBot;
   readonly task: ScheduledTask | null;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
 }) {
   const [saving, setSaving] = useState(false);
@@ -1522,6 +1524,7 @@ export function BotTriggerDialog({
           task={task}
           saving={saving}
           onSavingChange={setSaving}
+          onUnsavedChangesChange={onUnsavedChangesChange}
           onClose={onClose}
         />
       </DialogPopup>
@@ -1535,6 +1538,7 @@ function BotTriggerDialogForm({
   task,
   saving,
   onSavingChange: setSaving,
+  onUnsavedChangesChange,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
@@ -1542,6 +1546,7 @@ function BotTriggerDialogForm({
   readonly task: ScheduledTask | null;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
+  readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -1581,7 +1586,18 @@ function BotTriggerDialogForm({
       ? taskToBotTriggerDraft(task)
       : createEmptyBotTriggerDraft(randomUUID, { mode: "interval", nowMs }),
   );
+  const [draftDirty, setDraftDirty] = useState(task === null);
+  const [actionFailed, setActionFailed] = useState(false);
   const submissionPending = useRef(false);
+
+  const hasUnsavedChanges = saving || draftDirty || actionFailed;
+  const reportUnsavedChanges = useEffectEvent((dirty: boolean) => {
+    onUnsavedChangesChange?.(dirty);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports computed trigger draft dirtiness before paint so deep-link reconciliation never discards edits
+  useLayoutEffect(() => {
+    reportUnsavedChanges(hasUnsavedChanges);
+  }, [hasUnsavedChanges]);
 
   const liveTask = task
     ? (tasksQuery.data?.tasks.find((entry) => entry.id === task.id) ?? task)
@@ -1613,6 +1629,7 @@ function BotTriggerDialogForm({
     );
     const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
     if (signatureResolution.kind === "conflict") {
+      setActionFailed(true);
       toastManager.add(
         stackedThreadToast({
           type: "error",
@@ -1637,10 +1654,12 @@ function BotTriggerDialogForm({
     if (!input) return;
     submissionPending.current = true;
     setSaving(true);
+    setActionFailed(false);
     const result = await upsertTask({ environmentId, input });
     setSaving(false);
     if (result._tag === "Failure") {
       submissionPending.current = false;
+      setActionFailed(true);
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add(
           stackedThreadToast({
@@ -1659,10 +1678,12 @@ function BotTriggerDialogForm({
     if (!task || !canOperate || !connected || submissionPending.current || saving) return;
     submissionPending.current = true;
     setSaving(true);
+    setActionFailed(false);
     const result = await deleteTask({ environmentId, input: { id: task.id } });
     setSaving(false);
     if (result._tag === "Failure") {
       submissionPending.current = false;
+      setActionFailed(true);
       if (!isAtomCommandInterrupted(result)) {
         toastManager.add(
           stackedThreadToast({
@@ -1692,6 +1713,7 @@ function BotTriggerDialogForm({
       webhookDenial={webhookDenial}
       disabled={saving || !connected || !canOperate}
       submitLabel={gt`Save trigger`}
+      onUnsavedChangesChange={setDraftDirty}
       onCancel={onClose}
       onRemove={task ? () => void removeSingle() : undefined}
       onApply={(draft) => void saveSingle(draft)}
