@@ -69,6 +69,10 @@ const isTextGenerationError = Schema.is(TextGenerationError);
 const PERMANENT_PROVIDER_REFUSAL_RE =
   /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient credits|credits exhausted|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
 
+// An explicit plan block is different from an upsell alongside a temporary rate limit.
+const PLAN_REFUSAL_RE =
+  /\b(?:monthly[-_ ]usage[-_ ](?:limit|cap)|plan[-_ ]upgrade[-_ ]required|upgrade[-_ ](?:(?:your|the)[-_ ])?plan[-_ ]to[-_ ](?:continue|resume|proceed))\b/iu;
+
 const TRANSIENT_RATE_LIMIT_RE =
   /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|retry[-_ ]?after|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
 
@@ -748,7 +752,7 @@ function isRetryableFailure(error: unknown): boolean {
     return true;
   }
   const detail = error.detail;
-  if (PERMANENT_PROVIDER_REFUSAL_RE.test(detail)) {
+  if (PERMANENT_PROVIDER_REFUSAL_RE.test(detail) || PLAN_REFUSAL_RE.test(detail)) {
     return false;
   }
   if (TRANSIENT_RATE_LIMIT_RE.test(detail)) {
