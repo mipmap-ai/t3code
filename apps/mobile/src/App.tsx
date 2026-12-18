@@ -66,6 +66,7 @@ import { OverlayPortalHost } from "./components/ui/OverlayPortal";
 import { consumeInitialAppURL, restoreDraftLinkState, shouldHandleAppLink } from "./lib/appLinking";
 import { consumeAndroidLaunchIntent } from "./native/androidLaunchIntent";
 import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
+import { takeBotSettingsLink } from "./features/settings/botSettingsNavigation";
 import { takeScheduledTaskNewLink } from "./features/settings/scheduled-task-editor-state";
 import {
   pairingFormLinkAction,
@@ -145,6 +146,7 @@ function getAppStateFromPath(path: string, options: Parameters<typeof getStateFr
     withoutPairingTarget,
     startDevAutoConnect,
     takeScheduledTaskNewLink,
+    takeBotSettingsLink,
   );
 }
 

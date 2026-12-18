@@ -136,6 +136,7 @@ import {
   toggleBotSkill,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers";
+import { buildBotEditEditorState } from "./botSettingsNavigation";
 import { BotTriggerEditor } from "./components/BotTriggerEditor";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -511,15 +512,32 @@ function PickerRow(props: {
 
 type AutomationListMode = "bots" | "scheduledTasks";
 
-export function SettingsBotsRouteScreen() {
-  return <SettingsAutomationListRouteScreen mode="bots" />;
+export function SettingsBotsRouteScreen(props?: {
+  readonly targetBanner?: ReactNode;
+  readonly onUserOpenEditor?: () => void;
+}) {
+  return (
+    <SettingsAutomationListRouteScreen
+      mode="bots"
+      targetBanner={props?.targetBanner}
+      onUserOpenEditor={props?.onUserOpenEditor}
+    />
+  );
 }
 
 export function SettingsScheduledTasksRouteScreen() {
   return <SettingsAutomationListRouteScreen mode="scheduledTasks" />;
 }
 
-function SettingsAutomationListRouteScreen({ mode }: { readonly mode: AutomationListMode }) {
+function SettingsAutomationListRouteScreen({
+  mode,
+  targetBanner,
+  onUserOpenEditor,
+}: {
+  readonly mode: AutomationListMode;
+  readonly targetBanner?: ReactNode;
+  readonly onUserOpenEditor?: () => void;
+}) {
   const gt = useGT();
   const [now, setNow] = useState(Date.now);
   useFocusEffect(() => {
@@ -557,6 +575,7 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
         contentContainerClassName="gap-5 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {targetBanner}
         {visibleEnvironments.length > 0 ? (
           visibleEnvironments.map((environment) => (
             <EnvironmentTasks
@@ -574,7 +593,21 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                       .map((member) => member.project.id) ?? [])
               }
               onCreate={(action, existingTriggers) => {
+                onUserOpenEditor?.();
                 const baseDraft = draftForEnvironment(environment.environmentId);
+                if (action?.kind === "edit") {
+                  startEditor(
+                    buildBotEditEditorState({
+                      environmentId: environment.environmentId,
+                      environmentLabel: environment.label,
+                      baseDraft,
+                      bot: action.bot,
+                      triggers: existingTriggers ?? [],
+                    }),
+                  );
+                  navigation.navigate("SettingsScheduledTaskEdit");
+                  return;
+                }
                 const preset = action ? botPreset(action) : {};
                 const botExtras =
                   action?.kind === "new"
@@ -586,25 +619,7 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                         botSaveFailure: null,
                         botTriggerErrors: undefined,
                       }
-                    : action?.kind === "edit"
-                      ? (() => {
-                          const loadedTriggers = (existingTriggers ?? []).map(
-                            taskToBotTriggerDraft,
-                          );
-                          const botTriggerBaselines = Object.fromEntries(
-                            loadedTriggers.map((entry) => [entry.id, entry]),
-                          );
-                          return {
-                            botDraftId: action.bot.id,
-                            botBaseline: action.bot,
-                            botTriggers: loadedTriggers,
-                            botTriggerBaselines,
-                            removedBotTriggerIds: [],
-                            botSaveFailure: null,
-                            botTriggerErrors: undefined,
-                          };
-                        })()
-                      : {};
+                    : {};
                 startEditor({
                   environmentId: environment.environmentId,
                   environmentLabel: environment.label,
@@ -614,13 +629,10 @@ function SettingsAutomationListRouteScreen({ mode }: { readonly mode: Automation
                     ...botExtras,
                   },
                 });
-                navigation.navigate(
-                  action?.kind === "edit"
-                    ? "SettingsScheduledTaskEdit"
-                    : "SettingsScheduledTaskNew",
-                );
+                navigation.navigate("SettingsScheduledTaskNew");
               }}
               onEdit={(task) => {
+                onUserOpenEditor?.();
                 startEditor({
                   environmentId: environment.environmentId,
                   environmentLabel: environment.label,

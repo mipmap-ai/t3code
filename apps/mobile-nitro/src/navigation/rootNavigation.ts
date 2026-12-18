@@ -22,6 +22,10 @@ import {
   resolvePendingThreadPromptLink,
   takeThreadPromptLink,
 } from "../features/prompt-links/threadPromptLink.ts";
+import {
+  nextBotSettingsRequestId,
+  parseBotSettingsTarget,
+} from "../features/settings/botSettingsNavigation.logic.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
 import type { TabRoutes } from "../routes.ts";
@@ -383,6 +387,21 @@ function resolveScheduledTaskEnvironmentId(preferred?: string): EnvironmentId | 
   return connected?.entry.target.environmentId ?? ordered[0]?.entry.target.environmentId ?? null;
 }
 
+/** Opens Settings > Bots targeting an exact `(environmentId, botId)` without changing user defaults. */
+export function openBotSettingsTarget(target: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+}): void {
+  openAppLink({
+    kind: "settings",
+    screen: {
+      name: "Bots",
+      environmentId: target.environmentId,
+      botId: target.botId,
+    },
+  });
+}
+
 /** Opens the screen `link` names, after the navigation tree mounts if it has not yet. */
 export function openAppLink(link: AppLink): void {
   if (container === null || !container.isReady()) {
@@ -586,6 +605,37 @@ export function openAppLink(link: AppLink): void {
             route.name === "ScheduledTask" &&
             routeParams(route).environmentId === environmentId &&
             routeParams(route).taskId === null,
+        );
+        return;
+      }
+      if (link.screen.name === "Bots") {
+        const parsed = parseBotSettingsTarget(link.screen);
+        if (parsed !== null) {
+          const requestId = nextBotSettingsRequestId();
+          const botParams = {
+            ...(parsed.kind === "target" ? { environmentId: parsed.environmentId } : {}),
+            botId: parsed.botId,
+            requestId,
+          };
+          showDetailInTab("SettingsTab", { name: "Bots", params: botParams }, [], () => false);
+          return;
+        }
+        const botListParams = {
+          ...(link.screen.environmentId
+            ? { environmentId: EnvironmentId.make(link.screen.environmentId) }
+            : {}),
+          ...(link.screen.taskId ? { taskId: link.screen.taskId } : {}),
+        };
+        showDetailInTab(
+          "SettingsTab",
+          {
+            name: "Bots",
+            ...(Object.keys(botListParams).length > 0 ? { params: botListParams } : {}),
+          },
+          [],
+          (route) =>
+            route.name === "Bots" &&
+            JSON.stringify(route.params ?? {}) === JSON.stringify(botListParams),
         );
         return;
       }

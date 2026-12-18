@@ -128,8 +128,8 @@ import {
   SettingsWorktreesRouteScreen,
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
+import { SettingsBotsTargetRouteScreen } from "./features/settings/BotSettingsTargetOpener";
 import {
-  SettingsBotsRouteScreen,
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
@@ -410,7 +410,7 @@ const SETTINGS_SCREENS = {
     options: settingsPage(),
   }),
   SettingsBots: createNativeStackScreen({
-    screen: SettingsBotsRouteScreen,
+    screen: SettingsBotsTargetRouteScreen,
     linking: "settings/bots",
     options: settingsPage(),
   }),

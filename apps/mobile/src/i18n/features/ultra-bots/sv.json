@@ -7,6 +7,7 @@
   "066eaf8ed7361af7": "minut",
   "06f6c35ab718f7c5": "Boten är pausad. Den här utlösaren sparas utan att starta några körningar.",
   "07b388092a39923c": "Nästa körning",
+  "0bd38e43e166ff96": ["Du har inte behörighet att redigera bottar på ", ["label"], "."],
   "0d056a98f0a43182": "Sammanfogningsnyckeln måste innehålla en giltig platshållare för begäran.",
   "0d5a8db9857cff62": [
     [
@@ -40,6 +41,7 @@
   "22beae0f90d0c260": "Utlösare aktiverad",
   "2456eb7fea6f30ad": "Extra instruktioner endast för den här körningen",
   "2511766c65226760": "Förbereder",
+  "27be464a29ed7f9f": "Den här Boten har tagits bort eller är inte tillgänglig i den här miljön.",
   "27f32f1c36a59e73": "Redigera bot",
   "2b028c697b0e7858": "En gång",
   "2b3a07f2576e616d": [["count"], " per vecka"],
@@ -85,6 +87,11 @@
   ],
   "653fe78835608002": ["Varje ", ["every"]],
   "67d83fd9354e8cca": "Inga botar hittades",
+  "6842a370abbc5ece": [
+    "Den här botten har tagits bort eller är inte tillgänglig på ",
+    ["label"],
+    "."
+  ],
   "69336e5ce586f3dd": "Ange ett positivt heltal för körtid",
   "6aa48fea4593f2c0": [["count"], " min"],
   "6b3d4217064fa954": ["Dagligen kl. ", ["time"]],
@@ -97,6 +104,7 @@
   "6e2456239deaa882": "dag",
   "6e52cfa66c825645": "Körs varje gång en extern tjänst anropar den här webhook-adressen.",
   "7230018479b32834": "Webhook",
+  "7288ca18c1067a21": "Botten är inte tillgänglig",
   "734b9ece40a93306": "Anslut en miljö för att visa och skapa bottar.",
   "745b9753b4448ed8": [
     [
@@ -123,6 +131,7 @@
   "7d244941d6f1de30": "Ange signaturhuvud och hemlighet.",
   "7ebd1f5318705e4b": "Bot aktiverad",
   "7f2c81bf240ca118": "Sök botar",
+  "7f8fc58d638874cb": "Det gick inte att läsa in bottar",
   "8009e8a7a07c3320": "Vid webhook-begäran",
   "837993cecee361ca": "Konversation",
   "8645cbf5da1e5658": "Öka intervall",
@@ -162,9 +171,11 @@
     ]
   ],
   "a0d235e2e38f9a13": "Manuellt",
+  "a459a10851011fa8": "Läser in bottar…",
   "a564e9a91e304a81": "Den här miljön är inte konfigurerad för molnbotar. Byt till Lokalt eller pausa boten för att spara.",
   "a6921bb5c480ef18": "Ta bort bilagor för att köra en bot",
   "a6e0656a5fa69ecb": "Välj ett heltalsintervall mellan 1 minut och 3 650 dagar.",
+  "a85ec449b632dc9f": ["Återanslut ", ["label"], " för att se dess bottar."],
   "aba3f673b73d9a9a": "dagar",
   "ae60035c20d4b1a4": "Molnschemaläggning",
   "aee13a4b9524e51b": "Godkännandeläge",
@@ -184,12 +195,14 @@
   "c8d73c720bb8b924": "De här behörigheterna styr vad boten får schemalägga. Du kan alltid ställa in dess utlösare här.",
   "c9011f4eb2a164ff": "Valfritt uppdrag och sammanhang",
   "cc84de5aae856d4e": "Ingen gräns",
+  "ccc2752d7196d198": "Miljön är inte längre tillgänglig.",
   "cf5b913fec547088": "Minska intervall",
   "d13ce8d2a4ce72fa": ["Lägg till utlösare för ", ["name"]],
   "d3519f1fb75b4231": "Webhook · När en begäran kommer in",
   "d3ede1a39393479e": "Maximal körtid (minuter)",
   "d46a5c1810ce27f2": "Varje dag",
   "d602018a3f5fd4ae": "Inställningen styrs av boten. Välj ”Ingen bot” för att ändra den.",
+  "d858fdf28f30cdca": "Anslut till den här miljön igen för att visa dess Bots.",
   "dd8ad7131ca34290": "Körningshistorik",
   "de0974ada38a0bc5": "Molnbotar är inte konfigurerade på den här värden. Byt till Lokalt eller pausa boten för att spara.",
   "de7f446026fe37da": [
@@ -206,6 +219,7 @@
   "e2f56531e1033f91": "Försök spara misslyckade utlösare igen utan att duplicera boten",
   "e3bda7841c254d9e": "Den här miljön kör en äldre version som inte stöder engångsscheman.",
   "e42fd25c651cf773": "Inaktiverad",
+  "e514a8515d155bdf": "Du har inte behörighet att redigera Bots i den här miljön.",
   "e6f09e5b33356140": "Utlösare aktiverad",
   "e754d5b4c4979df6": "Spara som pausad",
   "e79053cddc661d7b": "Ingen bot",
