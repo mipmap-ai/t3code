@@ -8,13 +8,9 @@ import {
   type ScheduledTaskWebhookFilter,
   TextGenerationError,
   type UltraBot,
-  isProviderAvailable,
-  isProviderTextGenerationCapable,
-  resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -33,7 +29,6 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -819,9 +814,6 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const scope = yield* Scope.Scope;
   const managedPolicyOption = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
-  const providerRegistryOption = yield* Effect.serviceOption(
-    ProviderInstanceRegistry.ProviderInstanceRegistry,
-  );
   const serverConfigOption = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOption = yield* Effect.serviceOption(Path.Path);
@@ -955,9 +947,15 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
       const projectSettings = resolveProjectSettings(baseSettings, desired.bot.projectId).settings;
       let modelSelection = projectSettings.textGenerationModelSelection;
 
-      const isAllowedByPolicy = (selection: typeof modelSelection): boolean => {
+      const isAllowedByPolicy = (
+        selection: typeof modelSelection,
+        allowTextGenerator = true,
+      ): boolean => {
         if (Option.isNone(managedPolicyOption)) return true;
-        if (textGeneratorForSelection(projectSettings, selection.instanceId) !== undefined) {
+        if (
+          allowTextGenerator &&
+          textGeneratorForSelection(projectSettings, selection.instanceId) !== undefined
+        ) {
           return true;
         }
         const driver =
@@ -978,43 +976,14 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
       }
 
       let usedFallback = false;
-      if (tryBotExecutionFallback && Option.isSome(providerRegistryOption)) {
+      if (tryBotExecutionFallback) {
         const botSelection = desired.bot.modelSelection;
         const isDifferent =
           botSelection.instanceId !== modelSelection.instanceId ||
           botSelection.model !== modelSelection.model;
-        if (
-          isDifferent &&
-          isAllowedByPolicy(botSelection) &&
-          resolveProjectProviderInstanceEnabled(
-            baseSettings,
-            desired.bot.projectId,
-            botSelection.instanceId,
-          )
-        ) {
-          const instance = yield* providerRegistryOption.value
-            .getInstance(botSelection.instanceId)
-            .pipe(Effect.orElseSucceed(() => undefined));
-          const provider =
-            instance !== undefined
-              ? yield* instance.snapshot.getSnapshot.pipe(Effect.orElseSucceed(() => undefined))
-              : undefined;
-          const now = DateTime.toEpochMillis(yield* DateTime.now);
-          if (
-            provider !== undefined &&
-            provider.enabled === true &&
-            provider.installed &&
-            provider.auth.status !== "unauthenticated" &&
-            provider.status !== "error" &&
-            isProviderAvailable(provider) &&
-            isProviderTextGenerationCapable(provider) &&
-            provider.models.find((candidate) => candidate.slug === botSelection.model)
-              ?.supportsTextGeneration !== false &&
-            !exhaustedUsageWindow(provider, now, botSelection.model)
-          ) {
-            modelSelection = botSelection;
-            usedFallback = true;
-          }
+        if (isDifferent && isAllowedByPolicy(botSelection, false)) {
+          modelSelection = botSelection;
+          usedFallback = true;
         }
       }
 
@@ -1113,13 +1082,15 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
 
         const outcome = yield* generationSemaphore.withPermits(1)(
           Effect.gen(function* () {
-            const stillValidAfterPermit = yield* stateLock.withPermits(1)(
-              Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
+            const currentDesired = yield* stateLock.withPermits(1)(
+              Effect.sync(() =>
+                isStillCurrent(botId, fingerprint, token) ? latestDesired.get(botId) : undefined,
+              ),
             );
-            if (!stillValidAfterPermit) {
+            if (currentDesired === undefined) {
               return { _tag: "superseded" as const };
             }
-            return yield* generateProfileForSnapshot(desired, tryBotExecutionFallback).pipe(
+            return yield* generateProfileForSnapshot(currentDesired, tryBotExecutionFallback).pipe(
               Effect.map(({ summary, usedFallback }) => ({
                 _tag: "success" as const,
                 summary,

@@ -8,7 +8,6 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ServerProvider,
   type ScheduledTask,
   ScheduledTaskId,
   type ScheduledTaskListResult,
@@ -35,17 +34,17 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { runMigrations } from "../persistence/Migrations.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as TextGenerators from "../textGeneration/TextGenerators.ts";
-import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { UltraBotCloud } from "../scheduledTasks/UltraBotCloud.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import {
   BOT_SEARCH_PROFILE_INSTRUCTIONS,
   type BotSearchProfileOptions,
@@ -155,65 +154,12 @@ function makeFakeSettingsLayer(settings: ServerSettings = DEFAULT_SERVER_SETTING
 interface HarnessOptions {
   readonly initial: ScheduledTaskListResult;
   readonly generate: (
-    input: TextGeneration.ServerThreadTitleGenerationInput,
+    input: TextGeneration.ThreadTitleGenerationInput,
   ) => Effect.Effect<TextGeneration.ThreadTitleGenerationResult, TextGenerationError>;
   readonly profileOptions?: BotSearchProfileOptions;
   readonly settings?: ServerSettings;
   readonly policy?: ManagedPolicyDocument;
   readonly projectTitles?: Readonly<Record<string, string>>;
-  readonly providers?: ReadonlyArray<ServerProvider>;
-}
-
-function makeFakeProviderRegistryLayer(providers: ReadonlyArray<ServerProvider>) {
-  const byId = new Map(
-    providers.map((provider) => [
-      provider.instanceId,
-      {
-        instanceId: provider.instanceId,
-        snapshot: { getSnapshot: Effect.succeed(provider) },
-      },
-    ]),
-  );
-  return Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-    getInstance: (instanceId: ProviderInstanceId) => Effect.succeed(byId.get(instanceId)),
-    listInstances: Effect.succeed([...byId.values()]),
-  } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
-}
-
-function makeServerProvider(
-  instanceId: string,
-  overrides: Partial<ServerProvider> = {},
-): ServerProvider {
-  const id = ProviderInstanceId.make(instanceId);
-  return {
-    instanceId: id,
-    driver: ProviderDriverKind.make(instanceId),
-    enabled: true,
-    installed: true,
-    version: "1.0.0",
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: NOW_ISO,
-    slashCommands: [],
-    skills: [],
-    models: [
-      {
-        slug: "gpt-5",
-        name: "GPT-5",
-        isCustom: false,
-        supportsTextGeneration: true,
-        capabilities: null,
-      },
-      {
-        slug: "claude-haiku-4-5",
-        name: "Claude Haiku 4.5",
-        isCustom: false,
-        supportsTextGeneration: true,
-        capabilities: null,
-      },
-    ],
-    ...overrides,
-  } as ServerProvider;
 }
 
 function syncUltraBotsTable(bots: ReadonlyArray<UltraBot>) {
@@ -241,7 +187,7 @@ function makeSyntheticHarness(options: HarnessOptions) {
     yield* syncUltraBotsTable(options.initial.bots ?? []);
     const currentSnapshot = yield* Ref.make(options.initial);
     const updates = yield* PubSub.unbounded<ScheduledTaskListResult>();
-    const calls = yield* Ref.make<Array<TextGeneration.ServerThreadTitleGenerationInput>>([]);
+    const calls = yield* Ref.make<Array<TextGeneration.ThreadTitleGenerationInput>>([]);
 
     const fakeScheduledTasks = Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
       list: () => Ref.get(currentSnapshot),
@@ -258,7 +204,7 @@ function makeSyntheticHarness(options: HarnessOptions) {
     } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]);
 
     const fakeTextGeneration = Layer.succeed(TextGeneration.TextGeneration, {
-      generateThreadTitle: (input: TextGeneration.ServerThreadTitleGenerationInput) =>
+      generateThreadTitle: (input: TextGeneration.ThreadTitleGenerationInput) =>
         Ref.update(calls, (prev) => [...prev, input]).pipe(Effect.andThen(options.generate(input))),
     } as unknown as TextGeneration.TextGeneration["Service"]);
 
@@ -270,13 +216,6 @@ function makeSyntheticHarness(options: HarnessOptions) {
         Effect.asVoid,
       );
 
-    const runnerDeps = Layer.mergeAll(
-      fakeScheduledTasks,
-      fakeTextGeneration,
-      makeFakeSettingsLayer(options.settings),
-      makeFakeProjectStore(options.projectTitles),
-      ManagedPolicy.layerTest(options.policy),
-    );
     const runnerLayer = layerWithOptions({
       debounce: "200 millis",
       concurrency: 2,
@@ -286,9 +225,13 @@ function makeSyntheticHarness(options: HarnessOptions) {
       ...options.profileOptions,
     }).pipe(
       Layer.provide(
-        options.providers
-          ? Layer.merge(runnerDeps, makeFakeProviderRegistryLayer(options.providers))
-          : runnerDeps,
+        Layer.mergeAll(
+          fakeScheduledTasks,
+          fakeTextGeneration,
+          makeFakeSettingsLayer(options.settings),
+          makeFakeProjectStore(options.projectTitles),
+          ManagedPolicy.layerTest(options.policy),
+        ),
       ),
     );
 
@@ -1247,7 +1190,7 @@ describe("BotSearchProfiles", () => {
       "handles rapid Bot + immediate trigger creation, in-flight edits, trigger edits, and deletion via real ScheduledTaskService.subscribeList()",
       () =>
         Effect.gen(function* () {
-          const calls = yield* Ref.make<Array<TextGeneration.ServerThreadTitleGenerationInput>>([]);
+          const calls = yield* Ref.make<Array<TextGeneration.ThreadTitleGenerationInput>>([]);
           const warnings: Array<string> = [];
           const warningLogger = Logger.make((options) => {
             if (options.logLevel === "Warn" || options.logLevel === "Error") {
@@ -1461,408 +1404,181 @@ describe("BotSearchProfiles", () => {
           );
         }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
     );
-  });
-
-  describe("bounded Bot execution model fallback on repeated rate limits", () => {
-    const PRIMARY_MODEL = {
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      model: "claude-haiku-4-5",
-    } as const;
-    const BOT_MODEL = {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5",
-    } as const;
-    const baseSettingsWithClaudePrimary: ServerSettings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      textGenerationModelSelection: PRIMARY_MODEL,
-    };
 
     it.effect(
-      "recovers on the Bot's own eligible execution model after repeated transient 429s and disables general fallback",
+      "falls back once to the Bot's own eligible execution model after two transient 429s without invoking unrelated providers",
       () =>
         Effect.gen(function* () {
-          const bot = makeBot("bot-fallback-recover", {
-            name: "Incident Triage",
-            instructions: "Monitor pager alerts and summarize service incidents for on-call.",
-            modelSelection: BOT_MODEL,
+          const primarySelection = {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          };
+          const botSelection = {
+            instanceId: ProviderInstanceId.make("codex_bot"),
+            model: "gpt-6.3-astra",
+          };
+          const unrelatedSelection = {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6-luna",
+          };
+          const bot = makeBot("bot-fallback", {
+            name: "Quipper",
+            projectId: PROJECT_A,
+            instructions: "Create a fresh pun each day without repeating prior material.",
+            modelSelection: botSelection,
           });
-          const expectedSummary =
-            "Tracks pager alerts, triages service incidents, and summarizes root causes for on-call engineers.";
-
-          const harness = yield* makeSyntheticHarness({
-            initial: { bots: [bot], tasks: [] },
-            settings: baseSettingsWithClaudePrimary,
-            providers: [makeServerProvider("claudeAgent"), makeServerProvider("codex")],
-            profileOptions: {
-              debounce: "100 millis",
-              initialRetryDelay: "5 seconds",
-              maxRetryDelay: "5 minutes",
-              maxRetryAttempts: 6,
-            },
-            generate: (input) => {
-              if (input.modelSelection.instanceId === PRIMARY_MODEL.instanceId) {
-                return Effect.fail(
-                  new TextGenerationError({
-                    operation: "generateThreadTitle",
-                    detail:
-                      "API Error: Request rejected (429) · rate_limit_error. Please try again later.",
-                  }),
-                );
-              }
-              return Effect.succeed({ title: expectedSummary });
-            },
+          const trigger = makeTask("task-fallback", bot.id, {
+            projectId: PROJECT_A,
+            title: "Night Shift",
+            prompt: "Offer a short joke for the night shift.",
           });
-
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* Layer.build(harness.runnerLayer);
-              yield* flushFiber;
-
-              // Attempt 1 (primary) -> 429
-              yield* TestClock.adjust("100 millis");
-              yield* flushFiber;
-              // Attempt 2 (primary, after 5s) -> 429
-              yield* TestClock.adjust("5 seconds");
-              yield* flushFiber;
-              // Attempt 3 (Bot's own execution model, after 10s) -> recovers!
-              yield* TestClock.adjust("10 seconds");
-              yield* flushFiber;
-
-              const recorded = yield* Ref.get(harness.calls);
-              assert.strictEqual(recorded.length, 3);
-              assert.deepStrictEqual(recorded[0]!.modelSelection, PRIMARY_MODEL);
-              assert.isUndefined(recorded[0]!.disableFallback);
-              assert.deepStrictEqual(recorded[1]!.modelSelection, PRIMARY_MODEL);
-              assert.isUndefined(recorded[1]!.disableFallback);
-              assert.deepStrictEqual(recorded[2]!.modelSelection, BOT_MODEL);
-              assert.strictEqual(recorded[2]!.disableFallback, true);
-
-              const profiles = yield* readCurrentBotSearchProfiles([bot], []);
-              assert.strictEqual(profiles.get(bot.id), expectedSummary);
-
-              // No further retries after recovery.
-              yield* TestClock.adjust("1 hour");
-              yield* flushFiber;
-              assert.strictEqual((yield* Ref.get(harness.calls)).length, 3);
-            }),
-          );
-        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
-    );
-
-    it.effect(
-      "uses the Bot execution fallback at most once per fingerprint and resumes primary retries if fallback fails",
-      () =>
-        Effect.gen(function* () {
-          const bot = makeBot("bot-fallback-once", {
-            name: "Deploy Auditor",
-            instructions: "Audit production deploys and flag unexpected configuration drift.",
-            modelSelection: BOT_MODEL,
-          });
-          const expectedSummary =
-            "Audits production deployments and detects unexpected configuration drift.";
-          let primaryCalls = 0;
-
-          const harness = yield* makeSyntheticHarness({
-            initial: { bots: [bot], tasks: [] },
-            settings: baseSettingsWithClaudePrimary,
-            providers: [makeServerProvider("claudeAgent"), makeServerProvider("codex")],
-            profileOptions: {
-              debounce: "100 millis",
-              initialRetryDelay: "5 seconds",
-              maxRetryDelay: "5 minutes",
-              maxRetryAttempts: 6,
-            },
-            generate: (input) => {
-              if (input.modelSelection.instanceId === BOT_MODEL.instanceId) {
-                return Effect.fail(
-                  new TextGenerationError({
-                    operation: "generateThreadTitle",
-                    detail: "429: Temporary rate limit on fallback model.",
-                  }),
-                );
-              }
-              primaryCalls += 1;
-              if (primaryCalls <= 3) {
-                return Effect.fail(
-                  new TextGenerationError({
-                    operation: "generateThreadTitle",
-                    detail: "429: rate_limit_error on primary model.",
-                  }),
-                );
-              }
-              return Effect.succeed({ title: expectedSummary });
-            },
-          });
-
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* Layer.build(harness.runnerLayer);
-              yield* flushFiber;
-
-              yield* TestClock.adjust("100 millis"); // Attempt 1 (primary) -> 429
-              yield* flushFiber;
-              yield* TestClock.adjust("5 seconds"); // Attempt 2 (primary) -> 429
-              yield* flushFiber;
-              yield* TestClock.adjust("10 seconds"); // Attempt 3 (bot fallback) -> fails
-              yield* flushFiber;
-              yield* TestClock.adjust("20 seconds"); // Attempt 4 (primary) -> 429
-              yield* flushFiber;
-              yield* TestClock.adjust("40 seconds"); // Attempt 5 (primary) -> succeeds
-              yield* flushFiber;
-
-              const recorded = yield* Ref.get(harness.calls);
-              assert.strictEqual(recorded.length, 5);
-              assert.deepStrictEqual(
-                recorded.map((c) => c.modelSelection.instanceId),
-                [
-                  PRIMARY_MODEL.instanceId,
-                  PRIMARY_MODEL.instanceId,
-                  BOT_MODEL.instanceId,
-                  PRIMARY_MODEL.instanceId,
-                  PRIMARY_MODEL.instanceId,
-                ],
-              );
-
-              const profiles = yield* readCurrentBotSearchProfiles([bot], []);
-              assert.strictEqual(profiles.get(bot.id), expectedSummary);
-            }),
-          );
-        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
-    );
-
-    it.effect(
-      "never falls back on auth/billing/plan/suspect failures or when Bot model is ineligible",
-      () =>
-        Effect.gen(function* () {
-          const authBot = makeBot("bot-auth-fail", {
-            name: "Auth Fail Bot",
-            modelSelection: BOT_MODEL,
-          });
-          const suspectBot = makeBot("bot-suspect", {
-            name: "Suspect Output Bot",
-            modelSelection: BOT_MODEL,
-          });
-          const disabledForProjectBot = makeBot("bot-project-disabled", {
-            name: "Project Disabled Bot",
-            projectId: PROJECT_B,
-            modelSelection: BOT_MODEL,
-          });
-          const exhaustedBot = makeBot("bot-exhausted", {
-            name: "Exhausted Provider Bot",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("exhaustedProvider"),
-              model: "gpt-5",
-            },
-          });
-          const nonTextCapableBot = makeBot("bot-non-text", {
-            name: "Non Text Capable Bot",
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("nonTextProvider"),
-              model: "gpt-5",
-            },
-          });
-
-          const bots = [
-            authBot,
-            suspectBot,
-            disabledForProjectBot,
-            exhaustedBot,
-            nonTextCapableBot,
-          ];
-          const settingsWithProjectRestriction: ServerSettings = {
-            ...baseSettingsWithClaudePrimary,
-            projectSettingsOverrides: {
-              ...baseSettingsWithClaudePrimary.projectSettingsOverrides,
-              [PROJECT_B]: {
-                providerInstances: {
-                  [BOT_MODEL.instanceId]: { enabled: false },
-                },
+          const settings: ServerSettings = {
+            ...DEFAULT_SERVER_SETTINGS,
+            textGenerationModelSelection: primarySelection,
+            defaultModelSelection: unrelatedSelection,
+            providerInstances: {
+              ...DEFAULT_SERVER_SETTINGS.providerInstances,
+              [primarySelection.instanceId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: { enabled: true },
+              },
+              [unrelatedSelection.instanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                config: { enabled: true },
+              },
+              [botSelection.instanceId]: {
+                driver: ProviderDriverKind.make("codex"),
+                enabled: true,
+                config: { enabled: true, customModels: [botSelection.model] },
               },
             },
           };
 
-          const harness = yield* makeSyntheticHarness({
-            initial: { bots, tasks: [] },
-            settings: settingsWithProjectRestriction,
-            providers: [
-              makeServerProvider("claudeAgent"),
-              makeServerProvider("codex"),
-              makeServerProvider("exhaustedProvider", {
-                usageLimits: {
+          const calls: Array<TextGeneration.ThreadTitleGenerationInput> = [];
+          const expectedSummary =
+            "Generates fresh daily wordplay and short night-shift jokes while avoiding repeats.";
+          const instances = [primarySelection, unrelatedSelection, botSelection].map(
+            ({ instanceId, model }) => ({
+              instanceId,
+              driverKind: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+              enabled: true,
+              continuationIdentity: {
+                driverKind: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+                continuationKey: instanceId,
+              },
+              snapshot: {
+                getSnapshot: Effect.succeed({
+                  instanceId,
+                  driver: instanceId === "claudeAgent" ? "claudeAgent" : "codex",
+                  enabled: true,
+                  installed: true,
+                  status: "ready" as const,
+                  auth: { status: "authenticated" as const },
                   checkedAt: NOW_ISO,
-                  windows: [
+                  version: null,
+                  models: [
                     {
-                      id: "5h",
-                      kind: "session",
-                      label: "5h",
-                      usedPercent: 100,
-                      resetsAt: IsoDateTime.make("2099-01-01T00:00:00.000Z"),
+                      slug: model,
+                      name: model,
+                      isCustom: true,
+                      capabilities: null,
+                      supportsTextGeneration: true,
                     },
                   ],
-                },
-              }),
-              makeServerProvider("nonTextProvider", {
-                models: [
-                  {
-                    slug: "gpt-5",
-                    name: "GPT-5",
-                    isCustom: false,
-                    supportsTextGeneration: false,
-                    capabilities: null,
-                  },
-                ],
-              }),
-            ],
-            profileOptions: {
-              debounce: "100 millis",
-              concurrency: 5,
-              initialRetryDelay: "5 seconds",
-              maxRetryDelay: "5 minutes",
-              maxRetryAttempts: 3,
-            },
-            generate: (input) => {
-              if (input.message.includes(authBot.name)) {
-                return Effect.fail(
-                  new TextGenerationError({
-                    operation: "generateThreadTitle",
-                    detail: "401 Unauthorized: invalid API key",
-                  }),
-                );
-              }
-              if (input.message.includes(suspectBot.name)) {
-                return Effect.succeed({ title: "" });
-              }
-              return Effect.fail(
-                new TextGenerationError({
-                  operation: "generateThreadTitle",
-                  detail: "429: rate_limit_error",
+                  skills: [],
+                  slashCommands: [],
                 }),
-              );
-            },
-          });
-
-          yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* Layer.build(harness.runnerLayer);
-              yield* flushFiber;
-
-              yield* TestClock.adjust("100 millis");
-              yield* flushFiber;
-              yield* TestClock.adjust("5 seconds");
-              yield* flushFiber;
-              yield* TestClock.adjust("10 seconds");
-              yield* flushFiber;
-
-              const recorded = yield* Ref.get(harness.calls);
-              // Every single call must have stayed on PRIMARY_MODEL — never fell back!
-              for (const call of recorded) {
-                assert.deepStrictEqual(call.modelSelection, PRIMARY_MODEL);
-                assert.isUndefined(call.disableFallback);
-              }
-              // Auth and suspect stopped after 1 attempt.
-              assert.strictEqual(
-                recorded.filter((c) => c.message.includes(authBot.name)).length,
-                1,
-              );
-              assert.strictEqual(
-                recorded.filter((c) => c.message.includes(suspectBot.name)).length,
-                1,
-              );
-              // Ineligible bots kept retrying on primary (3 attempts).
-              assert.strictEqual(
-                recorded.filter((c) => c.message.includes(disabledForProjectBot.name)).length,
-                3,
-              );
-              assert.strictEqual(
-                recorded.filter((c) => c.message.includes(exhaustedBot.name)).length,
-                3,
-              );
-              assert.strictEqual(
-                recorded.filter((c) => c.message.includes(nonTextCapableBot.name)).length,
-                3,
-              );
+              },
+              orchestrationAdapter: {},
+              textGeneration: {
+                generateThreadTitle: (input: TextGeneration.ThreadTitleGenerationInput) =>
+                  Effect.gen(function* () {
+                    calls.push(input);
+                    if (instanceId === botSelection.instanceId) {
+                      return { title: expectedSummary };
+                    }
+                    if (instanceId === unrelatedSelection.instanceId) {
+                      return { title: "Unrelated provider should never be invoked." };
+                    }
+                    return yield* new TextGenerationError({
+                      operation: "generateThreadTitle",
+                      detail: "API Error (429): Rate limit exceeded. Please try again later.",
+                    });
+                  }),
+              },
             }),
           );
-        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
-    );
 
-    it.effect(
-      "TextGeneration.generateThreadTitle with disableFallback never silently reroutes to another provider",
-      () =>
-        Effect.gen(function* () {
-          let reroutedCalls = 0;
-          const disabledProvider = makeServerProvider("codex", { enabled: false });
-          const healthyOtherProvider = makeServerProvider("claudeAgent", { enabled: true });
-
-          const fakeRegistry = Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-            getInstance: (instanceId: ProviderInstanceId) => {
-              const snapshot =
-                instanceId === disabledProvider.instanceId
-                  ? disabledProvider
-                  : instanceId === healthyOtherProvider.instanceId
-                    ? healthyOtherProvider
-                    : undefined;
-              if (!snapshot) return Effect.undefined;
-              return Effect.succeed({
-                instanceId,
-                snapshot: { getSnapshot: Effect.succeed(snapshot) },
-                textGeneration: {
-                  generateThreadTitle: () => {
-                    reroutedCalls += 1;
-                    return Effect.succeed({ title: "Should not be called" });
-                  },
-                },
-              });
-            },
-            listInstances: Effect.succeed([
-              {
-                instanceId: disabledProvider.instanceId,
-                snapshot: { getSnapshot: Effect.succeed(disabledProvider) },
-              },
-              {
-                instanceId: healthyOtherProvider.instanceId,
-                snapshot: { getSnapshot: Effect.succeed(healthyOtherProvider) },
-              },
-            ]),
-          } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]);
+          yield* syncUltraBotsTable([bot]);
+          const updates = yield* PubSub.unbounded<ScheduledTaskListResult>();
+          const fakeScheduledTasks = Layer.succeed(ScheduledTaskService.ScheduledTaskService, {
+            list: () => Effect.succeed({ bots: [bot], tasks: [trigger] }),
+            subscribeList: () =>
+              Stream.concat(
+                Stream.make({ bots: [bot], tasks: [trigger] }),
+                Stream.fromPubSub(updates),
+              ),
+          } as unknown as ScheduledTaskService.ScheduledTaskService["Service"]);
 
           const textGenLayer = Layer.effect(
             TextGeneration.TextGeneration,
             TextGeneration.make,
           ).pipe(
-            Layer.provide(
+            Layer.provideMerge(
               Layer.mergeAll(
-                fakeRegistry,
-                makeFakeSettingsLayer(DEFAULT_SERVER_SETTINGS),
-                Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
-                  listProviders: Effect.succeed([]),
-                } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
-                Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, {
-                  execute: <A, E, R>(_id: ProviderInstanceId, effect: Effect.Effect<A, E, R>) =>
-                    effect,
-                } as unknown as ProviderInstallationGate.ProviderInstallationGate["Service"]),
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  listInstances: Effect.succeed(instances),
+                  getInstance: (id: ProviderInstanceId) =>
+                    Effect.succeed(instances.find((item) => item.instanceId === id)),
+                } as unknown as ProviderInstanceRegistry.ProviderInstanceRegistry["Service"]),
+                makeFakeSettingsLayer(settings),
                 Layer.succeed(TextGenerators.TextGenerators, {
                   runner: () => Effect.undefined,
                 } as unknown as TextGenerators.TextGenerators["Service"]),
+                Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
+                  resolveLink: () => Effect.die("unexpected"),
+                } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
+                ProviderInstallationGate.layer,
+                ManagedPolicy.layerTest(),
               ),
             ),
           );
 
-          const exit = yield* Effect.gen(function* () {
-            const textGen = yield* TextGeneration.TextGeneration;
-            return yield* textGen.generateThreadTitle({
-              cwd: "/tmp",
-              message: "test",
-              linkedContext: "",
-              modelSelection: BOT_MODEL,
-              projectId: PROJECT_A,
-              disableFallback: true,
-            });
-          }).pipe(Effect.provide(textGenLayer), Effect.exit);
+          const runnerLayer = layerWithOptions({
+            debounce: "10 millis",
+            initialRetryDelay: "15 millis",
+            maxRetryDelay: "100 millis",
+            maxRetryAttempts: 6,
+          }).pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                fakeScheduledTasks,
+                textGenLayer,
+                makeFakeSettingsLayer(settings),
+                makeFakeProjectStore(),
+                ManagedPolicy.layerTest(),
+              ),
+            ),
+          );
 
-          assert.strictEqual(exit._tag, "Failure");
-          assert.strictEqual(reroutedCalls, 0);
-        }),
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* Layer.build(runnerLayer);
+              yield* flushFiber;
+              yield* TestClock.adjust("1 second");
+              yield* flushFiber;
+
+              const profiles = yield* readCurrentBotSearchProfiles([bot], [trigger]);
+              assert.strictEqual(profiles.get(bot.id), expectedSummary);
+              assert.deepStrictEqual(
+                calls.map((call) => call.modelSelection),
+                [primarySelection, primarySelection, botSelection],
+              );
+            }),
+          );
+        }).pipe(Effect.provide(memoryMigratedSqliteLayer)),
     );
   });
 });

@@ -6,8 +6,10 @@ import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProjectProviderInstanceEnabled,
+  textGeneratorForSelection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { readCustomModelEntries } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
@@ -101,11 +103,21 @@ export const make = Effect.gen(function* () {
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
-    if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+    if (
+      options?.disableFallback !== true &&
+      textGenerator !== undefined &&
+      operation !== "generateReviewGuide"
+    ) {
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
       );
+    }
+    if (options?.disableFallback === true && textGenerator !== undefined) {
+      return yield* new TextGenerationError({
+        operation,
+        detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+      });
     }
     const instances = yield* registry.listInstances;
     const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
@@ -132,20 +144,52 @@ export const make = Effect.gen(function* () {
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     const exhausted = exhaustedUsageWindow(selected, now, selection.model);
-    if (
-      options?.disableFallback === true &&
-      (unusable ||
+    if (options?.disableFallback === true) {
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Could not read text generation model settings.",
+              cause,
+            }),
+        ),
+      );
+      const advertisedModel = selected?.models.find((model) => model.slug === selection.model);
+      const instanceConfig = settings.providerInstances[selection.instanceId]?.config;
+      const customModelsValue =
+        typeof instanceConfig === "object" &&
+        instanceConfig !== null &&
+        "customModels" in instanceConfig
+          ? instanceConfig.customModels
+          : undefined;
+      const isExplicitCustomModel = readCustomModelEntries(customModelsValue).some(
+        (entry) => entry.slug === selection.model,
+      );
+      const modelAvailable =
+        advertisedModel !== undefined
+          ? advertisedModel.supportsTextGeneration !== false
+          : isExplicitCustomModel;
+      if (
+        unusable ||
         exhausted ||
         selected === undefined ||
+        selected.enabled !== true ||
+        !selected.installed ||
+        selected.auth.status === "unauthenticated" ||
         selected.status === "error" ||
-        !isProviderAvailable(selected))
-    ) {
-      return yield* new TextGenerationError({
-        operation,
-        detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
-      });
-    }
-    if (unusable || exhausted) {
+        !isProviderAvailable(selected) ||
+        !isProviderTextGenerationCapable(selected) ||
+        !modelAvailable ||
+        textGeneratorForSelection(settings, selection.instanceId) !== undefined ||
+        !resolveProjectProviderInstanceEnabled(settings, projectId ?? null, selection.instanceId)
+      ) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Requested text generation selection '${selection.instanceId}/${selection.model}' is unavailable.`,
+        });
+      }
+    } else if (unusable || exhausted) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
