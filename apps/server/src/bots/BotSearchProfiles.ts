@@ -41,6 +41,8 @@ const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_INITIAL_RETRY_DELAY = Duration.seconds(5);
 const DEFAULT_MAX_RETRY_DELAY = Duration.minutes(5);
 const DEFAULT_MAX_RETRY_ATTEMPTS = 6;
+const DEFAULT_COOLDOWN_RETRY_DELAY = Duration.minutes(15);
+const DEFAULT_MAX_COOLDOWN_RETRY_DELAY = Duration.hours(1);
 const DEFAULT_STREAM_RETRY_DELAY = Duration.seconds(2);
 const SQL_IN_CHUNK_SIZE = 200;
 
@@ -63,9 +65,14 @@ const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
 
 const isTextGenerationError = Schema.is(TextGenerationError);
 
-// Auth, permission, policy, or quota refusals fail identically on immediate retry.
+// Auth, permission, policy, billing, or hard-quota denials fail identically on retry, even with HTTP 429.
 const PERMANENT_PROVIDER_REFUSAL_RE =
-  /\b(?:40[13]|forbidden|unauthori[sz]ed|quota|usage limit|blocked by managed policy|no text generation provider is available)\b/iu;
+  /\b(?:40[123]|forbidden|unauthori[sz]ed|rejected the api key|invalid[-_ ]api[-_ ]key|authentication[-_ ](?:error|failed)|permission[-_ ]error|blocked by managed policy|no text generation provider is available|payment required|insufficient[-_ ]quota|credit balance|out of credits|insufficient credits|credits exhausted|hard[-_ ](?:quota|limit)|spend(?:ing)? limit|monthly quota|free usage limit|exceeded your current quota|plans?\s*(?:&|and)\s*billing|billing(?:[-_ ]+account)?[-_ ]+(?:(?:is[-_ ]+)?(?:not[-_ ]+active|inactive|disabled|suspended|required)|error|details|(?:hard[-_ ]+)?limit))\b/iu;
+
+const TRANSIENT_RATE_LIMIT_RE =
+  /\b(?:429|too many requests|rate[-_ ]?limit(?:s|ed|ing|[_ ]?error)?|retry[-_ ]?after|requests per min(?:ute)?|tokens per min(?:ute)?)\b/iu;
+
+const QUOTA_REFUSAL_RE = /\b(?:quota(?:[-_ ]?(?:exceeded|exhausted|limit))?|usage[-_ ]limit)\b/iu;
 
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200D\uFEFF]/gu;
 
@@ -136,6 +143,8 @@ export interface BotSearchProfileOptions {
   readonly initialRetryDelay?: Duration.Input | undefined;
   readonly maxRetryDelay?: Duration.Input | undefined;
   readonly maxRetryAttempts?: number | undefined;
+  readonly cooldownRetryDelay?: Duration.Input | undefined;
+  readonly maxCooldownRetryDelay?: Duration.Input | undefined;
   readonly streamRetryDelay?: Duration.Input | undefined;
 }
 
@@ -735,10 +744,17 @@ export function readCurrentBotSearchProfiles(
 }
 
 function isRetryableFailure(error: unknown): boolean {
-  if (isTextGenerationError(error) && PERMANENT_PROVIDER_REFUSAL_RE.test(error.detail)) {
+  if (!isTextGenerationError(error)) {
+    return true;
+  }
+  const detail = error.detail;
+  if (PERMANENT_PROVIDER_REFUSAL_RE.test(detail)) {
     return false;
   }
-  return true;
+  if (TRANSIENT_RATE_LIMIT_RE.test(detail)) {
+    return true;
+  }
+  return !QUOTA_REFUSAL_RE.test(detail);
 }
 
 function summarizeErrorForLog(error: unknown): string {
@@ -767,7 +783,8 @@ function retryDelayForAttempt(
   initialMs: number,
   maxMs: number,
 ): Duration.Duration {
-  const factor = Math.pow(2, Math.max(0, attempt - 1));
+  if (initialMs <= 0 || maxMs <= 0) return Duration.zero;
+  const factor = 2 ** Math.min(30, Math.max(0, attempt - 1));
   return Duration.millis(Math.min(maxMs, Math.round(initialMs * factor)));
 }
 
@@ -794,6 +811,18 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
     Duration.fromInputUnsafe(options.maxRetryDelay ?? DEFAULT_MAX_RETRY_DELAY),
   );
   const maxRetryAttempts = Math.max(0, options.maxRetryAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS);
+  const cooldownRetryMs = Math.max(
+    1,
+    Duration.toMillis(
+      Duration.fromInputUnsafe(options.cooldownRetryDelay ?? DEFAULT_COOLDOWN_RETRY_DELAY),
+    ),
+  );
+  const maxCooldownRetryMs = Math.max(
+    cooldownRetryMs,
+    Duration.toMillis(
+      Duration.fromInputUnsafe(options.maxCooldownRetryDelay ?? DEFAULT_MAX_COOLDOWN_RETRY_DELAY),
+    ),
+  );
   const streamRetryDelay = Duration.fromInputUnsafe(
     options.streamRetryDelay ?? DEFAULT_STREAM_RETRY_DELAY,
   );
@@ -803,7 +832,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
 
   const latestDesired = new Map<string, DesiredBotSnapshot>();
   const activeWorkers = new Map<string, ActiveWorker>();
-  // Tracks (botId -> fingerprint) that ended in non-retryable failure, retry exhaustion, or suspect output
+  // Tracks (botId -> fingerprint) that ended in a permanent refusal or suspect output
   // so unrelated list snapshots do not re-trigger LLM calls until the Bot changes or the server restarts.
   const terminalFingerprint = new Map<string, string>();
   let nextToken = 1;
@@ -999,11 +1028,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         return;
       }
 
-      for (let attempt = 0; attempt <= maxRetryAttempts; attempt += 1) {
-        if (attempt > 0) {
-          yield* Effect.sleep(retryDelayForAttempt(attempt, initialRetryMs, maxRetryMs));
-        }
-
+      for (let attempt = 0; ; attempt += 1) {
         const stillValidBeforePermit = yield* stateLock.withPermits(1)(
           Effect.sync(() => isStillCurrent(botId, fingerprint, token)),
         );
@@ -1067,7 +1092,7 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
           return;
         }
 
-        const retryable = isRetryableFailure(outcome.error) && attempt < maxRetryAttempts;
+        const retryable = isRetryableFailure(outcome.error);
         const stillCurrentOnError = yield* stateLock.withPermits(1)(
           Effect.sync(() => {
             if (!isStillCurrent(botId, fingerprint, token)) return false;
@@ -1080,21 +1105,47 @@ const makeRunner = Effect.fn("BotSearchProfiles.makeRunner")(function* (
         );
         if (!stillCurrentOnError) return;
 
+        if (!retryable) {
+          yield* Effect.logWarning(
+            "Bot search profile generation failed; omitting profile until Bot changes.",
+          ).pipe(
+            Effect.annotateLogs({
+              botId,
+              fingerprintPrefix: fingerprint.slice(0, 15),
+              attempt: attempt + 1,
+              retryable: false,
+              reason: summarizeErrorForLog(outcome.error),
+            }),
+          );
+          return;
+        }
+
+        const inCooldown = attempt >= maxRetryAttempts;
+        const nextDelay = inCooldown
+          ? retryDelayForAttempt(
+              attempt - maxRetryAttempts + 1,
+              cooldownRetryMs,
+              maxCooldownRetryMs,
+            )
+          : retryDelayForAttempt(attempt + 1, initialRetryMs, maxRetryMs);
+
         yield* Effect.logWarning(
-          retryable
-            ? "Bot search profile generation failed transiently; retrying with backoff."
-            : "Bot search profile generation failed; omitting profile until Bot changes.",
+          inCooldown
+            ? "Bot search profile generation failed transiently; waiting in cooldown before next retry."
+            : "Bot search profile generation failed transiently; retrying with backoff.",
         ).pipe(
           Effect.annotateLogs({
             botId,
             fingerprintPrefix: fingerprint.slice(0, 15),
             attempt: attempt + 1,
-            retryable,
+            retryable: true,
+            phase: inCooldown ? "cooldown" : "backoff",
+            nextRetryMs: Duration.toMillis(nextDelay),
             reason: summarizeErrorForLog(outcome.error),
           }),
         );
 
-        if (!retryable) return;
+        yield* Effect.sleep(nextDelay);
       }
     },
     (effect, desired, token) =>
