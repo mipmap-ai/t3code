@@ -7,20 +7,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Digest from "effect/crypto/Digest";
 import {
+  type BotCommand,
   CommandId,
   MessageId,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
+  type UltraBotNotificationPolicy,
   type UltraQuestionLookup,
   type UltraQuestionContext,
   type OrchestrationV2DomainEvent,
   ThreadId,
+  TrimmedNonEmptyString,
   type ProjectId,
   type OrchestrationV2TurnItem,
   RunId,
   RuntimeRequestId,
+  type ScheduledTaskError,
 } from "@t3tools/contracts";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { Clock, DateTime, Context, Effect, Layer, Option, Schema, Semaphore, Stream } from "effect";
@@ -159,11 +163,24 @@ const preferences = {
   failed: "failure",
   progress: "progress",
 } as const;
+export function shouldNotifyBot(
+  policy: UltraBotNotificationPolicy | undefined,
+  kind: Notification["kind"],
+): boolean {
+  const effective = policy ?? "attention";
+  if (effective === "off") return false;
+  if (effective === "all") return true;
+  return kind === "failed" || kind === "question" || kind === "approval";
+}
+
 interface Notification {
   readonly kind: keyof typeof preferences;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly sourceId: string;
+  readonly botId?: string;
+  readonly botName?: string;
+  readonly customDetail?: string;
   readonly outcome?: Outcome;
   readonly proofMessageId?: MessageId;
   readonly release?: ReleaseBuild;
@@ -345,10 +362,15 @@ const describe = Effect.fnUntraced(function* (
   const project = yield* (yield* ProjectService)
     .getById(context.projectId)
     .pipe(Effect.orElseSucceed(() => Option.none()));
+  const projectLabel = notice.botName
+    ? "◇ " + notice.botName
+    : Option.isSome(project)
+      ? project.value.title
+      : undefined;
   return {
     replyable,
     detail,
-    ...(Option.isSome(project) ? { project: project.value.title } : {}),
+    ...(projectLabel ? { project: projectLabel } : {}),
     ...(image ? { image } : {}),
   };
 });
@@ -394,7 +416,10 @@ export const payload = Effect.fnUntraced(function* (
   const groupId = yield* hash([environmentId, context.projectId]);
   const project =
     !notice.release && prefs.previews && preview.project && previewText(preview.project, 80);
-  const text = notice.outcome?.detail ?? (kind === "completed" ? context.title : preview.detail);
+  const text =
+    notice.customDetail ??
+    notice.outcome?.detail ??
+    (kind === "completed" ? context.title : preview.detail);
   const check = prefs.previews && notice.outcome && previewText(notice.outcome.check, 64);
   const detail = !notice.release && prefs.previews && text && previewText(text, 180);
   return {
@@ -404,6 +429,7 @@ export const payload = Effect.fnUntraced(function* (
     ...(kind === "approval" || kind === "question"
       ? { requestId: sourceId }
       : { runId: notice.release ? eventId : yield* hash([environmentId, threadId, sourceId]) }),
+    ...(notice.botId && !notice.release && !notice.outcome ? { botId: notice.botId } : {}),
     ...(kind === "question" && notice.resumable && preview.replyable ? { replyable: "1" } : {}),
     ...(kind === "progress" && notice.progressCurrent && notice.progressTotal
       ? { progressCurrent: notice.progressCurrent, progressTotal: notice.progressTotal }
@@ -590,6 +616,19 @@ export const Recheck = Schema.Struct({
   threadId: ThreadId,
   runId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
+
+export const BotPushAction = Schema.Struct({
+  threadId: ThreadId,
+  botId: TrimmedNonEmptyString,
+  action: Schema.Literals(["investigate", "retry", "pause"]),
+  eventId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+});
+
+export const BotNotifyInput = Schema.Struct({
+  message: TrimmedNonEmptyString.check(Schema.isMaxLength(180)),
+  severity: Schema.optional(Schema.Literals(["info", "attention", "failure"])),
+});
+
 export class UltraPush extends Context.Service<
   UltraPush,
   {
@@ -599,6 +638,14 @@ export class UltraPush extends Context.Service<
     ) => Effect.Effect<UltraQuestionContext | null>;
     readonly watch: (id: ThreadId, input: typeof WatchInput.Type | null) => Effect.Effect<boolean>;
     readonly recheck: (input: typeof Recheck.Type) => Effect.Effect<boolean>;
+    readonly botAction: (
+      input: typeof BotPushAction.Type,
+      runBotCommand?: (command: BotCommand) => Effect.Effect<unknown, ScheduledTaskError>,
+    ) => Effect.Effect<boolean>;
+    readonly notifyBot: (
+      threadId: ThreadId,
+      input: typeof BotNotifyInput.Type,
+    ) => Effect.Effect<{ readonly delivered: boolean; readonly reason?: string | undefined }>;
     readonly register: (
       id: AuthSessionId,
       input: Registration,
@@ -711,6 +758,131 @@ export const layer = Layer.effect(
         return true;
       },
       Effect.orElseSucceed(() => false),
+    );
+    const botForThread = (threadId: ThreadId) =>
+      sql<{
+        readonly id: string;
+        readonly definition: string;
+      }>`SELECT b.id, b.definition FROM ultra_bot_runs r JOIN ultra_bots b ON b.id = r.bot_id WHERE r.thread_id = ${threadId} ORDER BY r.requested_at DESC LIMIT 1`.pipe(
+        Effect.map((rows) => {
+          const row = rows[0];
+          if (!row) return null;
+          try {
+            const parsed = JSON.parse(row.definition) as {
+              readonly name?: unknown;
+              readonly notifications?: unknown;
+            };
+            const name =
+              typeof parsed.name === "string" && parsed.name.trim()
+                ? parsed.name.trim()
+                : undefined;
+            const notifications: UltraBotNotificationPolicy | undefined =
+              parsed.notifications === "attention" ||
+              parsed.notifications === "all" ||
+              parsed.notifications === "off"
+                ? parsed.notifications
+                : undefined;
+            return {
+              id: row.id,
+              ...(name ? { name } : {}),
+              ...(notifications ? { notifications } : {}),
+            };
+          } catch {
+            return { id: row.id };
+          }
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+    const botAction = Effect.fn("UltraPush.botAction")(
+      function* (
+        input: typeof BotPushAction.Type,
+        runBotCommand?: (command: BotCommand) => Effect.Effect<unknown, ScheduledTaskError>,
+      ) {
+        const thread = yield* threads.getThreadShell(input.threadId);
+        if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return false;
+        const owner = yield* botForThread(input.threadId);
+        if (!owner || owner.id !== input.botId) return false;
+        if (input.action === "investigate") {
+          if (thread.activeRunId) return false;
+          const id = "ultra-bot-investigate-" + input.eventId;
+          yield* threads.sendToThread({
+            projectId: thread.projectId,
+            threadId: input.threadId,
+            commandId: CommandId.make(id),
+            messageId: MessageId.make(id),
+            text: "Investigate why the previous bot run failed and fix the root cause if safe. Do not retry external uploads, deployments, or destructive actions.",
+            mode: "queue",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "mobile",
+          });
+          return true;
+        }
+        if (!runBotCommand) return false;
+        if (input.action === "pause") {
+          yield* runBotCommand({ type: "setEnabled", id: input.botId, enabled: false });
+          return true;
+        }
+        if (thread.activeRunId) return false;
+        yield* runBotCommand({ type: "run", id: input.botId, assignment: "" });
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
+    );
+    const notifyBot = Effect.fn("UltraPush.notifyBot")(
+      function* (threadId: ThreadId, input: typeof BotNotifyInput.Type) {
+        if (config === null) {
+          return {
+            delivered: false,
+            reason: "Ultra push is not configured on this host." as string | undefined,
+          };
+        }
+        const thread = yield* threads.getThreadShell(threadId);
+        if (
+          !thread ||
+          !thread.activeRunId ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null
+        ) {
+          return { delivered: false, reason: "Thread is not running." as string | undefined };
+        }
+        const owner = yield* botForThread(threadId);
+        if (owner?.notifications === "off") {
+          return {
+            delivered: false,
+            reason: "Notifications are disabled for this Bot." as string | undefined,
+          };
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const kind: Notification["kind"] = input.severity === "failure" ? "failed" : "completed";
+        const sourceId = yield* hash(
+          `bot-notify:${threadId}:${thread.activeRunId}:${String(now)}:${input.message}`,
+        );
+        const notice: Notification = {
+          kind,
+          environmentId,
+          threadId,
+          sourceId,
+          customDetail: input.message,
+          ...(owner ? { botId: owner.id, ...(owner.name ? { botName: owner.name } : {}) } : {}),
+        };
+        const delivered = yield* registry
+          .deliver(
+            notice,
+            Effect.succeed({ projectId: thread.projectId, title: thread.title }),
+            (_context, previews) =>
+              Effect.succeed(previews && owner?.name ? { project: "◇ " + owner.name } : {}),
+          )
+          .pipe(
+            Effect.provideService(Digest.Digest, digest),
+            Effect.orElseSucceed(() => false),
+          );
+        return { delivered, reason: undefined as string | undefined };
+      },
+      Effect.orElseSucceed(() => ({
+        delivered: false,
+        reason: "Could not deliver notification." as string | undefined,
+      })),
     );
     if (config !== null) {
       const resetAlerts = yield* UsageResetAlerts;
@@ -916,6 +1088,16 @@ export const layer = Layer.effect(
                   });
                   return;
                 }
+                const bot = yield* botForThread(notice.threadId);
+                if (bot) {
+                  if (!shouldNotifyBot(bot.notifications, notice.kind)) return;
+                  yield* send({
+                    ...notice,
+                    botId: bot.id,
+                    ...(bot.name ? { botName: bot.name } : {}),
+                  });
+                  return;
+                }
                 yield* send(notice);
               }).pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
@@ -935,6 +1117,8 @@ export const layer = Layer.effect(
       ),
       watch,
       recheck,
+      botAction,
+      notifyBot,
       register: registry.register,
       unregister: registry.unregister,
     });

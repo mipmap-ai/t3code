@@ -17,6 +17,10 @@ describe("Ultra iOS notification actions", () => {
       ["ULTRA_PROGRESS", ["ultra.open"]],
       ["ULTRA_COMPLETED", ["ultra.open"]],
       ["ULTRA_FAILED", ["ultra.open"]],
+      [
+        "ULTRA_BOT_FAILED",
+        ["ultra.bot.investigate", "ultra.bot.retry", "ultra.bot.pause", "ultra.open"],
+      ],
     ]);
     for (const { actions, options } of categories) {
       expect(options).toEqual({ showTitle: false, showSubtitle: false });

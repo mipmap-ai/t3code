@@ -55,6 +55,7 @@ function applyBotPatch(
   const has = (field: BotSavePatchField) => patchFields.has(field);
   const nextSkills = has("skills") ? incoming.skills : live.skills;
   const nextCloudMode = has("cloudMode") ? incoming.cloudMode : live.cloudMode;
+  const nextNotifications = has("notifications") ? incoming.notifications : live.notifications;
   return normalizeBot({
     id: live.id,
     name: has("name") ? incoming.name : live.name,
@@ -70,6 +71,7 @@ function applyBotPatch(
     limitMinutes: has("limitMinutes") ? incoming.limitMinutes : live.limitMinutes,
     ...(nextSkills === undefined ? {} : { skills: nextSkills }),
     ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
+    ...(nextNotifications === undefined ? {} : { notifications: nextNotifications }),
   });
 }
 

@@ -56,6 +56,7 @@ const richKeys = new Set([
   "progressTotal",
   "provider",
   "window",
+  "botId",
 ]);
 
 const usageKeys = new Set([
@@ -115,6 +116,7 @@ function validRich(event) {
   )
     return false;
   if ("replyable" in event && (event.kind !== "question" || event.replyable !== "1")) return false;
+  if ("botId" in event && !validId(event.botId)) return false;
   if ("progressCurrent" in event || "progressTotal" in event) {
     if (
       event.kind !== "progress" ||
@@ -162,9 +164,11 @@ function applePayload(data, releaseAlert) {
   }[data.outcome];
   const category = verdict
     ? "ULTRA_OUTCOME"
-    : kind === "question" && !replyable
-      ? "ULTRA_OPEN"
-      : "ULTRA_" + kind.toUpperCase();
+    : kind === "failed" && data.botId
+      ? "ULTRA_BOT_FAILED"
+      : kind === "question" && !replyable
+        ? "ULTRA_OPEN"
+        : "ULTRA_" + kind.toUpperCase();
   const steps = progressTotal ? progressCurrent + " of " + progressTotal + " steps complete" : "";
   const limit = [data.provider, data.window].filter(Boolean).join(" · ");
   const body =

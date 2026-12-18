@@ -12,6 +12,7 @@ import type { createServerEnvironmentAtoms } from "./state/server.ts";
 import { msg } from "gt-i18n";
 
 export type BotCloudMode = "pinned" | "any";
+export type BotNotificationPolicy = "attention" | "all" | "off";
 
 export interface BotFeatures {
   readonly skills: boolean;
@@ -21,6 +22,7 @@ export interface BotFeatures {
 export type UltraBotExtension = {
   readonly skills?: readonly string[] | undefined;
   readonly cloudMode?: BotCloudMode | undefined;
+  readonly notifications?: BotNotificationPolicy | undefined;
 };
 
 export type UltraBotWithFeatures = UltraBot & UltraBotExtension;
@@ -54,6 +56,12 @@ export function readBotCloudMode(
   return bot?.cloudMode;
 }
 
+export function readBotNotifications(
+  bot: (Pick<UltraBot, "id"> & UltraBotExtension) | null | undefined,
+): BotNotificationPolicy {
+  return bot?.notifications ?? "attention";
+}
+
 export function normalizeBotSkills(skills: readonly string[] | undefined): string[] {
   if (!skills || skills.length === 0) return [];
   const seen = new Set<string>();
@@ -82,6 +90,12 @@ export const botCloudModeLabels = {
   any: msg("Cloud · Any eligible host"),
 } as const;
 
+export const botNotificationLabels = {
+  attention: msg("Failures & questions"),
+  all: msg("Every run"),
+  off: msg("Off"),
+} as const;
+
 export type BotEditorFields = {
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
@@ -89,6 +103,7 @@ export type BotEditorFields = {
   readonly scheduling?: UltraBot["scheduling"];
   readonly skills?: readonly string[] | undefined;
   readonly cloudMode?: BotCloudMode | undefined;
+  readonly notifications?: BotNotificationPolicy | undefined;
 };
 
 export const botRunLabels: Record<NonNullable<BotRun["status"]>, string> = {
@@ -165,6 +180,7 @@ export function botPreset(action: BotAction) {
       runtimeMode: "approval-required" as const,
       skills: [] as readonly string[],
       cloudMode: undefined as BotCloudMode | undefined,
+      notifications: "attention" as BotNotificationPolicy,
     };
   const { bot } = action;
   const trigger = action.kind === "trigger";
@@ -184,6 +200,7 @@ export function botPreset(action: BotAction) {
     scheduling: bot.scheduling,
     skills: readBotSkills(bot),
     cloudMode: readBotCloudMode(bot),
+    notifications: readBotNotifications(bot),
   };
 }
 
@@ -207,6 +224,7 @@ export function saveBot(
       : fields.cloudMode !== undefined
         ? fields.cloudMode
         : undefined;
+  const resolvedNotifications = fields.notifications ?? fields.bot?.notifications;
   const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
@@ -224,6 +242,9 @@ export function saveBot(
     interactionMode: fields.bot?.interactionMode ?? input.interactionMode,
     ...(resolvedSkills.length > 0 ? { skills: resolvedSkills } : {}),
     ...(resolvedCloudMode !== undefined ? { cloudMode: resolvedCloudMode } : {}),
+    ...(resolvedNotifications !== undefined && resolvedNotifications !== "attention"
+      ? { notifications: resolvedNotifications }
+      : {}),
   };
   return { type: "save" as const, create: !fields.bot, bot };
 }

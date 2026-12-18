@@ -3,7 +3,7 @@ import { SEND_TO_USER_MAX_LENGTH, SEND_TO_USER_TOOL_NAME } from "@t3tools/shared
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
-import { UltraPush } from "../../../relay/UltraPush.ts";
+import { BotNotifyInput, UltraPush } from "../../../relay/UltraPush.ts";
 import { WatchInput } from "../../../relay/VerifiedOutcome.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -59,4 +59,27 @@ const WatchOutcomeTool = Tool.make("watch_outcome", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const MessageToolkit = Toolkit.make(SendToUserTool, WatchOutcomeTool);
+const BotNotifyTool = Tool.make("t3_bots_notify", {
+  description:
+    "Send an immediate mobile push alert from this running Bot thread when something needs the user's attention (for example a new release, a failure, or a decision). Respects the Bot's notification setting and paired device preferences. Keep message concise and free of secrets or tokens.",
+  parameters: BotNotifyInput,
+  success: Schema.Struct({
+    delivered: Schema.Boolean,
+    reason: Schema.optional(Schema.String),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    UltraPush,
+  ],
+})
+  .annotate(Tool.Title, "Send a Bot alert notification")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const MessageToolkit = Toolkit.make(SendToUserTool, WatchOutcomeTool, BotNotifyTool);

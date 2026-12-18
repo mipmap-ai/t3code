@@ -3,16 +3,19 @@ import {
   botCloudModeLabels,
   botColor,
   botHostWarning,
+  botNotificationLabels,
   incompleteBot,
   MAX_BOT_SKILLS,
   needsBotHostUpdate,
   normalizeBotSkills,
   readBotCloudMode,
   readBotFeatures,
+  readBotNotifications,
   readBotSkills,
   saveBot,
   schedulingLabels,
   type BotCloudMode,
+  type BotNotificationPolicy,
   type BotSaveTarget,
   type UltraBotWithFeatures,
 } from "@t3tools/client-runtime/bot-editor";
@@ -223,6 +226,7 @@ interface BotFormState {
   readonly limit: string;
   readonly skills: ReadonlyArray<string>;
   readonly cloudMode: BotCloudMode | undefined;
+  readonly notifications: BotNotificationPolicy;
 }
 
 interface BotEditorDraftState {
@@ -360,6 +364,7 @@ function BotEditorForm({
           limit: String(initialBot.limitMinutes ?? ""),
           skills: readBotSkills(initialBot),
           cloudMode: readBotCloudMode(initialBot),
+          notifications: readBotNotifications(initialBot),
         }
       : {
           id: randomUUID(),
@@ -375,6 +380,7 @@ function BotEditorForm({
           limit: "",
           skills: [],
           cloudMode: undefined,
+          notifications: "attention",
         },
   );
   const [draftState, setDraftState] = useState<BotEditorDraftState>(() => ({
@@ -685,6 +691,7 @@ function BotEditorForm({
         scheduling: form.scheduling,
         skills: form.skills,
         cloudMode: form.cloudMode,
+        notifications: form.notifications,
       },
       baseUpsertForBot,
       () => form.id,
@@ -1543,6 +1550,47 @@ function BotEditorForm({
                         These permissions control what the Bot can schedule. You can always set its
                         triggers here.
                       </T>
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <BotField
+                      label={gt`Mobile push notifications`}
+                      htmlFor="bot-editor-notifications"
+                    >
+                      <Select
+                        value={form.notifications}
+                        onValueChange={(value) => {
+                          if (value === "attention" || value === "all" || value === "off") {
+                            updateForm({ notifications: value });
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm" id="bot-editor-notifications">
+                          <SelectValue>
+                            {messages(botNotificationLabels[form.notifications])}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="attention">
+                            {messages(botNotificationLabels.attention)}
+                          </SelectItem>
+                          <SelectItem value="all">{messages(botNotificationLabels.all)}</SelectItem>
+                          <SelectItem value="off">{messages(botNotificationLabels.off)}</SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    </BotField>
+                    <p className="text-xs text-muted-foreground">
+                      {form.notifications === "off" ? (
+                        <T>Mute all mobile push alerts from this Bot.</T>
+                      ) : form.notifications === "all" ? (
+                        <T>Send mobile push alerts for every run, failure, and question.</T>
+                      ) : (
+                        <T>
+                          Stay quiet on routine runs; alert on failures, questions, approvals, or
+                          explicit Bot notifications.
+                        </T>
+                      )}
                     </p>
                   </div>
 

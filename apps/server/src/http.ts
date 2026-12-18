@@ -55,7 +55,8 @@ import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
-import { isPaired, Registration, Recheck, UltraPush } from "./relay/UltraPush.ts";
+import { BotPushAction, isPaired, Registration, Recheck, UltraPush } from "./relay/UltraPush.ts";
+import { ScheduledTaskService } from "./scheduledTasks/ScheduledTaskService.ts";
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
@@ -650,6 +651,30 @@ export const layerUltraPushRoutes = Layer.mergeAll(
       if (Option.isNone(input)) return HttpServerResponse.empty({ status: 400 });
       const push = yield* UltraPush;
       return HttpServerResponse.empty({ status: (yield* push.recheck(input.value)) ? 204 : 409 });
+    }),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/api/ultra/push/bot-action",
+    Effect.gen(function* () {
+      const session = yield* authenticateRawRouteWithScope(AuthOrchestrationOperateScope);
+      if (!isPaired(session, true)) return HttpServerResponse.empty({ status: 403 });
+      const input = yield* HttpServerRequest.schemaBodyJson(BotPushAction, {
+        onExcessProperty: "error",
+      }).pipe(
+        Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(8192)),
+        Effect.option,
+      );
+      if (Option.isNone(input)) return HttpServerResponse.empty({ status: 400 });
+      const push = yield* UltraPush;
+      const scheduledTasks = yield* Effect.serviceOption(ScheduledTaskService);
+      const ok = yield* push.botAction(
+        input.value,
+        Option.isSome(scheduledTasks)
+          ? (command) => scheduledTasks.value.botCommand(command)
+          : undefined,
+      );
+      return HttpServerResponse.empty({ status: ok ? 204 : 409 });
     }),
   ),
   ultraPushRoute("register"),

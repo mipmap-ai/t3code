@@ -37,6 +37,15 @@ export function ultraIosCategories(): NotificationCategory[] {
     { identifier: "ULTRA_PROGRESS", actions: [open] },
     { identifier: "ULTRA_COMPLETED", actions: [open] },
     { identifier: "ULTRA_FAILED", actions: [open] },
+    {
+      identifier: "ULTRA_BOT_FAILED",
+      actions: [
+        { identifier: "ultra.bot.investigate", buttonTitle: m(msg("Investigate & fix")), options },
+        { identifier: "ultra.bot.retry", buttonTitle: m(msg("Retry bot")), options },
+        { identifier: "ultra.bot.pause", buttonTitle: m(msg("Pause bot")), options },
+        open,
+      ],
+    },
   ];
   return categories.map((category) => ({
     ...category,

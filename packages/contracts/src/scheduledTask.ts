@@ -266,6 +266,9 @@ const UltraBotSkillName = TrimmedNonEmptyString.check(
 export const UltraBotCloudMode = Schema.Literals(["pinned", "any"]);
 export type UltraBotCloudMode = typeof UltraBotCloudMode.Type;
 
+export const UltraBotNotificationPolicy = Schema.Literals(["attention", "all", "off"]);
+export type UltraBotNotificationPolicy = typeof UltraBotNotificationPolicy.Type;
+
 export const UltraBot = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -281,6 +284,7 @@ export const UltraBot = Schema.Struct({
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   skills: Schema.optional(Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64))),
   cloudMode: Schema.optional(UltraBotCloudMode),
+  notifications: Schema.optional(UltraBotNotificationPolicy),
 });
 export type UltraBot = typeof UltraBot.Type;
 export const BotCommand = Schema.Union([

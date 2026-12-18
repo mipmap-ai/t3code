@@ -47,7 +47,8 @@ internal object UltraAlerts {
     "runId",
     "outcome",
     "proofMessageId",
-    "replyable"
+    "replyable",
+    "botId"
   )
 
   @Synchronized
@@ -196,6 +197,34 @@ internal object UltraAlerts {
       )
       builder.addAction(
         NotificationCompat.Action.Builder(0, context.getString(R.string.ultra_retry), retry)
+          .setAuthenticationRequired(true).build()
+      )
+    }
+    if (kind == "failed" && verdict == null && !data["botId"].isNullOrBlank()) {
+      val investigate = NotificationsService.createNotificationResponseIntent(
+        context,
+        notification,
+        NotificationAction(
+          "ultra.bot.investigate",
+          context.getString(R.string.ultra_bot_investigate),
+          true
+        )
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(0, context.getString(R.string.ultra_bot_investigate), investigate)
+          .setAuthenticationRequired(true).build()
+      )
+      val pause = NotificationsService.createNotificationResponseIntent(
+        context,
+        notification,
+        NotificationAction(
+          "ultra.bot.pause",
+          context.getString(R.string.ultra_bot_pause),
+          true
+        )
+      )
+      builder.addAction(
+        NotificationCompat.Action.Builder(0, context.getString(R.string.ultra_bot_pause), pause)
           .setAuthenticationRequired(true).build()
       )
     }

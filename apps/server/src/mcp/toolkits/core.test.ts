@@ -347,6 +347,8 @@ it.effect(
               configured: true,
               watch: (id) => Effect.succeed(id === threadId),
               recheck: () => Effect.succeed(false),
+              botAction: () => Effect.succeed(false),
+              notifyBot: () => Effect.succeed({ delivered: true }),
               register: () => Effect.void,
               unregister: () => Effect.void,
             }),

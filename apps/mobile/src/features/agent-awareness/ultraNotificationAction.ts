@@ -36,14 +36,18 @@ import {
   composerDraftsLoadedAtom,
   ensureComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
-import type { UltraNotificationAction, OutcomeRecheck } from "./notificationPayload";
-import { directPushBase, requestRecheck } from "./ultraPushHttp";
+import type {
+  BotPushActionIntent,
+  UltraNotificationAction,
+  OutcomeRecheck,
+} from "./notificationPayload";
+import { directPushBase, requestBotPushAction, requestRecheck } from "./ultraPushHttp";
 import { isUltraPushProfile } from "./ultraPushProfile";
 
 function connectionReadiness({
   environmentId,
   threadId,
-}: UltraNotificationAction["target"] | OutcomeRecheck) {
+}: UltraNotificationAction["target"] | OutcomeRecheck | BotPushActionIntent) {
   return Atom.make((get) => {
     const catalog = get(environmentCatalog.catalogValueAtom);
     if (!catalog.isReady) return "waiting";
@@ -199,6 +203,54 @@ export function handleOutcomeRecheck(input: OutcomeRecheck, signal: AbortSignal)
     stop();
     if (typeof prepared === "string") return warn();
     void requestRecheck(prepared, input.threadId, input.runId)
+      .pipe(provideAtomRuntime(appAtomRegistry, connectionAtomRuntime), (effect) =>
+        Effect.runPromise(effect, { signal }),
+      )
+      .then((ok) => {
+        if (!ok) warn();
+      }, warn);
+  };
+  const unsubscribe = appAtomRegistry.subscribe(readiness, check);
+  signal.addEventListener("abort", stop, { once: true });
+  check();
+}
+
+export function handleBotPushAction(input: BotPushActionIntent, signal: AbortSignal) {
+  if (signal.aborted || !isUltraPushProfile()) return;
+  const connection = connectionReadiness(input);
+  const readiness = Atom.make((get) => {
+    const prefs = get(savedPushPreferencesAtom);
+    if (!prefs) return "waiting";
+    if (!prefs.enabled || !prefs.failure) return "blocked";
+    return get(connection);
+  });
+  const warn = () => {
+    if (!signal.aborted)
+      Dialog.alert(m(msg("Could not run that bot action. Open the thread to review it.")));
+  };
+  let finished = false;
+  const stop = () => {
+    finished = true;
+    unsubscribe();
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  };
+  const timer = setTimeout(() => {
+    stop();
+    warn();
+  }, 20000);
+  const check = () => {
+    if (finished) return;
+    const prepared = appAtomRegistry.get(readiness);
+    if (prepared === "waiting") return;
+    stop();
+    if (typeof prepared === "string") return warn();
+    void requestBotPushAction(prepared, {
+      threadId: input.threadId,
+      botId: input.botId,
+      action: input.action,
+      eventId: input.eventId,
+    })
       .pipe(provideAtomRuntime(appAtomRegistry, connectionAtomRuntime), (effect) =>
         Effect.runPromise(effect, { signal }),
       )

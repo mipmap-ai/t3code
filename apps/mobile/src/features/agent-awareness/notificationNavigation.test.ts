@@ -348,3 +348,51 @@ it("only sends a recheck for the authenticated action and consumes a cold-start 
   route("ultra.recheck", { ...data, eventId: "d".repeat(64), kind: "question" });
   expect(recheck).toHaveBeenCalledTimes(1);
 });
+
+it("routes authenticated bot failure actions once and opens thread on investigate", () => {
+  const handledResponseIds = new Set<string>();
+  const navigate = vi.fn();
+  const botAction = vi.fn();
+  const data = {
+    rich: "1",
+    environmentId: "host",
+    threadId: "thread",
+    kind: "failed",
+    botId: "bot-testflight",
+    eventId: "a".repeat(64),
+    runId: "b".repeat(64),
+  };
+  const route = (actionIdentifier: string, fields: Record<string, unknown>) =>
+    routeAgentNotificationResponseOnce({
+      handledResponseIds,
+      navigate,
+      botAction,
+      response: { ...responseWithData(fields), actionIdentifier },
+    });
+  route("ultra.bot.investigate", data);
+  route("ultra.bot.investigate", data);
+  expect(botAction).toHaveBeenCalledTimes(1);
+  expect(botAction).toHaveBeenCalledWith({
+    environmentId: "host",
+    threadId: "thread",
+    botId: "bot-testflight",
+    action: "investigate",
+    eventId: "a".repeat(64),
+  });
+  expect(navigate).toHaveBeenCalledWith("/threads/host/thread");
+
+  navigate.mockClear();
+  route("ultra.bot.pause", { ...data, eventId: "e".repeat(64) });
+  expect(botAction).toHaveBeenCalledTimes(2);
+  expect(botAction).toHaveBeenLastCalledWith({
+    environmentId: "host",
+    threadId: "thread",
+    botId: "bot-testflight",
+    action: "pause",
+    eventId: "e".repeat(64),
+  });
+  expect(navigate).not.toHaveBeenCalled();
+
+  route("ultra.bot.retry", { ...data, eventId: "f".repeat(64), kind: "completed" });
+  expect(botAction).toHaveBeenCalledTimes(2);
+});

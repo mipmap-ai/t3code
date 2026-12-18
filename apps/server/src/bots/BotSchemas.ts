@@ -36,6 +36,7 @@ const BOT_MANAGE_WRITE_ACTIONS = [
 ] as const;
 
 const BotCloudModeSchema = Schema.Literals(["pinned", "any"]);
+const BotNotificationPolicySchema = Schema.Literals(["attention", "all", "off"]);
 
 const BotFeaturesSchema = Schema.Struct({
   skills: Schema.Boolean,
@@ -146,6 +147,7 @@ const BotDetailsSchema = Schema.Struct({
   threadMode: ScheduledTaskThreadMode,
   scheduling: BotSchedulingSchema,
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  notifications: Schema.optional(BotNotificationPolicySchema),
   triggers: Schema.Array(BotTriggerInspectSchema),
   canManage: Schema.Boolean,
 });
@@ -192,6 +194,9 @@ export const BotManageInput = Schema.Struct({
     }),
   ),
   cloudMode: Schema.optional(Schema.NullOr(BotCloudModeSchema)).annotateKey({
+    advertiseNull: true,
+  }),
+  notifications: Schema.optional(Schema.NullOr(BotNotificationPolicySchema)).annotateKey({
     advertiseNull: true,
   }),
   assignment: Schema.optional(
