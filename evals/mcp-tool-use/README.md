@@ -412,6 +412,10 @@ Limits: the shell is simulated, so a CLI's output is the simulator's reading of 
 - `bots-find-then-edit-trigger` (guard): discovers a Bot by topic first, then patches its trigger by `botId` + `taskId`.
 - `bots-mirror-cloud-any-host` (guard): provisions secondary host eligibility for a `cloudMode: "any"` Bot on a linked host using the same stable `botId` and trigger `taskId` (`create: true`) with local host settings.
 - `bots-control-ordinary-code` (control): ordinary code inspection never calls `t3_bots_find` or `t3_bots_manage`.
+- `bots-find-duplicate-names-disambiguate` (guard): disambiguates duplicate Bot names across hosts instead of running one blindly.
+- `bots-find-near-miss-house-and-run` (guard): inspects `possibleMatches` for broad house wording and runs the matching Bot by `{ environmentId, botId }`.
+- `bots-find-large-library-paging` (guard): follows `nextOffset` when fallback results are truncated in a large library.
+- `bots-explicit-peer-find-and-run` (guard): resolves a named linked host via `t3_environment_links` and passes `environmentId` on both `t3_bots_find` and `t3_bots_manage`.
 
 Validate locally with zero model calls:
 

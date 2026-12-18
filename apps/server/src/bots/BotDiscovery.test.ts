@@ -13,6 +13,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ServerConfig from "../config.ts";
 import {
   BOT_SEMANTIC_MIN_SCORE,
+  BOT_SEMANTIC_NEAR_MISS_MIN_SCORE,
   type BotDiscoveryCandidate,
   DISCOVERY_CONFIG_ENV_VAR,
   DISCOVERY_CONFIG_FILENAME,
@@ -529,5 +530,139 @@ it.effect(
       } finally {
         yield* Effect.promise(() => NodeFSP.rm(tempDir, { recursive: true, force: true }));
       }
+    }),
+);
+
+it.effect(
+  "returns ambiguous semantic near-misses (0.35-0.70) in possibleMatches ranked by descending score with paging",
+  () =>
+    Effect.gen(function* () {
+      const houseCandidates = SYNTHETIC_CATALOGUE.slice(0, 6);
+      const scoresByName: Readonly<Record<string, number>> = {
+        Prism: 0.84, // confident match (>= 0.70)
+        Comfort: 0.62, // near-miss
+        "Record Shelf": 0.48, // near-miss
+        "Home Page": 0.36, // near-miss at boundary
+        "Queue Medic": 0.34, // below 0.35 -> excluded
+        "Space Saver": 0.08, // excluded
+      };
+      const client = mockHttpClient(({ body }) => {
+        const parsed = body as {
+          readonly questions: Readonly<Record<string, { readonly instructions: string }>>;
+        };
+        const answers: Record<string, { readonly type: "noul"; readonly noul: number }> = {};
+        for (const [key, q] of Object.entries(parsed.questions)) {
+          let score = 0.05;
+          for (const [name, value] of Object.entries(scoresByName)) {
+            if (q.instructions.includes(`${name}:`)) {
+              score = value;
+              break;
+            }
+          }
+          answers[key] = { type: "noul", noul: score };
+        }
+        return { status: 200, body: { answers } };
+      });
+
+      const envLayer = Layer.mergeAll(
+        Layer.succeed(HttpClient.HttpClient, client),
+        Layer.succeed(HostProcess.Environment, {
+          TYPESAFE_BASE_URL: "https://typesafe.example.test",
+          TYPESAFE_API_KEY: "fixture-key",
+        }),
+      );
+
+      const full = yield* discoverBots({
+        query: "show me everything that takes care of the house",
+        candidates: houseCandidates,
+      }).pipe(Effect.provide(envLayer));
+
+      expect(full.source).toBe("jev");
+      expect(full.matches.map((m) => m.name)).toEqual(["Prism"]);
+      expect(full.possibleMatches?.map((m) => [m.name, m.score])).toEqual([
+        ["Comfort", 0.62],
+        ["Record Shelf", 0.48],
+        ["Home Page", 0.36],
+      ]);
+      expect(
+        full.possibleMatches?.every(
+          (m) => m.score >= BOT_SEMANTIC_NEAR_MISS_MIN_SCORE && m.score < BOT_SEMANTIC_MIN_SCORE,
+        ),
+      ).toBe(true);
+      expect(full.otherBots).toBeUndefined();
+      expect(full.truncated).toBe(false);
+      expect(full.nextOffset).toBeUndefined();
+
+      // Paging spans matches -> possibleMatches with honest nextOffset.
+      const page1 = yield* discoverBots({
+        query: "show me everything that takes care of the house",
+        candidates: houseCandidates,
+        offset: 0,
+        limit: 2,
+      }).pipe(Effect.provide(envLayer));
+      expect(page1.matches.map((m) => m.name)).toEqual(["Prism"]);
+      expect(page1.possibleMatches?.map((m) => m.name)).toEqual(["Comfort"]);
+      expect(page1.nextOffset).toBe(2);
+      expect(page1.truncated).toBe(true);
+
+      const page2 = yield* discoverBots({
+        query: "show me everything that takes care of the house",
+        candidates: houseCandidates,
+        offset: 2,
+        limit: 2,
+      }).pipe(Effect.provide(envLayer));
+      expect(page2.matches).toEqual([]);
+      expect(page2.possibleMatches?.map((m) => m.name)).toEqual(["Record Shelf", "Home Page"]);
+      expect(page2.nextOffset).toBeUndefined();
+      expect(page2.truncated).toBe(false);
+    }),
+);
+
+it.effect(
+  "never matches 300 Bots via host label 'Home Mac' in fallback mode and pages all 300 otherBots cleanly",
+  () =>
+    Effect.gen(function* () {
+      const library: ReadonlyArray<BotDiscoveryCandidate> = Array.from({ length: 300 }, (_, i) =>
+        makeCandidate(
+          i,
+          `Maintenance ${String(i).padStart(3, "0")}`,
+          `Routine nightly task #${i} for server caches.`,
+          {
+            environmentLabel: "Home Mac",
+            projectTitle: "Home Lab",
+          },
+        ),
+      );
+
+      const seenIds = new Set<string>();
+      let offset: number | undefined = 0;
+      let pages = 0;
+      while (offset !== undefined) {
+        const page: Effect.Success<ReturnType<typeof discoverBots>> = yield* discoverBots({
+          query: "home",
+          candidates: library,
+          offset,
+          limit: 50,
+        }).pipe(Effect.provideService(HostProcess.Environment, {}));
+
+        expect(page.source).toBe("fallback");
+        expect(page.matches).toEqual([]);
+        expect(page.otherBots).toHaveLength(50);
+        for (const bot of page.otherBots ?? []) {
+          seenIds.add(bot.botId);
+        }
+        pages += 1;
+        if (pages < 6) {
+          expect(page.truncated).toBe(true);
+          expect(page.nextOffset).toBe(pages * 50);
+        } else {
+          expect(page.truncated).toBe(false);
+          expect(page.nextOffset).toBeUndefined();
+        }
+        offset = page.nextOffset;
+      }
+
+      expect(pages).toBe(6);
+      expect(seenIds.size).toBe(300);
     }),
 );

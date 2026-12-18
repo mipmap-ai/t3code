@@ -18,11 +18,11 @@ export const JEV_BOT_DISCOVERY_MODEL = "jev-latest";
 export const DISCOVERY_CONFIG_FILENAME = "ultra-bot-discovery.json";
 export const DISCOVERY_CONFIG_ENV_VAR = "ULTRA_BOTS_DISCOVERY_CONFIG";
 export const BOT_SEMANTIC_MIN_SCORE = 0.7;
+export const BOT_SEMANTIC_NEAR_MISS_MIN_SCORE = 0.35;
 const BOT_LEXICAL_MIN_SCORE = 0.35;
 const MAX_BOTS_PER_JEV_BATCH = 40;
 const MAX_TOTAL_JEV_BOTS = 1_000;
 const JEV_BATCH_CONCURRENCY = 4;
-const MAX_FALLBACK_OTHER_BOTS = 25;
 const MAX_QUERY_CHARS = 500;
 const MAX_CANDIDATE_DESCRIPTION_CHARS = 420;
 const MAX_CONFIG_BYTES = 8_192;
@@ -63,9 +63,14 @@ interface BotDiscoveryMatch extends BotDiscoveryCandidate {
   readonly matchReason: "semantic" | "lexical" | "catalog";
 }
 
+interface BotDiscoveryPossibleMatch extends BotDiscoveryCandidate {
+  readonly score: number;
+}
+
 interface BotDiscoveryResult {
   readonly source: "jev" | "partial" | "fallback" | "catalog";
   readonly matches: ReadonlyArray<BotDiscoveryMatch>;
+  readonly possibleMatches?: ReadonlyArray<BotDiscoveryPossibleMatch> | undefined;
   readonly otherBots?: ReadonlyArray<BotDiscoveryCandidate> | undefined;
   readonly totalMatches: number;
   readonly totalEvaluated: number;
@@ -80,6 +85,7 @@ interface TypeSafeBotDiscoveryConnection extends TypeSafeConnection {
 
 interface JevBatchEvaluation {
   readonly matched: ReadonlyArray<BotDiscoveryMatch>;
+  readonly nearMisses: ReadonlyArray<BotDiscoveryPossibleMatch>;
   readonly unanswered: ReadonlyArray<BotDiscoveryCandidate>;
   readonly validCount: number;
 }
@@ -470,7 +476,10 @@ function compareStableIdentity(left: BotDiscoveryCandidate, right: BotDiscoveryC
   return left.botId.localeCompare(right.botId);
 }
 
-function compareMatches(left: BotDiscoveryMatch, right: BotDiscoveryMatch): number {
+function compareScoredCandidates(
+  left: BotDiscoveryCandidate & { readonly score?: number | undefined },
+  right: BotDiscoveryCandidate & { readonly score?: number | undefined },
+): number {
   const leftScore = left.score ?? 0;
   const rightScore = right.score ?? 0;
   if (Math.abs(rightScore - leftScore) > 1e-6) return rightScore - leftScore;
@@ -488,18 +497,21 @@ function isExactCandidateMatch(query: string, candidate: BotDiscoveryCandidate):
 /**
  * Evaluates a single Jev batch response. Missing or malformed per-item answers are returned
  * in `unanswered` so callers treat them as partial/fallback rather than false negatives.
+ * Ambiguous scores in [nearMissMinScore, minScore) are returned in `nearMisses` sorted descending.
  */
 export function evaluateJevBotBatch(
   query: string,
   keys: ReadonlyArray<{ readonly key: string; readonly candidate: BotDiscoveryCandidate }>,
   responseBody: unknown,
   minScore: number = BOT_SEMANTIC_MIN_SCORE,
+  nearMissMinScore: number = BOT_SEMANTIC_NEAR_MISS_MIN_SCORE,
 ): JevBatchEvaluation | null {
   const decoded = decodeSystemOneResponse(responseBody);
   if (Option.isNone(decoded)) return null;
   const answers = decoded.value.answers;
   let validCount = 0;
   const matched: Array<BotDiscoveryMatch> = [];
+  const nearMisses: Array<BotDiscoveryPossibleMatch> = [];
   const unanswered: Array<BotDiscoveryCandidate> = [];
 
   for (const { key, candidate } of keys) {
@@ -522,6 +534,11 @@ export function evaluateJevBotBatch(
           score: Number(score.toFixed(4)),
           matchReason: raw >= minScore ? "semantic" : "lexical",
         });
+      } else if (raw >= nearMissMinScore) {
+        nearMisses.push({
+          ...candidate,
+          score: Number(raw.toFixed(4)),
+        });
       }
       continue;
     }
@@ -538,8 +555,9 @@ export function evaluateJevBotBatch(
   }
 
   if (keys.length > 0 && validCount === 0) return null;
-  matched.sort(compareMatches);
-  return { matched, unanswered, validCount };
+  matched.sort(compareScoredCandidates);
+  nearMisses.sort(compareScoredCandidates);
+  return { matched, nearMisses, unanswered, validCount };
 }
 
 function tokenize(text: string): ReadonlyArray<string> {
@@ -620,13 +638,19 @@ function rankBotsLexically(
       .map((trigger) => `${trigger.title} ${trigger.scheduleType}`)
       .join(" ");
     const skillsText = candidate.skills.join(" ");
+    // Match strictly on job fields so host labels like "Home Mac" never match unrelated Bots.
+    const fallbackProject =
+      descriptionLower.trim().length === 0 &&
+      skillsText.trim().length === 0 &&
+      triggerText.trim().length === 0
+        ? (candidate.projectTitle ?? "")
+        : "";
     const combinedText = [
       candidate.name,
       candidate.description,
       skillsText,
       triggerText,
-      candidate.projectTitle ?? "",
-      candidate.environmentLabel,
+      fallbackProject,
     ].join(" ");
 
     let score = 0;
@@ -667,7 +691,7 @@ function rankBotsLexically(
     }
   }
 
-  ranked.sort(compareMatches);
+  ranked.sort(compareScoredCandidates);
   return { broadCatalog: false, matches: ranked };
 }
 
@@ -682,17 +706,43 @@ function chunkCandidates(
   return chunks;
 }
 
-function paginateMatches(
+/**
+ * Pages cleanly across matches -> possibleMatches -> otherBots with one honest offset/nextOffset,
+ * ensuring every Bot in large libraries remains reachable.
+ */
+function paginateDiscoveryBuckets(
   allMatches: ReadonlyArray<BotDiscoveryMatch>,
+  allPossibleMatches: ReadonlyArray<BotDiscoveryPossibleMatch>,
+  allOtherBots: ReadonlyArray<BotDiscoveryCandidate>,
   offset: number,
   limit: number,
 ): {
-  readonly page: ReadonlyArray<BotDiscoveryMatch>;
+  readonly matches: ReadonlyArray<BotDiscoveryMatch>;
+  readonly possibleMatches: ReadonlyArray<BotDiscoveryPossibleMatch>;
+  readonly otherBots: ReadonlyArray<BotDiscoveryCandidate>;
   readonly nextOffset: number | undefined;
 } {
-  const page = allMatches.slice(offset, offset + limit);
-  const nextOffset = offset + page.length < allMatches.length ? offset + page.length : undefined;
-  return { page, nextOffset };
+  const mLen = allMatches.length;
+  const pLen = allPossibleMatches.length;
+  const total = mLen + pLen + allOtherBots.length;
+  const end = Math.min(total, offset + limit);
+
+  const mStart = Math.min(offset, mLen);
+  const mEnd = Math.min(end, mLen);
+  const matches = mEnd > mStart ? allMatches.slice(mStart, mEnd) : [];
+
+  const pStart = Math.max(0, Math.min(offset - mLen, pLen));
+  const pEnd = Math.max(0, Math.min(end - mLen, pLen));
+  const possibleMatches = pEnd > pStart ? allPossibleMatches.slice(pStart, pEnd) : [];
+
+  const oBase = mLen + pLen;
+  const oStart = Math.max(0, Math.min(offset - oBase, allOtherBots.length));
+  const oEnd = Math.max(0, Math.min(end - oBase, allOtherBots.length));
+  const otherBots = oEnd > oStart ? allOtherBots.slice(oStart, oEnd) : [];
+
+  const returned = matches.length + possibleMatches.length + otherBots.length;
+  const nextOffset = offset + returned < total ? offset + returned : undefined;
+  return { matches, possibleMatches, otherBots, nextOffset };
 }
 
 export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input: {
@@ -725,14 +775,14 @@ export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input:
       ...candidate,
       matchReason: "catalog" as const,
     }));
-    const { page, nextOffset } = paginateMatches(allMatches, offset, limit);
+    const page = paginateDiscoveryBuckets(allMatches, [], [], offset, limit);
     return {
       source: "catalog",
-      matches: page,
+      matches: page.matches,
       totalMatches: allMatches.length,
       totalEvaluated,
-      ...(nextOffset === undefined ? {} : { nextOffset }),
-      truncated: nextOffset !== undefined,
+      ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+      truncated: page.nextOffset !== undefined,
     };
   }
 
@@ -765,7 +815,12 @@ export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input:
           Effect.gen(function* () {
             const prepared = buildJevBotDiscoveryRequest(trimmedQuery, batch, connection.model);
             if (prepared === null) {
-              return { matched: [], unanswered: [], validCount: 0 } satisfies JevBatchEvaluation;
+              return {
+                matched: [],
+                nearMisses: [],
+                unanswered: [],
+                validCount: 0,
+              } satisfies JevBatchEvaluation;
             }
             const request = HttpClientRequest.post(`${connection.baseUrl}/v1/systemone`).pipe(
               HttpClientRequest.bearerToken(connection.apiKey),
@@ -798,6 +853,7 @@ export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input:
 
     let totalValidSemanticAnswers = 0;
     const mergedMatches = new Map<string, BotDiscoveryMatch>(exactMatches);
+    const mergedNearMisses = new Map<string, BotDiscoveryPossibleMatch>();
     const unansweredCandidates: Array<BotDiscoveryCandidate> = [...overflowCandidates];
 
     batchResults.forEach((result, index) => {
@@ -812,13 +868,23 @@ export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input:
       totalValidSemanticAnswers += result.validCount;
       for (const match of result.matched) {
         const key = candidateKey(match);
+        mergedNearMisses.delete(key);
         const existing = mergedMatches.get(key);
         if (existing === undefined || (match.score ?? 0) > (existing.score ?? 0)) {
           mergedMatches.set(key, match);
         }
       }
+      for (const nearMiss of result.nearMisses) {
+        const key = candidateKey(nearMiss);
+        if (mergedMatches.has(key)) continue;
+        const existing = mergedNearMisses.get(key);
+        if (existing === undefined || nearMiss.score > existing.score) {
+          mergedNearMisses.set(key, nearMiss);
+        }
+      }
       for (const candidate of result.unanswered) {
-        if (!mergedMatches.has(candidateKey(candidate))) {
+        const key = candidateKey(candidate);
+        if (!mergedMatches.has(key) && !mergedNearMisses.has(key)) {
           unansweredCandidates.push(candidate);
         }
       }
@@ -834,71 +900,84 @@ export const discoverBots = Effect.fn("BotDiscovery.discover")(function* (input:
           const key = candidateKey(match);
           lexMatchedKeys.add(key);
           if (!mergedMatches.has(key)) {
+            mergedNearMisses.delete(key);
             mergedMatches.set(key, match);
           }
         }
         for (const candidate of unansweredCandidates) {
           const key = candidateKey(candidate);
-          if (!mergedMatches.has(key) && !lexMatchedKeys.has(key)) {
+          if (!mergedMatches.has(key) && !mergedNearMisses.has(key) && !lexMatchedKeys.has(key)) {
             fallbackUnmatched.push(candidate);
           }
         }
         fallbackUnmatched.sort(compareStableIdentity);
       }
 
-      const allMatches = [...mergedMatches.values()].sort(compareMatches);
-      const { page, nextOffset } = paginateMatches(allMatches, offset, limit);
+      const allMatches = [...mergedMatches.values()].sort(compareScoredCandidates);
+      const allPossibleMatches = [...mergedNearMisses.values()].sort(compareScoredCandidates);
       const partial = unansweredCandidates.length > 0;
-      const otherBots = partial ? fallbackUnmatched.slice(0, MAX_FALLBACK_OTHER_BOTS) : undefined;
-      const otherBotsTruncated = partial && fallbackUnmatched.length > MAX_FALLBACK_OTHER_BOTS;
+      const page = paginateDiscoveryBuckets(
+        allMatches,
+        allPossibleMatches,
+        partial ? fallbackUnmatched : [],
+        offset,
+        limit,
+      );
+
+      const notes: Array<string> = [];
+      if (allPossibleMatches.length > 0) {
+        notes.push(
+          "Ambiguous semantic near-misses (score 0.35-0.70) are included in possibleMatches ranked by descending score; assess them for the user's intent.",
+        );
+      }
+      if (partial) {
+        notes.push(
+          `Semantic discovery returned partial results (${unansweredCandidates.length} Bot(s) fell back to lexical/catalog summary rather than being excluded).`,
+        );
+      }
 
       return {
         source: partial ? "partial" : "jev",
-        matches: page,
-        ...(otherBots !== undefined && otherBots.length > 0 ? { otherBots } : {}),
+        matches: page.matches,
+        ...(page.possibleMatches.length > 0 ? { possibleMatches: page.possibleMatches } : {}),
+        ...(page.otherBots.length > 0 ? { otherBots: page.otherBots } : {}),
         totalMatches: allMatches.length,
         totalEvaluated,
-        ...(nextOffset === undefined ? {} : { nextOffset }),
-        truncated: nextOffset !== undefined || otherBotsTruncated,
-        ...(partial
-          ? {
-              note: `Semantic discovery returned partial results (${unansweredCandidates.length} Bot(s) fell back to lexical/catalog summary rather than being excluded).`,
-            }
-          : {}),
+        ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+        truncated: page.nextOffset !== undefined,
+        ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
       };
     }
   }
 
   const lexical = rankBotsLexically(trimmedQuery, orderedAll);
   if (lexical.broadCatalog) {
-    const { page, nextOffset } = paginateMatches(lexical.matches, offset, limit);
+    const page = paginateDiscoveryBuckets(lexical.matches, [], [], offset, limit);
     return {
       source: "catalog",
-      matches: page,
+      matches: page.matches,
       totalMatches: lexical.matches.length,
       totalEvaluated,
-      ...(nextOffset === undefined ? {} : { nextOffset }),
-      truncated: nextOffset !== undefined,
+      ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+      truncated: page.nextOffset !== undefined,
     };
   }
 
-  const { page, nextOffset } = paginateMatches(lexical.matches, offset, limit);
   const allMatchedKeys = new Set(lexical.matches.map(candidateKey));
   const remaining = orderedAll.filter((candidate) => !allMatchedKeys.has(candidateKey(candidate)));
-  const otherBots = offset === 0 ? remaining.slice(0, MAX_FALLBACK_OTHER_BOTS) : [];
+  const page = paginateDiscoveryBuckets(lexical.matches, [], remaining, offset, limit);
 
   return {
     source: "fallback",
-    matches: page,
-    ...(otherBots.length > 0 ? { otherBots } : {}),
+    matches: page.matches,
+    ...(page.otherBots.length > 0 ? { otherBots: page.otherBots } : {}),
     totalMatches: lexical.matches.length,
     totalEvaluated,
-    ...(nextOffset === undefined ? {} : { nextOffset }),
-    truncated:
-      nextOffset !== undefined || (offset === 0 && remaining.length > MAX_FALLBACK_OTHER_BOTS),
+    ...(page.nextOffset === undefined ? {} : { nextOffset: page.nextOffset }),
+    truncated: page.nextOffset !== undefined,
     note:
-      otherBots.length > 0
-        ? "Semantic Bot discovery (TypeSafe) is unavailable; returned lexical matches plus compact summaries of remaining Bots so you can select conceptual matches."
+      remaining.length > 0
+        ? "Semantic Bot discovery (TypeSafe) is unavailable; returned lexical matches plus paged compact summaries of remaining Bots so you can select conceptual matches."
         : "Semantic Bot discovery (TypeSafe) is unavailable; returned lexical matches only.",
   };
 });

@@ -30,7 +30,7 @@ Ordinary coding tasks need no T3 tools.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
 - Only for requested phone alerts on a verified result, use \`watch_outcome\` before the check.
-- Bots: use \`t3_bots_find\` to find saved Bots by topic across environments without exact names, and \`t3_bots_manage\` with \`environmentId\` and \`botId\` to inspect, create, edit, enable/disable, trigger, run, or view history (never replicate secrets when mirroring a \`cloudMode:"any"\` Bot to a linked host).
+- Bots: use \`t3_bots_find\` to find saved Bots by topic across environments without exact names (review \`possibleMatches\`/\`otherBots\` and page via \`nextOffset\` for ambiguous or large libraries), and \`t3_bots_manage\` with \`environmentId\` and \`botId\` to inspect, create, edit, enable/disable, trigger, run, or view history (never replicate secrets when mirroring a \`cloudMode:"any"\` Bot to a linked host).
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. Sudo: if \`sudo -n <cmd>\` needs a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument. Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 ${themeRouting ? THEME_ROUTING : ""}- T3 tools may load late. Try the name once before you call it absent.`,

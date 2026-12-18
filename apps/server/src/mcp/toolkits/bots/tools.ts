@@ -21,7 +21,7 @@ const dependencies = [
 
 const BotFindTool = Tool.make(BOT_FIND_TOOL_NAME, {
   description:
-    "Find or list saved Ultra Bots across this environment and reachable linked hosts by natural-language topic, capability, or name (e.g. 'everything around my home'). Returns concise safe summaries with stable environmentId+botId disambiguation (no standing instructions or webhook secrets); paused Bots remain searchable. Page large libraries with offset/nextOffset.",
+    "Find or list saved Ultra Bots across this environment and reachable linked hosts by natural-language topic, capability, or name (e.g. 'everything around my home'). Returns concise safe summaries with stable environmentId+botId disambiguation (no standing instructions or webhook secrets); paused Bots remain searchable. Also returns possibleMatches (ambiguous semantic near-misses ranked by descending score) and paged otherBots when needed; assess them and page large libraries with offset/nextOffset.",
   parameters: BotFindInput,
   success: BotFindResult,
   failure: OrchestratorMcpFailure,

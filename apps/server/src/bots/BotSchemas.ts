@@ -88,6 +88,11 @@ const BotFindMatchSchema = Schema.Struct({
   matchReason: Schema.Literals(["semantic", "lexical", "catalog"]),
 });
 
+const BotPossibleMatchSchema = Schema.Struct({
+  ...BotSummarySchema.fields,
+  score: Schema.Number,
+});
+
 const BotSkippedEnvironmentSchema = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
@@ -122,6 +127,7 @@ export type BotFindInput = typeof BotFindInput.Type;
 export const BotFindResult = Schema.Struct({
   source: Schema.Literals(["jev", "partial", "fallback", "catalog"]),
   matches: Schema.Array(BotFindMatchSchema),
+  possibleMatches: Schema.optional(Schema.Array(BotPossibleMatchSchema)),
   otherBots: Schema.optional(Schema.Array(BotSummarySchema)),
   totalMatches: NonNegativeInt,
   totalEvaluated: NonNegativeInt,

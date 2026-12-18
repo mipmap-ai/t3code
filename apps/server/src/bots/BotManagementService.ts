@@ -10,6 +10,7 @@ import {
   type ScheduledTaskListResult,
   type ScheduledTaskSchedule,
   type ScheduledTaskUpsertInput,
+  type ScheduledTaskUpsertSchedule,
   type UltraBot,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -42,6 +43,7 @@ import {
 } from "../mcp/delegatedTaskModes.ts";
 import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { type Caller, readCaller, resolveProjectId, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -220,10 +222,45 @@ function withinLimits(
   );
 }
 
+function mergeTriggerSchedule(
+  existing: ScheduledTaskSchedule,
+  incoming: ScheduledTaskUpsertSchedule,
+): ScheduledTaskUpsertSchedule {
+  if (existing.type !== "webhook" || incoming.type !== "webhook") {
+    return incoming;
+  }
+  const signature =
+    incoming.signature !== undefined
+      ? incoming.signature
+      : existing.signature === null
+        ? null
+        : {
+            header: existing.signature.header,
+            encoding: existing.signature.encoding,
+            prefix: existing.signature.prefix,
+          };
+  const maxDeliveryAgeMinutes =
+    incoming.maxDeliveryAgeMinutes !== undefined
+      ? incoming.maxDeliveryAgeMinutes
+      : existing.maxDeliveryAgeMinutes;
+  const dedupe = incoming.dedupe !== undefined ? incoming.dedupe : existing.dedupe;
+  const filters = incoming.filters !== undefined ? incoming.filters : existing.filters;
+  return {
+    type: "webhook",
+    signature,
+    ...(maxDeliveryAgeMinutes === undefined ? {} : { maxDeliveryAgeMinutes }),
+    ...(dedupe === undefined ? {} : { dedupe }),
+    ...(filters === undefined ? {} : { filters }),
+  };
+}
+
+/**
+ * Neutral default for unnamed Bots: never derive a name from standing instructions
+ * so private instructions cannot leak into discovery summaries or thread titles.
+ */
 function deriveBotName(
   requestedName: string | undefined,
   description: string | undefined,
-  instructions: string,
   existingNames: ReadonlySet<string>,
 ): string {
   const firstCleanLine = (value: string | undefined): string => {
@@ -236,11 +273,7 @@ function deriveBotName(
     const compact = line.replace(/\s+/gu, " ");
     return compact.length <= 60 ? compact : `${compact.slice(0, 57).trimEnd()}...`;
   };
-  const base =
-    firstCleanLine(requestedName) ||
-    firstCleanLine(description) ||
-    firstCleanLine(instructions) ||
-    "Bot";
+  const base = firstCleanLine(requestedName) || firstCleanLine(description) || "Bot";
   if (requestedName && requestedName.trim().length > 0) return base;
   if (!existingNames.has(base.toLowerCase())) return base;
   for (let suffix = 2; suffix < 10_000; suffix += 1) {
@@ -259,6 +292,10 @@ interface CallerProvenance {
 export class BotManagementService extends Context.Service<
   BotManagementService,
   {
+    readonly preflightRemote: (
+      scope: McpInvocationContext.McpInvocationScope,
+      kind: "find" | "manage",
+    ) => Effect.Effect<void, OrchestratorMcpFailure>;
     readonly find: (
       scope: McpInvocationContext.McpInvocationScope,
       input: BotFindInput,
@@ -381,16 +418,34 @@ const make = Effect.gen(function* () {
     if (provenance.caller.scope.client?.access === "read-only") return false;
     if (provenance.isSubagent || provenance.callingBot !== undefined) return false;
     if (fencingLinkOrigin(provenance.caller) !== undefined) return false;
+    if (
+      bot.scheduling === "all" &&
+      (provenance.caller.limits.runtimeMode !== "full-access" ||
+        provenance.caller.limits.interactionMode !== "default")
+    ) {
+      return false;
+    }
     if (!withinLimits(provenance.caller.limits, bot)) return false;
     return triggers.every((trigger) => withinLimits(provenance.caller.limits, trigger));
   };
 
   const assertBotWithinCallerLimits = Effect.fn("BotManagementService.assertBotWithinCallerLimits")(
     function* (
-      caller: Caller,
-      bot: Pick<UltraBot, "name" | "runtimeMode" | "interactionMode">,
+      provenance: CallerProvenance,
+      bot: Pick<UltraBot, "name" | "runtimeMode" | "interactionMode" | "scheduling">,
       triggers: ReadonlyArray<ScheduledTask>,
     ) {
+      const { caller, callingBot } = provenance;
+      const callerHoldsElevatedScheduling =
+        (caller.limits.runtimeMode === "full-access" &&
+          caller.limits.interactionMode === "default") ||
+        callingBot?.scheduling === "all";
+      if (bot.scheduling === "all" && !callerHoldsElevatedScheduling) {
+        return yield* fail(
+          "capability_denied",
+          `Bot "${bot.name}" holds scheduling:'all', which requires a full-access/default caller to modify, manage triggers, or run.`,
+        );
+      }
       yield* resolveRuntimeMode(caller.limits.runtimeMode, bot.runtimeMode).pipe(
         Effect.mapError(() =>
           fail(
@@ -680,11 +735,38 @@ const make = Effect.gen(function* () {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
   });
 
+  /**
+   * Enforces origin-side Bot, subagent, and fenced-link restrictions before
+   * `McpToolAccess.routed` forwards a call to a remote linked environment.
+   */
+  const preflightRemote: BotManagementService["Service"]["preflightRemote"] = Effect.fn(
+    "BotManagementService.preflightRemote",
+  )(function* (scope, kind) {
+    const provenance = yield* resolveProvenance(scope);
+    if (provenance.callingBot !== undefined) {
+      return yield* fail(
+        "capability_denied",
+        `Autonomous Bots cannot ${kind === "find" ? "search" : "manage"} Bots on linked environments.`,
+      );
+    }
+    if (provenance.isSubagent) {
+      return yield* fail(
+        "capability_denied",
+        `Subagents and delegated children cannot ${kind === "find" ? "search" : "manage"} Bots on linked environments.`,
+      );
+    }
+    yield* assertNotLinked(
+      provenance.caller,
+      kind === "find" ? "search Bots on linked environments" : "manage Bots on linked environments",
+    );
+  });
+
   const find: BotManagementService["Service"]["find"] = Effect.fn("BotManagementService.find")(
     function* (scope, input) {
       const provenance = yield* resolveProvenance(scope);
+      const pinnedLocal = yield* McpToolAccess.LocalEnvironmentPinned;
       const includeDisabled = input.includeDisabled ?? true;
-      const includeLinked = input.includeLinked ?? true;
+      const includeLinked = pinnedLocal ? false : (input.includeLinked ?? true);
       const localCandidates = yield* buildLocalCandidates(scope, provenance, {
         projectId: input.projectId,
         includeDisabled,
@@ -730,6 +812,14 @@ const make = Effect.gen(function* () {
           ...(match.score === undefined ? {} : { score: match.score }),
           matchReason: match.matchReason,
         })),
+        ...(discovery.possibleMatches === undefined
+          ? {}
+          : {
+              possibleMatches: discovery.possibleMatches.map((candidate) => ({
+                ...toBotSummary(candidate),
+                score: candidate.score,
+              })),
+            }),
         ...(discovery.otherBots === undefined
           ? {}
           : { otherBots: discovery.otherBots.map(toBotSummary) }),
@@ -801,7 +891,13 @@ const make = Effect.gen(function* () {
             ),
           );
         const page = result.runs.slice(0, limit);
-        const hasMore = result.runs.length > limit || result.runs.length >= 50;
+        let hasMore = result.runs.length > limit;
+        if (!hasMore && limit === 50 && result.runs.length === 50) {
+          const nextPage = yield* scheduledTasks
+            .botCommand({ type: "history", id: bot.id, offset: offset + 50 })
+            .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
+          hasMore = nextPage.runs.length > 0;
+        }
         return {
           environmentId: scope.environmentId,
           environmentLabel: envLabel,
@@ -907,7 +1003,7 @@ const make = Effect.gen(function* () {
             const existingNames = new Set(
               (listed.bots ?? []).map((candidate) => candidate.name.toLowerCase()),
             );
-            const name = deriveBotName(input.name, input.description, instructions, existingNames);
+            const name = deriveBotName(input.name, input.description, existingNames);
 
             const nextBot: ExtendedUltraBot = {
               id: targetBotId,
@@ -968,7 +1064,7 @@ const make = Effect.gen(function* () {
               return yield* fail("invalid_request", `Bot "${targetBotId}" was not found.`);
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
-            yield* assertBotWithinCallerLimits(provenance.caller, existing, botTriggers);
+            yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
 
             const nextProjectId = input.projectId ?? existing.projectId;
             if (input.projectId !== undefined && input.projectId !== existing.projectId) {
@@ -1101,7 +1197,7 @@ const make = Effect.gen(function* () {
               return yield* fail("invalid_request", `Bot "${targetBotId}" was not found.`);
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
-            yield* assertBotWithinCallerLimits(provenance.caller, existing, botTriggers);
+            yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
             if (targetEnabled) {
               const policyDenial = managedRuntimeModeDenial(
                 serverSettings.managedPolicy,
@@ -1148,7 +1244,7 @@ const make = Effect.gen(function* () {
               return yield* fail("invalid_request", `Bot "${targetBotId}" was not found.`);
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
-            yield* assertBotWithinCallerLimits(provenance.caller, existing, botTriggers);
+            yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
             yield* scheduledTasks
               .botCommand({ type: "delete", id: existing.id })
               .pipe(
@@ -1171,47 +1267,53 @@ const make = Effect.gen(function* () {
         if (!input.botId) {
           return yield* fail("invalid_request", "action:'run' requires `botId`.");
         }
-        const listed = yield* listTasksAndBots();
-        const bot = (listed.bots ?? []).find((candidate) => candidate.id === input.botId);
-        if (bot === undefined) {
-          return yield* fail("invalid_request", `Bot "${input.botId}" was not found.`);
-        }
-        if (!bot.enabled) {
-          return yield* fail(
-            "invalid_request",
-            `Bot "${bot.name}" is paused. Enable it first with action:'set_enabled' if the user wants to run it.`,
-          );
-        }
-        const botTriggers = listed.tasks.filter((task) => task.botId === bot.id);
-        yield* assertBotWithinCallerLimits(provenance.caller, bot, botTriggers);
-        const policyDenial = managedRuntimeModeDenial(
-          serverSettings.managedPolicy,
-          bot.runtimeMode,
+        const targetBotId = input.botId;
+        return yield* withLock(
+          `bot:${targetBotId}`,
+          Effect.gen(function* () {
+            const listed = yield* listTasksAndBots();
+            const bot = (listed.bots ?? []).find((candidate) => candidate.id === targetBotId);
+            if (bot === undefined) {
+              return yield* fail("invalid_request", `Bot "${targetBotId}" was not found.`);
+            }
+            if (!bot.enabled) {
+              return yield* fail(
+                "invalid_request",
+                `Bot "${bot.name}" is paused. Enable it first with action:'set_enabled' if the user wants to run it.`,
+              );
+            }
+            const botTriggers = listed.tasks.filter((task) => task.botId === bot.id);
+            yield* assertBotWithinCallerLimits(provenance, bot, botTriggers);
+            const policyDenial = managedRuntimeModeDenial(
+              serverSettings.managedPolicy,
+              bot.runtimeMode,
+            );
+            if (policyDenial !== undefined) {
+              return yield* fail("capability_denied", policyDenial);
+            }
+            const result = yield* scheduledTasks
+              .botCommand({
+                type: "run",
+                id: bot.id,
+                assignment: input.assignment?.trim() ?? "",
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  fail("orchestration_error", `Could not run Bot: ${error.message}`),
+                ),
+              );
+            if (result.threadId === undefined) {
+              return yield* fail("orchestration_error", "Bot run did not return a thread id.");
+            }
+            return {
+              environmentId: scope.environmentId,
+              environmentLabel: envLabel,
+              botId: bot.id,
+              threadId: result.threadId,
+              link: McpInvocationContext.threadLinkFor(scope, result.threadId, `◇ ${bot.name}`),
+            };
+          }),
         );
-        if (policyDenial !== undefined) {
-          return yield* fail("capability_denied", policyDenial);
-        }
-        const result = yield* scheduledTasks
-          .botCommand({
-            type: "run",
-            id: bot.id,
-            assignment: input.assignment?.trim() ?? "",
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              fail("orchestration_error", `Could not run Bot: ${error.message}`),
-            ),
-          );
-        if (result.threadId === undefined) {
-          return yield* fail("orchestration_error", "Bot run did not return a thread id.");
-        }
-        return {
-          environmentId: scope.environmentId,
-          environmentLabel: envLabel,
-          botId: bot.id,
-          threadId: result.threadId,
-          link: McpInvocationContext.threadLinkFor(scope, result.threadId, `◇ ${bot.name}`),
-        };
       }
 
       case "upsert_trigger": {
@@ -1226,9 +1328,28 @@ const make = Effect.gen(function* () {
           return yield* fail("invalid_request", "action:'upsert_trigger' requires `botId`.");
         }
         const targetBotId = input.botId;
+        const createCommandId =
+          input.taskId === undefined && input.clientRequestId !== undefined
+            ? CommandId.make(
+                [
+                  "command",
+                  "mcp",
+                  encodeURIComponent(scope.requestNamespace),
+                  "bot-trigger",
+                  encodeURIComponent(targetBotId),
+                  encodeURIComponent(input.clientRequestId),
+                ].join(":"),
+              )
+            : undefined;
+        const deterministicTaskId =
+          createCommandId === undefined
+            ? undefined
+            : ScheduledTaskService.scheduledTaskIdForCommand(createCommandId);
+        const lockTaskId = input.taskId ?? deterministicTaskId;
+
         return yield* withBotAndTaskLock(
           targetBotId,
-          input.taskId,
+          lockTaskId,
           Effect.gen(function* () {
             const listed = yield* listTasksAndBots();
             const bot = (listed.bots ?? []).find((candidate) => candidate.id === targetBotId);
@@ -1236,7 +1357,7 @@ const make = Effect.gen(function* () {
               return yield* fail("invalid_request", `Bot "${targetBotId}" was not found.`);
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === bot.id);
-            yield* assertBotWithinCallerLimits(provenance.caller, bot, botTriggers);
+            yield* assertBotWithinCallerLimits(provenance, bot, botTriggers);
 
             if (provenance.callingBot !== undefined) {
               if (provenance.callingBot.scheduling === "self") {
@@ -1256,11 +1377,12 @@ const make = Effect.gen(function* () {
             }
 
             const isExplicitCreate = input.taskId === undefined || input.create === true;
+            const lookupTaskId = input.taskId ?? deterministicTaskId;
             const existingTask =
-              input.taskId === undefined
+              lookupTaskId === undefined
                 ? null
                 : yield* scheduledTasks
-                    .find(input.taskId)
+                    .find(lookupTaskId)
                     .pipe(
                       Effect.mapError((error) =>
                         fail("orchestration_error", `Could not inspect trigger: ${error.message}`),
@@ -1269,31 +1391,48 @@ const make = Effect.gen(function* () {
 
             if (isExplicitCreate) {
               if (existingTask !== null) {
-                return yield* fail(
-                  "invalid_request",
-                  `Trigger "${input.taskId}" already exists on this environment. Refusing to overwrite or take over an existing task.`,
-                );
+                if (input.taskId !== undefined) {
+                  return yield* fail(
+                    "invalid_request",
+                    `Trigger "${input.taskId}" already exists on this environment. Refusing to overwrite or take over an existing task.`,
+                  );
+                }
+                // Deterministic clientRequestId replay: never overwrite user modifications or exceed authority.
+                if (existingTask.botId !== bot.id) {
+                  return yield* fail(
+                    "invalid_request",
+                    `Task "${existingTask.id}" no longer belongs to Bot "${bot.id}".`,
+                  );
+                }
+                if (!withinLimits(provenance.caller.limits, existingTask)) {
+                  return yield* fail(
+                    "runtime_mode_escalation_denied",
+                    `Trigger "${existingTask.title}" now runs above this caller's limits.`,
+                  );
+                }
+                if (
+                  provenance.callingBot !== undefined &&
+                  !canManageTrigger(provenance.callingBot, existingTask)
+                ) {
+                  return yield* fail(
+                    "capability_denied",
+                    "Bot scheduling permission denied for this trigger; it was modified outside this Bot's authority.",
+                  );
+                }
+                return {
+                  environmentId: scope.environmentId,
+                  environmentLabel: envLabel,
+                  botId: bot.id,
+                  trigger: toTriggerInspect(existingTask),
+                };
               }
               if (!input.schedule) {
                 return yield* fail("invalid_request", "Creating a trigger requires `schedule`.");
               }
               const title = input.triggerTitle ?? bot.name;
-              const commandId =
-                input.taskId === undefined && input.clientRequestId !== undefined
-                  ? CommandId.make(
-                      [
-                        "command",
-                        "mcp",
-                        encodeURIComponent(scope.requestNamespace),
-                        "bot-trigger",
-                        encodeURIComponent(bot.id),
-                        encodeURIComponent(input.clientRequestId),
-                      ].join(":"),
-                    )
-                  : undefined;
               const upsertInput: ScheduledTaskUpsertInput = {
                 ...(input.taskId === undefined ? {} : { id: input.taskId }),
-                ...(commandId === undefined ? {} : { commandId }),
+                ...(createCommandId === undefined ? {} : { commandId: createCommandId }),
                 botId: bot.id,
                 title,
                 prompt: input.triggerPrompt ?? "",
@@ -1349,6 +1488,11 @@ const make = Effect.gen(function* () {
               );
             }
 
+            const nextSchedule =
+              input.schedule === undefined
+                ? existingTask.schedule
+                : mergeTriggerSchedule(existingTask.schedule, input.schedule);
+
             const upsertInput: ScheduledTaskUpsertInput = {
               id: existingTask.id,
               requireExisting: true,
@@ -1356,7 +1500,7 @@ const make = Effect.gen(function* () {
               title: input.triggerTitle ?? existingTask.title,
               prompt: input.triggerPrompt ?? existingTask.prompt,
               enabled: input.enabled ?? existingTask.enabled,
-              schedule: input.schedule ?? existingTask.schedule,
+              schedule: nextSchedule,
               projectId: bot.projectId,
               threadId: existingTask.threadId,
               threadMode: bot.threadMode,
@@ -1422,7 +1566,7 @@ const make = Effect.gen(function* () {
                 `Task "${targetTaskId}" does not belong to Bot "${bot.id}".`,
               );
             }
-            yield* assertBotWithinCallerLimits(provenance.caller, bot, [existingTask]);
+            yield* assertBotWithinCallerLimits(provenance, bot, [existingTask]);
             if (
               provenance.callingBot !== undefined &&
               !canManageTrigger(provenance.callingBot, existingTask)
@@ -1452,7 +1596,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  return BotManagementService.of({ find, manage });
+  return BotManagementService.of({ preflightRemote, find, manage });
 });
 
 export const layer = Layer.effect(BotManagementService, make);

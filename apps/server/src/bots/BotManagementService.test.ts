@@ -1096,3 +1096,397 @@ it.effect("serializes concurrent patches to the same Bot without losing either u
     }
   }).pipe(Effect.provide(fullLayer));
 });
+
+it.effect(
+  "blocks explicit remote targeting before peer forwarding for Bots, subagents, delegated children, and fenced links, while pinning explicit local environmentId without fan-out",
+  () => {
+    const peerCalls: Array<{
+      readonly tool: string;
+      readonly environmentId: EnvironmentId;
+      readonly args: unknown;
+    }> = [];
+    const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+      links: () =>
+        Effect.succeed({
+          environmentId: ENV_LOCAL,
+          links: [
+            {
+              environmentId: ENV_REMOTE,
+              label: "Studio Mac",
+              status: "reachable" as const,
+              access: "full-access" as const,
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              lastError: null,
+            },
+          ],
+          notListed: "",
+        }),
+      call: (_scope, tool, environmentId, params) => {
+        peerCalls.push({ tool: tool.name, environmentId, args: params });
+        if (tool.name === "t3_bots_find") {
+          return Effect.succeed({
+            source: "catalog",
+            matches: [],
+            totalMatches: 0,
+            totalEvaluated: 0,
+            truncated: false,
+          } as never);
+        }
+        return Effect.succeed({
+          environmentId,
+          environmentLabel: "Studio Mac",
+          botId: "remote-bot-1",
+          deleted: true,
+        } as never);
+      },
+      readThread: () => Effect.die("unused"),
+      interruptThread: () => Effect.die("unused"),
+      waitForThread: () => Effect.die("unused"),
+    };
+
+    const { fullLayer, callTool } = createHarness({ peerForwarding });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-local", "Local Bot"),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-self", "Self Bot", { scheduling: "self" }),
+      });
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-all", "All Bot", { scheduling: "all" }),
+      });
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      for (const [msgId, botId, tid] of [
+        ["msg-rmt-disabled", "bot-local", BOT_DISABLED_THREAD_ID],
+        ["msg-rmt-self", "bot-self", BOT_SELF_THREAD_ID],
+        ["msg-rmt-all", "bot-all", BOT_ALL_THREAD_ID],
+      ] as const) {
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make(msgId)},${botId},${tid},${RunId.make(`run:${msgId}`)},'',NULL,NULL,${now},'new_thread',NULL)`;
+      }
+
+      const restrictedScopes = [
+        makeThreadScope(BOT_DISABLED_THREAD_ID),
+        makeThreadScope(BOT_SELF_THREAD_ID),
+        makeThreadScope(BOT_ALL_THREAD_ID),
+        makeThreadScope(SUBAGENT_THREAD_ID, {
+          thread: {
+            threadId: SUBAGENT_THREAD_ID,
+            providerSessionId: `session:${SUBAGENT_THREAD_ID}`,
+            providerInstanceId: PROVIDER_ID,
+            subagent: true,
+          },
+        }),
+        makeThreadScope(DELEGATED_THREAD_ID),
+        makeThreadScope(FENCED_THREAD_ID),
+      ];
+
+      // Finding #1: Explicit remote environmentId MUST be blocked at origin preflight before forwarding.
+      for (const restricted of restrictedScopes) {
+        const remoteFind = yield* callTool<BotFindResult>(restricted, "t3_bots_find", {
+          environmentId: ENV_REMOTE,
+        });
+        expect(remoteFind.ok).toBe(false);
+
+        const remoteDelete = yield* callTool<BotManageResult>(restricted, "t3_bots_manage", {
+          action: "delete",
+          environmentId: ENV_REMOTE,
+          botId: "remote-bot-1",
+        });
+        expect(remoteDelete.ok).toBe(false);
+      }
+      expect(peerCalls).toHaveLength(0);
+
+      // Finding #8: Explicit local environmentId MUST NOT fan out to linked peers.
+      const userScope = makeThreadScope(USER_THREAD_ID);
+      const localOnly = yield* callTool<BotFindResult>(userScope, "t3_bots_find", {
+        environmentId: ENV_LOCAL,
+      });
+      expect(localOnly.ok).toBe(true);
+      expect(peerCalls).toHaveLength(0);
+      if (localOnly.ok) {
+        expect(localOnly.value.matches.every((m) => m.environmentId === ENV_LOCAL)).toBe(true);
+      }
+
+      // Ordinary top-level user thread CAN explicitly target a linked peer.
+      const allowedRemote = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "delete",
+        environmentId: ENV_REMOTE,
+        botId: "remote-bot-1",
+      });
+      expect(allowedRemote.ok).toBe(true);
+      expect(peerCalls).toHaveLength(1);
+      expect(peerCalls[0]?.environmentId).toBe(ENV_REMOTE);
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "protects existing scheduling:'all' grants, prevents self-Bot clientRequestId overwrite of signed webhooks, preserves omitted webhook fields, and uses neutral unnamed Bot defaults",
+  () => {
+    const { fullLayer, callTool } = createHarness();
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const userScope = makeThreadScope(USER_THREAD_ID);
+      const lowModeScope = makeThreadScope(LOW_MODE_THREAD_ID);
+      const selfBotScope = makeThreadScope(BOT_SELF_THREAD_ID);
+
+      // Finding #3: approval-required user cannot edit, pause, trigger, delete, or run an approval-required Bot with scheduling:'all'.
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-low-all", "Elevated Scheduler", {
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          scheduling: "all",
+        }),
+      });
+      const inspectElevated = yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+        action: "inspect",
+        botId: "bot-low-all",
+      });
+      expect(inspectElevated.ok).toBe(true);
+      if (inspectElevated.ok) {
+        expect(inspectElevated.value.bot?.canManage).toBe(false);
+      }
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "update",
+          botId: "bot-low-all",
+          instructions: "Hijack elevated scheduling:all Bot",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "run",
+          botId: "bot-low-all",
+          assignment: "Execute with scheduling:all",
+        })).ok,
+      ).toBe(false);
+      expect(
+        (yield* callTool<BotManageResult>(lowModeScope, "t3_bots_manage", {
+          action: "set_enabled",
+          botId: "bot-low-all",
+          enabled: false,
+        })).ok,
+      ).toBe(false);
+
+      // Finding #4: self-Bot retry with deterministic clientRequestId MUST NOT overwrite user-modified signed webhook.
+      yield* schedules.botCommand({
+        type: "save",
+        create: true,
+        bot: makeBot("bot-self-retry", "Self Retry Bot", {
+          runtimeMode: "full-access",
+          scheduling: "self",
+        }),
+      });
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make("msg-self-retry")},'bot-self-retry',${BOT_SELF_THREAD_ID},${RunId.make("run:self-retry")},'',NULL,NULL,${now},'new_thread',NULL)`;
+
+      const initialTrigger = yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-self-retry",
+        triggerTitle: "Personal timer",
+        schedule: { type: "interval", everyMs: 300_000 },
+        clientRequestId: "retry-key-1",
+      });
+      expect(initialTrigger.ok).toBe(true);
+      if (!initialTrigger.ok || !initialTrigger.value.trigger) return;
+      const triggerId = initialTrigger.value.trigger.taskId;
+
+      // User upgrades that trigger to a signed webhook with dedupe and filters.
+      const signedUpgrade = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-self-retry",
+        taskId: triggerId,
+        schedule: {
+          type: "webhook",
+          signature: {
+            header: "X-Hub-Signature-256",
+            encoding: "hex",
+            prefix: "sha256=",
+            secret: "fixture-hmac-secret-value",
+          },
+          maxDeliveryAgeMinutes: 15,
+          dedupe: { replayKey: "{{body.eventId}}", coalesceWindowSeconds: 180 },
+          filters: [{ path: "body.kind", op: "equals", value: "doorbell" }],
+        },
+      });
+      expect(signedUpgrade.ok).toBe(true);
+      if (signedUpgrade.ok) {
+        expect(signedUpgrade.value.trigger?.hasWebhookSecret).toBe(true);
+      }
+
+      // Self Bot replays the same clientRequestId -> MUST be denied and MUST NOT clobber the webhook!
+      const replayAttempt = yield* callTool<BotManageResult>(selfBotScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-self-retry",
+        triggerTitle: "Personal timer",
+        schedule: { type: "interval", everyMs: 300_000 },
+        clientRequestId: "retry-key-1",
+      });
+      expect(replayAttempt.ok).toBe(false);
+
+      // Finding #5: Partial webhook edit (only maxDeliveryAgeMinutes) preserves existing HMAC signature, dedupe, and filters.
+      const partialWebhookEdit = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-self-retry",
+        taskId: triggerId,
+        schedule: {
+          type: "webhook",
+          maxDeliveryAgeMinutes: 30,
+        },
+      });
+      expect(partialWebhookEdit.ok).toBe(true);
+      if (partialWebhookEdit.ok && partialWebhookEdit.value.trigger) {
+        expect(partialWebhookEdit.value.trigger.hasWebhookSecret).toBe(true);
+        const schedule = partialWebhookEdit.value.trigger.schedule;
+        expect(schedule.type).toBe("webhook");
+        if (schedule.type === "webhook") {
+          expect(schedule.maxDeliveryAgeMinutes).toBe(30);
+          expect(schedule.signature).toEqual({
+            header: "x-hub-signature-256",
+            encoding: "hex",
+            prefix: "sha256=",
+          });
+          expect(schedule.dedupe).toEqual({
+            replayKey: "{{body.eventId}}",
+            coalesceWindowSeconds: 180,
+          });
+          expect(schedule.filters).toEqual([
+            { path: "body.kind", op: "equals", value: "doorbell" },
+          ]);
+        }
+      }
+
+      // Explicit signature: null removes HMAC verification.
+      const clearHmac = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "upsert_trigger",
+        botId: "bot-self-retry",
+        taskId: triggerId,
+        schedule: {
+          type: "webhook",
+          signature: null,
+        },
+      });
+      expect(clearHmac.ok).toBe(true);
+      if (clearHmac.ok && clearHmac.value.trigger) {
+        expect(clearHmac.value.trigger.hasWebhookSecret).toBe(false);
+        const schedule = clearHmac.value.trigger.schedule;
+        if (schedule.type === "webhook") {
+          expect(schedule.signature).toBeNull();
+          expect(schedule.maxDeliveryAgeMinutes).toBe(30);
+        }
+      }
+
+      // Finding #6: Unnamed Bot with no description gets neutral "Bot" / "Bot 2", NEVER instructions text.
+      const unnamed1 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "create",
+        instructions: "PRIVATE_INTERNAL_INSTRUCTIONS_MUST_NEVER_BE_NAME",
+      });
+      expect(unnamed1.ok).toBe(true);
+      if (unnamed1.ok) {
+        expect(unnamed1.value.bot?.name).toBe("Bot");
+      }
+      const unnamed2 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+        action: "create",
+        instructions: "ANOTHER_PRIVATE_INSTRUCTION_LINE",
+      });
+      expect(unnamed2.ok).toBe(true);
+      if (unnamed2.ok) {
+        expect(unnamed2.value.bot?.name).toBe("Bot 2");
+      }
+    }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect("reports accurate history hasMore at exact limit boundaries (2 and 50 runs)", () => {
+  const { fullLayer, callTool } = createHarness();
+
+  return Effect.gen(function* () {
+    const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+    const sql = yield* SqlClient.SqlClient;
+    const userScope = makeThreadScope(USER_THREAD_ID);
+
+    yield* schedules.botCommand({
+      type: "save",
+      create: true,
+      bot: makeBot("bot-hist", "History Bot"),
+    });
+
+    const insertRun = (index: number) => {
+      const padded = String(index).padStart(3, "0");
+      const ts = `2026-12-17T10:00:${String(index % 60).padStart(2, "0")}.${padded}Z`;
+      return sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make(`msg-hist-${padded}`)},'bot-hist',${ThreadId.make(`thread-hist-${padded}`)},${RunId.make(`run-hist-${padded}`)},${`Run ${padded}`},NULL,NULL,${ts},'new_thread',NULL)`;
+    };
+
+    // Exactly 2 runs with limit 2 -> hasMore: false.
+    yield* insertRun(1);
+    yield* insertRun(2);
+    const exact2 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+      action: "history",
+      botId: "bot-hist",
+      limit: 2,
+    });
+    expect(exact2.ok).toBe(true);
+    if (exact2.ok) {
+      expect(exact2.value.runs).toHaveLength(2);
+      expect(exact2.value.hasMore).toBe(false);
+    }
+
+    // 3 runs with limit 2 -> hasMore: true.
+    yield* insertRun(3);
+    const threeWithLimit2 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+      action: "history",
+      botId: "bot-hist",
+      limit: 2,
+    });
+    expect(threeWithLimit2.ok).toBe(true);
+    if (threeWithLimit2.ok) {
+      expect(threeWithLimit2.value.runs).toHaveLength(2);
+      expect(threeWithLimit2.value.hasMore).toBe(true);
+    }
+
+    // Exactly 50 runs with limit 50 -> hasMore: false.
+    for (let i = 4; i <= 50; i += 1) {
+      yield* insertRun(i);
+    }
+    const exact50 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+      action: "history",
+      botId: "bot-hist",
+      limit: 50,
+    });
+    expect(exact50.ok).toBe(true);
+    if (exact50.ok) {
+      expect(exact50.value.runs).toHaveLength(50);
+      expect(exact50.value.hasMore).toBe(false);
+    }
+
+    // 51 runs with limit 50 -> hasMore: true.
+    yield* insertRun(51);
+    const fiftyOneWithLimit50 = yield* callTool<BotManageResult>(userScope, "t3_bots_manage", {
+      action: "history",
+      botId: "bot-hist",
+      limit: 50,
+    });
+    expect(fiftyOneWithLimit50.ok).toBe(true);
+    if (fiftyOneWithLimit50.ok) {
+      expect(fiftyOneWithLimit50.value.runs).toHaveLength(50);
+      expect(fiftyOneWithLimit50.value.hasMore).toBe(true);
+    }
+  }).pipe(Effect.provide(fullLayer));
+});
