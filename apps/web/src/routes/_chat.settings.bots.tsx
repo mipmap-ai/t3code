@@ -1,14 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { BotsSettings } from "../components/settings/BotsSettings";
-import { validateScheduledTasksSearch } from "../components/settings/scheduledTasksSettings.logic";
+import { validateBotsSettingsSearch } from "../components/settings/botsSettings.logic";
 
 function SettingsBotsRoute() {
   const target = Route.useSearch();
-  return <BotsSettings {...target} />;
+  return (
+    <BotsSettings
+      environmentId={target.environmentId}
+      taskId={target.taskId}
+      botId={target.botId}
+    />
+  );
 }
 
 export const Route = createFileRoute("/_chat/settings/bots")({
-  validateSearch: validateScheduledTasksSearch,
+  validateSearch: validateBotsSettingsSearch,
   component: SettingsBotsRoute,
 });

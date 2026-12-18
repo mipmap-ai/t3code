@@ -1,4 +1,13 @@
 import { RegistryContext } from "@effect/atom-react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  useSearch,
+} from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
@@ -22,7 +31,9 @@ import "~/index.css";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { act, render } from "../../../test/render";
 import { BotsSettings } from "./BotsSettings";
+import { validateBotsSettingsSearch } from "./botsSettings.logic";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
+import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 
 const environmentId = EnvironmentId.make("laptop");
@@ -65,6 +76,7 @@ const threadFamilyRead = {
 
 const state = vi.hoisted(() => ({
   connected: true,
+  secondaryConnected: true,
   tasksLoaded: true,
   taskError: null as string | null,
   refreshTasks: vi.fn(),
@@ -98,6 +110,7 @@ function taskList(id: string) {
 
 function setup() {
   state.connected = true;
+  state.secondaryConnected = true;
   state.tasksLoaded = true;
   state.taskError = null;
   state.refreshTasks.mockReset();
@@ -121,7 +134,16 @@ function setup() {
 }
 
 function secondaryEnvironment() {
-  return { ...environment(), environmentId: secondaryId, label: "Secondary" };
+  const connected = state.connected && state.secondaryConnected;
+  return {
+    ...environment(),
+    environmentId: secondaryId,
+    label: "Secondary",
+    connection: { phase: connected ? "connected" : "disconnected" },
+    serverConfig: connected
+      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      : null,
+  };
 }
 
 vi.mock(import("../../state/session"), async (original) => ({
@@ -148,7 +170,9 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
     const environments = state.selectedEnvironmentId
       ? all.filter((item) => item.environmentId === state.selectedEnvironmentId)
       : all;
-    const connectedEnvironments = state.connected ? environments : [];
+    const connectedEnvironments = environments.filter(
+      (item) => item.connection.phase === "connected" && item.serverConfig !== null,
+    );
     return {
       scope: {
         kind: state.selectedEnvironmentId ? "environment" : "all",
@@ -237,8 +261,16 @@ vi.mock(import("../../state/query"), async (original) => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironment: ((id: EnvironmentId) =>
-    id === secondaryId ? secondaryEnvironment() : environment()) as never,
+  useEnvironments: (() => {
+    const all = state.secondary ? [environment(), secondaryEnvironment()] : [environment()];
+    return { isReady: true, environments: all };
+  }) as never,
+  useEnvironment: ((id: EnvironmentId | null) =>
+    id === environmentId
+      ? environment()
+      : id === secondaryId && state.secondary
+        ? secondaryEnvironment()
+        : null) as never,
 }));
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -1057,6 +1089,257 @@ describe("BotsSettings", () => {
     state.bots = [{ ...jokerBot, enabled: true }];
     await screen.rerender(<BotsSettings />);
     await expect.element(screen.getByText(/Every 6 hours · Next run/)).toBeVisible();
+  });
+
+  it("opens exact (environmentId, botId) deep links on linked hosts without mutating, protects active drafts, handles Back/re-open, and rejects missing or denied targets without guessing", async () => {
+    const selection = setupEffortTask();
+    state.secondary = true;
+    state.selectedEnvironmentId = environmentId;
+    const sharedBotId = "bot-joker";
+    const deletedOnSecondaryId = "bot-deleted";
+    const makeBot = (
+      overrides: Partial<UltraBot> & Pick<UltraBot, "id" | "name" | "instructions" | "projectId">,
+    ): UltraBot => ({
+      description: "",
+      modelSelection: selection,
+      enabled: true,
+      threadMode: "new_thread",
+      scheduling: "disabled",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      limitMinutes: null,
+      ...overrides,
+    });
+    state.botsByEnv = new Map([
+      [
+        environmentId,
+        [
+          makeBot({
+            id: sharedBotId,
+            name: "Joker",
+            instructions: "Laptop standup joke",
+            projectId,
+          }),
+          makeBot({
+            id: deletedOnSecondaryId,
+            name: "Laptop-only Joker",
+            instructions: "Only exists on Laptop",
+            projectId,
+          }),
+        ],
+      ],
+      [
+        secondaryId,
+        [
+          makeBot({
+            id: "bot-joker-alt",
+            name: "Joker",
+            instructions: "Wrong secondary Joker",
+            projectId: secondaryProjectId,
+          }),
+          makeBot({
+            id: sharedBotId,
+            name: "Joker",
+            instructions: "Secondary linked-host joke",
+            projectId: secondaryProjectId,
+          }),
+        ],
+      ],
+    ]);
+    state.tasksByEnv = new Map([
+      [
+        environmentId,
+        [
+          {
+            ...task,
+            id: ScheduledTaskId.make("laptop-joker-trigger"),
+            title: "Laptop punchline",
+            botId: sharedBotId,
+            threadId: null,
+          },
+        ],
+      ],
+      [
+        secondaryId,
+        [
+          {
+            ...task,
+            id: ScheduledTaskId.make("secondary-joker-trigger"),
+            title: "Secondary punchline",
+            botId: sharedBotId,
+            threadId: null,
+          },
+          {
+            ...task,
+            id: ScheduledTaskId.make("secondary-alt-trigger"),
+            title: "Alt punchline",
+            botId: "bot-joker-alt",
+            threadId: null,
+          },
+        ],
+      ],
+    ]);
+
+    const rootRoute = createRootRoute({ component: Outlet });
+    const originRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "threads/$threadId",
+      component: () => <div>Origin thread</div>,
+    });
+    const settingsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "settings",
+      validateSearch: validateSettingsRouteSearch,
+      search: { middlewares: [retainSettingsScope] },
+      component: Outlet,
+    });
+    const botsRoute = createRoute({
+      getParentRoute: () => settingsRoute,
+      path: "bots",
+      validateSearch: validateBotsSettingsSearch,
+      component: function RoutedBotsSettings() {
+        const search = useSearch({ strict: false });
+        return (
+          <BotsSettings
+            environmentId={search.environmentId}
+            taskId={search.taskId}
+            botId={search.botId}
+          />
+        );
+      },
+    });
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([originRoute, settingsRoute.addChildren([botsRoute])]),
+      history: createMemoryHistory({ initialEntries: ["/threads/origin"] }),
+    });
+    await router.load();
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+
+    // Mounts the real settings route tree to validate search params and history transitions.
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <RouterProvider router={router} />
+      </RegistryContext.Provider>,
+      { router: false },
+    );
+    await expect.element(screen.getByText("Origin thread")).toBeVisible();
+
+    // 1. Navigate from another thread to an unselected linked host with same-name & same-id Bots elsewhere.
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("Joker");
+    await expect
+      .element(page.getByRole("textbox", { name: "Standing instructions" }))
+      .toHaveValue("Secondary linked-host joke");
+    await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
+    await expect.element(page.getByText("Secondary punchline", { exact: true })).toBeVisible();
+    expect(page.getByText("Laptop punchline", { exact: true }).query()).toBeNull();
+    expect(page.getByText("Alt punchline", { exact: true }).query()).toBeNull();
+    expect(state.bot).not.toHaveBeenCalled();
+    expect(state.upsert).not.toHaveBeenCalled();
+    expect(state.remove).not.toHaveBeenCalled();
+
+    // 2. Dismiss strips botId via replace so it does not reopen, Back returns directly to the thread, and re-open works.
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    await vi.waitFor(() => {
+      expect(router.state.location.pathname).toBe("/settings/bots");
+      expect(router.state.location.search).toEqual({ machine: secondaryId });
+    });
+    await act(() => router.history.back());
+    await expect.element(screen.getByText("Origin thread")).toBeVisible();
+
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Standing instructions" }))
+      .toHaveValue("Secondary linked-host joke");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+
+    // 3. Protect an active draft when a deep link arrives while an editor is already open.
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    const draftName = page.getByRole("textbox", { name: "Name" });
+    await userEvent.fill(draftName, "Active draft bot");
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect.element(draftName).toHaveValue("Active draft bot");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+
+    // 4. Reject unpaired, missing-host, missing-bot, denied, and disconnected targets without guessing.
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { botId: sharedBotId } as never,
+      }),
+    );
+    await vi.waitFor(() => expect(router.state.location.search).not.toHaveProperty("botId"));
+    expect(page.getByRole("dialog").query()).toBeNull();
+
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: EnvironmentId.make("missing-host"), botId: sharedBotId },
+      }),
+    );
+    await expect
+      .element(screen.getByText("This environment is no longer available."))
+      .toBeVisible();
+    expect(page.getByRole("dialog").query()).toBeNull();
+
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: deletedOnSecondaryId },
+      }),
+    );
+    await expect
+      .element(screen.getByText("This Bot was deleted or is not available on Secondary."))
+      .toBeVisible();
+    expect(page.getByRole("dialog").query()).toBeNull();
+
+    await act(() => registry.set(permissions.get(secondaryId)!, false));
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: sharedBotId },
+      }),
+    );
+    await expect
+      .element(screen.getByText("You do not have permission to edit Bots on Secondary."))
+      .toBeVisible();
+    expect(page.getByRole("dialog").query()).toBeNull();
+
+    await act(() => registry.set(permissions.get(secondaryId)!, true));
+    state.secondaryConnected = false;
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { environmentId: secondaryId, botId: "bot-joker-alt" },
+      }),
+    );
+    await expect.element(screen.getByText("Reconnect Secondary to view its Bots.")).toBeVisible();
+    expect(page.getByRole("dialog").query()).toBeNull();
+
+    expect(state.bot).not.toHaveBeenCalled();
+    expect(state.upsert).not.toHaveBeenCalled();
+    expect(state.remove).not.toHaveBeenCalled();
   });
 });
 

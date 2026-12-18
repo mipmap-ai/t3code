@@ -13,6 +13,7 @@
     ["webhookDenial"],
     " Switch this trigger to a schedule, or pause it, to save."
   ],
+  "0bd38e43e166ff96": ["No tienes permiso para editar Bots en ", ["label"], "."],
   "0c82c03b03c7dccb": "Triggers",
   "0d5a8db9857cff62": [
     [
@@ -86,12 +87,14 @@
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
   "67d83fd9354e8cca": "No se encontraron bots",
+  "6842a370abbc5ece": ["Este Bot se eliminó o no está disponible en ", ["label"], "."],
   "69336e5ce586f3dd": "Enter a positive whole run time",
   "6a674118513788c7": "Gestionar todas",
   "6b663395a9f6aeb5": "Añade un nombre y una programación válida.",
   "6d876c60a2f14d6e": "Could not save Bot",
   "6e2456239deaa882": "day",
   "71b578af6a19f196": "Las respuestas irán a la sesión actual.",
+  "7288ca18c1067a21": "Bot no disponible",
   "72cebef04af929fc": [
     [
       "count",
