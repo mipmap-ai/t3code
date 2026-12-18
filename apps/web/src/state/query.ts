@@ -61,6 +61,28 @@ export function useEnvironmentQuery<A, E>(
   };
 }
 
+export function useEnvironmentQueryList<A, E>(
+  listAtom: Atom.Atom<readonly AsyncResult.AsyncResult<A, E>[]>,
+  atoms: readonly Atom.Atom<AsyncResult.AsyncResult<A, E>>[],
+  resolve: MessageResolver = m,
+): readonly EnvironmentQueryView<A, E>[] {
+  const registry = useContext(RegistryContext);
+  const results = useAtomValue(listAtom);
+  return atoms.map((atom, index) => {
+    const result = results[index] ?? AsyncResult.initial<A, E>(false);
+    return {
+      data: AsyncResult.getOrElse(result, () => null),
+      dataUpdatedAt: queryUpdatedAt(result),
+      error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
+      failure:
+        result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
+      isPending: result.waiting,
+      isSuccess: result._tag === "Success",
+      refresh: () => registry.refresh(atom),
+    };
+  });
+}
+
 /** Keep select outside the component; a new function rebuilds the derived atom on every render. */
 export function useEnvironmentQuerySelector<A, E, B>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,

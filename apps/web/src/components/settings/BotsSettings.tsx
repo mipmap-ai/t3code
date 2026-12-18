@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botHostWarning, needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
+import {
+  botHostWarning,
+  needsBotHostUpdate,
+  type BotSaveTarget,
+} from "@t3tools/client-runtime/bot-editor";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -9,16 +13,17 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import { BotIcon } from "lucide-react";
+import { BotIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { BotDirectory } from "./BotDirectory";
+import { BotDirectory, botDirectoryPermissionsAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import {
   reconcileBotDeepLinkModal,
@@ -46,6 +51,7 @@ export function BotsSettings(target: {
         readonly kind: "bot";
         readonly environmentId: EnvironmentId;
         readonly bot: UltraBot | null;
+        readonly targets?: ReadonlyArray<BotSaveTarget> | undefined;
         readonly triggers: ReadonlyArray<ScheduledTask>;
         readonly deepLinkKey: string | null;
         readonly snapshotKey: string | null;
@@ -316,9 +322,53 @@ export function BotsSettings(target: {
         }
       : undefined;
 
+  const connectedIds = connectedEnvironments.map((entry) => entry.environmentId);
+  const botPermissions = useAtomValue(botDirectoryPermissionsAtom(environmentIdsKey(connectedIds)));
+  const primaryConnectedIndex = environment ? connectedIds.indexOf(environment.environmentId) : -1;
+  const isCreatableEnvironment = (index: number) => {
+    const entry = connectedEnvironments[index];
+    return (
+      entry !== undefined &&
+      botPermissions[index] === true &&
+      !needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration)
+    );
+  };
+  const creationEnvironment =
+    (primaryConnectedIndex >= 0 && isCreatableEnvironment(primaryConnectedIndex)
+      ? environment
+      : undefined) ?? connectedEnvironments.find((_entry, index) => isCreatableEnvironment(index));
+
   return (
     <SettingsPageContainer>
-      <SettingsSection {...setting("bots")} variant="plain">
+      <SettingsSection
+        {...setting("bots")}
+        variant="plain"
+        headerAction={
+          scope.kind !== "unavailable" && connectedEnvironments.length > 0 ? (
+            <Button
+              size="xs"
+              variant="default"
+              disabled={!creationEnvironment}
+              onClick={() =>
+                creationEnvironment &&
+                setBotModal({
+                  kind: "bot",
+                  environmentId: creationEnvironment.environmentId,
+                  bot: null,
+                  triggers: [],
+                  deepLinkKey: null,
+                  snapshotKey: null,
+                  revision: 0,
+                  dirty: false,
+                })
+              }
+            >
+              <PlusIcon className="size-3" />
+              <T>New Bot</T>
+            </Button>
+          ) : undefined
+        }
+      >
         {scope.kind === "unavailable" ? (
           <SettingsSection title={gt`Unavailable selection`}>
             <SettingsRow title={scope.message} />
@@ -372,74 +422,20 @@ export function BotsSettings(target: {
                 />
               </SettingsSection>
             ) : null}
-            {environments.map((entry) => {
-              const connected =
-                entry.connection.phase === "connected" && entry.serverConfig !== null;
-              if (!connected) {
-                return (
-                  <SettingsSection key={entry.environmentId} title={gt`Bots` + " · " + entry.label}>
-                    <SettingsRow
-                      title={gt`Environment disconnected`}
-                      description={gt`Reconnect ${{ label: entry.label }} to view its Bots.`}
-                    />
-                  </SettingsSection>
-                );
-              }
-              return (
-                <BotDirectory
-                  key={entry.environmentId}
-                  environment={entry}
-                  renderTrigger={(task, owner, timeZone) => (
-                    <ScheduledTaskRow
-                      key={task.id}
-                      task={task}
-                      timeZone={timeZone}
-                      environmentId={entry.environmentId}
-                      ownerPaused={!owner.enabled}
-                      onEdit={() =>
-                        setBotModal({
-                          kind: "trigger",
-                          environmentId: entry.environmentId,
-                          bot: owner,
-                          task,
-                          deepLinkKey: null,
-                          snapshotKey: null,
-                          revision: 0,
-                          dirty: false,
-                        })
-                      }
-                    />
-                  )}
-                  onNewBot={() =>
-                    setBotModal({
-                      kind: "bot",
-                      environmentId: entry.environmentId,
-                      bot: null,
-                      triggers: [],
-                      deepLinkKey: null,
-                      snapshotKey: null,
-                      revision: 0,
-                      dirty: false,
-                    })
-                  }
-                  onEditBot={(bot, triggers) =>
-                    setBotModal({
-                      kind: "bot",
-                      environmentId: entry.environmentId,
-                      bot,
-                      triggers,
-                      deepLinkKey: null,
-                      snapshotKey: null,
-                      revision: 0,
-                      dirty: false,
-                    })
-                  }
-                  onAddTrigger={(bot) =>
+            <BotDirectory
+              renderTrigger={(entryEnvironmentId, task, owner, timeZone) => (
+                <ScheduledTaskRow
+                  key={task.id}
+                  task={task}
+                  timeZone={timeZone}
+                  environmentId={entryEnvironmentId}
+                  ownerPaused={!owner.enabled}
+                  onEdit={() =>
                     setBotModal({
                       kind: "trigger",
-                      environmentId: entry.environmentId,
-                      bot,
-                      task: null,
+                      environmentId: entryEnvironmentId,
+                      bot: owner,
+                      task,
                       deepLinkKey: null,
                       snapshotKey: null,
                       revision: 0,
@@ -447,8 +443,33 @@ export function BotsSettings(target: {
                     })
                   }
                 />
-              );
-            })}
+              )}
+              onEditBot={(entryEnvironmentId, bot, triggers, targets) =>
+                setBotModal({
+                  kind: "bot",
+                  environmentId: entryEnvironmentId,
+                  bot,
+                  targets,
+                  triggers,
+                  deepLinkKey: null,
+                  snapshotKey: null,
+                  revision: 0,
+                  dirty: false,
+                })
+              }
+              onAddTrigger={(entryEnvironmentId, bot) =>
+                setBotModal({
+                  kind: "trigger",
+                  environmentId: entryEnvironmentId,
+                  bot,
+                  task: null,
+                  deepLinkKey: null,
+                  snapshotKey: null,
+                  revision: 0,
+                  dirty: false,
+                })
+              }
+            />
           </div>
         )}
       </SettingsSection>
@@ -457,6 +478,7 @@ export function BotsSettings(target: {
           key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}:${botModal.revision}`}
           initialEnvironmentId={botModal.environmentId}
           bot={botModal.bot}
+          targets={botModal.targets}
           initialTriggers={botModal.triggers}
           unavailableNotice={modalUnavailableNotice}
           onUnsavedChangesChange={reportLinkedModalDirty}

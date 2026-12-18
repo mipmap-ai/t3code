@@ -192,6 +192,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
       environments,
       connectedEnvironments,
       environment: environments.length === 1 ? environments[0]! : entry,
+      groups: [],
       target: null,
       targets: [],
     };
@@ -236,9 +237,8 @@ vi.mock(import("../../state/threads"), async (original) => {
   };
 });
 // Mirrors the real query: a null request (disconnected environment) has no data.
-vi.mock(import("../../state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: ((request: unknown) => {
+vi.mock(import("../../state/query"), async (original) => {
+  const mockQuery = (request: unknown) => {
     const envId =
       request !== null && typeof request === "object" ? taskListEnvIds.get(request) : undefined;
     const envError = envId ? (state.taskErrorByEnv?.get(envId) ?? state.taskError) : null;
@@ -267,8 +267,14 @@ vi.mock(import("../../state/query"), async (original) => ({
       isPending: false,
       refresh: vi.fn(),
     };
-  }) as never,
-}));
+  };
+  return {
+    ...(await original()),
+    useEnvironmentQuery: mockQuery as never,
+    useEnvironmentQueryList: ((_listAtom: unknown, atoms: readonly unknown[]) =>
+      atoms.map((atom) => mockQuery(atom))) as never,
+  };
+});
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => {
@@ -1607,6 +1613,43 @@ describe("BotsSettings", () => {
     expect(state.bot).not.toHaveBeenCalled();
     expect(state.upsert).not.toHaveBeenCalled();
     expect(state.remove).not.toHaveBeenCalled();
+  });
+
+  it("shows one Bot entry across multiple environments and applies pause to all of them", async () => {
+    const selection = setupEffortTask();
+    state.secondary = true;
+    const sharedBot: UltraBot = {
+      id: "shared-bot",
+      name: "Reviewer",
+      description: "",
+      instructions: "Check issues",
+      projectId,
+      modelSelection: selection,
+      enabled: true,
+      threadMode: "new_thread",
+      scheduling: "disabled",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      limitMinutes: null,
+    };
+    state.botsByEnv = new Map([
+      [environmentId, [sharedBot]],
+      [secondaryId, [sharedBot]],
+    ]);
+    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await expect.element(screen.getByText("Reviewer")).toBeVisible();
+    expect(screen.getByText("Reviewer").elements()).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "New Bot" }).elements()).toHaveLength(1);
+    await screen.getByRole("button", { name: "Pause", exact: true }).click();
+    await vi.waitFor(() => expect(state.bot).toHaveBeenCalledTimes(2));
+    expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: { type: "setEnabled", id: "shared-bot", enabled: false },
+    });
+    expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+      environmentId: secondaryId,
+      input: { type: "setEnabled", id: "shared-bot", enabled: false },
+    });
   });
 });
 

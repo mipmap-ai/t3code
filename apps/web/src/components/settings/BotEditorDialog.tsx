@@ -13,6 +13,7 @@ import {
   saveBot,
   schedulingLabels,
   type BotCloudMode,
+  type BotSaveTarget,
   type UltraBotWithFeatures,
 } from "@t3tools/client-runtime/bot-editor";
 import {
@@ -66,6 +67,7 @@ import {
   CalendarClockIcon,
   ChevronDownIcon,
   Clock3Icon,
+  LayersIcon,
   PlusIcon,
   RepeatIcon,
   SlidersHorizontalIcon,
@@ -120,7 +122,7 @@ import {
 } from "./scheduledTasksSettings.logic";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+import { ALL_ENVIRONMENTS_VALUE, settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
 
 const APPROVAL_LABELS: Record<RuntimeMode, string> = {
   "approval-required": msg("Approval required"),
@@ -167,6 +169,7 @@ function TriggerModeIcon({ mode }: { readonly mode: BotTriggerDraft["mode"] }) {
 export function BotEditorDialog({
   initialEnvironmentId,
   bot,
+  targets,
   initialTriggers,
   unavailableNotice,
   onUnsavedChangesChange,
@@ -174,6 +177,7 @@ export function BotEditorDialog({
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly bot: UltraBot | null;
+  readonly targets?: ReadonlyArray<BotSaveTarget> | undefined;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
   readonly unavailableNotice?: string | undefined;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
@@ -192,6 +196,7 @@ export function BotEditorDialog({
         <BotEditorForm
           initialEnvironmentId={initialEnvironmentId}
           initialBot={bot}
+          initialTargets={targets}
           initialTriggers={initialTriggers}
           unavailableNotice={unavailableNotice}
           saving={saving}
@@ -264,6 +269,7 @@ function hasBotTriggerDialogUnsavedChanges(
 function BotEditorForm({
   initialEnvironmentId,
   initialBot,
+  initialTargets,
   initialTriggers,
   unavailableNotice,
   saving,
@@ -273,6 +279,7 @@ function BotEditorForm({
 }: {
   readonly initialEnvironmentId: EnvironmentId;
   readonly initialBot: UltraBot | null;
+  readonly initialTargets?: ReadonlyArray<BotSaveTarget> | undefined;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
   readonly unavailableNotice?: string | undefined;
   readonly saving: boolean;
@@ -286,9 +293,12 @@ function BotEditorForm({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const nowMinute = useNowMinute();
   const nowMs = Date.parse(`${nowMinute}:00.000Z`);
-  const { scope, connectedEnvironments } = useSettingsScope();
+  const { scope, groups: scopeGroups, connectedEnvironments } = useSettingsScope();
 
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
+  const [applyToAllEnvironments, setApplyToAllEnvironments] = useState(
+    () => initialBot === null && connectedEnvironments.length > 1,
+  );
   const environment = useEnvironment(environmentId);
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
@@ -738,20 +748,96 @@ function BotEditorForm({
     submissionPending.current = true;
     commitDraftState({ botSaveError: null }, true);
 
+    const selectedGroup = scopeGroups.find((group) =>
+      group.memberProjects.some(
+        (member) => member.environmentId === environmentId && member.id === selectedProjectId,
+      ),
+    );
+    const resolveProjectForEnvironment = (
+      targetEnvironmentId: EnvironmentId,
+      fallback?: ProjectId,
+    ): ProjectId | null => {
+      if (targetEnvironmentId === environmentId) return selectedProjectId as ProjectId;
+      if (initialBot && selectedProjectId === initialBot.projectId && fallback) return fallback;
+      const groupedMember = selectedGroup?.memberProjects.find(
+        (member) => member.environmentId === targetEnvironmentId,
+      );
+      if (groupedMember) return groupedMember.id;
+      if (fallback) return fallback;
+      const envProjects = allProjects.filter(
+        (project) => project.environmentId === targetEnvironmentId && project.archivedAt == null,
+      );
+      return (
+        (defaultScheduledTaskProjectId(projectsOn(targetEnvironmentId), scope) as ProjectId | "") ||
+        envProjects[0]?.id ||
+        null
+      );
+    };
+
     const execution = await executeBotSave({
       botPersisted: persistedBot !== null,
       botDirty,
       saveBot: async (create): Promise<BotOperationOutcome> => {
-        const res = await botCommand({
-          environmentId,
-          input: { type: "save", create, bot: botToSave },
-        });
-        if (res._tag === "Success") return { ok: true };
+        const saveTargets: ReadonlyArray<{
+          readonly environmentId: EnvironmentId;
+          readonly id: string;
+          readonly projectId: ProjectId;
+        }> =
+          !create && initialTargets && initialTargets.length > 1
+            ? initialTargets
+                .filter((target) =>
+                  readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope),
+                )
+                .map((target) => ({
+                  environmentId: target.environmentId,
+                  id: target.bot.id,
+                  projectId:
+                    resolveProjectForEnvironment(target.environmentId, target.bot.projectId) ??
+                    target.bot.projectId,
+                }))
+            : create && applyToAllEnvironments && connectedEnvironments.length > 1
+              ? connectedEnvironments.flatMap((entry) => {
+                  if (
+                    !readEnvironmentScope(entry.environmentId, AuthOrchestrationOperateScope) ||
+                    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration)
+                  ) {
+                    return [];
+                  }
+                  const targetProjectId = resolveProjectForEnvironment(entry.environmentId);
+                  return targetProjectId
+                    ? [
+                        {
+                          environmentId: entry.environmentId,
+                          id: botToSave.id,
+                          projectId: targetProjectId,
+                        },
+                      ]
+                    : [];
+                })
+              : [{ environmentId, id: botToSave.id, projectId: botToSave.projectId }];
+        const results = await Promise.all(
+          saveTargets.map((target) =>
+            botCommand({
+              environmentId: target.environmentId,
+              input: {
+                type: "save",
+                create,
+                bot: {
+                  ...botToSave,
+                  id: target.id,
+                  projectId: target.projectId,
+                },
+              },
+            }),
+          ),
+        );
+        const failed = results.find((res) => res._tag === "Failure");
+        if (!failed) return { ok: true };
         return {
           ok: false,
-          error: isAtomCommandInterrupted(res)
+          error: isAtomCommandInterrupted(failed)
             ? gt`Save was interrupted.`
-            : String(squashAtomCommandFailure(res)),
+            : String(squashAtomCommandFailure(failed)),
         };
       },
       triggers: preparedTriggers,
@@ -1024,11 +1110,23 @@ function BotEditorForm({
 
             <BotField label={gt`Runs on`} htmlFor="bot-editor-environment">
               <Select
-                value={environmentId}
+                value={
+                  (persistedBot === null &&
+                    applyToAllEnvironments &&
+                    connectedEnvironments.length > 1) ||
+                  (persistedBot !== null && (initialTargets?.length ?? 0) > 1)
+                    ? ALL_ENVIRONMENTS_VALUE
+                    : environmentId
+                }
                 disabled={persistedBot !== null || saving || openingScratch}
                 onValueChange={(id) => {
+                  if (persistedBot === null && id === ALL_ENVIRONMENTS_VALUE) {
+                    setApplyToAllEnvironments(true);
+                    return;
+                  }
                   const next = connectedEnvironments.find((entry) => entry.environmentId === id);
                   if (!next) return;
+                  setApplyToAllEnvironments(false);
                   setEnvironmentId(next.environmentId);
                   updateForm({
                     projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
@@ -1039,16 +1137,37 @@ function BotEditorForm({
               >
                 <SelectTrigger id="bot-editor-environment" size="sm">
                   <SelectValue>
-                    <span className="flex items-center gap-2">
-                      <EnvironmentMachineIcon
-                        kind={resolveEnvironmentMachineKind(environment?.serverConfig ?? null)}
-                        className="size-4"
-                      />
-                      {environment?.label ?? gt`Unavailable environment`}
-                    </span>
+                    {(persistedBot === null &&
+                      applyToAllEnvironments &&
+                      connectedEnvironments.length > 1) ||
+                    (persistedBot !== null && (initialTargets?.length ?? 0) > 1) ? (
+                      <span className="flex items-center gap-2">
+                        <LayersIcon aria-hidden className="size-4" />
+                        {persistedBot !== null &&
+                        (initialTargets?.length ?? 0) < connectedEnvironments.length
+                          ? `${environment?.label ?? gt`Unavailable environment`} (+${(initialTargets?.length ?? 1) - 1})`
+                          : gt`All environments`}
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        <EnvironmentMachineIcon
+                          kind={resolveEnvironmentMachineKind(environment?.serverConfig ?? null)}
+                          className="size-4"
+                        />
+                        {environment?.label ?? gt`Unavailable environment`}
+                      </span>
+                    )}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
+                  {persistedBot === null && connectedEnvironments.length > 1 ? (
+                    <SelectItem value={ALL_ENVIRONMENTS_VALUE} label={gt`All environments`}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <LayersIcon aria-hidden className="size-4" />
+                        <span className="truncate">{gt`All environments`}</span>
+                      </span>
+                    </SelectItem>
+                  ) : null}
                   {connectedEnvironments.map((entry) => {
                     const { secondary } = settingsScopeEnvironmentLabels(
                       entry,

@@ -320,6 +320,83 @@ export function activeBotPicker<T extends { owner: string }>(
   return !suspended && picker?.owner === owner ? picker : null;
 }
 
+export type BotSaveTarget = {
+  readonly environmentId: EnvironmentId;
+  readonly bot: UltraBot;
+};
+
+export interface ScopedBotEntry<TEnvironment = EnvironmentId> {
+  readonly environmentId: EnvironmentId;
+  readonly environment: TEnvironment;
+  readonly bot: UltraBot;
+  readonly triggers: readonly ScheduledTask[];
+  readonly timeZone: string | undefined;
+  readonly allowed: boolean;
+}
+
+export interface GroupedBot<TEnvironment = EnvironmentId> {
+  readonly key: string;
+  readonly representative: ScopedBotEntry<TEnvironment>;
+  readonly entries: readonly ScopedBotEntry<TEnvironment>[];
+}
+
+function normalizedBotName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+export function groupScopedBots<TEnvironment>(
+  entries: readonly ScopedBotEntry<TEnvironment>[],
+  primaryEnvironmentId?: EnvironmentId | null,
+): readonly GroupedBot<TEnvironment>[] {
+  const duplicateNames = new Set<string>();
+  const seenNamePerEnv = new Set<string>();
+  for (const entry of entries) {
+    const nameKey = normalizedBotName(entry.bot.name);
+    const key = `${entry.environmentId}\0${nameKey}`;
+    if (seenNamePerEnv.has(key)) duplicateNames.add(nameKey);
+    seenNamePerEnv.add(key);
+  }
+
+  const groups: ScopedBotEntry<TEnvironment>[][] = [];
+  for (const entry of entries) {
+    const nameKey = normalizedBotName(entry.bot.name);
+    const byId = groups.find(
+      (group) =>
+        group.some((member) => member.bot.id === entry.bot.id) &&
+        !group.some((member) => member.environmentId === entry.environmentId),
+    );
+    if (byId) {
+      byId.push(entry);
+      continue;
+    }
+    const byName =
+      nameKey.length > 0 && !duplicateNames.has(nameKey)
+        ? groups.find(
+            (group) =>
+              group.some((member) => normalizedBotName(member.bot.name) === nameKey) &&
+              !group.some((member) => member.environmentId === entry.environmentId),
+          )
+        : undefined;
+    if (byName) {
+      byName.push(entry);
+      continue;
+    }
+    groups.push([entry]);
+  }
+
+  return groups.map((group) => {
+    const representative =
+      (primaryEnvironmentId
+        ? group.find((entry) => entry.environmentId === primaryEnvironmentId)
+        : undefined) ?? group[0]!;
+    return {
+      key: representative.bot.id,
+      representative,
+      entries: group,
+    };
+  });
+}
+
 export function mobileBotPicker(
   choices: BotChoice[],
   selection: BotChoice | null,
