@@ -1,5 +1,7 @@
 # Ultra Bots Cloud Control Plane (`mipmap/bots`)
 
+See [Using Bots in Ultra](./USAGE.md) for setup, conversational search, triggers and failover.
+
 Internal Cloudflare Worker + SQLite-backed Durable Object (`BotControlPlane`) control plane module for native Ultra Bots.
 
 `worker.mjs` is an internal application module and must **only** be exposed behind the private tailnet-only wrapper entrypoint (`./tailnet-entry.mjs`) so the control plane is reachable exclusively from devices on the tailnet. See [./tailnet/README.md](./tailnet/README.md) for tailnet-restricted provisioning, gateway configuration, and deployment.
