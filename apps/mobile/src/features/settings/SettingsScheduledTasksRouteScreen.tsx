@@ -22,16 +22,19 @@ import {
   schedulingLabels,
 } from "@t3tools/client-runtime/bot-editor";
 import {
+  botTriggerNeedsSecondPrecision,
   buildBotTriggerUpsertInput,
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
   resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
   validateBotTriggerDraft,
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import type { UltraBot, BotCommand, BotRun, ProviderInstanceId } from "@t3tools/contracts";
 import { uuidv4 as randomUUID } from "../../lib/uuid";
 import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
@@ -83,7 +86,7 @@ import {
   scheduleTimeZoneLabel,
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { MessageResolver } from "../../i18n/messages";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useFocusEffect, useNavigation, usePreventRemove } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
@@ -127,7 +130,6 @@ import {
   formatBotPartialSaveError,
   formatBotTriggerDetail,
   isBotFieldsDirty,
-  mergeLiveWebhookFields,
   normalizeFriendlyBotTrigger,
   removeBotTriggerFromList,
   toggleBotSkill,
@@ -651,6 +653,8 @@ function BotSkillSnapshotMount(props: {
   return null;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
 function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly title: string }) {
   const gt = useGT();
   const {
@@ -667,6 +671,7 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
     readonly index: number;
     readonly draft: BotTriggerDraft;
   } | null>(null);
+  const [nestedTriggerDirty, setNestedTriggerDirty] = useState(false);
   const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
   const draft = editor?.draft;
   const title =
@@ -727,6 +732,23 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
   const discardDictation = voiceInput.discard;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the shared recorder must release this draft when its editor closes or changes environments
   useEffect(() => discardDictation, [discardDictation]);
+  const requestCloseNestedTrigger = () => {
+    if (!nestedTriggerDirty) {
+      setEditingTrigger(null);
+      return;
+    }
+    Dialog.alert(gt`Discard changes?`, gt`Your unsaved changes will be lost.`, [
+      { text: gt`Keep editing`, style: "cancel" },
+      {
+        text: gt`Discard changes`,
+        style: "destructive",
+        onPress: () => {
+          setNestedTriggerDirty(false);
+          setEditingTrigger(null);
+        },
+      },
+    ]);
+  };
   const preventRemove = Boolean(
     editingTrigger !== null || standaloneTriggerDirty || hasChanges || saving || voiceInput.isBusy,
   );
@@ -736,7 +758,7 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
       return;
     }
     if (editingTrigger !== null) {
-      setEditingTrigger(null);
+      requestCloseNestedTrigger();
       return;
     }
     if (saving) {
@@ -763,6 +785,11 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
       guardBack={preventRemove}
     >
       <ScrollView
+        key={
+          editingTrigger === null
+            ? "bot-editor"
+            : `bot-trigger:${editingTrigger.index}:${editingTrigger.draft.id}`
+        }
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentInsetAdjustmentBehavior="automatic"
@@ -786,6 +813,8 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
             dictationPending={voiceInput.blocksSubmission}
             editingTrigger={editingTrigger}
             setEditingTrigger={setEditingTrigger}
+            onNestedTriggerDirtyChange={setNestedTriggerDirty}
+            onRequestCloseNestedTrigger={requestCloseNestedTrigger}
             onStandaloneTriggerDirtyChange={setStandaloneTriggerDirty}
             promptField={
               <ScheduledTaskPromptField
@@ -828,6 +857,7 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
               navigation.goBack();
             }}
             onChangeEnvironment={(target) => {
+              setNestedTriggerDirty(false);
               setEditingTrigger(null);
               setEditor((current) =>
                 !current || target.environmentId === current.environmentId
@@ -887,6 +917,8 @@ function TaskForm({
   dictationPending,
   editingTrigger,
   setEditingTrigger,
+  onNestedTriggerDirtyChange,
+  onRequestCloseNestedTrigger,
   onStandaloneTriggerDirtyChange,
   promptField,
   setDraft,
@@ -906,6 +938,8 @@ function TaskForm({
   readonly setEditingTrigger: (
     next: { readonly index: number; readonly draft: BotTriggerDraft } | null,
   ) => void;
+  readonly onNestedTriggerDirtyChange: (dirty: boolean) => void;
+  readonly onRequestCloseNestedTrigger: () => void;
   readonly onStandaloneTriggerDirtyChange: (dirty: boolean) => void;
   readonly promptField: ReactNode;
   readonly setDraft: (update: (current: Draft) => Draft) => void;
@@ -967,7 +1001,6 @@ function TaskForm({
     reportFailure: false,
   });
   const submissionPending = useRef(false);
-  const [nowMs] = useState(Date.now);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const [customSkillInput, setCustomSkillInput] = useState("");
   const [timePickerOpen, setTimePickerOpen] = useState(false);
@@ -1011,6 +1044,25 @@ function TaskForm({
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
   const botTriggers = draft.botTriggers ?? [];
+  const needsSecondPrecision =
+    isBot &&
+    botTriggers.some((trigger) =>
+      botTriggerNeedsSecondPrecision(
+        trigger,
+        tasks.data?.tasks.find((entry) => entry.id === trigger.id)?.nextRunAt,
+      ),
+    );
+  const nowMinute = useSyncExternalStore(
+    !needsSecondPrecision ? minuteTick.subscribe : NOOP_SUBSCRIBE,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const nowSecondMs = useSyncExternalStore(
+    needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const nowMs = needsSecondPrecision ? nowSecondMs : Date.parse(`${nowMinute}:00.000Z`);
   const botSkills = normalizeBotSkills(draft.skills);
   const discoveredSkills = isBot
     ? availableBotSkills(config, selectedProject?.workspaceRoot, draft.modelSelection)
@@ -1062,12 +1114,8 @@ function TaskForm({
       return;
     }
     const liveTask = tasks.data?.tasks.find((entry) => entry.id === triggerDraft.id);
-    const mergedDraft = mergeLiveWebhookFields(
-      normalizeFriendlyBotTrigger(triggerDraft),
-      liveTask,
-      standaloneTriggerInitial ?? undefined,
-    );
-    const validationError = validateBotTriggerDraft(mergedDraft, {
+    const triggerToBuild = normalizeFriendlyBotTrigger(triggerDraft);
+    const validationError = validateBotTriggerDraft(triggerToBuild, {
       offersOnce,
       webhookDenial,
       nowMs: currentTimeMs(),
@@ -1080,15 +1128,23 @@ function TaskForm({
     const existingBotTasks = (tasks.data?.tasks ?? [])
       .filter((entry) => entry.botId === triggerBotId)
       .map(taskToBotTriggerDraft);
-    const siblings = existingBotTasks.some((entry) => entry.id === mergedDraft.id)
-      ? existingBotTasks.map((entry) => (entry.id === mergedDraft.id ? mergedDraft : entry))
-      : [...existingBotTasks, mergedDraft];
-    const resolvedTitle = resolveBotTriggerTitle(mergedDraft, siblings, {
+    const siblings = existingBotTasks.some((entry) => entry.id === triggerToBuild.id)
+      ? existingBotTasks.map((entry) => (entry.id === triggerToBuild.id ? triggerToBuild : entry))
+      : [...existingBotTasks, triggerToBuild];
+    const resolvedTitle = resolveBotTriggerTitle(triggerToBuild, siblings, {
       nowMs: currentTimeMs(),
       timeZone: tasks.data?.timeZone,
       locale,
       resolve: m,
     });
+    const signatureResolution = resolveBotTriggerWebhookSignatureConflict(triggerToBuild, liveTask);
+    if (signatureResolution.kind === "conflict") {
+      Dialog.alert(
+        m(msg("Trigger")),
+        gt`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+      );
+      return;
+    }
     const effectiveRuntimeMode =
       clampManagedRuntimeMode(config?.managedPolicy, ownerBot?.runtimeMode ?? draft.runtimeMode) ??
       ownerBot?.runtimeMode ??
@@ -1109,7 +1165,7 @@ function TaskForm({
     };
     const triggerInput = buildBotTriggerUpsertInput({
       bot: syntheticBot,
-      draft: mergedDraft,
+      draft: triggerToBuild,
       title: resolvedTitle,
       creationSource: draft.task?.creationSource ?? "mobile",
       offersThreadModes,
@@ -1212,11 +1268,7 @@ function TaskForm({
       for (const trigger of currentTriggers) {
         if (!trigger.dirty) continue;
         const liveTrigger = tasks.data?.tasks.find((entry) => entry.id === trigger.id);
-        const triggerToBuild = mergeLiveWebhookFields(
-          normalizeFriendlyBotTrigger(trigger),
-          liveTrigger,
-          draft.botTriggerBaselines?.[trigger.id],
-        );
+        const triggerToBuild = normalizeFriendlyBotTrigger(trigger);
         const validationError = validateBotTriggerDraft(triggerToBuild, {
           offersOnce,
           webhookDenial,
@@ -1233,6 +1285,17 @@ function TaskForm({
           locale,
           resolve: m,
         });
+        const signatureResolution = resolveBotTriggerWebhookSignatureConflict(
+          triggerToBuild,
+          liveTrigger,
+        );
+        if (signatureResolution.kind === "conflict") {
+          Dialog.alert(
+            m(msg("Trigger")),
+            gt`Another device enabled webhook signature verification for "${{ title: resolvedTitle }}". Reopen it to review before saving.`,
+          );
+          return;
+        }
         const triggerInput = buildBotTriggerUpsertInput({
           bot: request.bot,
           draft: triggerToBuild,
@@ -1250,6 +1313,7 @@ function TaskForm({
           savedRunAt:
             triggerInput.schedule.type === "once" ? triggerInput.schedule.runAt : undefined,
           savedSchedule: triggerInput.schedule,
+          savedTitle: resolvedTitle,
           trigger: triggerToBuild,
         };
         preparedTriggers.push({
@@ -1423,6 +1487,7 @@ function TaskForm({
         botName={draft.title}
         environmentLabel={environmentLabel}
         botEnabled={draft.enabled}
+        isCloudBot={draft.cloudMode !== undefined}
         isNew={editingTrigger.index < 0}
         initialDraft={editingTrigger.draft}
         liveTask={liveTriggerTask}
@@ -1430,7 +1495,6 @@ function TaskForm({
         offersOnce={offersOnce || editingTrigger.draft.mode === "once"}
         webhookDenial={webhookDenial}
         disabled={saving || environmentUnavailable || !canOperate}
-        nowMs={nowMs}
         renderWebhookDetails={({ task, signatureConfigured, disabled }) => (
           <WebhookScheduleDetails
             environmentId={environmentId}
@@ -1439,7 +1503,13 @@ function TaskForm({
             disabled={disabled}
           />
         )}
+        onChangeDraft={(next) =>
+          onNestedTriggerDirtyChange(
+            botTriggerDraftSignature(next) !== botTriggerDraftSignature(editingTrigger.draft),
+          )
+        }
         onApply={(updated) => {
+          onNestedTriggerDirtyChange(false);
           setDraft((current) => {
             const nextTriggers = commitBotTriggerList(
               current.botTriggers ?? [],
@@ -1461,10 +1531,11 @@ function TaskForm({
           });
           setEditingTrigger(null);
         }}
-        onCancel={() => setEditingTrigger(null)}
+        onCancel={onRequestCloseNestedTrigger}
         onRemove={
           editingTrigger.index >= 0
             ? () => {
+                onNestedTriggerDirtyChange(false);
                 setDraft((current) => {
                   const fallbackTitle = resolveBotTriggerTitle(
                     editingTrigger.draft,
@@ -1516,6 +1587,7 @@ function TaskForm({
           botName={owner?.name ?? draft.title}
           environmentLabel={environmentLabel}
           botEnabled={owner?.enabled ?? true}
+          isCloudBot={readBotCloudMode(owner) !== undefined}
           isNew={draft.task === null}
           initialDraft={standaloneTriggerInitial}
           liveTask={liveTask}
@@ -1525,7 +1597,6 @@ function TaskForm({
           disabled={!canOperate || saving || taskMissing || environmentUnavailable || botBlocked}
           saving={saving}
           submitLabel={saving ? gt`Saving…` : gt`Save trigger`}
-          nowMs={nowMs}
           renderWebhookDetails={({ task, signatureConfigured, disabled }) => (
             <WebhookScheduleDetails
               environmentId={environmentId}
@@ -1708,18 +1779,22 @@ function TaskForm({
           >
             {botTriggers.map((rawTrigger, index) => {
               const trigger = normalizeFriendlyBotTrigger(rawTrigger);
+              const liveTriggerTask = tasks.data?.tasks.find((entry) => entry.id === trigger.id);
               const forecast = computeBotTriggerForecast(trigger, {
                 nowMs,
                 timeZone: tasks.data?.timeZone,
                 locale,
-                offersOnce,
+                offersOnce: offersOnce || trigger.persisted,
                 webhookDenial,
+                persistedNextRunAt: liveTriggerTask?.nextRunAt,
+                preferSavedWhenClean: true,
                 resolve: m,
               });
               const resolvedTitle = resolveBotTriggerTitle(trigger, botTriggers, {
                 nowMs,
                 timeZone: tasks.data?.timeZone,
                 locale,
+                preferSavedWhenClean: true,
                 resolve: m,
               });
               const detail = formatBotTriggerDetail({
@@ -1738,7 +1813,10 @@ function TaskForm({
                   accessibilityRole="button"
                   accessibilityLabel={gt`Edit ${{ title: resolvedTitle }}`}
                   disabled={saving}
-                  onPress={() => setEditingTrigger({ index, draft: trigger })}
+                  onPress={() => {
+                    onNestedTriggerDirtyChange(false);
+                    setEditingTrigger({ index, draft: trigger });
+                  }}
                   className={
                     index === 0
                       ? "min-h-14 flex-row items-center gap-3 px-4 py-3 active:opacity-70"
@@ -1784,12 +1862,13 @@ function TaskForm({
             <Pressable
               accessibilityRole="button"
               disabled={saving}
-              onPress={() =>
+              onPress={() => {
+                onNestedTriggerDirtyChange(false);
                 setEditingTrigger({
                   index: -1,
                   draft: createEmptyBotTriggerDraft(randomUUID, { nowMs }),
-                })
-              }
+                });
+              }}
               className={
                 botTriggers.length > 0
                   ? "min-h-14 flex-row items-center justify-center gap-2 border-t border-border-subtle px-4 py-3 active:opacity-70"
@@ -1914,9 +1993,9 @@ function TaskForm({
                 !botFeatures.cloud
                   ? gt`Cloud Bots are not configured on this host.`
                   : draft.cloudMode === "pinned"
-                    ? gt`Cloud queues scheduled runs and webhooks for this host.`
+                    ? gt`Cloud queues scheduled runs and webhooks for this host. Cloud webhooks require the sender to be connected to Tailscale.`
                     : draft.cloudMode === "any"
-                      ? gt`Cloud queues runs for any online eligible host with this Bot enabled.`
+                      ? gt`Cloud queues runs for any eligible online host. Another host needs a matching copy of this Bot. Ask Ultra to set one up. Cloud webhooks require the sender to be connected to Tailscale.`
                       : gt`Runs locally on this host only.`
               }
             >
@@ -2085,7 +2164,7 @@ function TaskForm({
                 </Text>
                 <FormField
                   label={m(msg("Description"))}
-                  placeholder={gt`Optional`}
+                  placeholder={gt`Helps you find this Bot by topic, like home lighting`}
                   value={draft.description ?? ""}
                   disabled={saving}
                   borderTop
@@ -2992,9 +3071,15 @@ function MobileBot({
         </Text>
       ) : null}
       <View className="flex-row flex-wrap gap-2">
-        <BotActionButton label={m(msg("Edit"))} disabled={!allowed || busy} onPress={onEdit} />
+        <BotActionButton
+          label={m(msg("Edit"))}
+          accessibilityLabel={m(msg`Edit ${{ name: bot.name }}`)}
+          disabled={!allowed || busy}
+          onPress={onEdit}
+        />
         <BotActionButton
           label={m(msg("Add trigger"))}
+          accessibilityLabel={m(msg`Add trigger for ${{ name: bot.name }}`)}
           disabled={!allowed || busy}
           onPress={onTrigger}
         />

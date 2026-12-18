@@ -1,6 +1,8 @@
 import { botPreset } from "@t3tools/client-runtime/bot-editor";
 import {
+  botTriggerScheduleFromDraft,
   createEmptyBotTriggerDraft,
+  resolveBotTriggerTitle,
   taskToBotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { describe, expect, it } from "@effect/vitest";
@@ -11,7 +13,6 @@ import {
   commitBotTriggerList,
   countInvalidBotTriggers,
   isBotFieldsDirty,
-  mergeLiveWebhookFields,
   normalizeFriendlyBotTrigger,
   removeBotTriggerFromList,
   toggleBotSkill,
@@ -20,6 +21,7 @@ import { describeSchedule } from "./scheduledTaskForm.ts";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   type ScheduledTask,
@@ -30,9 +32,13 @@ import {
 
 import {
   changeDraftProject,
+  clearScheduledTaskEditorSession,
   createDraft,
   editDraft,
   hasScheduledTaskDraftChanges,
+  readScheduledTaskEditorSession,
+  scheduledTaskEditorHasChanges,
+  setScheduledTaskEditorSession,
   moveDraftToThread,
   scheduledTaskDefaultModel,
   unbindDraftFromThread,
@@ -290,7 +296,7 @@ describe("scheduledTaskDraft", () => {
     expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
   });
 
-  it("preserves live webhook auth, updates savedRunAt on partial once save, and uses friendly 6-hour interval summaries", async () => {
+  it("omits untouched webhook fields, persists generated titles and savedRunAt on partial save, tracks dirty session state, and uses friendly 6-hour interval summaries", async () => {
     await initializeGT({ defaultLocale: "en", locales: ["en"] });
     const unsignedWebhook: ScheduledTask = {
       id: ScheduledTaskId.make("trig-wh"),
@@ -327,21 +333,23 @@ describe("scheduledTaskDraft", () => {
       },
       webhook: { path: "/hooks/trig-wh", url: null, hasSecret: true },
     };
-    const merged = mergeLiveWebhookFields({ ...baseline, name: "Renamed" }, liveSigned, baseline);
-    expect(merged).toMatchObject({
-      signatureEnabled: true,
-      signatureHeader: "x-hub-signature-256",
-      hasStoredSecret: true,
-      maxDeliveryAgeMinutes: "60",
-      coalesceKey: "{{body.id}}",
-    });
+    const serialized = botTriggerScheduleFromDraft(
+      { ...baseline, name: "Renamed", dirty: true },
+      { liveTask: liveSigned },
+    );
+    expect(serialized).toEqual({ type: "webhook" });
+    expect(serialized).not.toHaveProperty("signature");
+    expect(serialized).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(serialized).not.toHaveProperty("dedupe");
+    expect(serialized).not.toHaveProperty("filters");
 
+    const nowMs = Date.parse("2026-12-17T09:00:00Z");
     const onceDraft = createEmptyBotTriggerDraft(() => "trig-once", {
       mode: "once",
-      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+      nowMs,
     });
     const failedDraft = createEmptyBotTriggerDraft(() => "trig-fail", {
-      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+      nowMs,
     });
     const savedBot = {
       id: "bot-1",
@@ -381,11 +389,17 @@ describe("scheduledTaskDraft", () => {
         ],
       },
       undefined,
-      { [onceDraft.id]: { savedRunAt: "2026-12-17T10:00:00.000Z" } },
+      {
+        [onceDraft.id]: {
+          savedRunAt: "2026-12-17T10:00:00.000Z",
+          savedTitle: "Once · Dec 17, 10:00 AM",
+        },
+      },
     );
     expect(afterPartial.botTriggers?.[0]).toMatchObject({
       persisted: true,
       dirty: false,
+      name: "Once · Dec 17, 10:00 AM",
       savedRunAt: "2026-12-17T10:00:00.000Z",
     });
     // Past scheduled time for the already-saved once trigger must not block retrying failedDraft.
@@ -395,6 +409,77 @@ describe("scheduledTaskDraft", () => {
         offersOnce: true,
       }),
     ).toBe(0);
+
+    // Post-save generated title persistence: removing failed first unnamed 30m trigger never reuses (2).
+    const dup1 = createEmptyBotTriggerDraft(() => "dup-1", { nowMs });
+    const dup2 = createEmptyBotTriggerDraft(() => "dup-2", { nowMs });
+    const dup2Title = resolveBotTriggerTitle(dup2, [dup1, dup2], { nowMs });
+    expect(dup2Title).toBe("Every 30 minutes (2)");
+    const dupPartial = applyBotSaveResult(
+      {
+        ...createDraft(projectA, selection),
+        bot: null,
+        botBaseline: null,
+        botTriggers: [dup1, dup2],
+        removedBotTriggerIds: [],
+      },
+      savedBot,
+      {
+        botSaved: true,
+        botError: null,
+        savedTriggerIds: [dup2.id],
+        deletedTriggerIds: [],
+        failures: [
+          {
+            triggerId: dup1.id,
+            title: "Every 30 minutes",
+            action: "upsert",
+            message: "Timeout",
+          },
+        ],
+      },
+      undefined,
+      {
+        [dup2.id]: {
+          savedTitle: dup2Title,
+          savedSchedule: { type: "interval", everyMs: 1_800_000 },
+        },
+      },
+    );
+    const savedDup2 = dupPartial.botTriggers?.[1];
+    expect(savedDup2).toBeDefined();
+    if (!savedDup2) throw new Error("expected persisted second trigger");
+    expect(savedDup2.name).toBe("Every 30 minutes (2)");
+    const dup3 = createEmptyBotTriggerDraft(() => "dup-3", { nowMs });
+    const dup4 = createEmptyBotTriggerDraft(() => "dup-4", { nowMs });
+    expect(resolveBotTriggerTitle(dup3, [savedDup2, dup3], { nowMs })).toBe("Every 30 minutes");
+    expect(resolveBotTriggerTitle(dup4, [savedDup2, dup3, dup4], { nowMs })).toBe(
+      "Every 30 minutes (3)",
+    );
+
+    // Editor session tracks initial baseline for dirty navigation guards and clears only by matching key.
+    const envId = EnvironmentId.make("env-1");
+    const initDraft = createDraft(projectA, selection);
+    setScheduledTaskEditorSession({
+      key: "route-1:env-1:new",
+      initialEnvironmentId: envId,
+      initialDraft: initDraft,
+      environmentId: envId,
+      draft: initDraft,
+    });
+    expect(scheduledTaskEditorHasChanges(readScheduledTaskEditorSession())).toBe(false);
+    setScheduledTaskEditorSession({
+      key: "route-1:env-1:new",
+      initialEnvironmentId: envId,
+      initialDraft: initDraft,
+      environmentId: envId,
+      draft: { ...initDraft, title: "Edited" },
+    });
+    expect(scheduledTaskEditorHasChanges(readScheduledTaskEditorSession())).toBe(true);
+    clearScheduledTaskEditorSession("other-key");
+    expect(readScheduledTaskEditorSession()).not.toBeNull();
+    clearScheduledTaskEditorSession("route-1:env-1:new");
+    expect(readScheduledTaskEditorSession()).toBeNull();
 
     // Friendly interval summary: 360 min -> 6 hours in both editor draft and Bot list description.
     expect(

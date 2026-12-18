@@ -454,6 +454,7 @@ function BotEditorForm({
         botName={form.name}
         environmentLabel={environment?.label ?? gt`Unavailable environment`}
         botEnabled={form.enabled}
+        isCloudBot={form.cloudMode !== undefined}
         initialDraft={activeTrigger.draft}
         isNew={activeTrigger.index < 0}
         liveTask={liveTask}
@@ -596,6 +597,7 @@ function BotEditorForm({
       readonly input: ScheduledTaskUpsertInput;
     }> = [];
     const savedScheduleById = new Map<ScheduledTaskId, ScheduledTaskUpsertSchedule>();
+    const savedTitleById = new Map<ScheduledTaskId, string>();
     const liveTasksById = new Map(
       (tasksQuery.data?.tasks ?? []).map((task) => [task.id, task] as const),
     );
@@ -634,6 +636,7 @@ function BotEditorForm({
         return;
       }
       savedScheduleById.set(draft.id, input.schedule);
+      savedTitleById.set(draft.id, title);
       preparedTriggers.push({ draft, title, input });
     }
 
@@ -693,7 +696,11 @@ function BotEditorForm({
       setTriggers((current) =>
         current.map((item) =>
           savedSet.has(item.id)
-            ? reconcileSavedBotTriggerDraft(item, savedScheduleById.get(item.id))
+            ? reconcileSavedBotTriggerDraft(
+                item,
+                savedScheduleById.get(item.id),
+                savedTitleById.get(item.id),
+              )
             : item,
         ),
       );
@@ -951,6 +958,15 @@ function BotEditorForm({
               </Select>
             </BotField>
           </div>
+
+          <BotField label={gt`Description`} hint={gt`Optional`} htmlFor="bot-editor-description">
+            <Input
+              id="bot-editor-description"
+              placeholder={gt`Helps you find this Bot by topic, like home lighting`}
+              value={form.description}
+              onChange={(event) => updateForm({ description: event.target.value })}
+            />
+          </BotField>
 
           <BotField label={gt`Standing instructions`} htmlFor="bot-editor-instructions">
             <Textarea
@@ -1338,10 +1354,15 @@ function BotEditorForm({
                             configure Cloudflare on the host.
                           </T>
                         ) : form.cloudMode === "pinned" ? (
-                          <T>Scheduled through Cloudflare and dispatched only to this host.</T>
+                          <T>
+                            Scheduled in the cloud and dispatched only to this host. Cloud webhooks
+                            require the sender to be connected to Tailscale.
+                          </T>
                         ) : form.cloudMode === "any" ? (
                           <T>
-                            Scheduled through Cloudflare and dispatched to any eligible online host.
+                            Scheduled in the cloud for any eligible online host. Another host needs
+                            a matching copy of this Bot to run it. Ask Ultra to set one up. Cloud
+                            webhooks require the sender to be connected to Tailscale.
                           </T>
                         ) : (
                           <T>Runs directly on this host while it is online.</T>
@@ -1432,19 +1453,6 @@ function BotEditorForm({
                       </p>
                     </div>
                   ) : null}
-
-                  <BotField
-                    label={gt`Description`}
-                    hint={gt`Optional`}
-                    htmlFor="bot-editor-description"
-                  >
-                    <Input
-                      id="bot-editor-description"
-                      placeholder={gt`Optional`}
-                      value={form.description}
-                      onChange={(event) => updateForm({ description: event.target.value })}
-                    />
-                  </BotField>
                 </div>
               </CollapsiblePanel>
             </Collapsible>
@@ -1656,6 +1664,7 @@ function BotTriggerDialogForm({
       botName={bot.name}
       environmentLabel={environment?.label ?? gt`Unavailable environment`}
       botEnabled={bot.enabled}
+      isCloudBot={readBotCloudMode(bot) !== undefined}
       initialDraft={initialDraft}
       isNew={task === null}
       liveTask={liveTask}

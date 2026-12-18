@@ -5,16 +5,20 @@ import {
   type ScheduledTask,
   type UltraBot,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  botTriggerNeedsSecondPrecision,
   botTriggerScheduleFromDraft,
   buildBotTriggerUpsertInput,
+  computeBotTriggerActivePreview,
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   effectiveIntervalMsFromDraft,
   executeBotSave,
   formatBotIntervalSummary,
+  formatBotTriggerForecastSlot,
   hasAdvancedWebhookOptions,
   hasPreservedInterval,
   intervalFromEveryMs,
@@ -246,7 +250,7 @@ describe("botTriggerDraft", () => {
     expect(validateBotTriggerDraft(persistedOnce, { offersOnce: false })).not.toBeNull();
   });
 
-  it("preserves advanced webhook options, stored secrets, and untouched filters on round-trip", () => {
+  it("omits untouched webhook signature, filters, dedupe, and maxDeliveryAgeMinutes and only clears user-edited fields", () => {
     const filters = [
       { path: "headers.x-event", op: "equals", value: "alert" },
       { path: "body.severity", op: "in", value: ["high", "critical"] },
@@ -271,22 +275,59 @@ describe("botTriggerDraft", () => {
     expect(draft.hasStoredSecret).toBe(true);
     expect(draft.signatureSecret).toBe("");
 
-    // Unedited filters are omitted so server preserves stored filters; blank secret keeps stored secret.
+    // Renaming without editing webhook fields omits signature, maxDeliveryAgeMinutes, dedupe, and filters.
     const unchanged = botTriggerScheduleFromDraft({ ...draft, name: "Renamed" });
-    expect(unchanged).toEqual({
-      type: "webhook",
-      signature: { header: "x-sig", encoding: "base64", prefix: "" },
-      maxDeliveryAgeMinutes: 45,
-      dedupe: {
-        replayKey: "{{headers.x-delivery}}",
-        coalesceKey: "{{body.id}}",
-        coalesceWindowSeconds: 90,
-      },
-    });
+    expect(unchanged).toEqual({ type: "webhook" });
+    expect(unchanged).not.toHaveProperty("signature");
+    expect(unchanged).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(unchanged).not.toHaveProperty("dedupe");
     expect(unchanged).not.toHaveProperty("filters");
 
-    // Clearing filters sends an explicit empty array.
-    expect(botTriggerScheduleFromDraft({ ...draft, filters: [] })).toMatchObject({ filters: [] });
+    // Explicitly clearing one field sends ONLY that cleared field and omits the rest.
+    expect(botTriggerScheduleFromDraft({ ...draft, filters: [] })).toEqual({
+      type: "webhook",
+      filters: [],
+    });
+    expect(botTriggerScheduleFromDraft({ ...draft, maxDeliveryAgeMinutes: "" })).toEqual({
+      type: "webhook",
+      maxDeliveryAgeMinutes: null,
+    });
+    expect(
+      botTriggerScheduleFromDraft({
+        ...draft,
+        replayKey: "",
+        coalesceKey: "",
+        coalesceWindowSeconds: "",
+      }),
+    ).toEqual({
+      type: "webhook",
+      dedupe: {},
+    });
+    expect(
+      botTriggerScheduleFromDraft({
+        ...draft,
+        signatureEnabled: false,
+        signatureTouched: true,
+      }),
+    ).toEqual({
+      type: "webhook",
+      signature: null,
+    });
+    expect(
+      botTriggerScheduleFromDraft({
+        ...draft,
+        signatureSecret: "rotated-secret",
+        signatureTouched: true,
+      }),
+    ).toEqual({
+      type: "webhook",
+      signature: {
+        header: "x-sig",
+        encoding: "base64",
+        prefix: "",
+        secret: "rotated-secret",
+      },
+    });
   });
 
   it("generates readable unique fallback titles when optional names are left blank", () => {
@@ -352,23 +393,20 @@ describe("botTriggerDraft", () => {
       webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: true },
     };
 
-    // Untouched signature preserves the live HMAC signature without wiping the stored secret.
+    // Untouched signature omits signature completely (even when liveTask has HMAC or is stale/missing)
+    // so the server preserves its authoritative signature & secret atomically.
     expect(resolveBotTriggerWebhookSignatureConflict(staleDraft, liveTaskWithHmac)).toEqual({
       kind: "preserve",
       signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
     });
-    const preservedSchedule = botTriggerScheduleFromDraft(staleDraft, {
+    const preservedWithLive = botTriggerScheduleFromDraft(staleDraft, {
       liveTask: liveTaskWithHmac,
     });
-    expect(preservedSchedule).toMatchObject({
-      type: "webhook",
-      signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
-    });
-    expect(
-      preservedSchedule?.type === "webhook" && preservedSchedule.signature != null
-        ? "secret" in preservedSchedule.signature
-        : true,
-    ).toBe(false);
+    expect(preservedWithLive).toEqual({ type: "webhook" });
+    expect(preservedWithLive).not.toHaveProperty("signature");
+    const preservedWithoutLive = botTriggerScheduleFromDraft(staleDraft);
+    expect(preservedWithoutLive).toEqual({ type: "webhook" });
+    expect(preservedWithoutLive).not.toHaveProperty("signature");
 
     // If the user toggled signature on then off after never seeing the remote HMAC, reject conflict.
     const touchedOff = { ...staleDraft, signatureEnabled: false, signatureTouched: true };
@@ -585,5 +623,127 @@ describe("botTriggerDraft", () => {
     );
     expect(deleteMock).toHaveBeenCalledExactlyOnceWith(ScheduledTaskId.make("task-removed"));
     expect(result.deletedTriggerIds).toEqual([ScheduledTaskId.make("task-removed")]);
+  });
+
+  it("persists generated title in post-save draft state so removing a failed sibling never reuses (2)", () => {
+    const nowMs = Date.parse("2026-12-17T09:00:00.000Z");
+    const first = createEmptyBotTriggerDraft(() => "t-1", { mode: "interval", nowMs });
+    const second = createEmptyBotTriggerDraft(() => "t-2", { mode: "interval", nowMs });
+    const initial = [first, second];
+
+    const title1 = resolveBotTriggerTitle(first, initial, { nowMs });
+    const title2 = resolveBotTriggerTitle(second, initial, { nowMs });
+    expect(title1).toBe("Every 30 minutes");
+    expect(title2).toBe("Every 30 minutes (2)");
+
+    // First fails, second succeeds and persists its generated title in post-save draft state.
+    const savedSecond = reconcileSavedBotTriggerDraft(
+      second,
+      botTriggerScheduleFromDraft(second)!,
+      title2,
+    );
+    expect(savedSecond.persisted).toBe(true);
+    expect(savedSecond.dirty).toBe(false);
+    expect(savedSecond.name).toBe("Every 30 minutes (2)");
+
+    // Remove failed first trigger, add another unnamed 30m trigger, then add a fourth.
+    const third = createEmptyBotTriggerDraft(() => "t-3", { mode: "interval", nowMs });
+    const afterAddThird = [savedSecond, third];
+    expect(resolveBotTriggerTitle(third, afterAddThird, { nowMs })).toBe("Every 30 minutes");
+
+    const fourth = createEmptyBotTriggerDraft(() => "t-4", { mode: "interval", nowMs });
+    const afterAddFourth = [savedSecond, third, fourth];
+    expect(resolveBotTriggerTitle(third, afterAddFourth, { nowMs })).toBe("Every 30 minutes");
+    expect(resolveBotTriggerTitle(fourth, afterAddFourth, { nowMs })).toBe("Every 30 minutes (3)");
+  });
+
+  it("computes shared full-precision active preview with seconds for 90s intervals, fixed timezone, and elapsed one-time state", () => {
+    vi.stubEnv("TZ", "UTC");
+    const nowMs = Date.parse("2026-12-17T10:00:00.000Z");
+
+    const task90s: ScheduledTask = {
+      ...baseTask,
+      schedule: { type: "interval", everyMs: 90_000 },
+      nextRunAt: "2026-12-17T10:01:30.000Z",
+    };
+    const draft90s = taskToBotTriggerDraft(task90s);
+    expect(botTriggerNeedsSecondPrecision(draft90s, task90s.nextRunAt)).toBe(true);
+
+    const preview90s = computeBotTriggerActivePreview(draft90s, {
+      nowMs,
+      botEnabled: true,
+      locale: "en-US",
+      timestampFormat: "24-hour",
+      persistedNextRunAt: "2026-12-17T10:04:30.000Z",
+    });
+    expect(preview90s.kind).toBe("runs");
+    expect(preview90s.showSeconds).toBe(true);
+    expect(preview90s.heading).toBe("Next 3 runs");
+    expect(preview90s.zoneLabel).toBeUndefined();
+    expect(preview90s.slots.map((slot) => slot.time)).toEqual(["10:04:30", "10:06:00", "10:07:30"]);
+    expect(
+      formatBotTriggerForecastSlot(
+        DateTime.toDateUtc(DateTime.makeUnsafe("2026-12-17T10:04:30.000Z")),
+        {
+          nowMs,
+          locale: "en-US",
+          timestampFormat: "24-hour",
+          showSeconds: true,
+        },
+      ),
+    ).toEqual({ time: "10:04:30", day: "Today" });
+
+    // Elapsed persisted one-time trigger must not render an empty "Next 3 runs" block.
+    const elapsedOnce = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "once", runAt: "2026-12-17T09:00:00.000Z" },
+    });
+    const elapsedPreview = computeBotTriggerActivePreview(elapsedOnce, {
+      nowMs,
+      botEnabled: true,
+      locale: "en-US",
+    });
+    expect(elapsedPreview.kind).toBe("elapsed");
+    expect(elapsedPreview.slots).toEqual([]);
+    expect(elapsedPreview.elapsedMessage).toBe(
+      "Scheduled time has passed. Pick a future time to run it again.",
+    );
+
+    // Fixed-time trigger shows host timezone label and formats runs in that timezone.
+    const fixedDraft = {
+      ...createEmptyBotTriggerDraft(() => "t-fixed", { mode: "fixed", nowMs }),
+      timeOfDay: "10:00",
+      weekdays: [1, 2, 3, 4, 5],
+    };
+    const fixedPreview = computeBotTriggerActivePreview(fixedDraft, {
+      nowMs: Date.parse("2026-12-17T14:00:00.000Z"),
+      botEnabled: true,
+      timeZone: "America/New_York",
+      locale: "en-US",
+      timestampFormat: "12-hour",
+    });
+    expect(fixedPreview.kind).toBe("runs");
+    expect(fixedPreview.zoneLabel).toBe("EST");
+    expect(fixedPreview.showSeconds).toBe(false);
+    expect(fixedPreview.slots[0]?.time).toBe("10:00 AM");
+  });
+
+  it("preserves signature state in reconcileSavedBotTriggerDraft when signature was omitted on save", () => {
+    const signedWebhookTask: ScheduledTask = {
+      ...baseTask,
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-sig", encoding: "hex", prefix: "sha256=" },
+      },
+      webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: true },
+    };
+    const draft = { ...taskToBotTriggerDraft(signedWebhookTask), name: "Renamed", dirty: true };
+    const savedSchedule = botTriggerScheduleFromDraft(draft)!;
+    expect(savedSchedule).toEqual({ type: "webhook" });
+    const reconciled = reconcileSavedBotTriggerDraft(draft, savedSchedule, "Renamed");
+    expect(reconciled.signatureEnabled).toBe(true);
+    expect(reconciled.savedSignatureEnabled).toBe(true);
+    expect(reconciled.hasStoredSecret).toBe(true);
+    expect(reconciled.signatureHeader).toBe("x-sig");
   });
 });

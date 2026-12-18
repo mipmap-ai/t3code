@@ -1,7 +1,8 @@
 import {
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
-  computeBotTriggerForecast,
+  botTriggerNeedsSecondPrecision,
+  computeBotTriggerActivePreview,
   formatBotIntervalSummary,
   hasAdvancedWebhookOptions,
   hasPreservedInterval,
@@ -11,6 +12,7 @@ import {
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import {
   nextLocalHour,
   scheduleTimeZoneLabel,
@@ -20,7 +22,6 @@ import {
   type EnvironmentId,
   type ScheduledTask,
 } from "@t3tools/contracts";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   CalendarClockIcon,
@@ -31,7 +32,7 @@ import {
   SlidersHorizontalIcon,
   WebhookIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useState, useSyncExternalStore } from "react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -95,75 +96,14 @@ function TriggerField({
   );
 }
 
-function formatSlotTime(
-  date: Date,
-  locale: string,
-  timestampFormat: TimestampFormat,
-  timeZone?: string,
-  showSeconds = false,
-): string {
-  const options: Intl.DateTimeFormatOptions = {
-    hour: timestampFormat === "24-hour" ? "2-digit" : "numeric",
-    minute: "2-digit",
-    ...(showSeconds ? { second: "2-digit" } : {}),
-    hour12:
-      timestampFormat === "24-hour" ? false : timestampFormat === "12-hour" ? true : undefined,
-    ...(timeZone ? { timeZone } : {}),
-  };
-  try {
-    return new Intl.DateTimeFormat(locale, options).format(date);
-  } catch {
-    return new Intl.DateTimeFormat(locale, { ...options, timeZone: undefined }).format(date);
-  }
-}
-
-function formatSlotDay(
-  date: Date,
-  nowMs: number,
-  locale: string,
-  timeZone: string | undefined,
-  todayLabel: string,
-  tomorrowLabel: string,
-): string {
-  const dayKey = (target: Date) => {
-    try {
-      const parts = new Intl.DateTimeFormat("en-CA", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        ...(timeZone ? { timeZone } : {}),
-      }).formatToParts(target);
-      const get = (type: Intl.DateTimeFormatPartTypes) =>
-        Number(parts.find((part) => part.type === type)?.value ?? 0);
-      return Date.UTC(get("year"), get("month") - 1, get("day")) / 86_400_000;
-    } catch {
-      return Date.UTC(target.getFullYear(), target.getMonth(), target.getDate()) / 86_400_000;
-    }
-  };
-  const diff = dayKey(date) - dayKey(new Date(nowMs));
-  if (diff === 0) return todayLabel;
-  if (diff === 1) return tomorrowLabel;
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      ...(timeZone ? { timeZone } : {}),
-    }).format(date);
-  } catch {
-    return new Intl.DateTimeFormat(locale, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    }).format(date);
-  }
-}
+const NOOP_SUBSCRIBE = () => () => {};
 
 export function BotTriggerDraftEditor({
   environmentId,
   botName,
   environmentLabel,
   botEnabled,
+  isCloudBot = false,
   initialDraft,
   isNew,
   liveTask,
@@ -180,6 +120,7 @@ export function BotTriggerDraftEditor({
   readonly botName: string;
   readonly environmentLabel: string;
   readonly botEnabled: boolean;
+  readonly isCloudBot?: boolean;
   readonly initialDraft: BotTriggerDraft;
   readonly isNew: boolean;
   readonly liveTask: ScheduledTask | null;
@@ -197,9 +138,15 @@ export function BotTriggerDraftEditor({
   const locale = useLocale();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const nowMinute = useNowMinute();
-  const nowMs = Date.parse(`${nowMinute}:00.000Z`);
 
   const [draft, setDraft] = useState<BotTriggerDraft>(initialDraft);
+  const needsSecondPrecision = botTriggerNeedsSecondPrecision(draft, liveTask?.nextRunAt);
+  const nowSecondMs = useSyncExternalStore(
+    needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const nowMs = needsSecondPrecision ? nowSecondMs : Date.parse(`${nowMinute}:00.000Z`);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [assignmentOpen, setAssignmentOpen] = useState(() => initialDraft.assignment.trim() !== "");
   const [webhookAdvancedOpen, setWebhookAdvancedOpen] = useState(() =>
@@ -210,9 +157,9 @@ export function BotTriggerDraftEditor({
     setDraft((current) => ({ ...current, ...update, dirty: true }));
 
   const zoneLabel = scheduleTimeZoneLabel(timeZone);
-  const displayZone = draft.mode === "fixed" ? timeZone : undefined;
-  const forecast = computeBotTriggerForecast(draft, {
+  const preview = computeBotTriggerActivePreview(draft, {
     nowMs,
+    botEnabled,
     timeZone,
     count: 3,
     locale,
@@ -222,6 +169,7 @@ export function BotTriggerDraftEditor({
     persistedNextRunAt: liveTask?.nextRunAt,
     resolve: messages,
   });
+  const { forecast } = preview;
 
   const preservedCustomInterval = hasPreservedInterval(draft) ? draft.preservedEveryMs! : null;
   const liveSignatureAddedRemotely =
@@ -231,7 +179,6 @@ export function BotTriggerDraftEditor({
     !draft.signatureEnabled &&
     liveTask?.schedule.type === "webhook" &&
     liveTask.schedule.signature !== null;
-  const showSlotSeconds = forecast.runs.some((runDate) => runDate.getSeconds() !== 0);
   const intervalMinutes = intervalMinutesFromDraft(draft);
   const amountNum = Number(draft.intervalAmount.trim());
   const isSingular = amountNum === 1;
@@ -525,6 +472,11 @@ export function BotTriggerDraftEditor({
                   task={liveTask}
                   unsavedHint={gt`After saving, point an external service at this webhook URL.`}
                 />
+                {isCloudBot ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>Cloud webhooks require the sender to be connected to Tailscale.</T>
+                  </p>
+                ) : null}
                 <p className="text-xs text-muted-foreground">
                   {gt`Use ${{ bodyPath: "{{body.path}}" }}, ${{ headerName: "{{headers.name}}" }}, ${{ queryName: "{{query.name}}" }}, ${{ body: "{{body}}" }} or ${{ request: "{{request}}" }} in the optional assignment below; only what it names reaches the Bot.`}
                 </p>
@@ -713,19 +665,13 @@ export function BotTriggerDraftEditor({
           </div>
 
           <div aria-live="polite">
-            {forecast.error ? (
+            {preview.kind === "error" ? (
               <p role="alert" className="text-sm text-destructive">
                 {forecast.error}
               </p>
-            ) : !botEnabled || !draft.enabled ? (
-              <p className="text-xs text-muted-foreground">
-                {!botEnabled ? (
-                  <T>Bot is paused. This trigger will be saved without starting any runs.</T>
-                ) : (
-                  <T>Trigger is paused. It will stay saved without starting any runs.</T>
-                )}
-              </p>
-            ) : draft.mode === "webhook" ? (
+            ) : preview.kind === "paused" ? (
+              <p className="text-xs text-muted-foreground">{preview.pausedMessage}</p>
+            ) : preview.kind === "webhook" ? (
               <div className="rounded-xl border border-info/25 bg-info/5 px-3.5 py-3 text-xs">
                 <div className="flex items-center gap-2 font-medium text-info-foreground">
                   <WebhookIcon className="size-3.5 shrink-0" />
@@ -735,22 +681,26 @@ export function BotTriggerDraftEditor({
                   <T>Runs each time a matching HTTP request arrives at the webhook URL.</T>
                 </p>
               </div>
-            ) : forecast.runs.length > 0 ? (
+            ) : preview.kind === "elapsed" ? (
+              <p className="text-xs text-muted-foreground">{preview.elapsedMessage}</p>
+            ) : (
               <div className="rounded-xl border border-info/25 bg-info/5 px-3.5 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="flex items-center gap-1.5 font-medium text-info-foreground">
                     <Clock3Icon className="size-3.5 shrink-0" />
-                    {forecast.runs.length === 1 ? <T>Next run</T> : <T>Next 3 runs</T>}
-                    {draft.mode === "fixed" && zoneLabel ? (
-                      <span className="font-normal text-muted-foreground">· {zoneLabel}</span>
+                    {preview.heading}
+                    {preview.zoneLabel ? (
+                      <span className="font-normal text-muted-foreground">
+                        · {preview.zoneLabel}
+                      </span>
                     ) : null}
                   </span>
                   <span className="text-muted-foreground">{forecast.cadenceHint}</span>
                 </div>
                 <div className="mt-2.5 grid grid-cols-3 gap-2">
-                  {forecast.runs.map((runDate, index) => (
+                  {preview.slots.map((slot, index) => (
                     <div
-                      key={runDate.toISOString()}
+                      key={slot.key}
                       className="min-w-0 rounded-lg border border-border/60 bg-background/70 px-2.5 py-2"
                     >
                       <div className="flex items-center gap-1.5">
@@ -762,30 +712,17 @@ export function BotTriggerDraftEditor({
                           }
                         />
                         <span className="truncate text-sm font-medium tabular-nums text-foreground">
-                          {formatSlotTime(
-                            runDate,
-                            locale,
-                            timestampFormat,
-                            displayZone,
-                            showSlotSeconds,
-                          )}
+                          {slot.time}
                         </span>
                       </div>
                       <p className="mt-0.5 truncate pl-3 text-xs text-muted-foreground">
-                        {formatSlotDay(
-                          runDate,
-                          nowMs,
-                          locale,
-                          displayZone,
-                          gt`Today`,
-                          gt`Tomorrow`,
-                        )}
+                        {slot.day}
                       </p>
                     </div>
                   ))}
                 </div>
               </div>
-            ) : null}
+            )}
           </div>
 
           <div className="rounded-xl border border-border/70 bg-muted/20">

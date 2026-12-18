@@ -6,7 +6,9 @@
   "066d1bd180b21231": "Ajoutez un nom, des instructions permanentes, un projet et un modèle.",
   "066eaf8ed7361af7": "minute",
   "067c47a17588f43d": ["Remove skill ", ["skill"]],
+  "06f6c35ab718f7c5": "Le Bot est en pause. Ce déclencheur sera enregistré sans lancer d’exécution.",
   "0741309d36c77ff9": "Cloudflare execution",
+  "07b388092a39923c": "Prochaine exécution",
   "0a9f44c5e0c83112": [
     ["webhookDenial"],
     " Switch this trigger to a schedule, or pause it, to save."
@@ -47,7 +49,6 @@
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "35ba446b79347ddf": "Nouveau bot",
-  "37375ceb8750773f": "Bot is paused. This trigger will be saved without starting any runs.",
   "37da2e6f9d244b80": "Bots et tâches planifiées",
   "39ca41c35271387c": "At a time",
   "3a1e3ea77940f516": "Nouveau bot",
@@ -57,6 +58,8 @@
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
   "46dd64bc4fee4c02": "New trigger",
+  "47c329826df48692": "Vous aide à retrouver ce Bot par thème, comme l’éclairage domestique",
+  "4823d4bd246a08fc": "Planifié dans le cloud pour tout hôte en ligne éligible. Un autre hôte a besoin d’une copie correspondante de ce Bot pour l’exécuter. Demandez à Ultra d’en configurer une. Les webhooks cloud nécessitent que l’expéditeur soit connecté à Tailscale.",
   "483d9a5447ce30f9": "Les instructions permanentes s’appliquent à chaque exécution.",
   "48b51ccbd68ac426": "Modifier le déclencheur",
   "499f5e0160bec5ab": "Branche actuelle",
@@ -77,7 +80,7 @@
   "6476aeb0fcd06dab": [
     "Un autre appareil a activé la vérification de signature webhook pour « ",
     ["title"],
-    " ». Rouvrez-le pour vérifier avant d’enregistrer."
+    " ». Rouvrez-le pour le vérifier avant d’enregistrer."
   ],
   "64e3be58dbed0c7d": "Trigger type",
   "653fe78835608002": ["Every ", ["every"]],
@@ -105,7 +108,7 @@
   "79c9709e46a90a89": "Interval unit",
   "7a4dc76257521d0c": "Gérer ses propres tâches",
   "7cb8746074b9652b": [
-    "Conservation de l’intervalle existant (",
+    "Intervalle existant conservé (",
     ["interval"],
     "). Saisissez un nouvel intervalle ci-dessous pour le modifier."
   ],
@@ -126,6 +129,7 @@
   "873218f592f8558a": "Instructions permanentes",
   "87c3166f540199cc": [["amount"], " min"],
   "914dadf434f6db5a": "No runs yet.",
+  "925848566ad490cc": "Les webhooks cloud exigent que l’expéditeur soit connecté à Tailscale.",
   "93d060b483c01e09": [
     [
       "count",
@@ -145,7 +149,6 @@
   "9e8a8fbdd6a0acf5": [["count"], " per day"],
   "9ef8455e6cf766c3": "Advanced webhook options",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
-  "a373517be8b46b12": "Trigger is paused. It will stay saved without starting any runs.",
   "a424940785c8ea2f": [["amount"], " hr"],
   "a6921bb5c480ef18": "Retirez les pièces jointes pour lancer un bot",
   "a6e0656a5fa69ecb": "Choose a whole interval between 1 minute and 3,650 days.",
@@ -166,7 +169,7 @@
     ]
   ],
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
-  "b3e96afa793ade4e": "Next run",
+  "b281a5aa18035817": "Le déclencheur est en pause. Il restera enregistré sans lancer d’exécution.",
   "b4c19ef461f47d19": ["Webhook · ", ["status"]],
   "b6363a52eb8619d8": "Bots",
   "b721bd58f0342841": "Ajouter un déclencheur",
@@ -176,6 +179,7 @@
   "c353a1ed36b9f09f": "Cloud · Pinned host",
   "c5b512f2a90f45a2": "Tout gérer",
   "c63db68d0720062d": "Droit de planification",
+  "c6bdb0d383aa94ac": "3 prochaines exécutions",
   "c7ccc06a8ee652a7": "Tâches indépendantes",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "Mission et contexte facultatifs",
@@ -221,7 +225,7 @@
   ],
   "deee0e9781734029": "Cloud · Any eligible host",
   "e0fed759ade71a69": "Assigned skills",
-  "e3354c85ff23a1cb": "Scheduled through Cloudflare and dispatched only to this host.",
+  "e12425113df9129d": "Planifié dans le cloud et envoyé uniquement à cet hôte. Les webhooks cloud exigent que l’expéditeur soit connecté à Tailscale.",
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
   "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "Aucun bot",
@@ -232,11 +236,10 @@
   "eddc8176c40b07ad": "Paused (Bot paused)",
   "ee32b04e4341ab81": "Interval presets",
   "ee3e370b731ae338": ["Fix \"", ["title"], "\" before saving."],
-  "eeb25930e7ff57bb": "Next 3 runs",
+  "eef6ef7154c2fa80": "L’heure planifiée est passée. Choisissez une date future pour le relancer.",
   "f1264475782f29b4": "hour",
   "f27bb984f4ef671b": ["Remove \"", ["title"], "\": ", ["error"]],
   "f5d97c22f0d96239": "Waiting for an incoming request",
-  "f9296a4f2bd166ae": "Scheduled through Cloudflare and dispatched to any eligible online host.",
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",

@@ -1,15 +1,22 @@
 import {
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
-  computeBotTriggerForecast,
+  botTriggerNeedsSecondPrecision,
+  computeBotTriggerActivePreview,
+  formatBotIntervalSummary,
   hasAdvancedWebhookOptions,
+  hasPreservedInterval,
   intervalMinutesFromDraft,
   toLocalDateTimeInput,
   type BotIntervalUnit,
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
-import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
+import {
+  nextLocalHour,
+  scheduleTimeZoneLabel,
+} from "@t3tools/client-runtime/scheduled-task-time-zone";
 import {
   emptyWebhookFilterDraft,
   removeWebhookFilterDraft,
@@ -19,7 +26,7 @@ import {
 import { MAX_WEBHOOK_FILTERS, type ScheduledTask } from "@t3tools/contracts";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { Platform, Pressable, TextInput as RNTextInput, View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
@@ -27,10 +34,11 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { Button } from "../../../components/ui/Button";
 import * as Dialog from "../../../components/ui/Dialog";
 import { Menu } from "../../../components/ui/Menu";
-import { SegmentedControl } from "../../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../../components/ui/ThemedSwitch";
-import { formatBotForecastSlot, normalizeFriendlyBotTrigger } from "../botFormHelpers";
+import { normalizeFriendlyBotTrigger } from "../botFormHelpers";
 import { SettingsSection } from "./SettingsSection";
+
+const NOOP_SUBSCRIBE = () => () => {};
 
 const DAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 
@@ -259,6 +267,7 @@ export function BotTriggerEditor(props: {
   readonly botName: string;
   readonly environmentLabel: string;
   readonly botEnabled: boolean;
+  readonly isCloudBot?: boolean;
   readonly isNew: boolean;
   readonly initialDraft: BotTriggerDraft;
   readonly liveTask: ScheduledTask | null;
@@ -268,7 +277,7 @@ export function BotTriggerEditor(props: {
   readonly disabled: boolean;
   readonly saving?: boolean;
   readonly submitLabel?: string;
-  readonly nowMs: number;
+  readonly nowMs?: number;
   readonly renderWebhookDetails: (params: {
     readonly task: ScheduledTask | null;
     readonly signatureConfigured: boolean;
@@ -296,21 +305,41 @@ export function BotTriggerEditor(props: {
   const [advancedWebhookOpen, setAdvancedWebhookOpen] = useState(() =>
     hasAdvancedWebhookOptions(props.initialDraft),
   );
+  const [scheduleRowWidth, setScheduleRowWidth] = useState<number | null>(null);
+
+  const needsSecondPrecision = botTriggerNeedsSecondPrecision(working, props.liveTask?.nextRunAt);
+  const liveMinute = useSyncExternalStore(
+    props.nowMs === undefined && !needsSecondPrecision ? minuteTick.subscribe : NOOP_SUBSCRIBE,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const liveSecondMs = useSyncExternalStore(
+    props.nowMs === undefined && needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const liveNowMs =
+    props.nowMs ?? (needsSecondPrecision ? liveSecondMs : Date.parse(`${liveMinute}:00.000Z`));
 
   const runAtZone = scheduleTimeZoneLabel(props.timeZone);
-  const forecast = computeBotTriggerForecast(working, {
-    nowMs: props.nowMs,
+  const preview = computeBotTriggerActivePreview(working, {
+    nowMs: liveNowMs,
+    botEnabled: props.botEnabled,
     timeZone: props.timeZone,
+    count: 3,
     locale,
     offersOnce: props.offersOnce,
     webhookDenial: props.webhookDenial,
+    persistedNextRunAt: props.liveTask?.nextRunAt,
     resolve: m,
   });
+  const { forecast } = preview;
 
+  const preservedCustomInterval = hasPreservedInterval(working) ? working.preservedEveryMs! : null;
   const activeTotalMinutes = intervalMinutesFromDraft(working);
   const numericAmount = Number(working.intervalAmount.trim());
   const singularUnit = Number.isInteger(numericAmount) && numericAmount === 1;
-  const effectiveActive = props.botEnabled && working.enabled;
+  const minTapHeight = Platform.OS === "android" ? 48 : 44;
 
   const modeOptions: ReadonlyArray<{ readonly value: BotTriggerMode; readonly label: string }> = [
     { value: "interval", label: gt`Interval` },
@@ -326,7 +355,11 @@ export function BotTriggerEditor(props: {
   const stepInterval = (delta: number) => {
     const base = Number.parseInt(working.intervalAmount.trim(), 10);
     const next = Math.max(1, (Number.isFinite(base) ? base : 0) + delta);
-    updateWorking((current) => ({ ...current, intervalAmount: String(next) }));
+    updateWorking((current) => ({
+      ...current,
+      intervalAmount: String(next),
+      preservedEveryMs: null,
+    }));
   };
 
   const toggleDay = (day: number) => {
@@ -367,24 +400,77 @@ export function BotTriggerEditor(props: {
       </SettingsSection>
 
       <SettingsSection title={gt({ context: "noun, section heading" })`Schedule`}>
-        <View className="px-4 py-3">
-          <SegmentedControl
-            variant="card"
-            options={[...modeOptions]}
-            selected={working.mode}
-            onSelect={(mode) => {
+        <View
+          className="px-4 py-3"
+          onLayout={(event) => {
+            const width = Math.round(event.nativeEvent.layout.width);
+            setScheduleRowWidth((current) => (current === width ? current : width));
+          }}
+        >
+          {(() => {
+            const useTwoColumnModes =
+              scheduleRowWidth !== null && scheduleRowWidth < 310 && modeOptions.length > 2;
+            const handleSelectMode = (mode: BotTriggerMode) => {
+              if (props.disabled) return;
               setTimePickerOpen(false);
               setRunAtPicker(null);
+              const suggested = mode === "once" && !working.runAt ? nextLocalHour(liveNowMs) : null;
               updateWorking((current) => ({
                 ...current,
                 mode,
-                runAt:
-                  mode === "once" && !current.runAt
-                    ? toLocalDateTimeInput(new Date(props.nowMs + 60 * 60_000))
-                    : current.runAt,
+                ...(mode !== "interval" ? { preservedEveryMs: null } : {}),
+                ...(suggested === null
+                  ? {}
+                  : {
+                      runAt: toLocalDateTimeInput(suggested),
+                      savedRunAt: suggested.toISOString(),
+                    }),
               }));
-            }}
-          />
+            };
+            return (
+              <View
+                className={
+                  useTwoColumnModes
+                    ? "flex-row flex-wrap gap-1.5 rounded-2xl bg-screen p-1"
+                    : "flex-row items-center gap-1 rounded-full bg-screen p-1"
+                }
+              >
+                {modeOptions.map((option) => {
+                  const selected = working.mode === option.value;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      disabled={props.disabled}
+                      onPress={() => handleSelectMode(option.value)}
+                      style={{ minHeight: minTapHeight }}
+                      className={
+                        useTwoColumnModes
+                          ? selected
+                            ? "min-w-[46%] flex-1 items-center justify-center rounded-xl bg-primary px-2.5 py-2"
+                            : "min-w-[46%] flex-1 items-center justify-center rounded-xl px-2.5 py-2 active:opacity-70"
+                          : selected
+                            ? "flex-1 items-center justify-center rounded-full bg-primary px-2 py-2"
+                            : "flex-1 items-center justify-center rounded-full px-2 py-2 active:opacity-70"
+                      }
+                    >
+                      <Text
+                        numberOfLines={1}
+                        className={
+                          selected
+                            ? "font-t3-medium text-sm text-primary-foreground"
+                            : "text-sm text-foreground-muted"
+                        }
+                      >
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            );
+          })()}
         </View>
 
         {working.mode === "interval" ? (
@@ -393,36 +479,47 @@ export function BotTriggerEditor(props: {
               <Text className="text-sm text-foreground-muted">
                 <T>Run every</T>
               </Text>
-              <View className="flex-row items-center gap-2">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt`Decrease interval`}
-                  disabled={props.disabled}
-                  onPress={() => stepInterval(-1)}
-                  className="h-11 w-11 items-center justify-center rounded-xl border border-border-subtle bg-screen active:opacity-70"
-                >
-                  <SymbolView name="minus" size={16} tintColorClassName="accent-foreground" />
-                </Pressable>
-                <RNTextInput
-                  accessibilityLabel={gt`Interval amount`}
-                  value={working.intervalAmount}
-                  readOnly={props.disabled}
-                  keyboardType="number-pad"
-                  onChangeText={(intervalAmount) =>
-                    updateWorking((current) => ({ ...current, intervalAmount }))
-                  }
-                  className="min-h-11 w-20 rounded-xl border border-border-subtle bg-screen px-3 text-center font-sans text-base text-foreground"
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt`Increase interval`}
-                  disabled={props.disabled}
-                  onPress={() => stepInterval(1)}
-                  className="h-11 w-11 items-center justify-center rounded-xl border border-border-subtle bg-screen active:opacity-70"
-                >
-                  <SymbolView name="plus" size={16} tintColorClassName="accent-foreground" />
-                </Pressable>
-                <View className="flex-1">
+              <View className="flex-row flex-wrap items-center gap-2">
+                <View className="shrink-0 flex-row items-center gap-2">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Decrease interval`}
+                    disabled={props.disabled}
+                    onPress={() => stepInterval(-1)}
+                    style={{ width: minTapHeight, height: minTapHeight }}
+                    className="items-center justify-center rounded-xl border border-border-subtle bg-screen active:opacity-70"
+                  >
+                    <SymbolView name="minus" size={16} tintColorClassName="accent-foreground" />
+                  </Pressable>
+                  <RNTextInput
+                    accessibilityLabel={gt`Interval amount`}
+                    value={working.intervalAmount}
+                    placeholder={preservedCustomInterval !== null ? gt`Unchanged` : undefined}
+                    placeholderTextColorClassName="accent-foreground-muted"
+                    readOnly={props.disabled}
+                    keyboardType="number-pad"
+                    onChangeText={(intervalAmount) =>
+                      updateWorking((current) => ({
+                        ...current,
+                        intervalAmount,
+                        preservedEveryMs: null,
+                      }))
+                    }
+                    style={{ minHeight: minTapHeight }}
+                    className="w-20 rounded-xl border border-border-subtle bg-screen px-3 text-center font-sans text-base text-foreground"
+                  />
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Increase interval`}
+                    disabled={props.disabled}
+                    onPress={() => stepInterval(1)}
+                    style={{ width: minTapHeight, height: minTapHeight }}
+                    className="items-center justify-center rounded-xl border border-border-subtle bg-screen active:opacity-70"
+                  >
+                    <SymbolView name="plus" size={16} tintColorClassName="accent-foreground" />
+                  </Pressable>
+                </View>
+                <View className="min-w-[128px] flex-1">
                   <Menu
                     actions={(Object.keys(BOT_INTERVAL_UNIT_MINUTES) as BotIntervalUnit[]).map(
                       (unit) => ({
@@ -434,7 +531,11 @@ export function BotTriggerEditor(props: {
                     onPressAction={({ nativeEvent }) => {
                       const unit = nativeEvent.event as BotIntervalUnit;
                       if (unit in BOT_INTERVAL_UNIT_MINUTES) {
-                        updateWorking((current) => ({ ...current, intervalUnit: unit }));
+                        updateWorking((current) => ({
+                          ...current,
+                          intervalUnit: unit,
+                          preservedEveryMs: null,
+                        }));
                       }
                     }}
                   >
@@ -442,9 +543,10 @@ export function BotTriggerEditor(props: {
                       accessibilityRole="button"
                       accessibilityLabel={gt`Interval unit`}
                       disabled={props.disabled}
-                      className="min-h-11 flex-row items-center justify-between rounded-xl border border-border-subtle bg-screen px-3 active:opacity-70"
+                      style={{ minHeight: minTapHeight }}
+                      className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-70"
                     >
-                      <Text textRole="body" className="text-foreground">
+                      <Text textRole="body" numberOfLines={1} className="shrink text-foreground">
                         {unitDisplayLabel(working.intervalUnit, singularUnit, gt)}
                       </Text>
                       <SymbolView
@@ -472,15 +574,18 @@ export function BotTriggerEditor(props: {
                           ...current,
                           intervalAmount: String(preset.amount),
                           intervalUnit: preset.unit,
+                          preservedEveryMs: null,
                         }))
                       }
+                      style={{ minHeight: minTapHeight }}
                       className={
                         selected
-                          ? "min-h-9 items-center justify-center rounded-full bg-primary px-3.5 py-1.5"
-                          : "min-h-9 items-center justify-center rounded-full border border-border-subtle bg-screen px-3.5 py-1.5 active:opacity-70"
+                          ? "items-center justify-center rounded-full bg-primary px-4 py-2"
+                          : "items-center justify-center rounded-full border border-border-subtle bg-screen px-4 py-2 active:opacity-70"
                       }
                     >
                       <Text
+                        numberOfLines={1}
                         className={
                           selected
                             ? "font-t3-medium text-sm text-primary-foreground"
@@ -500,6 +605,11 @@ export function BotTriggerEditor(props: {
                   This task previously ran more than once per minute. Saving requires an interval of
                   at least 1 minute.
                 </T>
+              </Text>
+            ) : null}
+            {preservedCustomInterval !== null ? (
+              <Text className="px-4 pb-3 text-sm text-foreground-muted">
+                {gt`Keeping existing interval (${{ interval: formatBotIntervalSummary(preservedCustomInterval, m) }}). Enter a new interval below to change it.`}
               </Text>
             ) : null}
           </>
@@ -585,10 +695,11 @@ export function BotTriggerEditor(props: {
                       accessibilityState={{ selected }}
                       disabled={props.disabled}
                       onPress={() => toggleDay(day)}
+                      style={{ minHeight: minTapHeight }}
                       className={
                         selected
-                          ? "min-h-10 flex-1 items-center justify-center rounded-full bg-primary px-1"
-                          : "min-h-10 flex-1 items-center justify-center rounded-full border border-border-subtle bg-screen px-1 active:opacity-70"
+                          ? "flex-1 items-center justify-center rounded-full bg-primary px-1"
+                          : "flex-1 items-center justify-center rounded-full border border-border-subtle bg-screen px-1 active:opacity-70"
                       }
                     >
                       <Text
@@ -609,7 +720,7 @@ export function BotTriggerEditor(props: {
           </>
         ) : working.mode === "once" ? (
           (["date", "time"] as const).map((field) => {
-            const runAtDate = parseOnceDate(working.runAt, props.nowMs);
+            const runAtDate = parseOnceDate(working.runAt, liveNowMs);
             const label =
               field === "date" ? formatRunAtDate(runAtDate) : formatRunAtTime(runAtDate);
             return (
@@ -668,6 +779,11 @@ export function BotTriggerEditor(props: {
               signatureConfigured: working.signatureEnabled,
               disabled: props.disabled,
             })}
+            {props.isCloudBot ? (
+              <Text className="px-4 pb-3 text-sm text-foreground-muted">
+                <T>Cloud webhooks require the sender to be connected to Tailscale.</T>
+              </Text>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: advancedWebhookOpen }}
@@ -764,13 +880,11 @@ export function BotTriggerEditor(props: {
       {/* Forecast / validation preview */}
       <SettingsSection>
         <View className="gap-3 px-4 py-3">
-          {forecast.error ? (
+          {preview.kind === "error" ? (
             <Text className="text-sm text-danger-foreground">{forecast.error}</Text>
-          ) : !effectiveActive ? (
-            <Text className="text-sm text-foreground-muted">
-              <T>Paused. This trigger will be saved without starting any runs.</T>
-            </Text>
-          ) : working.mode === "webhook" ? (
+          ) : preview.kind === "paused" ? (
+            <Text className="text-sm text-foreground-muted">{preview.pausedMessage}</Text>
+          ) : preview.kind === "webhook" ? (
             <View className="gap-1">
               <View className="flex-row items-center gap-2">
                 <SymbolView name="link" size={16} tintColorClassName="accent-primary-text" />
@@ -782,14 +896,16 @@ export function BotTriggerEditor(props: {
                 <T>Runs whenever an external service calls this webhook URL.</T>
               </Text>
             </View>
+          ) : preview.kind === "elapsed" ? (
+            <Text className="text-sm text-foreground-muted">{preview.elapsedMessage}</Text>
           ) : (
             <>
               <View className="flex-row items-center justify-between gap-2">
                 <View className="flex-row items-center gap-2">
                   <SymbolView name="clock" size={16} tintColorClassName="accent-primary-text" />
                   <Text className="font-t3-medium text-sm text-foreground">
-                    {forecast.runs.length === 1 ? gt`Next run` : gt`Next 3 runs`}
-                    {working.mode === "fixed" && runAtZone ? ` · ${runAtZone}` : ""}
+                    {preview.heading}
+                    {preview.zoneLabel ? ` · ${preview.zoneLabel}` : ""}
                   </Text>
                 </View>
                 {forecast.cadenceHint ? (
@@ -797,28 +913,19 @@ export function BotTriggerEditor(props: {
                 ) : null}
               </View>
               <View className="flex-row gap-2">
-                {forecast.runs.map((run) => {
-                  const slot = formatBotForecastSlot(
-                    run,
-                    props.nowMs,
-                    locale,
-                    working.mode === "fixed" ? props.timeZone : undefined,
-                    m,
-                  );
-                  return (
-                    <View
-                      key={run.getTime()}
-                      className="min-w-0 flex-1 rounded-xl border border-border-subtle bg-screen px-2.5 py-2"
-                    >
-                      <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
-                        {slot.time}
-                      </Text>
-                      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                        {slot.day}
-                      </Text>
-                    </View>
-                  );
-                })}
+                {preview.slots.map((slot) => (
+                  <View
+                    key={slot.key}
+                    className="min-w-0 flex-1 rounded-xl border border-border-subtle bg-screen px-2.5 py-2"
+                  >
+                    <Text className="font-t3-medium text-sm text-foreground" numberOfLines={1}>
+                      {slot.time}
+                    </Text>
+                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                      {slot.day}
+                    </Text>
+                  </View>
+                ))}
               </View>
             </>
           )}

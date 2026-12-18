@@ -6,6 +6,7 @@ import {
 } from "@t3tools/client-runtime/bot-editor";
 import {
   computeBotTriggerForecast,
+  formatBotTriggerForecastSlot,
   intervalFromEveryMs,
   intervalMinutesFromDraft,
   reconcileSavedBotTriggerDraft,
@@ -20,7 +21,6 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import type {
   ModelSelection,
-  ScheduledTask,
   ScheduledTaskId,
   ScheduledTaskUpsertSchedule,
   ServerConfig,
@@ -30,8 +30,6 @@ import type {
 import { msg, part, plural } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
-
-const DAY_MS = 24 * 60 * 60_000;
 
 export interface RemovedBotTrigger {
   readonly id: ScheduledTaskId;
@@ -48,6 +46,7 @@ export function botTriggerDraftSignature(trigger: BotTriggerDraft): string {
     trigger.mode,
     trigger.intervalAmount,
     trigger.intervalUnit,
+    trigger.preservedEveryMs ?? null,
     trigger.timeOfDay,
     [...trigger.weekdays].sort((a, b) => a - b),
     trigger.runAt,
@@ -97,67 +96,21 @@ export function isBotFieldsDirty(
   return normalizedBotSignature(baseline) !== normalizedBotSignature(candidate);
 }
 
-function calendarDayIndex(date: Date, timeZone?: string): number {
-  if (timeZone) {
-    try {
-      const parts = new Intl.DateTimeFormat("en-CA", {
-        timeZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).formatToParts(date);
-      const year = Number(parts.find((p) => p.type === "year")?.value);
-      const month = Number(parts.find((p) => p.type === "month")?.value);
-      const day = Number(parts.find((p) => p.type === "day")?.value);
-      if (Number.isInteger(year) && Number.isInteger(month) && Number.isInteger(day)) {
-        return Date.UTC(year, month - 1, day) / DAY_MS;
-      }
-    } catch {
-      // Fall back to local calendar day below.
-    }
-  }
-  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
-}
-
 export function formatBotForecastSlot(
   date: Date,
   nowMs: number,
   locale: string,
   timeZone?: string,
   resolve: MessageResolver = m,
+  showSeconds = false,
 ): { readonly time: string; readonly day: string } {
-  const timeOptions: Intl.DateTimeFormatOptions = {
-    hour: "numeric",
-    minute: "2-digit",
-    ...(timeZone ? { timeZone } : {}),
-  };
-  const dateOptions: Intl.DateTimeFormatOptions = {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    ...(timeZone ? { timeZone } : {}),
-  };
-  let time: string;
-  let formattedDate: string;
-  try {
-    time = new Intl.DateTimeFormat(locale, timeOptions).format(date);
-    formattedDate = new Intl.DateTimeFormat(locale, dateOptions).format(date);
-  } catch {
-    time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(date);
-    formattedDate = new Intl.DateTimeFormat(locale, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    }).format(date);
-  }
-  const deltaDays = calendarDayIndex(date, timeZone) - calendarDayIndex(new Date(nowMs), timeZone);
-  const day =
-    deltaDays === 0
-      ? resolve(msg("Today"))
-      : deltaDays === 1
-        ? resolve(msg("Tomorrow"))
-        : formattedDate;
-  return { time, day };
+  return formatBotTriggerForecastSlot(date, {
+    nowMs,
+    locale,
+    timeZone,
+    showSeconds,
+    resolve,
+  });
 }
 
 export function formatBotTriggerDetail(params: {
@@ -189,10 +142,11 @@ export function formatBotTriggerDetail(params: {
       params.locale,
       params.trigger.mode === "fixed" ? params.timeZone : undefined,
       resolve,
+      firstRun.getSeconds() !== 0,
     );
     status = resolve(msg`Next run ${{ day: slot.day }} at ${{ time: slot.time }}`);
   } else {
-    status = params.forecast.cadenceHint || resolve(msg("Scheduled"));
+    status = resolve(msg("Not scheduled"));
   }
   return hasCustomName
     ? resolve(msg`${{ summary: params.forecast.summary }} · ${{ status }}`)
@@ -211,55 +165,6 @@ export function normalizeFriendlyBotTrigger(trigger: BotTriggerDraft): BotTrigge
     ...trigger,
     intervalAmount: friendly.amount,
     intervalUnit: friendly.unit,
-  };
-}
-
-/**
- * Mobile has no webhook signing editor, so a stale draft must always inherit the server's
- * current signature (preventing silent downgrade to `signature: null`) and any untouched
- * advanced webhook fields updated on another client.
- */
-export function mergeLiveWebhookFields(
-  trigger: BotTriggerDraft,
-  liveTask: ScheduledTask | undefined,
-  baseline?: BotTriggerDraft | undefined,
-): BotTriggerDraft {
-  if (trigger.mode !== "webhook" || liveTask?.schedule.type !== "webhook") return trigger;
-  const liveSchedule = liveTask.schedule;
-  const liveMaxAge =
-    liveSchedule.maxDeliveryAgeMinutes == null ? "" : String(liveSchedule.maxDeliveryAgeMinutes);
-  const liveReplayKey = liveSchedule.dedupe?.replayKey ?? "";
-  const liveCoalesceKey = liveSchedule.dedupe?.coalesceKey ?? "";
-  const liveCoalesceWindow =
-    liveSchedule.dedupe?.coalesceWindowSeconds === undefined
-      ? ""
-      : String(liveSchedule.dedupe.coalesceWindowSeconds);
-  return {
-    ...trigger,
-    ...(liveSchedule.signature !== null
-      ? {
-          signatureEnabled: true,
-          signatureHeader: liveSchedule.signature.header,
-          signatureEncoding: liveSchedule.signature.encoding,
-          signaturePrefix: liveSchedule.signature.prefix,
-          signatureSecret: "",
-          hasStoredSecret: true,
-        }
-      : {
-          signatureEnabled: false,
-          signatureSecret: "",
-          hasStoredSecret: false,
-        }),
-    ...(baseline && trigger.maxDeliveryAgeMinutes === baseline.maxDeliveryAgeMinutes
-      ? { maxDeliveryAgeMinutes: liveMaxAge }
-      : {}),
-    ...(baseline && trigger.replayKey === baseline.replayKey ? { replayKey: liveReplayKey } : {}),
-    ...(baseline && trigger.coalesceKey === baseline.coalesceKey
-      ? { coalesceKey: liveCoalesceKey }
-      : {}),
-    ...(baseline && trigger.coalesceWindowSeconds === baseline.coalesceWindowSeconds
-      ? { coalesceWindowSeconds: liveCoalesceWindow }
-      : {}),
   };
 }
 
@@ -303,6 +208,7 @@ export function removeBotTriggerFromList(
 export interface SavedBotTriggerMeta {
   readonly savedRunAt?: string | undefined;
   readonly savedSchedule?: ScheduledTaskUpsertSchedule | undefined;
+  readonly savedTitle?: string | undefined;
   readonly trigger?: BotTriggerDraft | undefined;
 }
 
@@ -333,7 +239,7 @@ export function applyBotSaveResult<
     if (!savedSet.has(trigger.id)) return trigger;
     const meta = savedTriggerMeta?.[trigger.id];
     const base = meta?.trigger ?? trigger;
-    const reconciled = reconcileSavedBotTriggerDraft(base, meta?.savedSchedule);
+    const reconciled = reconcileSavedBotTriggerDraft(base, meta?.savedSchedule, meta?.savedTitle);
     const persistedTrigger: BotTriggerDraft =
       meta?.savedRunAt && !meta.savedSchedule
         ? { ...reconciled, savedRunAt: meta.savedRunAt }

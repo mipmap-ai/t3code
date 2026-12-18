@@ -58,6 +58,8 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
 
 export type ScheduledTaskEditorSession = {
   readonly key: string;
+  readonly initialEnvironmentId: EnvironmentId;
+  readonly initialDraft: ScheduledTaskDraft;
   readonly environmentId: EnvironmentId;
   readonly draft: ScheduledTaskDraft;
 };
@@ -68,6 +70,20 @@ export const scheduledTaskEditorAtom = Atom.make<ScheduledTaskEditorSession | nu
 
 export function setScheduledTaskEditorSession(session: ScheduledTaskEditorSession | null): void {
   appAtomRegistry.set(scheduledTaskEditorAtom, session);
+}
+
+export function clearScheduledTaskEditorSession(key: string): void {
+  if (appAtomRegistry.get(scheduledTaskEditorAtom)?.key === key) {
+    appAtomRegistry.set(scheduledTaskEditorAtom, null);
+  }
+}
+
+export function scheduledTaskEditorHasChanges(session: ScheduledTaskEditorSession | null): boolean {
+  return Boolean(
+    session &&
+    (session.initialEnvironmentId !== session.environmentId ||
+      hasScheduledTaskDraftChanges(session.initialDraft, session.draft)),
+  );
 }
 
 export function updateScheduledTaskEditorDraft(

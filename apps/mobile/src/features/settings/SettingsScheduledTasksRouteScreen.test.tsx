@@ -135,14 +135,16 @@ vi.mock("../voice-input/useVoiceInputController", () => ({
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
     label,
+    accessibilityLabel,
     onPress,
     disabled,
   }: {
     label: string;
+    accessibilityLabel?: string;
     onPress: () => void;
     disabled?: boolean;
   }) => (
-    <button disabled={disabled} onClick={onPress}>
+    <button aria-label={accessibilityLabel ?? label} disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -483,6 +485,11 @@ describe("scheduled task batched edits", () => {
     act(() => editFirst.click());
     expect(container.querySelector("h1")?.textContent).toBe("Edit trigger");
     act(() => button("15 min").click());
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
     act(() => button("Cancel").click());
     expect(container.textContent).toContain("Every 6 hours");
     expect(container.textContent).not.toContain("Every 15 minutes");
@@ -726,16 +733,7 @@ describe("scheduled task batched edits", () => {
         botId: "bot:existing",
         title: "Low disk alert",
         prompt: "Check disk usage",
-        schedule: expect.objectContaining({
-          type: "webhook",
-          signature: {
-            header: "x-hub-signature-256",
-            encoding: "hex",
-            prefix: "sha256=",
-          },
-          maxDeliveryAgeMinutes: 60,
-          dedupe: { replayKey: "{{headers.delivery-id}}" },
-        }),
+        schedule: { type: "webhook" },
       }),
     });
     const firstUpsert = mocks.upsert.mock.calls[0]?.[0] as
@@ -743,11 +741,13 @@ describe("scheduled task batched edits", () => {
       | undefined;
     if (!firstUpsert) throw new Error("Missing webhook upsert call");
     const sentSchedule = firstUpsert.input.schedule;
+    expect(sentSchedule).not.toHaveProperty("signature");
+    expect(sentSchedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(sentSchedule).not.toHaveProperty("dedupe");
     expect(sentSchedule).not.toHaveProperty("filters");
-    expect(sentSchedule.signature).not.toHaveProperty("secret");
   });
 
-  it("preserves live webhook signing enabled concurrently on desktop when mobile renames an unsigned draft", async () => {
+  it("omits untouched webhook fields even when desktop concurrently enables HMAC signing and dedupe", async () => {
     const existingBot = {
       id: "bot:wh",
       name: "Alerts",
@@ -854,23 +854,17 @@ describe("scheduled task batched edits", () => {
           id: "trig-wh",
           requireExisting: true,
           title: "Renamed hook",
-          schedule: expect.objectContaining({
-            type: "webhook",
-            signature: {
-              header: "x-hub-signature-256",
-              encoding: "hex",
-              prefix: "sha256=",
-            },
-            maxDeliveryAgeMinutes: 45,
-            dedupe: { replayKey: "{{headers.x-delivery}}" },
-          }),
+          schedule: { type: "webhook" },
         }),
       }),
     );
     const call = mocks.upsert.mock.calls[0]?.[0] as
-      | { input: { schedule: { signature: Record<string, unknown> } } }
+      | { input: { schedule: Record<string, unknown> } }
       | undefined;
-    expect(call?.input.schedule.signature).not.toHaveProperty("secret");
+    expect(call?.input.schedule).not.toHaveProperty("signature");
+    expect(call?.input.schedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(call?.input.schedule).not.toHaveProperty("dedupe");
+    expect(call?.input.schedule).not.toHaveProperty("filters");
   });
 
   it("retries a failed sibling trigger after a persisted once trigger's time has passed", async () => {
@@ -1048,6 +1042,181 @@ describe("scheduled task batched edits", () => {
       "Your unsaved changes will be lost.",
       expect.any(Array),
     );
+  });
+
+  it("guards Back and Cancel on a dirty nested trigger, closes cleanly when untouched, and applies on Done", () => {
+    const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!editor) throw new Error("Missing editor");
+    act(() => {
+      startScheduledTaskEditor({
+        ...editor,
+        draft: {
+          ...editor.draft,
+          task: null,
+          bot: null,
+          botDraftId: "bot:nested-guard",
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          title: "Watcher",
+          prompt: "Watch logs.",
+          runtimeMode: "approval-required",
+        },
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskNewRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+
+    // Open nested trigger and immediately press Back while untouched -> closes without alert
+    act(() => button("Add trigger").click());
+    expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+    act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+
+    // Reopen nested trigger, type a name, and press Back -> prompts Discard changes?
+    act(() => button("Add trigger").click());
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Dirty nested");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => mocks.preventRemove.callback?.({ data: { action: { type: "GO_BACK" } } }));
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Discard changes?",
+      "Your unsaved changes will be lost.",
+      expect.any(Array),
+    );
+    // Keep editing leaves the nested trigger open
+    expect(container.querySelector("h1")?.textContent).toBe("New trigger");
+
+    // Cancel also prompts; choosing Discard closes the nested trigger and drops its draft
+    mocks.alert.mockClear();
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    act(() => button("Cancel").click());
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Discard changes?",
+      "Your unsaved changes will be lost.",
+      expect.any(Array),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+    expect(container.textContent).not.toContain("Dirty nested");
+  });
+
+  it("shows live seconds on 90s legacy intervals, avoids empty Next 3 runs on elapsed one-time triggers, and sets Bot-scoped accessible action names", () => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "UTC";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-17T10:00:00Z"));
+    try {
+      const botA = {
+        id: "bot:alpha",
+        name: "Alpha Bot",
+        instructions: "Check Alpha.",
+        description: "",
+        enabled: true,
+        projectId: ProjectId.make("project"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        threadMode: "new_thread" as const,
+        scheduling: "disabled" as const,
+        limitMinutes: null,
+      };
+      const botB = { ...botA, id: "bot:beta", name: "Beta Bot" };
+      const task90s: ScheduledTask = {
+        id: ScheduledTaskId.make("trig-90s"),
+        botId: botA.id,
+        title: "Fast poll",
+        prompt: "",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 90_000 },
+        projectId: botA.projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: botA.modelSelection,
+        runtimeMode: botA.runtimeMode,
+        interactionMode: botA.interactionMode,
+        createdBy: "user",
+        creationSource: "mobile",
+        createdAt: "2026-12-17T09:00:00.000Z",
+        updatedAt: "2026-12-17T09:00:00.000Z",
+        nextRunAt: "2026-12-17T10:01:30.000Z",
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+      };
+      const elapsedOnce: ScheduledTask = {
+        ...task90s,
+        id: ScheduledTaskId.make("trig-elapsed"),
+        title: "Past release",
+        schedule: { type: "once", runAt: "2026-12-17T09:00:00.000Z" },
+        nextRunAt: null,
+      };
+      mocks.bots = [botA, botB];
+      mocks.tasks = [task90s, elapsedOnce];
+
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTasksRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      const editAlpha = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Alpha Bot",
+      );
+      const addBeta = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Add trigger for Beta Bot",
+      );
+      expect(editAlpha?.textContent).toBe("Edit");
+      expect(addBeta?.textContent).toBe("Add trigger");
+
+      // Open Alpha Bot editor -> inspect 90s trigger preview with updated live nextRunAt & seconds
+      if (!editAlpha) throw new Error("Missing Edit Alpha Bot button");
+      act(() => editAlpha.click());
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <SettingsScheduledTaskEditRouteScreen />
+          </RegistryContext.Provider>,
+        ),
+      );
+      mocks.tasks = [{ ...task90s, nextRunAt: "2026-12-17T10:04:30.000Z" }, elapsedOnce];
+      const editFast = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Fast poll",
+      );
+      if (!editFast) throw new Error("Missing Edit Fast poll button");
+      act(() => editFast.click());
+      expect(container.textContent).toContain("Keeping existing interval (Every 90 seconds)");
+      expect(container.textContent).toContain("10:04:30");
+
+      // Close 90s trigger, open elapsed one-time trigger -> must NOT render empty Next 3 runs
+      act(() => button("Cancel").click());
+      const editElapsed = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === "Edit Past release",
+      );
+      if (!editElapsed) throw new Error("Missing Edit Past release button");
+      act(() => editElapsed.click());
+      expect(container.textContent).not.toContain("Next 3 runs");
+      expect(container.textContent).toContain("Scheduled time has passed.");
+    } finally {
+      vi.useRealTimers();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
   });
 
   it("displays friendly 6-hour interval summaries in the Bots list", () => {

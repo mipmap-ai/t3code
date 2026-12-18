@@ -2,9 +2,12 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
-  computeBotTriggerForecast,
+  botTriggerNeedsSecondPrecision,
+  computeBotTriggerActivePreview,
   createEmptyBotTriggerDraft,
+  formatBotIntervalSummary,
   hasAdvancedWebhookOptions,
+  hasPreservedInterval,
   intervalMinutesFromDraft,
   resolveBotTriggerTitle,
   toLocalDateTimeInput,
@@ -12,8 +15,12 @@ import {
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
+import {
+  nextLocalHour,
+  scheduleTimeZoneLabel,
+} from "@t3tools/client-runtime/scheduled-task-time-zone";
 import {
   emptyWebhookFilterDraft,
   removeWebhookFilterDraft,
@@ -35,11 +42,13 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { useState, type ReactNode } from "react";
-import { useNavigation, useRoute } from "nitro-ui-navigation";
-import { Text, TextInput, View } from "nitro-ui-renderer";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Platform } from "nitro-ui-core";
+import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
+import { Text, TextInput, useRootContext, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useLocale, useMessages } from "../../i18n/messages.ts";
+import { useViewControllerSize } from "../../navigation/createSheetStackNavigator.tsx";
 import { randomUUID } from "../../platform/native.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -49,12 +58,11 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
-import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { copyText, pickDate, showAlert } from "../../ui/uikit.ts";
 import {
+  botTriggerDraftSignature,
   commitBotTriggerList,
-  formatBotForecastSlot,
   normalizeFriendlyBotTrigger,
   removeBotTriggerFromList,
 } from "./botFormHelpers.ts";
@@ -293,10 +301,13 @@ function TriggerWebhookFilterRows(props: {
   );
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+
 export function BotTriggerForm(props: {
   readonly botName: string;
   readonly environmentLabel: string;
   readonly botEnabled: boolean;
+  readonly isCloudBot?: boolean;
   readonly isNew: boolean;
   readonly initialDraft: BotTriggerDraft;
   readonly liveTask: ScheduledTask | null;
@@ -306,12 +317,13 @@ export function BotTriggerForm(props: {
   readonly disabled: boolean;
   readonly saving?: boolean;
   readonly submitLabel?: string;
-  readonly nowMs: number;
+  readonly nowMs?: number;
   readonly renderWebhookDetails?: (params: {
     readonly task: ScheduledTask | null;
     readonly signatureConfigured: boolean;
     readonly disabled: boolean;
   }) => ReactNode;
+  readonly onChangeDraft?: (draft: BotTriggerDraft) => void;
   readonly onApply: (draft: BotTriggerDraft) => void;
   readonly onCancel: () => void;
   readonly onRemove?: () => void;
@@ -319,7 +331,16 @@ export function BotTriggerForm(props: {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
-  const [working, setWorking] = useState<BotTriggerDraft>(props.initialDraft);
+  const { width: paneWidth } = useViewControllerSize(useRootContext());
+  const minTapHeight = Platform.OS === "android" ? 48 : 44;
+  const [working, setWorkingState] = useState<BotTriggerDraft>(props.initialDraft);
+  const setWorking = (updater: (current: BotTriggerDraft) => BotTriggerDraft) => {
+    setWorkingState((current) => {
+      const next = updater(current);
+      props.onChangeDraft?.(next);
+      return next;
+    });
+  };
   const [intervalRevision, setIntervalRevision] = useState(0);
   const [assignmentOpen, setAssignmentOpen] = useState(
     () => props.initialDraft.assignment.trim().length > 0,
@@ -328,20 +349,38 @@ export function BotTriggerForm(props: {
     hasAdvancedWebhookOptions(props.initialDraft),
   );
 
+  const needsSecondPrecision = botTriggerNeedsSecondPrecision(working, props.liveTask?.nextRunAt);
+  const liveMinute = useSyncExternalStore(
+    props.nowMs === undefined && !needsSecondPrecision ? minuteTick.subscribe : NOOP_SUBSCRIBE,
+    minuteTick.getSnapshot,
+    minuteTick.getSnapshot,
+  );
+  const liveSecondMs = useSyncExternalStore(
+    props.nowMs === undefined && needsSecondPrecision ? secondTick.subscribe : NOOP_SUBSCRIBE,
+    secondTick.getSnapshot,
+    secondTick.getSnapshot,
+  );
+  const liveNowMs =
+    props.nowMs ?? (needsSecondPrecision ? liveSecondMs : Date.parse(`${liveMinute}:00.000Z`));
+
   const runAtZone = scheduleTimeZoneLabel(props.timeZone);
-  const forecast = computeBotTriggerForecast(working, {
-    nowMs: props.nowMs,
+  const preview = computeBotTriggerActivePreview(working, {
+    nowMs: liveNowMs,
+    botEnabled: props.botEnabled,
     timeZone: props.timeZone,
+    count: 3,
     locale,
     offersOnce: props.offersOnce,
     webhookDenial: props.webhookDenial,
+    persistedNextRunAt: props.liveTask?.nextRunAt,
     resolve: m,
   });
+  const { forecast } = preview;
 
+  const preservedCustomInterval = hasPreservedInterval(working) ? working.preservedEveryMs! : null;
   const activeTotalMinutes = intervalMinutesFromDraft(working);
   const numericAmount = Number(working.intervalAmount.trim());
   const singularUnit = Number.isInteger(numericAmount) && numericAmount === 1;
-  const effectiveActive = props.botEnabled && working.enabled;
 
   const modeOptions: ReadonlyArray<{ readonly value: BotTriggerMode; readonly label: string }> = [
     { value: "interval", label: m(msg("Interval")) },
@@ -357,11 +396,15 @@ export function BotTriggerForm(props: {
   const stepInterval = (delta: number) => {
     const base = Number.parseInt(working.intervalAmount.trim(), 10);
     const next = Math.max(1, (Number.isFinite(base) ? base : 0) + delta);
-    setWorking((current) => ({ ...current, intervalAmount: String(next) }));
+    setWorking((current) => ({
+      ...current,
+      intervalAmount: String(next),
+      preservedEveryMs: null,
+    }));
     setIntervalRevision((rev) => rev + 1);
   };
 
-  const runAtDate = parseOnceDate(working.runAt, props.nowMs);
+  const runAtDate = parseOnceDate(working.runAt, liveNowMs);
 
   const confirmRemove = () => {
     if (!props.onRemove) return;
@@ -406,22 +449,98 @@ export function BotTriggerForm(props: {
           key="mode"
           layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12 }}
         >
-          <SegmentedControl
-            compact
-            options={modeOptions}
-            selected={working.mode}
-            onSelect={(mode) => {
+          {(() => {
+            const useTwoColumnModes = paneWidth > 0 && paneWidth < 340 && modeOptions.length > 2;
+            const handleSelectMode = (mode: BotTriggerMode) => {
               if (props.disabled) return;
+              const suggested = mode === "once" && !working.runAt ? nextLocalHour(liveNowMs) : null;
               setWorking((current) => ({
                 ...current,
                 mode,
-                runAt:
-                  mode === "once" && !current.runAt
-                    ? toLocalDateTimeInput(new Date(props.nowMs + 60 * 60_000))
-                    : current.runAt,
+                ...(mode !== "interval" ? { preservedEveryMs: null } : {}),
+                ...(suggested === null
+                  ? {}
+                  : {
+                      runAt: toLocalDateTimeInput(suggested),
+                      savedRunAt: suggested.toISOString(),
+                    }),
               }));
-            }}
-          />
+            };
+            const renderModeButton = (option: (typeof modeOptions)[number]) => {
+              const selected = working.mode === option.value;
+              return (
+                <Pressable
+                  key={option.value}
+                  onPress={() => handleSelectMode(option.value)}
+                  layout={{
+                    flex: 1,
+                    minHeight: minTapHeight,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                    paddingTop: 6,
+                    paddingBottom: 6,
+                  }}
+                  style={{
+                    background: selected ? theme.primary : undefined,
+                    cornerRadius: useTwoColumnModes ? 12 : 22,
+                  }}
+                >
+                  <Text
+                    fontSize={14}
+                    fontWeight={selected ? "medium" : "regular"}
+                    color={selected ? theme.primaryForeground : theme.secondary}
+                    numberOfLines={1}
+                  >
+                    {option.label}
+                  </Text>
+                </Pressable>
+              );
+            };
+            if (useTwoColumnModes) {
+              const rows: Array<ReadonlyArray<(typeof modeOptions)[number]>> = [];
+              for (let idx = 0; idx < modeOptions.length; idx += 2) {
+                rows.push(modeOptions.slice(idx, idx + 2));
+              }
+              return (
+                <View
+                  layout={{
+                    gap: 4,
+                    paddingLeft: 4,
+                    paddingRight: 4,
+                    paddingTop: 4,
+                    paddingBottom: 4,
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 16 }}
+                >
+                  {rows.map((row) => (
+                    <View
+                      key={row.map((option) => option.value).join("-")}
+                      layout={{ flexDirection: "row", gap: 4 }}
+                    >
+                      {row.map(renderModeButton)}
+                    </View>
+                  ))}
+                </View>
+              );
+            }
+            return (
+              <View
+                layout={{
+                  flexDirection: "row",
+                  gap: 4,
+                  paddingLeft: 4,
+                  paddingRight: 4,
+                  paddingTop: 4,
+                  paddingBottom: 4,
+                }}
+                style={{ background: theme.screen, cornerRadius: 26 }}
+              >
+                {modeOptions.map(renderModeButton)}
+              </View>
+            );
+          })()}
         </View>
 
         {working.mode === "interval" ? (
@@ -438,59 +557,81 @@ export function BotTriggerForm(props: {
             <Text fontSize={14} color={theme.secondary}>
               {m(msg("Run every"))}
             </Text>
-            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Pressable
-                onPress={() => {
-                  if (!props.disabled) stepInterval(-1);
-                }}
-                layout={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
-                style={{ background: theme.screen, cornerRadius: 12 }}
-              >
-                <Icon name="minus" size={16} color={theme.foreground} />
-              </Pressable>
-              <View
-                layout={{
-                  width: 72,
-                  minHeight: 40,
-                  justifyContent: "center",
-                  paddingLeft: 8,
-                  paddingRight: 8,
-                }}
-                style={{ background: theme.screen, cornerRadius: 12 }}
-              >
-                <TextInput
-                  key={`interval-amount:${intervalRevision}`}
-                  defaultValue={working.intervalAmount}
-                  placeholder="30"
-                  onTextChanged={(change) =>
-                    setWorking((current) => ({ ...current, intervalAmount: change.text }))
-                  }
-                  onBeforeTextChange={(edit) => (props.disabled ? edit.text : edit.proposedText)}
-                  layout={{ minHeight: 32 }}
-                />
+            <View layout={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Pressable
+                  onPress={() => {
+                    if (!props.disabled) stepInterval(-1);
+                  }}
+                  layout={{
+                    width: minTapHeight,
+                    height: minTapHeight,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 12 }}
+                >
+                  <Icon name="minus" size={16} color={theme.foreground} />
+                </Pressable>
+                <View
+                  layout={{
+                    width: 72,
+                    minHeight: minTapHeight,
+                    justifyContent: "center",
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 12 }}
+                >
+                  <TextInput
+                    key={`interval-amount:${intervalRevision}`}
+                    defaultValue={working.intervalAmount}
+                    placeholder={preservedCustomInterval !== null ? m(msg("Unchanged")) : "30"}
+                    onTextChanged={(change) =>
+                      setWorking((current) => ({
+                        ...current,
+                        intervalAmount: change.text,
+                        preservedEveryMs: null,
+                      }))
+                    }
+                    onBeforeTextChange={(edit) => (props.disabled ? edit.text : edit.proposedText)}
+                    layout={{ minHeight: 32 }}
+                  />
+                </View>
+                <Pressable
+                  onPress={() => {
+                    if (!props.disabled) stepInterval(1);
+                  }}
+                  layout={{
+                    width: minTapHeight,
+                    height: minTapHeight,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 12 }}
+                >
+                  <Icon name="plus" size={16} color={theme.foreground} />
+                </Pressable>
               </View>
-              <Pressable
-                onPress={() => {
-                  if (!props.disabled) stepInterval(1);
-                }}
-                layout={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
-                style={{ background: theme.screen, cornerRadius: 12 }}
-              >
-                <Icon name="plus" size={16} color={theme.foreground} />
-              </Pressable>
-              <View layout={{ flex: 1 }}>
+              <View layout={{ flexGrow: 1, flexShrink: 0, minWidth: 128 }}>
                 <View
                   layout={{
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    height: 40,
+                    gap: 8,
+                    height: minTapHeight,
                     paddingLeft: 12,
                     paddingRight: 12,
                   }}
                   style={{ background: theme.screen, cornerRadius: 12 }}
                 >
-                  <Text fontSize={16} color={theme.foreground}>
+                  <Text
+                    fontSize={16}
+                    color={theme.foreground}
+                    numberOfLines={1}
+                    layout={{ flexShrink: 1 }}
+                  >
                     {unitDisplayLabel(working.intervalUnit, singularUnit, m)}
                   </Text>
                   <Icon name="chevron.down" size={14} color={theme.tertiary} />
@@ -507,7 +648,11 @@ export function BotTriggerForm(props: {
                       onSelect={(id) => {
                         const unit = id as BotIntervalUnit;
                         if (unit in BOT_INTERVAL_UNIT_MINUTES) {
-                          setWorking((current) => ({ ...current, intervalUnit: unit }));
+                          setWorking((current) => ({
+                            ...current,
+                            intervalUnit: unit,
+                            preservedEveryMs: null,
+                          }));
                         }
                       }}
                     />
@@ -528,23 +673,29 @@ export function BotTriggerForm(props: {
                         ...current,
                         intervalAmount: String(preset.amount),
                         intervalUnit: preset.unit,
+                        preservedEveryMs: null,
                       }));
                       setIntervalRevision((rev) => rev + 1);
                     }}
                     layout={{
-                      paddingLeft: 12,
-                      paddingRight: 12,
-                      paddingTop: 6,
-                      paddingBottom: 6,
+                      minHeight: minTapHeight,
+                      justifyContent: "center",
+                      alignItems: "center",
+                      paddingLeft: 14,
+                      paddingRight: 14,
+                      paddingTop: 8,
+                      paddingBottom: 8,
                     }}
                     style={{
                       background: selected ? theme.primary : theme.screen,
-                      cornerRadius: 16,
+                      cornerRadius: 22,
                     }}
                   >
                     <Text
-                      fontSize={13}
+                      fontSize={14}
+                      fontWeight={selected ? "medium" : "regular"}
                       color={selected ? theme.primaryForeground : theme.secondary}
+                      numberOfLines={1}
                     >
                       {presetDisplayLabel(preset.amount, preset.unit, m)}
                     </Text>
@@ -558,6 +709,13 @@ export function BotTriggerForm(props: {
                   msg(
                     "This task previously ran more than once per minute. Saving requires an interval of at least 1 minute.",
                   ),
+                )}
+              </Text>
+            ) : null}
+            {preservedCustomInterval !== null ? (
+              <Text fontSize={13} color={theme.secondary} numberOfLines={0}>
+                {m(
+                  msg`Keeping existing interval (${{ interval: formatBotIntervalSummary(preservedCustomInterval, m) }}). Enter a new interval below to change it.`,
                 )}
               </Text>
             ) : null}
@@ -715,6 +873,11 @@ export function BotTriggerForm(props: {
                 ) : null}
               </View>
             )}
+            {props.isCloudBot ? (
+              <Caption>
+                {m(msg("Cloud webhooks require the sender to be connected to Tailscale."))}
+              </Caption>
+            ) : null}
             <Hairline />
             <Pressable
               onPress={() => setAdvancedWebhookOpen((open) => !open)}
@@ -825,15 +988,15 @@ export function BotTriggerForm(props: {
         <View
           layout={{ gap: 10, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 14 }}
         >
-          {forecast.error ? (
+          {preview.kind === "error" && forecast.error !== null ? (
             <Text fontSize={14} color={theme.danger} numberOfLines={0}>
               {forecast.error}
             </Text>
-          ) : !effectiveActive ? (
+          ) : preview.kind === "paused" ? (
             <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-              {m(msg("Paused. This trigger will be saved without starting any runs."))}
+              {preview.pausedMessage}
             </Text>
-          ) : working.mode === "webhook" ? (
+          ) : preview.kind === "webhook" ? (
             <View layout={{ gap: 4 }}>
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <Icon name="link" size={16} color={theme.primary} />
@@ -845,6 +1008,10 @@ export function BotTriggerForm(props: {
                 {m(msg("Runs whenever an external service calls this webhook URL."))}
               </Text>
             </View>
+          ) : preview.kind === "elapsed" ? (
+            <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+              {preview.elapsedMessage}
+            </Text>
           ) : (
             <>
               <View
@@ -858,8 +1025,8 @@ export function BotTriggerForm(props: {
                 <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Icon name="clock" size={16} color={theme.primary} />
                   <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
-                    {forecast.runs.length === 1 ? m(msg("Next run")) : m(msg("Next 3 runs"))}
-                    {working.mode === "fixed" && runAtZone ? ` · ${runAtZone}` : ""}
+                    {preview.heading}
+                    {preview.zoneLabel ? ` · ${preview.zoneLabel}` : ""}
                   </Text>
                 </View>
                 {forecast.cadenceHint ? (
@@ -869,41 +1036,32 @@ export function BotTriggerForm(props: {
                 ) : null}
               </View>
               <View layout={{ flexDirection: "row", gap: 8 }}>
-                {forecast.runs.map((run) => {
-                  const slot = formatBotForecastSlot(
-                    run,
-                    props.nowMs,
-                    locale,
-                    working.mode === "fixed" ? props.timeZone : undefined,
-                    m,
-                  );
-                  return (
-                    <View
-                      key={run.getTime()}
-                      layout={{
-                        flex: 1,
-                        gap: 2,
-                        paddingLeft: 10,
-                        paddingRight: 10,
-                        paddingTop: 8,
-                        paddingBottom: 8,
-                      }}
-                      style={{ background: theme.screen, cornerRadius: 12 }}
+                {preview.slots.map((slot) => (
+                  <View
+                    key={slot.key}
+                    layout={{
+                      flex: 1,
+                      gap: 2,
+                      paddingLeft: 10,
+                      paddingRight: 10,
+                      paddingTop: 8,
+                      paddingBottom: 8,
+                    }}
+                    style={{ background: theme.screen, cornerRadius: 12 }}
+                  >
+                    <Text
+                      fontSize={14}
+                      fontWeight="medium"
+                      color={theme.foreground}
+                      numberOfLines={1}
                     >
-                      <Text
-                        fontSize={14}
-                        fontWeight="medium"
-                        color={theme.foreground}
-                        numberOfLines={1}
-                      >
-                        {slot.time}
-                      </Text>
-                      <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
-                        {slot.day}
-                      </Text>
-                    </View>
-                  );
-                })}
+                      {slot.time}
+                    </Text>
+                    <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                      {slot.day}
+                    </Text>
+                  </View>
+                ))}
               </View>
             </>
           )}
@@ -1077,8 +1235,7 @@ function ScheduledTaskTriggerBody(props: {
 }) {
   const m = useMessages();
   const locale = useLocale();
-  const navigation = useNavigation();
-  const [nowMs] = useState(Date.now);
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { session, index, botName, environmentLabel } = props;
   const environmentId = session.environmentId;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -1090,8 +1247,39 @@ function ScheduledTaskTriggerBody(props: {
 
   const [initialDraft] = useState<BotTriggerDraft>(() => {
     const existing = index >= 0 ? session.draft.botTriggers?.[index] : undefined;
-    return existing ?? createEmptyBotTriggerDraft(randomUUID, { nowMs });
+    return existing ?? createEmptyBotTriggerDraft(randomUUID);
   });
+  const [triggerDirty, setTriggerDirty] = useState(false);
+  const allowRemoveRef = useRef(false);
+  const confirmingDiscardRef = useRef(false);
+
+  useEffect(() => {
+    navigation.setOptions({
+      onAndroidBackPress: triggerDirty ? () => navigation.goBack() : undefined,
+    });
+    return () => {
+      navigation.setOptions({ onAndroidBackPress: undefined });
+    };
+  }, [navigation, triggerDirty]);
+
+  useEffect(() => {
+    return navigation.addListener("beforeRemove", (event) => {
+      if (allowRemoveRef.current || !triggerDirty) return;
+      event.preventDefault();
+      if (confirmingDiscardRef.current) return;
+      confirmingDiscardRef.current = true;
+      void showAlert(m(msg("Discard changes?")), m(msg("Your unsaved changes will be lost.")), [
+        { title: m(msg("Keep editing")), style: "cancel" },
+        { title: m(msg("Discard changes")), style: "destructive" },
+      ]).then((choice) => {
+        confirmingDiscardRef.current = false;
+        if (choice === 1) {
+          allowRemoveRef.current = true;
+          navigation.dispatch(event.data.action);
+        }
+      });
+    });
+  }, [m, navigation, triggerDirty]);
 
   const offersOnce =
     config?.environment.capabilities.oneTimeSchedules === true || initialDraft.mode === "once";
@@ -1106,6 +1294,7 @@ function ScheduledTaskTriggerBody(props: {
         botName={botName || session.draft.title}
         environmentLabel={environmentLabel}
         botEnabled={session.draft.enabled}
+        isCloudBot={session.draft.cloudMode !== undefined}
         isNew={index < 0}
         initialDraft={initialDraft}
         liveTask={liveTask}
@@ -1113,7 +1302,6 @@ function ScheduledTaskTriggerBody(props: {
         offersOnce={offersOnce}
         webhookDenial={webhookDenial}
         disabled={!canOperate}
-        nowMs={nowMs}
         renderWebhookDetails={({ task, signatureConfigured, disabled }) => (
           <WebhookScheduleDetails
             environmentId={environmentId}
@@ -1122,7 +1310,11 @@ function ScheduledTaskTriggerBody(props: {
             disabled={disabled}
           />
         )}
+        onChangeDraft={(next) =>
+          setTriggerDirty(botTriggerDraftSignature(next) !== botTriggerDraftSignature(initialDraft))
+        }
         onApply={(updated) => {
+          allowRemoveRef.current = true;
           updateScheduledTaskEditorDraft((current) => {
             const nextTriggers = commitBotTriggerList(current.botTriggers ?? [], index, updated);
             const nextErrors = current.botTriggerErrors
@@ -1144,11 +1336,12 @@ function ScheduledTaskTriggerBody(props: {
         onRemove={
           index >= 0
             ? () => {
+                allowRemoveRef.current = true;
                 updateScheduledTaskEditorDraft((current) => {
                   const fallbackTitle = resolveBotTriggerTitle(
                     initialDraft,
                     current.botTriggers ?? [],
-                    { nowMs, timeZone: tasksData?.timeZone, locale, resolve: m },
+                    { nowMs: Date.now(), timeZone: tasksData?.timeZone, locale, resolve: m },
                   );
                   const { triggers: nextTriggers, removed: nextRemoved } = removeBotTriggerFromList(
                     current.botTriggers ?? [],

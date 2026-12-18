@@ -16,7 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { mFallback, msg, part, plural, type M } from "gt-i18n";
 
-import { nextLocalHour } from "./scheduledTaskTimeZone.ts";
+import { nextLocalHour, scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
@@ -91,6 +91,12 @@ export interface BotTriggerDraft {
   readonly signatureEnabled: boolean;
   /** Whether HMAC signature verification was enabled when this draft was loaded/saved. */
   readonly savedSignatureEnabled?: boolean | undefined;
+  /** Saved HMAC signature header when loaded/saved; untouched fields are omitted at serialization. */
+  readonly savedSignatureHeader?: string | undefined;
+  /** Saved HMAC signature encoding when loaded/saved. */
+  readonly savedSignatureEncoding?: "hex" | "base64" | undefined;
+  /** Saved HMAC signature prefix when loaded/saved. */
+  readonly savedSignaturePrefix?: string | undefined;
   /** True once the user explicitly modified signature controls in this draft. */
   readonly signatureTouched?: boolean | undefined;
   readonly signatureHeader: string;
@@ -100,9 +106,14 @@ export interface BotTriggerDraft {
   readonly signatureSecret: string;
   readonly hasStoredSecret: boolean;
   readonly maxDeliveryAgeMinutes: string;
+  /** Saved max delivery age string when loaded/saved; untouched values are omitted at serialization. */
+  readonly savedMaxDeliveryAgeMinutes?: string | undefined;
   readonly replayKey: string;
+  readonly savedReplayKey?: string | undefined;
   readonly coalesceKey: string;
+  readonly savedCoalesceKey?: string | undefined;
   readonly coalesceWindowSeconds: string;
+  readonly savedCoalesceWindowSeconds?: string | undefined;
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
 }
@@ -204,14 +215,21 @@ export function createEmptyBotTriggerDraft(
     savedRunAt: "",
     signatureEnabled: false,
     savedSignatureEnabled: false,
+    savedSignatureHeader: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader,
+    savedSignatureEncoding: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding,
+    savedSignaturePrefix: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix,
     signatureTouched: false,
     ...BOT_WEBHOOK_SIGNATURE_DEFAULTS,
     signatureSecret: "",
     hasStoredSecret: false,
     maxDeliveryAgeMinutes: "",
+    savedMaxDeliveryAgeMinutes: "",
     replayKey: "",
+    savedReplayKey: "",
     coalesceKey: "",
+    savedCoalesceKey: "",
     coalesceWindowSeconds: "",
+    savedCoalesceWindowSeconds: "",
     filters: [],
     savedFilters: [],
   };
@@ -236,6 +254,28 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
       : [0, 1, 2, 3, 4, 5, 6];
   const savedOnce = schedule.type === "once" ? parseIsoDate(schedule.runAt) : null;
   const hasSavedSignature = schedule.type === "webhook" && schedule.signature !== null;
+  const signatureHeader =
+    schedule.type === "webhook" && schedule.signature !== null
+      ? schedule.signature.header
+      : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader;
+  const signatureEncoding =
+    schedule.type === "webhook" && schedule.signature !== null
+      ? schedule.signature.encoding
+      : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding;
+  const signaturePrefix =
+    schedule.type === "webhook" && schedule.signature !== null
+      ? schedule.signature.prefix
+      : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix;
+  const maxDeliveryAgeMinutes =
+    schedule.type === "webhook" && schedule.maxDeliveryAgeMinutes != null
+      ? String(schedule.maxDeliveryAgeMinutes)
+      : "";
+  const replayKey = schedule.type === "webhook" ? (schedule.dedupe?.replayKey ?? "") : "";
+  const coalesceKey = schedule.type === "webhook" ? (schedule.dedupe?.coalesceKey ?? "") : "";
+  const coalesceWindowSeconds =
+    schedule.type === "webhook" && schedule.dedupe?.coalesceWindowSeconds !== undefined
+      ? String(schedule.dedupe.coalesceWindowSeconds)
+      : "";
   return {
     id: task.id,
     persisted: true,
@@ -255,28 +295,25 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     weekdays,
     runAt: savedOnce ? toLocalDateTimeInput(savedOnce) : "",
     savedRunAt: schedule.type === "once" ? schedule.runAt : "",
-    ...(schedule.type === "webhook" && schedule.signature !== null
-      ? {
-          signatureEnabled: true,
-          signatureHeader: schedule.signature.header,
-          signatureEncoding: schedule.signature.encoding,
-          signaturePrefix: schedule.signature.prefix,
-        }
-      : { signatureEnabled: false, ...BOT_WEBHOOK_SIGNATURE_DEFAULTS }),
+    signatureEnabled: hasSavedSignature,
+    signatureHeader,
+    signatureEncoding,
+    signaturePrefix,
     savedSignatureEnabled: hasSavedSignature,
+    savedSignatureHeader: signatureHeader,
+    savedSignatureEncoding: signatureEncoding,
+    savedSignaturePrefix: signaturePrefix,
     signatureTouched: false,
     signatureSecret: "",
     hasStoredSecret: schedule.type === "webhook" && task.webhook?.hasSecret === true,
-    maxDeliveryAgeMinutes:
-      schedule.type === "webhook" && schedule.maxDeliveryAgeMinutes != null
-        ? String(schedule.maxDeliveryAgeMinutes)
-        : "",
-    replayKey: schedule.type === "webhook" ? (schedule.dedupe?.replayKey ?? "") : "",
-    coalesceKey: schedule.type === "webhook" ? (schedule.dedupe?.coalesceKey ?? "") : "",
-    coalesceWindowSeconds:
-      schedule.type === "webhook" && schedule.dedupe?.coalesceWindowSeconds !== undefined
-        ? String(schedule.dedupe.coalesceWindowSeconds)
-        : "",
+    maxDeliveryAgeMinutes,
+    savedMaxDeliveryAgeMinutes: maxDeliveryAgeMinutes,
+    replayKey,
+    savedReplayKey: replayKey,
+    coalesceKey,
+    savedCoalesceKey: coalesceKey,
+    coalesceWindowSeconds,
+    savedCoalesceWindowSeconds: coalesceWindowSeconds,
     filters,
     savedFilters: filters,
   };
@@ -510,41 +547,63 @@ export function botTriggerScheduleFromDraft(
   if (!("filters" in parsedFilters)) return null;
   const replayKey = draft.replayKey.trim();
   const coalesceKey = draft.coalesceKey.trim();
-  const coalesceWindowSeconds = draft.coalesceWindowSeconds.trim()
-    ? Number(draft.coalesceWindowSeconds)
-    : undefined;
-  const secret = draft.signatureSecret.trim();
-  const signature =
-    signatureResolution.kind === "preserve"
-      ? {
-          header: signatureResolution.signature.header,
-          encoding: signatureResolution.signature.encoding,
-          prefix: signatureResolution.signature.prefix,
-        }
-      : draft.signatureEnabled
-        ? {
-            header: draft.signatureHeader.trim(),
-            encoding: draft.signatureEncoding,
-            prefix: draft.signaturePrefix,
-            ...(secret ? { secret } : {}),
-          }
-        : null;
+  const coalesceWindowRaw = draft.coalesceWindowSeconds.trim();
+  const coalesceWindowSeconds = coalesceWindowRaw ? Number(coalesceWindowRaw) : undefined;
+  const signatureHeader = draft.signatureHeader.trim();
+  const signatureSecret = draft.signatureSecret.trim();
+  const savedSignatureEnabled = draft.savedSignatureEnabled === true;
+  const savedSignatureHeader = (
+    draft.savedSignatureHeader ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader
+  ).trim();
+  const savedSignatureEncoding =
+    draft.savedSignatureEncoding ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding;
+  const savedSignaturePrefix =
+    draft.savedSignaturePrefix ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix;
+  // Omit untouched webhook fields so server merges atomically against live stored values,
+  // even when another device updates signature/filters/dedupe/maxDeliveryAgeMinutes between
+  // save and dispatch. Explicitly clear only fields the user actually edited.
+  const signatureChanged =
+    draft.signatureEnabled !== savedSignatureEnabled ||
+    (draft.signatureEnabled &&
+      (signatureSecret.length > 0 ||
+        signatureHeader !== savedSignatureHeader ||
+        draft.signatureEncoding !== savedSignatureEncoding ||
+        draft.signaturePrefix !== savedSignaturePrefix));
+  const maxDeliveryAgeChanged =
+    draft.maxDeliveryAgeMinutes.trim() !== (draft.savedMaxDeliveryAgeMinutes ?? "").trim();
+  const dedupeChanged =
+    replayKey !== (draft.savedReplayKey ?? "").trim() ||
+    coalesceKey !== (draft.savedCoalesceKey ?? "").trim() ||
+    coalesceWindowRaw !== (draft.savedCoalesceWindowSeconds ?? "").trim();
+  const filtersChanged = webhookFilterDraftsChanged(draft.savedFilters, draft.filters);
   return {
     type: "webhook",
-    signature,
-    maxDeliveryAgeMinutes,
-    ...(replayKey || coalesceKey || coalesceWindowSeconds !== undefined
+    ...(signatureChanged
       ? {
-          dedupe: {
-            ...(replayKey ? { replayKey } : {}),
-            ...(coalesceKey ? { coalesceKey } : {}),
-            ...(coalesceWindowSeconds === undefined ? {} : { coalesceWindowSeconds }),
-          },
+          signature: draft.signatureEnabled
+            ? {
+                header: signatureHeader,
+                encoding: draft.signatureEncoding,
+                prefix: draft.signaturePrefix,
+                ...(signatureSecret ? { secret: signatureSecret } : {}),
+              }
+            : null,
         }
-      : { dedupe: {} }),
-    ...(webhookFilterDraftsChanged(draft.savedFilters, draft.filters)
-      ? { filters: parsedFilters.filters }
       : {}),
+    ...(maxDeliveryAgeChanged ? { maxDeliveryAgeMinutes } : {}),
+    ...(dedupeChanged
+      ? {
+          dedupe:
+            replayKey || coalesceKey || coalesceWindowSeconds !== undefined
+              ? {
+                  ...(replayKey ? { replayKey } : {}),
+                  ...(coalesceKey ? { coalesceKey } : {}),
+                  ...(coalesceWindowSeconds === undefined ? {} : { coalesceWindowSeconds }),
+                }
+              : {},
+        }
+      : {}),
+    ...(filtersChanged ? { filters: parsedFilters.filters } : {}),
   };
 }
 
@@ -673,14 +732,14 @@ export function computeBotTriggerForecast(
   options: {
     readonly nowMs: number;
     readonly timeZone?: string | undefined;
-    readonly count?: number;
-    readonly locale?: string;
-    readonly timestampFormat?: TimestampFormat;
-    readonly offersOnce?: boolean;
+    readonly count?: number | undefined;
+    readonly locale?: string | undefined;
+    readonly timestampFormat?: TimestampFormat | undefined;
+    readonly offersOnce?: boolean | undefined;
     readonly webhookDenial?: string | undefined;
     readonly persistedNextRunAt?: string | null | undefined;
     readonly preferSavedWhenClean?: boolean | undefined;
-    readonly resolve?: M;
+    readonly resolve?: M | undefined;
   },
 ): BotTriggerForecast {
   const resolve = options.resolve ?? mFallback;
@@ -792,6 +851,203 @@ export function computeBotTriggerForecast(
   };
 }
 
+const DAY_MS = 86_400_000;
+
+function calendarDayKey(date: Date, timeZone?: string): number {
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone,
+      }).formatToParts(date);
+      const year = Number(parts.find((entry) => entry.type === "year")?.value);
+      const month = Number(parts.find((entry) => entry.type === "month")?.value);
+      const day = Number(parts.find((entry) => entry.type === "day")?.value);
+      if (Number.isInteger(year) && Number.isInteger(month) && Number.isInteger(day)) {
+        return Date.UTC(year, month - 1, day) / DAY_MS;
+      }
+    } catch {
+      // Fall back to device-local calendar day below.
+    }
+  }
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+}
+
+export function botTriggerNeedsSecondPrecision(
+  draft: Pick<
+    BotTriggerDraft,
+    | "mode"
+    | "intervalAmount"
+    | "intervalUnit"
+    | "preservedEveryMs"
+    | "legacySubMinuteInterval"
+    | "savedNextRunAt"
+  >,
+  persistedNextRunAt?: string | null,
+): boolean {
+  if (draft.mode !== "interval") return false;
+  if (hasPreservedInterval(draft) || draft.legacySubMinuteInterval) return true;
+  const rawNext =
+    persistedNextRunAt !== undefined ? (persistedNextRunAt ?? "") : (draft.savedNextRunAt ?? "");
+  const parsed = parseIsoDate(rawNext);
+  return parsed !== null && parsed.getSeconds() !== 0;
+}
+
+export function formatBotTriggerForecastSlot(
+  date: Date,
+  options: {
+    readonly nowMs: number;
+    readonly locale?: string | undefined;
+    readonly timestampFormat?: TimestampFormat | undefined;
+    readonly timeZone?: string | undefined;
+    readonly showSeconds?: boolean | undefined;
+    readonly resolve?: M | undefined;
+  },
+): { readonly time: string; readonly day: string } {
+  const resolve = options.resolve ?? mFallback;
+  const locale = options.locale ?? "en-US";
+  const timestampFormat = options.timestampFormat ?? "locale";
+  const timeZone = options.timeZone;
+  const showSeconds = options.showSeconds === true;
+  const timeOptions: Intl.DateTimeFormatOptions = {
+    hour: timestampFormat === "24-hour" ? "2-digit" : "numeric",
+    minute: "2-digit",
+    ...(showSeconds ? { second: "2-digit" } : {}),
+    hour12:
+      timestampFormat === "24-hour" ? false : timestampFormat === "12-hour" ? true : undefined,
+    ...(timeZone ? { timeZone } : {}),
+  };
+  let time: string;
+  try {
+    time = new Intl.DateTimeFormat(locale, timeOptions).format(date);
+  } catch {
+    time = new Intl.DateTimeFormat(locale, { ...timeOptions, timeZone: undefined }).format(date);
+  }
+
+  const deltaDays =
+    calendarDayKey(date, timeZone) - calendarDayKey(dateFromMs(options.nowMs), timeZone);
+  if (deltaDays === 0) return { time, day: resolve(msg("Today")) };
+  if (deltaDays === 1) return { time, day: resolve(msg("Tomorrow")) };
+  const dateOptions: Intl.DateTimeFormatOptions = {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(timeZone ? { timeZone } : {}),
+  };
+  let day: string;
+  try {
+    day = new Intl.DateTimeFormat(locale, dateOptions).format(date);
+  } catch {
+    day = new Intl.DateTimeFormat(locale, { ...dateOptions, timeZone: undefined }).format(date);
+  }
+  return { time, day };
+}
+
+export interface BotTriggerPreviewSlot {
+  readonly key: string;
+  readonly date: Date;
+  readonly time: string;
+  readonly day: string;
+}
+
+export type BotTriggerPreviewKind = "error" | "paused" | "webhook" | "runs" | "elapsed";
+
+export interface BotTriggerActivePreview {
+  readonly forecast: BotTriggerForecast;
+  readonly kind: BotTriggerPreviewKind;
+  readonly displayZone: string | undefined;
+  readonly zoneLabel: string | undefined;
+  readonly showSeconds: boolean;
+  readonly heading: string;
+  readonly pausedMessage: string;
+  readonly elapsedMessage: string;
+  readonly slots: ReadonlyArray<BotTriggerPreviewSlot>;
+}
+
+/**
+ * Shared full-precision active preview model for Web, Mobile RN, and Mobile Nitro.
+ * Preserves seconds on legacy sub-minute / 90s intervals, formats fixed-time runs in the
+ * host time zone with its label, and distinguishes elapsed one-time triggers from upcoming runs.
+ */
+export function computeBotTriggerActivePreview(
+  draft: BotTriggerDraft,
+  options: {
+    readonly nowMs: number;
+    readonly botEnabled: boolean;
+    readonly timeZone?: string | undefined;
+    readonly count?: number;
+    readonly locale?: string | undefined;
+    readonly timestampFormat?: TimestampFormat | undefined;
+    readonly offersOnce?: boolean | undefined;
+    readonly webhookDenial?: string | undefined;
+    readonly persistedNextRunAt?: string | null | undefined;
+    readonly preferSavedWhenClean?: boolean | undefined;
+    readonly resolve?: M | undefined;
+  },
+): BotTriggerActivePreview {
+  const resolve = options.resolve ?? mFallback;
+  const forecast = computeBotTriggerForecast(draft, {
+    nowMs: options.nowMs,
+    timeZone: options.timeZone,
+    count: options.count ?? 3,
+    locale: options.locale,
+    timestampFormat: options.timestampFormat,
+    offersOnce: options.offersOnce,
+    webhookDenial: options.webhookDenial,
+    persistedNextRunAt: options.persistedNextRunAt,
+    preferSavedWhenClean: options.preferSavedWhenClean,
+    resolve,
+  });
+  const displayZone = draft.mode === "fixed" ? options.timeZone : undefined;
+  const zoneLabel =
+    draft.mode === "fixed"
+      ? scheduleTimeZoneLabel(options.timeZone, forecast.runs[0]?.toISOString())
+      : undefined;
+  const showSeconds = forecast.runs.some((runDate) => runDate.getSeconds() !== 0);
+  const slots: ReadonlyArray<BotTriggerPreviewSlot> = forecast.runs.map((date) => ({
+    key: date.toISOString(),
+    date,
+    ...formatBotTriggerForecastSlot(date, {
+      nowMs: options.nowMs,
+      locale: options.locale,
+      timestampFormat: options.timestampFormat,
+      timeZone: displayZone,
+      showSeconds,
+      resolve,
+    }),
+  }));
+  const kind: BotTriggerPreviewKind =
+    forecast.error !== null
+      ? "error"
+      : !options.botEnabled || !draft.enabled
+        ? "paused"
+        : draft.mode === "webhook"
+          ? "webhook"
+          : slots.length > 0
+            ? "runs"
+            : "elapsed";
+  const heading = slots.length === 1 ? resolve(msg("Next run")) : resolve(msg("Next 3 runs"));
+  const pausedMessage = !options.botEnabled
+    ? resolve(msg("Bot is paused. This trigger will be saved without starting any runs."))
+    : resolve(msg("Trigger is paused. It will stay saved without starting any runs."));
+  const elapsedMessage = resolve(
+    msg("Scheduled time has passed. Pick a future time to run it again."),
+  );
+  return {
+    forecast,
+    kind,
+    displayZone,
+    zoneLabel,
+    showSeconds,
+    heading,
+    pausedMessage,
+    elapsedMessage,
+    slots,
+  };
+}
+
 export function resolveBotTriggerTitle(
   draft: BotTriggerDraft,
   siblings: ReadonlyArray<BotTriggerDraft>,
@@ -878,7 +1134,9 @@ export function buildBotTriggerUpsertInput(params: {
 export function reconcileSavedBotTriggerDraft(
   draft: BotTriggerDraft,
   savedSchedule?: ScheduledTaskUpsertSchedule,
+  savedTitle?: string,
 ): BotTriggerDraft {
+  const nextName = savedTitle?.trim() || draft.name;
   const nextSavedRunAt =
     draft.mode === "once"
       ? savedSchedule?.type === "once"
@@ -903,28 +1161,59 @@ export function reconcileSavedBotTriggerDraft(
       : null;
   const nextWebhookState =
     draft.mode === "webhook" && savedSchedule?.type === "webhook"
-      ? savedSchedule.signature != null
+      ? savedSchedule.signature === undefined
         ? {
-            signatureEnabled: true,
-            signatureHeader: savedSchedule.signature.header,
-            signatureEncoding: savedSchedule.signature.encoding,
-            signaturePrefix: savedSchedule.signature.prefix,
-            hasStoredSecret: true,
-            savedSignatureEnabled: true,
+            hasStoredSecret: draft.hasStoredSecret,
+            savedSignatureEnabled: draft.savedSignatureEnabled === true,
+            savedSignatureHeader:
+              draft.savedSignatureHeader ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader,
+            savedSignatureEncoding:
+              draft.savedSignatureEncoding ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding,
+            savedSignaturePrefix:
+              draft.savedSignaturePrefix ?? BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix,
           }
-        : {
-            signatureEnabled: false,
-            hasStoredSecret: false,
-            savedSignatureEnabled: false,
-          }
+        : savedSchedule.signature !== null
+          ? {
+              signatureEnabled: true,
+              signatureHeader: savedSchedule.signature.header,
+              signatureEncoding: savedSchedule.signature.encoding,
+              signaturePrefix: savedSchedule.signature.prefix,
+              hasStoredSecret: true,
+              savedSignatureEnabled: true,
+              savedSignatureHeader: savedSchedule.signature.header,
+              savedSignatureEncoding: savedSchedule.signature.encoding,
+              savedSignaturePrefix: savedSchedule.signature.prefix,
+            }
+          : {
+              signatureEnabled: false,
+              hasStoredSecret: false,
+              savedSignatureEnabled: false,
+              savedSignatureHeader: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader,
+              savedSignatureEncoding: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding,
+              savedSignaturePrefix: BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix,
+            }
       : {
           hasStoredSecret:
+            draft.mode === "webhook" &&
             draft.signatureEnabled &&
             (draft.hasStoredSecret || draft.signatureSecret.trim() !== ""),
           savedSignatureEnabled: draft.mode === "webhook" && draft.signatureEnabled,
+          savedSignatureHeader:
+            draft.mode === "webhook" && draft.signatureEnabled
+              ? draft.signatureHeader.trim()
+              : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureHeader,
+          savedSignatureEncoding:
+            draft.mode === "webhook" && draft.signatureEnabled
+              ? draft.signatureEncoding
+              : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signatureEncoding,
+          savedSignaturePrefix:
+            draft.mode === "webhook" && draft.signatureEnabled
+              ? draft.signaturePrefix
+              : BOT_WEBHOOK_SIGNATURE_DEFAULTS.signaturePrefix,
         };
   return {
     ...draft,
+    name: nextName,
     persisted: true,
     dirty: false,
     savedEnabled: draft.enabled,
@@ -936,6 +1225,10 @@ export function reconcileSavedBotTriggerDraft(
     ...nextWebhookState,
     signatureTouched: false,
     signatureSecret: "",
+    savedMaxDeliveryAgeMinutes: draft.mode === "webhook" ? draft.maxDeliveryAgeMinutes.trim() : "",
+    savedReplayKey: draft.mode === "webhook" ? draft.replayKey.trim() : "",
+    savedCoalesceKey: draft.mode === "webhook" ? draft.coalesceKey.trim() : "",
+    savedCoalesceWindowSeconds: draft.mode === "webhook" ? draft.coalesceWindowSeconds.trim() : "",
     savedFilters: draft.filters,
   };
 }

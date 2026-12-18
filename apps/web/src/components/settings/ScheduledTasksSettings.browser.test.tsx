@@ -671,11 +671,73 @@ describe("ScheduledTasksSettings", () => {
       input: expect.objectContaining({
         id: botWebhook.id,
         title: "Deploy hook v2",
-        schedule: expect.objectContaining({
-          type: "webhook",
-          signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
-        }),
+        schedule: { type: "webhook" },
       }),
+    });
+    const webhookCall = state.upsert.mock.calls.find(
+      (call) => (call[1] as { input?: { id?: string } })?.input?.id === botWebhook.id,
+    );
+    const webhookSchedule = (
+      webhookCall?.[1] as { input?: { schedule?: Record<string, unknown> } } | undefined
+    )?.input?.schedule;
+    expect(webhookSchedule).toEqual({ type: "webhook" });
+    expect(webhookSchedule).not.toHaveProperty("signature");
+    expect(webhookSchedule).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(webhookSchedule).not.toHaveProperty("dedupe");
+    expect(webhookSchedule).not.toHaveProperty("filters");
+  });
+
+  it("persists generated title on partial save so removing a failed unnamed trigger never reuses (2)", async () => {
+    setupEffortTask();
+    state.tasks = [];
+    state.bots = [];
+    state.upsert
+      .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "first failed" })))
+      .mockReturnValueOnce(Effect.undefined)
+      .mockReturnValueOnce(Effect.undefined);
+
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New Bot" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Retry Bot");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Standing instructions" }),
+      "Check status.",
+    );
+
+    // Add two identical unnamed 30-minute triggers.
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(2));
+    expect(state.upsert).toHaveBeenNthCalledWith(1, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes" }),
+    });
+    expect(state.upsert).toHaveBeenNthCalledWith(2, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes (2)" }),
+    });
+
+    // Remove the failed first trigger, then add another unnamed 30-minute trigger -> must not reuse (2).
+    await page.getByRole("button", { name: "Edit Every 30 minutes", exact: true }).click();
+    await page.getByRole("button", { name: "Remove trigger" }).click();
+    await page.getByRole("button", { name: "Confirm removal" }).click();
+
+    await page.getByRole("button", { name: "Add trigger" }).click();
+    await page.getByRole("button", { name: "Add trigger" }).click();
+
+    // The already-saved trigger keeps "(2)" and the newly added unnamed trigger gets "Every 30 minutes".
+    await expect.element(page.getByText("Every 30 minutes (2)", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Every 30 minutes", { exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledTimes(3));
+    expect(state.upsert).toHaveBeenNthCalledWith(3, expect.anything(), {
+      environmentId,
+      input: expect.objectContaining({ title: "Every 30 minutes" }),
     });
   });
 

@@ -9,7 +9,9 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import {
+  botTriggerScheduleFromDraft,
   createEmptyBotTriggerDraft,
+  resolveBotTriggerTitle,
   taskToBotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
@@ -18,7 +20,6 @@ import {
   commitBotTriggerList,
   countInvalidBotTriggers,
   isBotFieldsDirty,
-  mergeLiveWebhookFields,
   normalizeFriendlyBotTrigger,
   removeBotTriggerFromList,
   toggleBotSkill,
@@ -309,7 +310,7 @@ describe("bot editor trigger & skill helpers", () => {
     expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
   });
 
-  it("preserves live webhook signatures, updates savedRunAt on partial save, skips clean past once triggers, and normalizes 360 min to 6 hours", () => {
+  it("omits untouched webhook fields, persists generated titles on partial save, skips clean past once triggers, and normalizes 360 min to 6 hours", () => {
     const unsignedWebhook: ScheduledTask = {
       id: ScheduledTaskId.make("trig-wh"),
       botId: "bot-1",
@@ -345,19 +346,81 @@ describe("bot editor trigger & skill helpers", () => {
       },
       webhook: { path: "/hooks/trig-wh", url: null, hasSecret: true },
     };
-    const merged = mergeLiveWebhookFields({ ...baseline, name: "Renamed" }, liveSigned, baseline);
-    expect(merged).toMatchObject({
-      signatureEnabled: true,
-      signatureHeader: "x-hub-signature-256",
-      signatureEncoding: "hex",
-      signaturePrefix: "sha256=",
-      hasStoredSecret: true,
-      maxDeliveryAgeMinutes: "30",
-      replayKey: "{{headers.id}}",
-    });
+    const serialized = botTriggerScheduleFromDraft(
+      { ...baseline, name: "Renamed", dirty: true },
+      { liveTask: liveSigned },
+    );
+    expect(serialized).toEqual({ type: "webhook" });
+    expect(serialized).not.toHaveProperty("signature");
+    expect(serialized).not.toHaveProperty("maxDeliveryAgeMinutes");
+    expect(serialized).not.toHaveProperty("dedupe");
+    expect(serialized).not.toHaveProperty("filters");
+
+    const nowMs = Date.parse("2026-12-17T09:00:00Z");
+    const first = createEmptyBotTriggerDraft(() => "trig-1", { nowMs });
+    const second = createEmptyBotTriggerDraft(() => "trig-2", { nowMs });
+    const savedBot = {
+      id: "bot-1",
+      name: "Helper",
+      instructions: "Help",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const title2 = resolveBotTriggerTitle(second, [first, second], { nowMs });
+    expect(title2).toBe("Every 30 minutes (2)");
+    const partial = applyBotSaveResult(
+      {
+        ...createDraft(ProjectId.make("project"), savedBot.modelSelection),
+        bot: null,
+        botBaseline: null,
+        botTriggers: [first, second],
+        removedBotTriggerIds: [],
+      },
+      savedBot,
+      {
+        botSaved: true,
+        botError: null,
+        savedTriggerIds: [second.id],
+        deletedTriggerIds: [],
+        failures: [
+          {
+            triggerId: first.id,
+            title: "Every 30 minutes",
+            action: "upsert",
+            message: "Timeout",
+          },
+        ],
+      },
+      undefined,
+      {
+        [second.id]: {
+          savedTitle: title2,
+          savedSchedule: { type: "interval", everyMs: 1_800_000 },
+        },
+      },
+    );
+    const persistedSecond = partial.botTriggers?.[1];
+    expect(persistedSecond).toBeDefined();
+    if (!persistedSecond) throw new Error("expected persisted second trigger");
+    expect(persistedSecond.name).toBe("Every 30 minutes (2)");
+    const third = createEmptyBotTriggerDraft(() => "trig-3", { nowMs });
+    const fourth = createEmptyBotTriggerDraft(() => "trig-4", { nowMs });
+    expect(resolveBotTriggerTitle(third, [persistedSecond, third], { nowMs })).toBe(
+      "Every 30 minutes",
+    );
+    expect(resolveBotTriggerTitle(fourth, [persistedSecond, third, fourth], { nowMs })).toBe(
+      "Every 30 minutes (3)",
+    );
 
     const threeSixty = createEmptyBotTriggerDraft(() => "trig-360", {
-      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+      nowMs,
     });
     expect(
       normalizeFriendlyBotTrigger({
@@ -371,7 +434,7 @@ describe("bot editor trigger & skill helpers", () => {
     const cleanPastOnce = {
       ...createEmptyBotTriggerDraft(() => "trig-once", {
         mode: "once",
-        nowMs: Date.parse("2026-12-17T09:00:00Z"),
+        nowMs,
       }),
       persisted: true,
       dirty: false,
