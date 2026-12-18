@@ -31,6 +31,13 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
 import { Atom } from "effect/reactivity";
 
+import {
+  clearBotSettingsNavigationForEnvironment,
+  clearBotSettingsNavigationForThread,
+  readBotSettingsRequestStreamItem,
+  receiveBotSettingsRequest,
+  type BotSettingsRequestStreamItem,
+} from "../botSettingsNavigation.ts";
 import { observeServerTime } from "../clock.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
@@ -558,6 +565,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A 404 can arrive before the thread exists, so a miss asks HTTP again while mounted.
   let httpMisses = 0;
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
+    clearBotSettingsNavigationForThread(environmentId, threadId);
     yield* Ref.set(awaitingCompletion, false);
     const sequence = yield* SubscriptionRef.get(lastSequence);
     yield* SubscriptionRef.update(state, () => {
@@ -889,7 +897,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
-    yield* applyEventsLocked([item], false);
+    if (item.kind === "event" || item.kind === "text-delta" || item.kind === "unknown-event") {
+      yield* applyEventsLocked([item], false);
+    }
   });
 
   // Items held until the completion marker apply together, so a replay-only resume renders once.
@@ -907,59 +917,90 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const receiveItems = Effect.fnUntraced(function* (
     received: ReadonlyArray<readonly [input: unknown, item: OrchestrationV2ThreadStreamItem]>,
   ) {
-    yield* applyLock.withPermits(1)(
+    const deliverableBotSettingsRequests = yield* applyLock.withPermits(1)(
       Effect.gen(function* () {
+        const wasAwaitingCompletion = yield* Ref.get(awaitingCompletion);
         let completes = false;
+        const liveBotSettingsRequests: BotSettingsRequestStreamItem[] = [];
         for (const [input, item] of received) {
           if (input !== attempt) continue;
+          const botSettingsRequest = readBotSettingsRequestStreamItem(item);
+          if (botSettingsRequest !== null) {
+            if (!wasAwaitingCompletion || completes) {
+              liveBotSettingsRequests.push(botSettingsRequest);
+            }
+            continue;
+          }
           catchUp.push(item);
           if (item.kind === "synchronized") completes = true;
         }
-        if (catchUp.length === 0) return;
-        if (!completes && (yield* Ref.get(awaitingCompletion))) {
-          // A warm resume keeps its "live" status until it learns it is behind.
-          yield* SubscriptionRef.updateSome(state, (current) =>
-            current.status === "live"
-              ? Option.some({ ...current, status: "synchronizing" as const })
-              : Option.none(),
-          );
-          return;
-        }
-        const items = catchUp;
-        catchUp = [];
-        let live = !(yield* Ref.get(awaitingCompletion));
-        let events: SequencedItem[] = [];
         let resyncing = false;
-        for (const item of items) {
-          if (
-            item.kind === "unknown-event" ||
-            item.kind === "text-delta" ||
-            (item.kind === "event" && item.event.type !== "thread.deleted")
-          ) {
-            events.push(item);
-            continue;
+        if (catchUp.length > 0) {
+          if (!completes && wasAwaitingCompletion) {
+            // A warm resume keeps its "live" status until it learns it is behind.
+            yield* SubscriptionRef.updateSome(state, (current) =>
+              current.status === "live"
+                ? Option.some({ ...current, status: "synchronizing" as const })
+                : Option.none(),
+            );
+            return [] as ReadonlyArray<BotSettingsRequestStreamItem>;
           }
-          // Pass completeCatchUp rather than clearing awaitingCompletion early, so a clean
-          // catch-up still publishes "live" in one change while a failed delta stays "synchronizing".
-          if (yield* applyEventsLocked(events, live, item.kind === "synchronized")) {
-            resyncing = true;
+          const items = catchUp;
+          catchUp = [];
+          let live = !wasAwaitingCompletion;
+          let events: SequencedItem[] = [];
+          for (const item of items) {
+            if (
+              item.kind === "unknown-event" ||
+              item.kind === "text-delta" ||
+              (item.kind === "event" && item.event.type !== "thread.deleted")
+            ) {
+              events.push(item);
+              continue;
+            }
+            // Pass completeCatchUp rather than clearing awaitingCompletion early, so a clean
+            // catch-up still publishes "live" in one change while a failed delta stays "synchronizing".
+            if (yield* applyEventsLocked(events, live, item.kind === "synchronized")) {
+              resyncing = true;
+              events = [];
+              break;
+            }
             events = [];
-            break;
+            yield* applyItemLocked(item);
+            if (item.kind === "synchronized") live = true;
           }
-          events = [];
-          yield* applyItemLocked(item);
-          if (item.kind === "synchronized") live = true;
+          if (!resyncing) {
+            resyncing = yield* applyEventsLocked(events, live);
+          }
+          if (resyncing) {
+            attempt = undefined;
+            yield* Ref.set(awaitingCompletion, true);
+          }
+          yield* remember;
         }
-        if (!resyncing) {
-          resyncing = yield* applyEventsLocked(events, live);
+        if (liveBotSettingsRequests.length === 0 || resyncing) {
+          return [] as ReadonlyArray<BotSettingsRequestStreamItem>;
         }
-        if (resyncing) {
-          attempt = undefined;
-          yield* Ref.set(awaitingCompletion, true);
-        }
-        yield* remember;
+        const owns = resumeCache === undefined || resumeCache.owner === owner;
+        if (!owns) return [] as ReadonlyArray<BotSettingsRequestStreamItem>;
+        const latest = yield* SubscriptionRef.get(state);
+        return latest.status === "deleted"
+          ? ([] as ReadonlyArray<BotSettingsRequestStreamItem>)
+          : liveBotSettingsRequests;
       }),
     );
+    if (deliverableBotSettingsRequests.length > 0) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      let listenerFailures = 0;
+      for (const request of deliverableBotSettingsRequests) {
+        receiveBotSettingsRequest(environmentId, threadId, request, nowMs, () => {
+          listenerFailures += 1;
+        });
+      }
+      if (listenerFailures > 0) {
+        yield* Effect.logWarning("Bot settings navigation listener failed.");
+      }
+    }
   });
 
   const loadEarlier: ThreadHistoryController.ThreadHistoryHandler["loadEarlier"] = Effect.fn(
@@ -1615,6 +1656,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               acceptDedupedBodies: true as const,
               ...(acceptTextDeltas ? { acceptTextDeltas: true as const } : {}),
               acceptCompactItemBodies: true as const,
+              acceptBotSettingsRequests: true as const,
             };
             attempt = input;
             return input;
@@ -1706,6 +1748,7 @@ function threadStateChanges(
     environmentRemovals(environmentId).pipe(
       Stream.tap(() =>
         Effect.sync(() => {
+          clearBotSettingsNavigationForEnvironment(environmentId);
           if (resumeCache !== undefined) {
             resumeCache.snapshot = undefined;
             resumeCache.owner = undefined;
