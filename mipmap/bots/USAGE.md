@@ -1,6 +1,12 @@
 # Using Bots in Ultra
 
-Use a Bot when you expect to give the same specialist work again. You can start with a conversation and add a schedule later.
+Use a Bot for a job you expect to repeat. Describe it in any regular Ultra thread with permission to manage Bots.
+
+> Create a Bot called Joker that tells me a different short joke every six hours. Keep its conversation going so it can avoid repeats. Don't run it now. Tell me what you set up.
+
+Ultra can save the Bot, attach an interval and check the result in that conversation. To change it later, try **“Move Joker to every Friday at noon instead. Show me its next run.”** Ask for the date and time zone if the host is in another region.
+
+You can check the result under **Settings → Bots**. The **Scheduled tasks** page lists standalone tasks. Each Bot keeps its own triggers and run history on the Bots page.
 
 ## Find a specialist
 
@@ -14,8 +20,8 @@ To run a Bot yourself, open **New Thread**, type `@` and select its name, or use
 
 ## Give a Bot a job
 
-1. Open the Bots section in Settings and choose **New Bot**. Give it a name and a short description. For example, _Prism_ could have the description _Sets WLED scenes for the patio lights at home_. This helps Ultra find it even if you forget its name.
-2. Put the recurring responsibility in **Standing instructions**. Put specific requests in a manual assignment or in the relevant trigger.
+1. Open **Settings → Bots → New Bot** and choose a name. For example, call your lighting specialist _Prism_.
+2. Put the recurring responsibility in **Standing instructions**, such as _Set the WLED patio lights to the evening scene at sunset_. Put specific requests in a manual assignment or in the relevant trigger.
 3. Choose **Add trigger** for each automatic wake-up. Give each one a recognizable name, or let Ultra generate one from its timing. Leave the trigger list empty for an on-demand Bot.
 4. Review **Run settings**. Choose the project, model, approval mode and conversation behavior. Assigned skills tell the Bot which skills to use. Install those skills on each execution host. They grant no extra permissions.
 5. Save the Bot. Check its trigger list and next run, then try **Run now**. Open **History** to check the actual response. Successful dispatch alone cannot tell you whether the Bot accomplished its goal.
@@ -47,4 +53,6 @@ If a host loses connectivity, its changes wait for a successful sync. If a sched
 
 ## What search uses
 
-When semantic discovery is configured, Ultra sends the search phrase and short catalog fields to TypeSafe Jev. These include names, descriptions, assigned skill names and trigger titles. A project title can supply context for an otherwise empty entry. Keep sensitive details out of these fields. Ultra leaves standing instructions, trigger assignments, webhook credentials and conversations out of that search request. Text matching remains available when Jev is unavailable.
+Ultra maintains a private search summary in the background. The host uses its configured text generation model to summarize the job, including standing instructions, assigned skills and trigger assignments. When the job changes, Ultra stops using the old summary and generates a new one. You can still find a Bot by name while the update is pending. There is no description field to maintain.
+
+For semantic search, each participating host sends the search phrase, generated summary, Bot name, skill names and trigger titles to TypeSafe Jev. A project title can supply context for an otherwise empty entry. The search request excludes raw instructions, assignments, webhook credentials and conversations. Keep sensitive material out of job text and titles. If Jev is unavailable, Ultra falls back to text matching.
