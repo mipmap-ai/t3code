@@ -624,6 +624,9 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       FORCE_COLOR: "0",
       NO_COLOR: "1",
     };
+    // Older registrations may omit their version. A recorded mismatch always needs a handover.
+    const compatible = (file: typeof AgentDeviceDaemonFile.Type) =>
+      file.version === undefined || file.version === AGENT_DEVICE_VERSION;
     const toEndpoint = (
       file: typeof AgentDeviceDaemonFile.Type,
     ): DeviceHost.AgentDeviceEndpoint => ({
@@ -644,9 +647,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         );
     if (existing._tag === "Some") {
       const alive = yield* daemonAnswersHealth(existing.value.httpPort);
-      const samePin =
-        existing.value.version === undefined || existing.value.version === AGENT_DEVICE_VERSION;
-      if (alive && samePin) return toEndpoint(existing.value);
+      if (alive && compatible(existing.value)) return toEndpoint(existing.value);
       // A live daemon from another pin may speak another RPC protocol. Keep its registration so
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
@@ -661,14 +662,27 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         timeoutBehavior: "timedOutResult",
       })
       .pipe(Effect.result);
-    // A failed run can stop the previous daemon and leave its file. Keep that registration
-    // only while it still answers; a successful run has published the endpoint it reached.
+    // The CLI can leave a busy daemon running. Keep that session intact, but never route
+    // a new request to a different version, even if it still answers /health.
+    const afterHandover = (file: typeof AgentDeviceDaemonFile.Type) =>
+      compatible(file)
+        ? Effect.succeed(toEndpoint(file))
+        : Effect.fail(
+            new DeviceHost.AgentDeviceStartError({
+              hostId,
+              stateDir,
+              exitCode: null,
+              reason: "daemon_version_mismatch",
+              cause: new Error("The registered device service still has a different version."),
+            }),
+          );
+    // A failed run may have stopped a daemon without removing its registration.
     const started = yield* readDaemonFile().pipe(Effect.option);
     if (started._tag === "Some") {
       const runSucceeded =
         runResult._tag === "Success" && !runResult.success.timedOut && runResult.success.code === 0;
       if (runSucceeded || (yield* daemonAnswersHealth(started.value.httpPort))) {
-        return toEndpoint(started.value);
+        return yield* afterHandover(started.value);
       }
     }
     if (runResult._tag === "Failure") {
@@ -718,7 +732,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + DAEMON_READY_TIMEOUT_MS;
     while (true) {
       const file = yield* readDaemonFile().pipe(Effect.option);
-      if (file._tag === "Some") return toEndpoint(file.value);
+      if (file._tag === "Some") return yield* afterHandover(file.value);
       if ((yield* Clock.currentTimeMillis) > deadline) {
         return yield* new DeviceHost.DeviceHostTimeoutError({
           hostId,
