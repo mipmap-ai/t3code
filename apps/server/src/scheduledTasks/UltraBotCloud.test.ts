@@ -15,6 +15,7 @@ import {
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Mac from "effect/crypto/Mac";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -171,6 +172,7 @@ function makeHarness(options?: {
   readonly cloud?: UltraBotCloud.UltraBotCloudClient | null;
   readonly policy?: ManagedPolicyDocument;
   readonly onLaunch?: () => Effect.Effect<void>;
+  readonly onReadOrigin?: Effect.Effect<void>;
   readonly threadManagement?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
 }) {
   return Effect.gen(function* () {
@@ -184,7 +186,9 @@ function makeHarness(options?: {
       ManagedPolicy.layerTest(options?.policy),
       Layer.succeed(
         ScheduledTaskService.ScheduledTaskWebhookOrigin,
-        Effect.succeed({ relayHookBaseUrl: "https://relay.example/v1/hooks/0123456789abcdef" }),
+        (options?.onReadOrigin ?? Effect.void).pipe(
+          Effect.as({ relayHookBaseUrl: "https://relay.example/v1/hooks/0123456789abcdef" }),
+        ),
       ),
       Layer.succeed(UltraBotCloud.UltraBotCloud, options?.cloud ?? null),
       Layer.succeed(
@@ -2141,6 +2145,10 @@ it.effect(
       let launchEntered = yield* Deferred.make<void>();
       let releaseLaunch = yield* Deferred.make<void>();
       let blockLaunch = false;
+      const originEntered = yield* Deferred.make<void>();
+      const releaseOrigin = yield* Deferred.make<void>();
+      let pauseFinalLookup = false;
+      let originReadsToPause = 0;
 
       const recorder: MockCloudRecorder = {
         syncs: [],
@@ -2155,6 +2163,13 @@ it.effect(
       const mockCloud = makeMockCloud(recorder);
       const { deps, launches, runCloudTick } = yield* makeHarness({
         cloud: mockCloud,
+        onReadOrigin: Effect.gen(function* () {
+          if (originReadsToPause === 0) return;
+          originReadsToPause -= 1;
+          if (originReadsToPause > 0) return;
+          yield* Deferred.succeed(originEntered, undefined);
+          yield* Deferred.await(releaseOrigin);
+        }),
         onLaunch: () =>
           Effect.gen(function* () {
             if (!blockLaunch) return;
@@ -2165,6 +2180,11 @@ it.effect(
         threadManagement: {
           getThreadRecords: () =>
             Effect.gen(function* () {
+              if (pauseFinalLookup) {
+                pauseFinalLookup = false;
+                // First findTask refreshes the row, then final revalidation reads the origin.
+                originReadsToPause = 2;
+              }
               if (blockPreLaunch) {
                 blockPreLaunch = false;
                 yield* Deferred.succeed(preLaunchEntered, undefined);
@@ -2308,21 +2328,51 @@ it.effect(
         expect(yield* Ref.get(launches)).toHaveLength(0);
         expect(recorder.acks).toHaveLength(0);
 
-        // 4. Post-commit lease loss while launch is running MUST still fence successful ACK.
+        // 4. The first lease check passes, then a heartbeat rejects the lease while
+        // the final dispatch revalidation is still reading the host configuration.
+        renewAttempt = 0;
+        pauseFinalLookup = true;
+        const recheckTime = yield* DateTime.now;
+        const secondsLater = (seconds: number) =>
+          DateTime.formatIso(DateTime.add(recheckTime, { seconds }));
+        recorder.nextDispatches = [
+          {
+            dispatchId: "sched:hb-recheck",
+            taskId: "task:hb-fence",
+            botId: "bot:hb-fence",
+            kind: "scheduled",
+            scheduledFor: secondsLater(10),
+            attempt: 1,
+            leaseToken: "lease_hb_recheck_123456",
+            leaseExpiresAt: secondsLater(70),
+          },
+        ];
+        yield* TestClock.adjust("10 seconds");
+        const revalidation = yield* Effect.forkChild(runCloudTick);
+        yield* Deferred.await(originEntered);
+        yield* TestClock.adjust("20 seconds");
+        yield* Deferred.succeed(releaseOrigin, undefined);
+        yield* Fiber.join(revalidation);
+        expect(renewAttempt).toBe(2);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+        expect((yield* service.find(ScheduledTaskId.make("task:hb-fence")))?.runCount).toBe(0);
+
+        // 5. Post-commit lease loss while launch is running MUST still fence successful ACK.
         launchEntered = yield* Deferred.make<void>();
         releaseLaunch = yield* Deferred.make<void>();
         renewAttempt = 0;
         blockLaunch = true;
         recorder.nextDispatches = [
           {
-            dispatchId: "sched:hb-postcommit-4",
+            dispatchId: "sched:hb-postcommit-5",
             taskId: "task:hb-fence",
             botId: "bot:hb-fence",
             kind: "scheduled",
-            scheduledFor: "2026-07-01T12:02:30.000Z",
+            scheduledFor: secondsLater(40),
             attempt: 1,
             leaseToken: "lease_hb_postcommit_123456",
-            leaseExpiresAt: "2026-07-01T12:03:30.000Z",
+            leaseExpiresAt: secondsLater(100),
           },
         ];
         yield* TestClock.adjust("10 seconds");

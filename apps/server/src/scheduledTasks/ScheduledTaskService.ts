@@ -4987,6 +4987,7 @@ export const layer = Layer.effect(
             ).pipe(Effect.andThen(Deferred.succeed(leaseLostDeferred, reason)), Effect.asVoid);
 
           const checkLeaseLocally = Effect.gen(function* () {
+            const serverNowMs = yield* estimatedServerNowMs();
             const state = yield* Ref.get(leaseStateRef);
             if (state.lost) {
               return {
@@ -4994,7 +4995,6 @@ export const layer = Layer.effect(
                 reason: state.lostReason ?? "Cloud dispatch lease lost.",
               };
             }
-            const serverNowMs = yield* estimatedServerNowMs();
             if (
               !Number.isFinite(state.expiresAtServerMs) ||
               serverNowMs >= state.expiresAtServerMs
@@ -5229,6 +5229,24 @@ export const layer = Layer.effect(
             );
           };
 
+          // The heartbeat can reject the lease while host configuration or SQLite is
+          // being read. Check again after those awaits, without doing I/O in the transaction.
+          const ensureCurrentLease = Effect.gen(function* () {
+            const lease = yield* checkLeaseLocally;
+            if (!lease.valid) {
+              return yield* new CloudDispatchFenced({
+                kind: "lease_lost",
+                reason: lease.reason,
+              });
+            }
+            if (lease.state.consecutiveRenewFailures > 0) {
+              return yield* new CloudDispatchFenced({
+                kind: "lease_lost",
+                reason: "Cloud dispatch lease renewal failed before dispatch commitment.",
+              });
+            }
+          });
+
           const cloudDispatchFence: CloudDispatchFence = {
             dispatchId: dispatch.dispatchId,
             guardPreLaunch: <A, E, R>(
@@ -5287,21 +5305,10 @@ export const layer = Layer.effect(
                   ackOutcome: recheck.ackOutcome,
                 });
               }
+              yield* ensureCurrentLease;
             }),
             verifyInsideAdmissionTx: Effect.gen(function* () {
-              const lease = yield* checkLeaseLocally;
-              if (!lease.valid) {
-                return yield* new CloudDispatchFenced({
-                  kind: "lease_lost",
-                  reason: lease.reason,
-                });
-              }
-              if (lease.state.consecutiveRenewFailures > 0) {
-                return yield* new CloudDispatchFenced({
-                  kind: "lease_lost",
-                  reason: "Cloud dispatch lease renewal failed before webhook admission.",
-                });
-              }
+              yield* ensureCurrentLease;
               const recheck = yield* revalidateCloudDispatchInTx(dispatch, ctx).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -5328,6 +5335,7 @@ export const layer = Layer.effect(
                   ackOutcome: recheck.ackOutcome,
                 });
               }
+              yield* ensureCurrentLease;
             }),
           };
 
