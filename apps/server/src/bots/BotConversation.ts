@@ -71,6 +71,31 @@ export function isDirectUserInitiatedMessage(message: OrchestrationV2Conversatio
   );
 }
 
+// Work a job's own agent started (background commands, delegated children, its watches and
+// questions, restart/usage-limit resumes, idle compaction) reports back as server messages.
+export function isBotJobContinuation(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "workflowScript"
+    | "context"
+  >,
+): boolean {
+  return (
+    message.createdBy === "agent" &&
+    (message.creationSource === "server" || message.creationSource === "provider") &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    message.workflowScript !== true &&
+    message.context?.guest === undefined
+  );
+}
+
 type BotTurn =
   | { readonly kind: "job"; readonly instructions: string }
   | { readonly kind: "chat"; readonly bot: UltraBot; readonly source: string | null };
@@ -109,6 +134,11 @@ export const make = Effect.gen(function* () {
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)
         return yield* new ScheduledTaskError({ message: "This Bot is no longer available." });
+      if (isBotJobContinuation(message)) {
+        const [job] =
+          yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
+        if (job) return undefined;
+      }
       const bot = yield* decodeBot(chat.definition);
       if (
         !isDirectUserInitiatedMessage(message) ||
