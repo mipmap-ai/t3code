@@ -3,7 +3,9 @@ import {
   pickBalancedProject,
   resolveBalancedModelSelection,
 } from "@t3tools/client-runtime/load-balancing";
-import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
@@ -155,6 +157,12 @@ export function branchBadgeLabel(
   return null;
 }
 
+export interface AutoEnvironmentTarget {
+  readonly project: EnvironmentProject;
+  /** The branch the thread starts from on that machine. */
+  readonly branch: string | null;
+}
+
 type NewTaskFlowContextValue = {
   readonly activeNewTask: { readonly pendingKey: string | null } | null;
   readonly projectScopes: ReadonlyArray<HomeProjectScope>;
@@ -218,7 +226,13 @@ type NewTaskFlowContextValue = {
   } | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly pickAutoEnvironment: (() => Promise<EnvironmentProject | null>) | null;
-  readonly applyAutoEnvironment: (project: EnvironmentProject) => boolean;
+  /** The draft runs on Auto: the machine is picked when it is sent. */
+  readonly autoEnvironmentSelected: boolean;
+  readonly selectAutoEnvironment: () => void;
+  /** Picks a machine by hand, which also turns Auto off for new threads. */
+  readonly chooseEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
+  /** Picks Auto's machine for a send, with the base branch it has; null when none can take it. */
+  readonly resolveAutoTarget: () => Promise<AutoEnvironmentTarget | null>;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (
@@ -232,6 +246,7 @@ type NewTaskFlowContextValue = {
     metadata: TurnCommandMetadata,
     options?: {
       readonly currentCheckoutBranch?: string | null;
+      readonly autoTarget?: AutoEnvironmentTarget;
     },
   ) => QueuedThreadMessage | null;
   readonly setPrompt: (value: string) => void;
@@ -327,7 +342,11 @@ export function NewTaskFlowProvider(
     draftKey: activeDraftKey,
     submitting,
     expandedProvider,
+    autoEnvironment: draftAutoEnvironment,
   } = flowState;
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const prefersAutoEnvironment =
+    AsyncResult.isSuccess(preferences) && preferences.value.newThreadAutoEnvironment === true;
   // Continuations read the flow at use time, with the route's draft applied.
   const readFlow = (): NewTaskFlowState => {
     const stored = readNewTaskFlowState(flowKey);
@@ -839,7 +858,10 @@ export function NewTaskFlowProvider(
 
   const buildPendingTaskMessage = (
     metadata: TurnCommandMetadata,
-    options?: { readonly currentCheckoutBranch?: string | null },
+    options?: {
+      readonly currentCheckoutBranch?: string | null;
+      readonly autoTarget?: AutoEnvironmentTarget;
+    },
   ): QueuedThreadMessage | null => {
     if (!selectedProject || !selectedProjectDraftKey) {
       return null;
@@ -855,11 +877,28 @@ export function NewTaskFlowProvider(
     if ((text.length === 0 && draft.attachments.length === 0) || !draftModelSelection) {
       return null;
     }
+    // Auto's machine replaces the draft's when it picked another one.
+    const autoTarget =
+      options?.autoTarget !== undefined &&
+      options.autoTarget.project.environmentId !== selectedProject.environmentId
+        ? options.autoTarget
+        : undefined;
+    const destination = autoTarget?.project ?? selectedProject;
+    const modelSelection =
+      autoTarget === undefined
+        ? draftModelSelection
+        : resolveBalancedModelSelection({
+            selection: draftModelSelection,
+            sourceProviders: serverConfigs.get(selectedProject.environmentId)?.providers ?? [],
+            targetProviders: serverConfigs.get(destination.environmentId)?.providers ?? [],
+            targetSettings: serverConfigs.get(destination.environmentId)?.settings,
+            targetProjectId: destination.id,
+          });
     if (
       threadContextsOutsideEnvironment({
         text: draft.text,
         records: draft.context?.records ?? [],
-        environmentId: selectedProject.environmentId,
+        environmentId: destination.environmentId,
         linkedEnvironments,
       }).length > 0
     ) {
@@ -868,14 +907,14 @@ export function NewTaskFlowProvider(
     const workspaceSelection = resolveWorkspaceSelection(draft.workspaceSelection);
     const mode = workspaceSelection.mode;
     return {
-      environmentId: selectedProject.environmentId,
+      environmentId: destination.environmentId,
       threadId: ThreadId.make(metadata.threadId),
       messageId: MessageId.make(metadata.messageId),
       commandId: CommandId.make(metadata.commandId),
       text,
       attachments: draft.attachments,
       context: draft.context,
-      modelSelection: draftModelSelection,
+      modelSelection,
       runtimeMode: resolveNewThreadRuntimeMode(
         draft.runtimeMode,
         defaultRuntimeMode,
@@ -883,19 +922,21 @@ export function NewTaskFlowProvider(
       ),
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
       creation: {
-        projectId: selectedProject.id,
-        projectTitle: selectedProject.title,
-        projectCwd: selectedProject.workspaceRoot,
+        projectId: destination.id,
+        projectTitle: destination.title,
+        projectCwd: destination.workspaceRoot,
         workspaceMode: mode,
         ...(mode === "worktree" && workspaceSelection?.pullRequestReference
           ? { pullRequestReference: workspaceSelection.pullRequestReference }
           : {}),
         // Queued local tasks use drain-time checkout; snapshot branches only for immediate sends or explicit choices.
-        branch: resolveProjectThreadCreationBranch({
-          workspaceMode: mode,
-          selectedBranch: workspaceSelection?.branch ?? null,
-          currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
-        }),
+        branch: autoTarget
+          ? autoTarget.branch
+          : resolveProjectThreadCreationBranch({
+              workspaceMode: mode,
+              selectedBranch: workspaceSelection?.branch ?? null,
+              currentCheckoutBranch: options?.currentCheckoutBranch ?? null,
+            }),
         worktreePath: mode === "worktree" ? null : (workspaceSelection?.worktreePath ?? null),
         ...((workspaceSelection?.startFromOrigin ?? startFromOrigin)
           ? { startFromOrigin: true }
@@ -993,6 +1034,80 @@ export function NewTaskFlowProvider(
     return subscribeAppActive(() => refreshRepositoryChoices());
   }, [awaitsRepositoryChoice]);
 
+  const pickAutoEnvironment =
+    selectedProject &&
+    selectedModel &&
+    !selectedWorktreePath &&
+    attachments.length === 0 &&
+    !selectedProjectDraft.context?.records.length &&
+    !selectedProjectDraft.workspaceSelection?.pullRequestReference &&
+    (isScratchDraft
+      ? scratchEnvironments.length > 1 && !isTriagePrompt(prompt)
+      : hasSharedRepository(selectedProject, projects))
+      ? () =>
+          pickBalancedProject({
+            now: Date.now,
+            project: selectedProject,
+            ...(isScratchDraft
+              ? {
+                  openScratch: async (environmentId: EnvironmentId) => {
+                    const result = await openScratch({ environmentId, input: {} });
+                    return result._tag === "Success" ? result.value : null;
+                  },
+                }
+              : {}),
+            projects,
+            selection: selectedModel,
+            connected: new Set(
+              connectedEnvironments
+                .filter((e) => e.connectionState === "connected")
+                .map((e) => e.environmentId),
+            ),
+            config: (id) => serverConfigs.get(id),
+            read: async (environmentId, signal) => {
+              const result = await executeAtomQuery(
+                appAtomRegistry,
+                serverEnvironment.hostResources({ environmentId, input: {} }),
+                { refresh: true, reportFailure: false, signal },
+              );
+              return result._tag === "Success" ? result.value : null;
+            },
+          })
+      : null;
+  // Auto stays chosen while the draft cannot use it (a single machine, attachments, a pinned
+  // worktree); the draft just runs on its own machine until it can.
+  const autoEnvironmentSelected =
+    pickAutoEnvironment !== null && (draftAutoEnvironment ?? prefersAutoEnvironment);
+  const rememberAutoEnvironment = (value: boolean) => {
+    if (prefersAutoEnvironment === value) return;
+    void runAtomCommand(appAtomRegistry, saveMobilePreferences, {
+      newThreadAutoEnvironment: value,
+    });
+  };
+  const resolveAutoTarget = async (): Promise<AutoEnvironmentTarget | null> => {
+    const source = selectedProject;
+    if (pickAutoEnvironment === null || source === null || selectedProjectDraftKey === null)
+      return null;
+    const project = await pickAutoEnvironment();
+    if (project === null) return null;
+    const selection = resolveWorkspaceSelection(
+      getComposerDraftSnapshot(selectedProjectDraftKey).workspaceSelection,
+    );
+    if (project.environmentId === source.environmentId) {
+      return { project, branch: selection.branch };
+    }
+    // The current checkout is that machine's own; a worktree base it lacks falls back to its default.
+    if (selection.mode === "local" || selection.branch === null || project.workspaceRoot === "") {
+      return { project, branch: null };
+    }
+    const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+      environmentId: project.environmentId,
+      cwd: project.workspaceRoot,
+      name: selection.branch,
+    });
+    return { project, branch: exists === false ? null : selection.branch };
+  };
+
   const value = {
     activeNewTask,
     projectScopes,
@@ -1040,67 +1155,18 @@ export function NewTaskFlowProvider(
         ? { draftId: props.routeDraftId, kind: routeDraftResolution.kind }
         : null,
     selectEnvironment,
-    applyAutoEnvironment: (target: EnvironmentProject) => {
-      if (readFlow().projectKey !== selectedProjectKey || readFlow().draftKey !== activeDraftKey)
-        return false;
-      if (target.environmentId !== selectedEnvironmentId) {
-        if (!selectedModel) return false;
-        const resolvedModel = resolveBalancedModelSelection({
-          selection: selectedModel,
-          sourceProviders: selectedEnvironmentId
-            ? (serverConfigs.get(selectedEnvironmentId)?.providers ?? [])
-            : [],
-          targetProviders: serverConfigs.get(target.environmentId)?.providers ?? [],
-          targetSettings: serverConfigs.get(target.environmentId)?.settings,
-          targetProjectId: target.id,
-        });
-        if (isScratchDraft) setProject(target);
-        else selectEnvironment(target.environmentId, target);
-        const key = readFlow().draftKey;
-        if (key) updateComposerDraftSettings(key, { modelSelection: resolvedModel });
-      }
-      return true;
+    pickAutoEnvironment,
+    autoEnvironmentSelected,
+    selectAutoEnvironment: () => {
+      updateFlow({ autoEnvironment: true });
+      rememberAutoEnvironment(true);
     },
-    pickAutoEnvironment:
-      selectedProject &&
-      selectedModel &&
-      !selectedWorktreePath &&
-      attachments.length === 0 &&
-      !selectedProjectDraft.context?.records.length &&
-      !selectedProjectDraft.workspaceSelection?.pullRequestReference &&
-      (isScratchDraft
-        ? scratchEnvironments.length > 1 && !isTriagePrompt(prompt)
-        : hasSharedRepository(selectedProject, projects))
-        ? () =>
-            pickBalancedProject({
-              now: Date.now,
-              project: selectedProject,
-              ...(isScratchDraft
-                ? {
-                    openScratch: async (environmentId: EnvironmentId) => {
-                      const result = await openScratch({ environmentId, input: {} });
-                      return result._tag === "Success" ? result.value : null;
-                    },
-                  }
-                : {}),
-              projects,
-              selection: selectedModel,
-              connected: new Set(
-                connectedEnvironments
-                  .filter((e) => e.connectionState === "connected")
-                  .map((e) => e.environmentId),
-              ),
-              config: (id) => serverConfigs.get(id),
-              read: async (environmentId, signal) => {
-                const result = await executeAtomQuery(
-                  appAtomRegistry,
-                  serverEnvironment.hostResources({ environmentId, input: {} }),
-                  { refresh: true, reportFailure: false, signal },
-                );
-                return result._tag === "Success" ? result.value : null;
-              },
-            })
-        : null,
+    chooseEnvironment: (environmentId: EnvironmentId) => {
+      updateFlow({ autoEnvironment: false });
+      rememberAutoEnvironment(false);
+      return switchEnvironment(environmentId);
+    },
+    resolveAutoTarget,
     switchEnvironment,
     switchingToEnvironmentId,
     setSelectedModelKey,

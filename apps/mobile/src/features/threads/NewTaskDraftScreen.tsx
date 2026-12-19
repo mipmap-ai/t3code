@@ -81,7 +81,7 @@ import {
   useRemoteConnections,
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
-import { useNewTaskFlow } from "./new-task-flow-provider";
+import { type AutoEnvironmentTarget, useNewTaskFlow } from "./new-task-flow-provider";
 import {
   nextEnvironmentId,
   useHardwareKeyboardCommand,
@@ -396,11 +396,11 @@ export function NewTaskDraftScreen(props: {
   const isImportingContext = flow.draftKey ? contextImports[flow.draftKey] === true : false;
   const isComposerInteractionLocked =
     isIncomingShareTransferPending || flow.submitting || isImportingContext;
-  const { environments, selectedEnvironmentId, switchEnvironment, switchingToEnvironmentId } = flow;
+  const { environments, selectedEnvironmentId, chooseEnvironment, switchingToEnvironmentId } = flow;
   const cycleEnvironment = () => {
     if (isComposerInteractionLocked) return true;
     const next = nextEnvironmentId(environments, switchingToEnvironmentId ?? selectedEnvironmentId);
-    if (next !== null) void switchEnvironment(next);
+    if (next !== null) void chooseEnvironment(next);
     return true;
   };
   const cycleEnvironmentCommands = environments.length > 1 ? (["cycleHost"] as const) : [];
@@ -698,10 +698,31 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    let autoTarget: AutoEnvironmentTarget | undefined;
+    if (flow.autoEnvironmentSelected) {
+      // Lock the composer while Auto reads each machine's load.
+      flow.setSubmitting(true);
+      const target = await flow.resolveAutoTarget();
+      if (target === null) {
+        flow.setSubmitting(false);
+        Dialog.alert(
+          gt`No machine available`,
+          gt`Auto found no connected machine that can run this thread right now. Try again, or choose a machine.`,
+        );
+        return null;
+      }
+      if (!readEnvironmentScope(target.project.environmentId, AuthOrchestrationOperateScope)) {
+        flow.setSubmitting(false);
+        return null;
+      }
+      autoTarget = target;
+    }
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,
+      ...(autoTarget ? { autoTarget } : {}),
     });
     if (!message) {
+      flow.setSubmitting(false);
       return null;
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
@@ -773,6 +794,7 @@ export function NewTaskDraftScreen(props: {
 
   const environmentControl = (
     <DraftEnvironmentControl
+      auto={flow.autoEnvironmentSelected}
       connectionState={connectionState}
       label={selectedEnvironmentLabel}
       machineKind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
@@ -902,30 +924,44 @@ export function NewTaskDraftScreen(props: {
         />
       </View>
       <View className="min-w-0 shrink">
-        <ComposerInlineControl
-          accessibilityLabel={
-            connectionState === "connected"
-              ? gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Connected`
-              : gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Offline`
-          }
-          chevronDirection="right"
-          disabled={isComposerInteractionLocked}
-          renderIcon={(size) => (
-            <EnvironmentMachineSymbol
-              kind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
-              size={size}
-              tintColorClassName="accent-icon-muted"
-            />
-          )}
-          label={selectedEnvironmentLabel}
-          maxWidth="100%"
-          onPress={() => openContextPicker("NewTaskEnvironment")}
-          suffix={
-            connectionState === "connected" ? null : (
-              <ConnectionStatusDot state="error" pulse={false} size={6} />
-            )
-          }
-        />
+        {flow.autoEnvironmentSelected ? (
+          <ComposerInlineControl
+            accessibilityLabel={gt`Choose environment, Auto`}
+            chevronDirection="right"
+            disabled={isComposerInteractionLocked}
+            icon="bolt.circle"
+            label={gt({
+              context: "environment control, the machine is picked automatically",
+            })`Auto`}
+            maxWidth="100%"
+            onPress={() => openContextPicker("NewTaskEnvironment")}
+          />
+        ) : (
+          <ComposerInlineControl
+            accessibilityLabel={
+              connectionState === "connected"
+                ? gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Connected`
+                : gt`Choose environment, ${{ label: selectedEnvironmentLabel }}, Offline`
+            }
+            chevronDirection="right"
+            disabled={isComposerInteractionLocked}
+            renderIcon={(size) => (
+              <EnvironmentMachineSymbol
+                kind={resolveEnvironmentMachineKind(selectedEnvironmentServerConfig)}
+                size={size}
+                tintColorClassName="accent-icon-muted"
+              />
+            )}
+            label={selectedEnvironmentLabel}
+            maxWidth="100%"
+            onPress={() => openContextPicker("NewTaskEnvironment")}
+            suffix={
+              connectionState === "connected" ? null : (
+                <ConnectionStatusDot state="error" pulse={false} size={6} />
+              )
+            }
+          />
+        )}
       </View>
     </View>
   );

@@ -278,6 +278,8 @@ const Preferences = Schema.Struct({
   workingShelfEnabled: Schema.Boolean,
   boringSidebarEnabled: Schema.Boolean,
   useLastProjectForNewThreads: Schema.Boolean,
+  /** New threads start on Auto, which picks the least-loaded machine at send time. */
+  newThreadAutoEnvironment: Schema.Boolean,
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
   navigationTabOrder: Schema.Array(NavigationTabSchema),
   hiddenNavigationTabs: Schema.Array(NavigationTabSchema),
@@ -335,6 +337,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   workingShelfEnabled: true,
   boringSidebarEnabled: false,
   useLastProjectForNewThreads: true,
+  newThreadAutoEnvironment: false,
   lastThreadProject: null,
   navigationTabOrder: [],
   hiddenNavigationTabs: [],
@@ -473,6 +476,11 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Boolean,
       record.useLastProjectForNewThreads,
       DEFAULT_PREFERENCES.useLastProjectForNewThreads,
+    ),
+    newThreadAutoEnvironment: fieldOr(
+      Schema.Boolean,
+      record.newThreadAutoEnvironment,
+      DEFAULT_PREFERENCES.newThreadAutoEnvironment,
     ),
     lastThreadProject: fieldOr(
       Schema.NullOr(ThreadProjectRef),
