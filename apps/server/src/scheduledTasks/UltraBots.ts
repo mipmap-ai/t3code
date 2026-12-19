@@ -280,6 +280,40 @@ export const makeBots = Effect.gen(function* () {
     return yield* error("Cannot verify scheduling authority for this thread.");
   }, Effect.mapError(wrap));
 
+  // Each run supersedes the Bot's earlier run threads, so only the latest stays unsettled.
+  // Conversations with the Bot, pinned threads and still-running threads are left alone.
+  const settleSupersededRuns = Effect.fn("UltraBots.settleSupersededRuns")(function* (
+    botId: string,
+    latest: ThreadId,
+  ) {
+    const rows = yield* sql<{ thread_id: ThreadId }>`
+      SELECT DISTINCT b.thread_id FROM ultra_bot_runs b
+      JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id
+      WHERE b.bot_id=${botId} AND b.thread_id<>${latest}
+        AND b.thread_id NOT LIKE 'thread:bot-chat:%'
+        AND t.deleted_at IS NULL AND t.archived_at IS NULL
+        AND COALESCE(json_extract(t.payload_json,'$.settledOverride'),'')<>'settled'`;
+    for (const { thread_id: threadId } of rows) {
+      const shell = yield* threads.getThreadShell(threadId);
+      if (
+        !shell ||
+        shell.deletedAt !== null ||
+        shell.archivedAt !== null ||
+        shell.pinnedAt !== null ||
+        shell.settledOverride === "settled" ||
+        shell.activeRunId !== null
+      )
+        continue;
+      yield* threads
+        .dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`bot-superseded:${threadId}:${latest}`),
+          threadId,
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+    }
+  });
+
   const wake = Effect.fn("UltraBots.wake")(
     function* (
       id: string,
@@ -402,6 +436,7 @@ export const makeBots = Effect.gen(function* () {
             yield* sql`UPDATE ultra_bots SET thread_id=${target} WHERE id=${id}`;
         }),
       );
+      yield* settleSupersededRuns(id, target).pipe(Effect.ignore);
       return target;
     },
     (work, id) => serialized(id, work),

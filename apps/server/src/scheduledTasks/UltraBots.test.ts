@@ -636,3 +636,86 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps pinned ones", () => {
+  const settledThreads: ThreadId[] = [];
+  const pinned = new Set<ThreadId>();
+  let seq = 0;
+
+  const launchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+    launch: (input: {
+      readonly threadId: ThreadId;
+      readonly initialMessage?: { readonly messageId: MessageId };
+    }) =>
+      Effect.sync(() => {
+        seq += 1;
+        return {
+          threadId: input.threadId,
+          projection: {
+            runs: [
+              { id: RunId.make(`run-sup-${seq}`), userMessageId: input.initialMessage?.messageId },
+            ],
+          },
+        } as never;
+      }),
+  } as never);
+
+  const threadsLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    getThreadShell: (threadId: ThreadId) =>
+      Effect.succeed({
+        id: threadId,
+        projectId: PROJECT_ID,
+        deletedAt: null,
+        archivedAt: null,
+        pinnedAt: pinned.has(threadId) ? "2026-06-02T00:00:00.000Z" : null,
+        settledOverride: settledThreads.includes(threadId) ? "settled" : null,
+        activeRunId: null,
+      } as never),
+    dispatch: (command: { readonly type: string; readonly threadId: ThreadId }) =>
+      Effect.sync(() => {
+        if (command.type === "thread.settle") settledThreads.push(command.threadId);
+        return undefined as never;
+      }),
+  } as never);
+
+  const layer = Layer.mergeAll(
+    Sqlite.layerMemory,
+    launchLayer,
+    threadsLayer,
+    NodeCrypto.layerSecureRandom,
+    Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
+    Layer.succeed(UltraBotCloud, null),
+  );
+
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const bot = { ...makeBot("bot-supersede"), autoSettle: false };
+    const other = makeBot("bot-supersede-other");
+    yield* bots.command({ type: "save", create: true, bot }, noopResume);
+    yield* bots.command({ type: "save", create: true, bot: other }, noopResume);
+
+    const fire = (id: string) =>
+      Effect.gen(function* () {
+        const { threadId } = yield* bots.command(
+          { type: "run", id, assignment: "Run" },
+          noopResume,
+        );
+        yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+          VALUES(${threadId!},${PROJECT_ID},'t','codex','approval-required','plan','2026-06-02T00:00:00.000Z','2026-06-02T00:00:00.000Z','{}')`;
+        return threadId!;
+      });
+
+    const first = yield* fire(bot.id);
+    const otherThread = yield* fire(other.id);
+    const second = yield* fire(bot.id);
+    pinned.add(second);
+    expect(settledThreads).toEqual([first]);
+
+    const third = yield* fire(bot.id);
+    yield* fire(bot.id);
+    expect(settledThreads).toEqual([first, third]);
+    expect(settledThreads).not.toContain(otherThread);
+  }).pipe(Effect.provide(layer));
+});
