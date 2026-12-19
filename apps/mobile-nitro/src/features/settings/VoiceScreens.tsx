@@ -132,7 +132,7 @@ function readMicPermission(): string {
 }
 
 async function saveVoiceDestination(
-  environmentId: EnvironmentId | null,
+  environmentId: EnvironmentId | "device" | null,
   m: ReturnType<typeof useMessages>,
 ) {
   try {
@@ -623,11 +623,13 @@ function EnvironmentMethodSections(props: {
 function useGrantEnvironment() {
   const presentations = [...useAtomValue(environmentPresentations.presentationsAtom).values()];
   const grant = useAtomValue(voiceGrantAtom);
-  const grantEnvironment = grant
-    ? presentations.find(
-        (entry) => entry.entry.target.environmentId === grant.destination.environmentId,
-      )
-    : undefined;
+  const destination = grant?.destination;
+  const grantEnvironment =
+    destination && destination.kind !== "device"
+      ? presentations.find(
+          (entry) => entry.entry.target.environmentId === destination.environmentId,
+        )
+      : undefined;
   return { presentations, grant, grantEnvironment };
 }
 
@@ -647,8 +649,8 @@ export function VoiceScreen() {
         <ChoiceRow
           title={m(msg("This device"))}
           description={m(msg("Audio stays on this device and is transcribed here."))}
-          selected={grant === null}
-          onPress={() => void saveVoiceDestination(null, m)}
+          selected={destination?.kind === "device"}
+          onPress={() => void saveVoiceDestination("device", m)}
         />
         {presentations.map((env) => {
           const envId = env.entry.target.environmentId;
@@ -660,12 +662,16 @@ export function VoiceScreen() {
               label={env.entry.target.label}
               displayUrl={displayUrl}
               connected={env.connection.phase === "connected"}
-              selected={grant?.destination.environmentId === envId}
+              selected={
+                destination !== null &&
+                destination.kind !== "device" &&
+                destination.environmentId === envId
+              }
               onOpenCloud={() => navigation.push("CloudVoice", { environmentId: envId })}
             />
           );
         })}
-        {grant !== null && grantEnvironment === undefined ? (
+        {grant !== null && grant.destination.kind !== "device" && grantEnvironment === undefined ? (
           <ChoiceRow
             title={m(msg("Previously selected environment"))}
             description={m(msg("No longer paired"))}
@@ -676,7 +682,7 @@ export function VoiceScreen() {
         ) : null}
       </GroupedSection>
 
-      {destination === null ? (
+      {destination === null ? null : destination.kind === "device" ? (
         <GroupedSection
           {...(localSpeechAvailable
             ? {}
@@ -824,7 +830,11 @@ export function VoiceAdvancedScreen() {
           environmentId={grantEnvironmentId}
           label={grantEnvironment.entry.target.label}
           cloudCapable={grantCloudCapable}
-          activeKind={grant?.destination.kind ?? null}
+          activeKind={
+            grant?.destination.kind === "environment" || grant?.destination.kind === "cloud"
+              ? grant.destination.kind
+              : null
+          }
           activeCloud={
             activeCloudDestination?.environmentId === grantEnvironmentId
               ? activeCloudDestination

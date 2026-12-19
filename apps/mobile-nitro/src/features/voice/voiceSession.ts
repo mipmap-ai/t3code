@@ -269,8 +269,11 @@ class GlobalVoiceSession {
       recorder: this.recorder,
       getTranscriber: () => {
         const route = appAtomRegistry.get(voiceRouteAtom);
-        if (route !== null) return route.transcriber;
-        return isLocalAppleSpeechAvailable() ? appleTranscriber : null;
+        if (route === null) return null;
+        if (route.kind === "device") {
+          return isLocalAppleSpeechAvailable() ? appleTranscriber : null;
+        }
+        return route.transcriber;
       },
       requestPermission: async () => {
         const voice = getNativeVoice();
@@ -467,7 +470,8 @@ export function useGlobalVoiceInput() {
     globalVoiceSession.getSnapshot,
   );
   const localSpeech = useLocalSpeechAvailable();
-  const isAvailable = route !== null ? route.transcriber !== null : localSpeech;
+  const isAvailable =
+    route === null ? false : route.kind === "device" ? localSpeech : route.transcriber !== null;
   return {
     ...snapshot,
     isAvailable,

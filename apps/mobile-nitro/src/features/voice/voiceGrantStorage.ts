@@ -7,9 +7,15 @@ const KEY = "t3code.voice.audio-grant.v1";
 // Both Keychain and cache marker must name the same grant; clearing either revokes it on relaunch.
 const MARKER_FILE = "voice-audio-grant-id";
 
+const MobileVoiceDestination = Schema.Union([
+  VoiceTranscriptionDestination,
+  Schema.Struct({ kind: Schema.Literal("device") }),
+]);
+export type MobileVoiceDestination = typeof MobileVoiceDestination.Type;
+
 const Grant = Schema.Struct({
   id: Schema.NonEmptyString,
-  destination: VoiceTranscriptionDestination,
+  destination: MobileVoiceDestination,
 });
 export type VoiceGrant = typeof Grant.Type;
 const decodeGrant = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.NullOr(Grant)));

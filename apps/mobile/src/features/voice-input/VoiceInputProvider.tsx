@@ -68,9 +68,12 @@ export const localVoiceTranscriberAtom = makePermissionStatusAtom<
 
 const voiceInputAvailableAtom = Atom.make((get) => {
   const route = get(voiceRouteAtom);
-  if (route) return route.transcriber !== null;
-  const transcriber = get(localVoiceTranscriberAtom);
-  return transcriber !== null && transcriber !== "checking";
+  if (!route) return false;
+  if (route.kind === "device") {
+    const transcriber = get(localVoiceTranscriberAtom);
+    return transcriber !== null && transcriber !== "checking";
+  }
+  return route.transcriber !== null;
 });
 
 /**
@@ -91,7 +94,10 @@ export const voiceInputAtom = Atom.make((get) => {
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
-    getDestination: () => (registry.get(voiceRouteAtom) === null ? "local" : "environment"),
+    getDestination: () => {
+      const route = registry.get(voiceRouteAtom);
+      return route === null || route.kind === "device" ? "local" : "environment";
+    },
     create: (destination) =>
       destination === "local"
         ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)
@@ -122,9 +128,12 @@ export const voiceInputAtom = Atom.make((get) => {
     recorder,
     getTranscriber: () => {
       const route = registry.get(voiceRouteAtom);
-      if (route) return route.transcriber;
-      const transcriber = registry.get(localVoiceTranscriberAtom);
-      return transcriber === "checking" ? null : transcriber;
+      if (!route) return null;
+      if (route.kind === "device") {
+        const transcriber = registry.get(localVoiceTranscriberAtom);
+        return transcriber === "checking" ? null : transcriber;
+      }
+      return route.transcriber;
     },
     requestPermission: permission.requestPermission,
     configureRecording: async () => {

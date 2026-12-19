@@ -36,6 +36,7 @@ import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { createEnvironmentTranscriber } from "../features/voice/environmentTranscriber.ts";
 import {
   readVoiceGrant,
+  type MobileVoiceDestination,
   type VoiceGrant,
   writeVoiceGrant,
 } from "../features/voice/voiceGrantStorage.ts";
@@ -80,19 +81,21 @@ function cloudVoiceDestination(
 }
 
 export async function chooseVoiceDestination(
-  environmentId: EnvironmentId | null,
+  environmentId: EnvironmentId | "device" | null,
   provider?: CloudSpeechProvider,
   model?: CloudSpeechModelId,
 ): Promise<void> {
   choiceRevision++;
   // A failed change must not leave the old destination armed in this session.
   appAtomRegistry.set(choice, null);
-  const destination: VoiceTranscriptionDestination | null =
+  const destination: MobileVoiceDestination | null =
     environmentId === null
       ? null
-      : provider
-        ? cloudVoiceDestination(environmentId, provider, model)
-        : { kind: "environment", environmentId };
+      : environmentId === "device"
+        ? { kind: "device" }
+        : provider
+          ? cloudVoiceDestination(environmentId, provider, model)
+          : { kind: "environment", environmentId };
   const grant: VoiceGrant | null = destination && { id: randomUUID(), destination };
   await writeVoiceGrant(grant);
   appAtomRegistry.set(choice, grant);
@@ -236,10 +239,13 @@ function makeEnvironmentTranscriber(
   });
 }
 
-// null selects on-device; a grant with no usable transcriber must never fall back silently.
+// null means unconfigured; { kind: "device" } selects on-device; a grant with no usable transcriber must never fall back silently.
 export const voiceRouteAtom = Atom.make((get) => {
   const grant = get(voiceGrantAtom);
   if (!grant) return null;
+  if (grant.destination.kind === "device") {
+    return { kind: "device" as const, transcriber: null };
+  }
   const cloud = grant.destination.kind === "cloud" ? grant.destination : undefined;
   const connectionAtom = (cloud ? cloudVoiceConnectionAtom : voiceConnectionAtom)(
     grant.destination.environmentId,
@@ -247,6 +253,7 @@ export const voiceRouteAtom = Atom.make((get) => {
   const connection = get(connectionAtom);
   const registry = get.registry;
   return {
+    kind: grant.destination.kind,
     transcriber:
       connection &&
       makeEnvironmentTranscriber(
