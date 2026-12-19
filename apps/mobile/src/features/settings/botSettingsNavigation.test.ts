@@ -317,6 +317,7 @@ describe("native bot settings navigation", () => {
           projectId: targetBot.projectId,
           modelSelection: targetBot.modelSelection,
           modelSelectionIsExplicit: true,
+          notifications: "attention" as const,
           runtimeMode: targetBot.runtimeMode,
           threadMode: targetBot.threadMode,
           autoSettle: true,
