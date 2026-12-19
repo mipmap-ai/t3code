@@ -1,3 +1,7 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture must exist before a synchronous layer build.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -424,29 +428,28 @@ describe("ShadowIdentity and ShadowServices", () => {
     assert.equal(extractMacOsBundleVersion("<plist><dict></dict></plist>", "0.1.15"), null);
   });
 
-  it.effect("reads macOS Info.plist CFBundleVersion into packaged desktop branding", () =>
-    Effect.gen(function* () {
-      const env = yield* DesktopEnvironment.DesktopEnvironment;
-      assert.equal(env.branding.buildNumber, "42");
-    }).pipe(
-      Effect.provide(
-        ShadowServices.layerDesktopEnvironment(defaultEnvironmentInput).pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              FileSystem.layerNoop({
-                readFileString: (filePath) =>
-                  filePath === "/Applications/Ultra.app/Contents/Info.plist"
-                    ? Effect.succeed(
-                        "<plist><dict><key>CFBundleVersion</key><string>42</string></dict></plist>",
-                      )
-                    : Effect.succeed(""),
-              }),
-              NodePath.layerPosix,
-              DesktopConfig.layerTest({}),
-            ),
+  it("reads macOS Info.plist CFBundleVersion synchronously into packaged desktop branding", () => {
+    const contents = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/ultra-plist-`);
+    try {
+      NodeFS.mkdirSync(`${contents}/Resources`);
+      NodeFS.writeFileSync(
+        `${contents}/Info.plist`,
+        "<plist><dict><key>CFBundleVersion</key><string>42</string></dict></plist>",
+      );
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- This layer builds before Electron "ready"; runSync fails if it ever turns async again.
+      const env = Effect.runSync(
+        DesktopEnvironment.DesktopEnvironment.pipe(
+          Effect.provide(
+            ShadowServices.layerDesktopEnvironment({
+              ...defaultEnvironmentInput,
+              resourcesPath: `${contents}/Resources`,
+            }).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({})))),
           ),
         ),
-      ),
-    ),
-  );
+      );
+      assert.equal(env.branding.buildNumber, "42");
+    } finally {
+      NodeFS.rmSync(contents, { recursive: true, force: true });
+    }
+  });
 });

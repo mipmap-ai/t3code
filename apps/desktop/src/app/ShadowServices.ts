@@ -4,6 +4,9 @@ import type {
   DesktopUpdateChannel,
   DesktopUpdateState,
 } from "@t3tools/contracts";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read before app "ready"; see readMacOsBundleVersion.
+import * as NodeFS from "node:fs";
+
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpClient from "effect/http/HttpClient";
@@ -119,6 +122,14 @@ function isAllowedLoopbackFeedOptions(options: ElectronUpdater.ElectronUpdaterFe
   return isLoopbackHttpUrl(options.url);
 }
 
+function readMacOsBundleVersion(plistPath: string, appVersion: string): string | null {
+  try {
+    return extractMacOsBundleVersion(NodeFS.readFileSync(plistPath, "utf8"), appVersion);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Shadow DesktopEnvironment: isolates default home (`~/.mipmap-desktop`), rejects ambient
  * `T3CODE_HOME` pointing to live `~/.t3`, and applies Ultra identity fields.
@@ -129,7 +140,6 @@ export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnv
     Effect.gen(function* () {
       const upstream = yield* DesktopEnvironment.DesktopEnvironment;
       const config = yield* DesktopConfig.DesktopConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
       const path = upstream.path;
       const baseDir = resolveShadowBaseDir({
         homeDirectory: upstream.homeDirectory,
@@ -143,14 +153,14 @@ export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnv
         joinPath: path.join,
         t3Home: config.t3Home,
       });
+      // Synchronous: this layer builds before app "ready", and yielding to the event loop here
+      // lets ready fire before the Clerk bridge registers its privileged scheme.
       const buildNumber =
         upstream.platform === "darwin" && upstream.isPackaged
-          ? yield* fileSystem
-              .readFileString(path.resolve(upstream.resourcesPath, "../Info.plist"))
-              .pipe(
-                Effect.map((plistXml) => extractMacOsBundleVersion(plistXml, upstream.appVersion)),
-                Effect.orElseSucceed(() => null),
-              )
+          ? readMacOsBundleVersion(
+              path.resolve(upstream.resourcesPath, "../Info.plist"),
+              upstream.appVersion,
+            )
           : null;
       const branding = resolveShadowDesktopAppBranding({
         isDevelopment: upstream.isDevelopment,
