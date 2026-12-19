@@ -138,6 +138,9 @@ function validateCloudSchedule(schedule: ScheduledTaskSchedule): string | null {
     }
     return null;
   }
+  if (schedule.type === "event") {
+    return null;
+  }
   if (schedule.signature != null) {
     const header = schedule.signature.header.trim();
     const normalizedHeader = header.toLowerCase();

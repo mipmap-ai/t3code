@@ -203,6 +203,9 @@ function describeSchedule(
   locale: string,
 ): string {
   if (task.schedule.type === "webhook") return resolve(msg("On webhook"));
+  if (task.schedule.type === "event") {
+    return resolve(msg`On event (${{ event: task.schedule.event }})`);
+  }
   if (task.schedule.type === "once") {
     const runAt = new Date(task.schedule.runAt);
     return resolve(

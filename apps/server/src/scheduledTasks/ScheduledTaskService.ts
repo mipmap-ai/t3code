@@ -43,6 +43,11 @@ import {
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
+import {
+  appendEventDetailsToPrompt,
+  createEventTriggerGuardStore,
+  type UltraBotEventDispatch,
+} from "./UltraEventTriggers.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -405,6 +410,9 @@ export class ScheduledTaskService extends Context.Service<
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
     ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>;
+    readonly triggerEvent: (
+      dispatch: UltraBotEventDispatch,
+    ) => Effect.Effect<{ readonly triggered: number; readonly skipped: number }>;
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
@@ -637,6 +645,8 @@ export const layer = Layer.effect(
     const cloud = yield* UltraBotCloud.UltraBotCloud;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const eventTriggerGuards = createEventTriggerGuardStore();
+    const runningEventTaskIds = new Set<ScheduledTaskId>();
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
     // since stopped being a repository, still carry a worktree strategy. Selected tracked
@@ -1404,7 +1414,7 @@ export const layer = Layer.effect(
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
-      trigger: "scheduled" | "manual" | "webhook" | "cloud_scheduled",
+      trigger: "scheduled" | "manual" | "webhook" | "cloud_scheduled" | "event",
       webhook?: {
         readonly deliveryId: string;
         readonly prompt: string;
@@ -1412,6 +1422,7 @@ export const layer = Layer.effect(
       },
       slot?: DateTime.DateTime,
       cloudDispatch?: CloudDispatchFence,
+      eventPrompt?: string,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1655,7 +1666,7 @@ export const layer = Layer.effect(
 
         yield* notifyChanged;
 
-        const prompt = webhook?.prompt ?? active.prompt;
+        const prompt = webhook?.prompt ?? eventPrompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -5781,6 +5792,49 @@ export const layer = Layer.effect(
       return result;
     });
 
+    const triggerEvent: ScheduledTaskService["Service"]["triggerEvent"] = Effect.fn(
+      "ScheduledTaskService.triggerEvent",
+    )(function* (dispatch) {
+      const nowMs = DateTime.toEpochMillis(yield* localNow);
+      const rows = yield* listRows().pipe(Effect.catchCause(() => Effect.succeed([])));
+      let triggered = 0;
+      let skipped = 0;
+      for (const task of rows) {
+        if (
+          !task.enabled ||
+          task.schedule.type !== "event" ||
+          task.schedule.event !== dispatch.event
+        ) {
+          continue;
+        }
+        const decision = eventTriggerGuards.check({
+          taskId: task.id,
+          schedule: task.schedule,
+          episodeKey: dispatch.episodeKey,
+          isRunning: task.lastRunStatus === "running" || runningEventTaskIds.has(task.id),
+          nowMs,
+        });
+        if (!decision.allow) {
+          skipped += 1;
+          continue;
+        }
+        eventTriggerGuards.recordDispatched(task.id, dispatch.episodeKey, nowMs);
+        runningEventTaskIds.add(task.id);
+        triggered += 1;
+        const prompt = appendEventDetailsToPrompt(task.prompt, dispatch.details);
+        yield* runTask(task, "event", undefined, undefined, undefined, prompt).pipe(
+          Effect.catchCause(() => Effect.void),
+          Effect.ensuring(
+            Effect.sync(() => {
+              runningEventTaskIds.delete(task.id);
+            }),
+          ),
+          Effect.forkIn(serviceScope),
+        );
+      }
+      return { triggered, skipped };
+    });
+
     return ScheduledTaskService.of({
       botCommand,
       botAuthority: bots.authority,
@@ -5799,6 +5853,7 @@ export const layer = Layer.effect(
       listWebhookDeliveries,
       getWebhookDelivery,
       triggerWebhook,
+      triggerEvent,
     });
   }),
 );

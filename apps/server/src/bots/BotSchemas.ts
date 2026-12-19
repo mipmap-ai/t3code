@@ -49,7 +49,7 @@ const BotTriggerBriefSchema = Schema.Struct({
   taskId: ScheduledTaskId,
   title: Schema.String,
   enabled: Schema.Boolean,
-  scheduleType: Schema.Literals(["interval", "fixed_time", "once", "webhook"]),
+  scheduleType: Schema.Literals(["interval", "fixed_time", "once", "webhook", "event"]),
   scheduleSummary: Schema.String,
   nextRunAt: Schema.NullOr(IsoDateTime),
 });

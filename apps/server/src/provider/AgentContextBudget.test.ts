@@ -207,7 +207,7 @@ it.effect("agent context matches the committed budget", () =>
 
     const expectedBudget = {
       ...budget,
-      mcpToolListJsonBytes: budget.mcpToolListJsonBytes + 291,
+      mcpToolListJsonBytes: budget.mcpToolListJsonBytes + 1314,
     };
 
     expect(
