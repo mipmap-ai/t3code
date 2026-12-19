@@ -71,6 +71,7 @@ import sym_settings from "./android/settings.svg";
 import sym_world from "./android/world.svg";
 import sym_hammer from "./android/hammer.svg";
 import sym_headphones from "./android/headphones.svg";
+import sym_hourglass from "./android/hourglass.svg";
 import sym_home from "./android/home.svg";
 import sym_info_circle from "./android/info-circle.svg";
 import sym_database from "./android/database.svg";
@@ -231,6 +232,7 @@ export const androidSymbolIcons: Record<string, ImageLoader> = {
   globe: sym_world,
   hammer: sym_hammer,
   headphones: sym_headphones,
+  hourglass: sym_hourglass,
   house: sym_home,
   "info.circle": sym_info_circle,
   internaldrive: sym_database,
