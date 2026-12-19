@@ -34,7 +34,7 @@ export interface BotTriggerBrief {
   readonly taskId: ScheduledTaskId;
   readonly title: string;
   readonly enabled: boolean;
-  readonly scheduleType: "interval" | "fixed_time" | "once" | "webhook";
+  readonly scheduleType: "interval" | "fixed_time" | "once" | "webhook" | "event";
   readonly scheduleSummary: string;
   readonly nextRunAt: IsoDateTime | null;
 }

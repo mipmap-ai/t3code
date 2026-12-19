@@ -208,6 +208,7 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
     listWebhookDeliveries: () => Effect.die("unused in this test"),
     getWebhookDelivery: () => Effect.die("unused in this test"),
     triggerWebhook: () => Effect.die("unused in this test"),
+    triggerEvent: () => Effect.succeed({ triggered: 0, skipped: 0 }),
   }),
 );
 

@@ -1,6 +1,9 @@
 import {
+  DEFAULT_EVENT_COOLDOWN_SECONDS,
   isWebhookDedupeTemplate,
+  MAX_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
+  MIN_EVENT_COOLDOWN_SECONDS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ScheduledTaskId,
   type OrchestrationV2CreationSource,
@@ -10,6 +13,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type ScheduledTaskWebhookSignature,
   type UltraBot,
+  type UltraBotEventType,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
@@ -25,7 +29,7 @@ import {
   type WebhookFilterDraft,
 } from "./scheduledTaskWebhook.ts";
 
-export type BotTriggerMode = "interval" | "fixed" | "once" | "webhook";
+export type BotTriggerMode = "interval" | "fixed" | "once" | "webhook" | "event";
 export type BotIntervalUnit = "minutes" | "hours" | "days";
 
 export const BOT_INTERVAL_UNIT_MINUTES: Record<BotIntervalUnit, number> = {
@@ -116,6 +120,8 @@ export interface BotTriggerDraft {
   readonly savedCoalesceWindowSeconds?: string | undefined;
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
+  readonly eventName?: UltraBotEventType | undefined;
+  readonly eventCooldownSeconds?: string | undefined;
 }
 
 /** Formats a Date as a local `YYYY-MM-DDTHH:MM` value (browser/device time zone). */
@@ -232,6 +238,8 @@ export function createEmptyBotTriggerDraft(
     savedCoalesceWindowSeconds: "",
     filters: [],
     savedFilters: [],
+    eventName: "host.disk.low",
+    eventCooldownSeconds: String(DEFAULT_EVENT_COOLDOWN_SECONDS),
   };
 }
 
@@ -319,6 +327,11 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     savedCoalesceWindowSeconds: coalesceWindowSeconds,
     filters,
     savedFilters: filters,
+    eventName: schedule.type === "event" ? schedule.event : "host.disk.low",
+    eventCooldownSeconds:
+      schedule.type === "event" && schedule.cooldownSeconds !== undefined
+        ? String(schedule.cooldownSeconds)
+        : String(DEFAULT_EVENT_COOLDOWN_SECONDS),
   };
 }
 
@@ -421,6 +434,22 @@ export function validateBotTriggerDraft(
       draft.persisted && saved !== null && toLocalDateTimeInput(saved) === draft.runAt;
     if (options?.nowMs !== undefined && !unchangedSaved && instant.getTime() <= options.nowMs) {
       return resolve(msg("Pick a date and time in the future."));
+    }
+    return null;
+  }
+  if (draft.mode === "event") {
+    const cooldownRaw = (draft.eventCooldownSeconds ?? "").trim();
+    if (cooldownRaw) {
+      const parsed = Number(cooldownRaw);
+      if (
+        !Number.isInteger(parsed) ||
+        parsed < MIN_EVENT_COOLDOWN_SECONDS ||
+        parsed > MAX_EVENT_COOLDOWN_SECONDS
+      ) {
+        return resolve(
+          msg`Cooldown must be whole seconds from ${{ min: MIN_EVENT_COOLDOWN_SECONDS }} to ${{ max: MAX_EVENT_COOLDOWN_SECONDS }}.`,
+        );
+      }
     }
     return null;
   }
@@ -543,6 +572,23 @@ export function botTriggerScheduleFromDraft(
       return { type: "once", runAt: draft.savedRunAt };
     }
     return { type: "once", runAt: instant.toISOString() };
+  }
+  if (draft.mode === "event") {
+    const cooldownRaw = (draft.eventCooldownSeconds ?? "").trim();
+    const cooldownSeconds = cooldownRaw ? Number(cooldownRaw) : undefined;
+    if (
+      cooldownSeconds !== undefined &&
+      (!Number.isInteger(cooldownSeconds) ||
+        cooldownSeconds < MIN_EVENT_COOLDOWN_SECONDS ||
+        cooldownSeconds > MAX_EVENT_COOLDOWN_SECONDS)
+    ) {
+      return null;
+    }
+    return {
+      type: "event",
+      event: draft.eventName ?? "host.disk.low",
+      ...(cooldownSeconds !== undefined ? { cooldownSeconds } : {}),
+    };
   }
   const maxDeliveryAgeMinutes = parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes);
   if (maxDeliveryAgeMinutes === undefined) return null;
@@ -836,6 +882,15 @@ export function computeBotTriggerForecast(
     };
   }
 
+  if (draft.mode === "event") {
+    return {
+      runs: [],
+      summary: resolve(msg`On event · ${{ event: draft.eventName ?? "host.disk.low" }}`),
+      cadenceHint: resolve(msg("Runs when this Ultra event fires")),
+      error,
+    };
+  }
+
   return {
     runs: [],
     summary: resolve(msg("On webhook request")),
@@ -1014,7 +1069,7 @@ export function computeBotTriggerActivePreview(
       ? "error"
       : !options.botEnabled || !draft.enabled
         ? "paused"
-        : draft.mode === "webhook"
+        : draft.mode === "webhook" || draft.mode === "event"
           ? "webhook"
           : slots.length > 0
             ? "runs"

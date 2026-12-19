@@ -18,9 +18,12 @@ import {
   scheduleTimeZoneLabel,
 } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import {
+  DEFAULT_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
+  ULTRA_BOT_EVENT_TYPES,
   type EnvironmentId,
   type ScheduledTask,
+  type UltraBotEventType,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
@@ -31,6 +34,7 @@ import {
   RepeatIcon,
   SlidersHorizontalIcon,
   WebhookIcon,
+  ZapIcon,
 } from "lucide-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 
@@ -282,6 +286,10 @@ export function BotTriggerDraftEditor({
                 <WebhookIcon className="size-3.5" />
                 <T>Webhook</T>
               </Toggle>
+              <Toggle value="event">
+                <ZapIcon className="size-3.5" />
+                <T>Event</T>
+              </Toggle>
             </ToggleGroup>
 
             {draft.mode === "interval" ? (
@@ -462,6 +470,55 @@ export function BotTriggerDraftEditor({
                   onChange={(event) => patch({ runAt: event.target.value })}
                 />
               </TriggerField>
+            ) : null}
+
+            {draft.mode === "event" ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-foreground">
+                    <T>Ultra event</T>
+                  </label>
+                  <Select
+                    value={draft.eventName ?? "host.disk.low"}
+                    onValueChange={(value) => {
+                      if (!value) return;
+                      patch({ eventName: value as UltraBotEventType });
+                    }}
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {ULTRA_BOT_EVENT_TYPES.map((eventType) => (
+                        <SelectItem key={eventType} value={eventType}>
+                          {eventType === "host.disk.low"
+                            ? gt`Low disk space (host.disk.low)`
+                            : eventType}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-foreground">
+                    <T>Cooldown (seconds)</T>
+                  </label>
+                  <Input
+                    type="number"
+                    min={60}
+                    max={86400}
+                    value={draft.eventCooldownSeconds ?? String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+                    onChange={(event) => patch({ eventCooldownSeconds: event.target.value })}
+                    placeholder={String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Fires once per episode with single-flight protection and this minimum cooldown
+                      between runs.
+                    </T>
+                  </p>
+                </div>
+              </div>
             ) : null}
 
             {draft.mode === "webhook" ? (

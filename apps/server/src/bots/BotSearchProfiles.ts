@@ -360,6 +360,12 @@ function canonicalizeSchedule(schedule: ScheduledTaskSchedule): Record<string, u
         signatureHeader: sanitizeWebhookHeaderName(schedule.signature?.header),
         filters: (schedule.filters ?? []).map((filter) => canonicalizeFilter(filter)),
       };
+    case "event":
+      return {
+        type: "event",
+        event: schedule.event,
+        cooldownSeconds: schedule.cooldownSeconds ?? null,
+      };
   }
 }
 
@@ -454,6 +460,8 @@ function summarizeScheduleForEvidence(schedule: ScheduledTaskSchedule): string {
       const header = sanitizeWebhookHeaderName(schedule.signature?.header);
       return header ? `webhook (signed via ${header})` : "webhook";
     }
+    case "event":
+      return `event (${schedule.event})`;
   }
 }
 

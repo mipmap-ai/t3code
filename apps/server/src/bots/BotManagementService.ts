@@ -254,6 +254,8 @@ function summarizeSchedule(schedule: ScheduledTaskSchedule): string {
       return `once at ${schedule.runAt}`;
     case "webhook":
       return schedule.signature !== null ? "webhook (signed)" : "webhook";
+    case "event":
+      return `event (${schedule.event})`;
   }
 }
 

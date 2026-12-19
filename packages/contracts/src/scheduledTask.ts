@@ -207,12 +207,36 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",
 });
 
+export const ULTRA_BOT_EVENT_TYPES = ["host.disk.low"] as const;
+export const UltraBotEventType = Schema.Literals(ULTRA_BOT_EVENT_TYPES);
+export type UltraBotEventType = typeof UltraBotEventType.Type;
+
+export const DEFAULT_EVENT_COOLDOWN_SECONDS = 30 * 60;
+export const MIN_EVENT_COOLDOWN_SECONDS = 60;
+export const MAX_EVENT_COOLDOWN_SECONDS = 24 * 60 * 60;
+
+const EventCooldownSeconds = Schema.Int.check(
+  Schema.isBetween({ minimum: MIN_EVENT_COOLDOWN_SECONDS, maximum: MAX_EVENT_COOLDOWN_SECONDS }),
+).annotate({
+  description: "Minimum seconds between runs for this event trigger. Default: 1800 (30 min).",
+});
+
+export const ScheduledTaskEventSchedule = Schema.Struct({
+  type: Schema.Literal("event"),
+  event: UltraBotEventType,
+  cooldownSeconds: Schema.optional(EventCooldownSeconds),
+}).annotate({
+  description: "Run when a native Ultra event fires (such as host.disk.low).",
+});
+export type ScheduledTaskEventSchedule = typeof ScheduledTaskEventSchedule.Type;
+
 /** Accept legacy sub-minute schedules so users can still manage them. */
 export const ScheduledTaskSchedule = Schema.Union([
   ScheduledTaskIntervalSchedule,
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
   ScheduledTaskWebhookSchedule,
+  ScheduledTaskEventSchedule,
 ]);
 export type ScheduledTaskSchedule = typeof ScheduledTaskSchedule.Type;
 
@@ -228,6 +252,7 @@ export const ScheduledTaskUpsertSchedule = Schema.Union([
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
   ScheduledTaskUpsertWebhookSchedule,
+  ScheduledTaskEventSchedule,
 ]);
 export type ScheduledTaskUpsertSchedule = typeof ScheduledTaskUpsertSchedule.Type;
 
