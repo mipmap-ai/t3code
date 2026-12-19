@@ -39,6 +39,7 @@ import * as DesktopApp from "./app/DesktopApp.ts";
 import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
+import * as DesktopDpopKeyStore from "./app/DesktopDpopKeyStore.ts";
 import * as DesktopClerk from "./app/DesktopClerk.ts";
 import * as DesktopCustomFrontend from "./app/DesktopCustomFrontend.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
@@ -178,6 +179,7 @@ const layerDesktopFoundation = Layer.mergeAll(
   DesktopAppSettings.layer,
   DesktopClientSettings.layer,
   DesktopConnectionCatalogStore.layer.pipe(Layer.provideMerge(DesktopSavedEnvironments.layer)),
+  DesktopDpopKeyStore.layer,
   DesktopAssets.layer,
   DesktopPrimaryPaste.layer,
   DesktopClockFormat.layer,

@@ -206,6 +206,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       IpcChannels.SET_CONNECTION_CATALOG_CHANNEL,
       sshTunnelClaim === undefined ? catalog : { catalog, sshTunnelClaim },
     ),
+  getDpopProofKey: (keyId) => ipcRenderer.invoke(IpcChannels.GET_DPOP_PROOF_KEY_CHANNEL, keyId),
+  createDpopProofKey: (keyId, privateJwk) =>
+    ipcRenderer.invoke(IpcChannels.CREATE_DPOP_PROOF_KEY_CHANNEL, { keyId, privateJwk }),
   discoverSshHosts: () => ipcRenderer.invoke(IpcChannels.DISCOVER_SSH_HOSTS_CHANNEL),
   resolveSshHost: (alias) => ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_HOST_CHANNEL, alias),
   ensureSshEnvironment: async (target, options) =>
