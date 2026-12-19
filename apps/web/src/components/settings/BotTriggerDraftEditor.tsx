@@ -493,12 +493,27 @@ export function BotTriggerDraftEditor({
                         <SelectItem key={eventType} value={eventType}>
                           {eventType === "host.disk.low"
                             ? gt`Low disk space (host.disk.low)`
-                            : eventType}
+                            : eventType === "git.remote_ref.updated"
+                              ? gt`Git remote ref updated (git.remote_ref.updated)`
+                              : eventType}
                         </SelectItem>
                       ))}
                     </SelectPopup>
                   </Select>
                 </div>
+                {draft.eventName === "git.remote_ref.updated" ? (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-foreground">
+                      <T>Git ref</T>
+                    </label>
+                    <Input
+                      type="text"
+                      value={draft.eventRef ?? ""}
+                      onChange={(event) => patch({ eventRef: event.target.value })}
+                      placeholder="refs/heads/ultra"
+                    />
+                  </div>
+                ) : null}
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-foreground">
                     <T>Cooldown (seconds)</T>

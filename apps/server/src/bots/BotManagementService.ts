@@ -255,7 +255,9 @@ function summarizeSchedule(schedule: ScheduledTaskSchedule): string {
     case "webhook":
       return schedule.signature !== null ? "webhook (signed)" : "webhook";
     case "event":
-      return `event (${schedule.event})`;
+      return schedule.ref
+        ? `event (${schedule.event} · ${schedule.ref})`
+        : `event (${schedule.event})`;
   }
 }
 

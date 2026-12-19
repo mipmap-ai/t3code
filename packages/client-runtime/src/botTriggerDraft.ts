@@ -121,6 +121,7 @@ export interface BotTriggerDraft {
   readonly filters: ReadonlyArray<WebhookFilterDraft>;
   readonly savedFilters: ReadonlyArray<WebhookFilterDraft>;
   readonly eventName?: UltraBotEventType | undefined;
+  readonly eventRef?: string | undefined;
   readonly eventCooldownSeconds?: string | undefined;
 }
 
@@ -239,6 +240,7 @@ export function createEmptyBotTriggerDraft(
     filters: [],
     savedFilters: [],
     eventName: "host.disk.low",
+    eventRef: "",
     eventCooldownSeconds: String(DEFAULT_EVENT_COOLDOWN_SECONDS),
   };
 }
@@ -328,6 +330,7 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     filters,
     savedFilters: filters,
     eventName: schedule.type === "event" ? schedule.event : "host.disk.low",
+    eventRef: schedule.type === "event" ? (schedule.ref ?? "") : "",
     eventCooldownSeconds:
       schedule.type === "event" && schedule.cooldownSeconds !== undefined
         ? String(schedule.cooldownSeconds)
@@ -584,9 +587,11 @@ export function botTriggerScheduleFromDraft(
     ) {
       return null;
     }
+    const eventRef = (draft.eventRef ?? "").trim();
     return {
       type: "event",
       event: draft.eventName ?? "host.disk.low",
+      ...(eventRef ? { ref: eventRef } : {}),
       ...(cooldownSeconds !== undefined ? { cooldownSeconds } : {}),
     };
   }

@@ -122,6 +122,7 @@
       }
     ]
   ],
+  "736259fb20fd73ca": "Git ref",
   "75a0a4c349ef233d": "On demand only. Add a trigger to run this Bot automatically.",
   "790edeb7840ea5f8": ["Time · ", ["zone"]],
   "792a5a0c72dd716a": "Pick a date and time in the future.",
@@ -137,6 +138,7 @@
   "7f2c81bf240ca118": "Sök botar",
   "7f8fc58d638874cb": "Det gick inte att läsa in bottar",
   "8009e8a7a07c3320": "On webhook request",
+  "83c314849514cc25": "Git remote ref updated (git.remote_ref.updated)",
   "8402caf76310345b": ["Cooldown must be whole seconds from ", ["min"], " to ", ["max"], "."],
   "8645cbf5da1e5658": "Increase interval",
   "86df38dc79ddadb3": [

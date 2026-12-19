@@ -1,11 +1,18 @@
-import { CALM_HOST_PRESSURE, type HostPressure, ScheduledTaskId } from "@t3tools/contracts";
+import {
+  CALM_HOST_PRESSURE,
+  type HostPressure,
+  ProjectId,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
   INITIAL_DISK_LOW_EPISODE_STATE,
   advanceDiskLowEpisode,
+  advanceGitRemoteRefState,
   appendEventDetailsToPrompt,
   createEventTriggerGuardStore,
+  parseGitLsRemoteSha,
 } from "./UltraEventTriggers.ts";
 
 const GiB = 1024 ** 3;
@@ -134,5 +141,42 @@ describe("UltraEventTriggers", () => {
     expect(appendEventDetailsToPrompt("Clean disk", "Event: host.disk.low")).toBe(
       "Clean disk\n\n---\nEvent: host.disk.low",
     );
+  });
+
+  it("parses git ls-remote SHA output and fires git.remote_ref.updated only on changes", () => {
+    const sha1 = "a".repeat(40);
+    const sha2 = "b".repeat(40);
+    expect(parseGitLsRemoteSha(`${sha1}\trefs/heads/ultra\n`)).toBe(sha1);
+    expect(parseGitLsRemoteSha("")).toBeNull();
+    expect(parseGitLsRemoteSha("not-a-sha\trefs/heads/ultra\n")).toBeNull();
+
+    const projectId = ProjectId.make("proj-ultra");
+    const r1 = advanceGitRemoteRefState(new Map(), {
+      projectId,
+      ref: "refs/heads/ultra",
+      sha: sha1,
+    });
+    expect(r1.dispatch).toBeNull();
+
+    const r2 = advanceGitRemoteRefState(r1.next, {
+      projectId,
+      ref: "refs/heads/ultra",
+      sha: sha1,
+    });
+    expect(r2.dispatch).toBeNull();
+
+    const r3 = advanceGitRemoteRefState(r2.next, {
+      projectId,
+      ref: "refs/heads/ultra",
+      sha: sha2,
+    });
+    expect(r3.dispatch).not.toBeNull();
+    expect(r3.dispatch?.event).toBe("git.remote_ref.updated");
+    expect(r3.dispatch?.projectId).toBe(projectId);
+    expect(r3.dispatch?.ref).toBe("refs/heads/ultra");
+    expect(r3.dispatch?.episodeKey).toBe(
+      `git.remote_ref.updated:${projectId}:refs/heads/ultra:${sha2}`,
+    );
+    expect(r3.dispatch?.details).toContain(`New SHA: ${sha2}`);
   });
 });
