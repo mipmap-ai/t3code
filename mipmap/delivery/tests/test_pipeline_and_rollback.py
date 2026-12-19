@@ -92,6 +92,9 @@ class PipelineAndRollbackTests(unittest.TestCase):
             self.assertTrue(v1["verified"])
             self.assertEqual(v1["releaseId"], "rel-1")
             self.assertEqual(v1["bundleSha256"], res1.bundle_sha256)
+            # The fixture repo has no server migrations, so the release fails closed for ultra-host.
+            self.assertEqual(v1["migrationSafety"], "breaking")
+            self.assertIsNone(v1["additiveFromMigration"])
 
             # Release 2
             res2 = run_pipeline(
