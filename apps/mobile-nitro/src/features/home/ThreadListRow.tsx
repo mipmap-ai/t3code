@@ -403,7 +403,7 @@ type StatusEntry = {
 
 const CONNECTION_STATUS = { icon: "wifi.slash", color: (theme: Theme) => theme.muted };
 
-const STATUS_BY_STATUS: Partial<Record<ThreadListV2Status, StatusEntry>> = {
+const STATUS_BY_STATUS: Record<Exclude<ThreadListV2Status, "ready">, StatusEntry> = {
   connecting: { ...CONNECTION_STATUS, label: msg({ context: "connection status" })`Connecting` },
   reconnecting: {
     ...CONNECTION_STATUS,
@@ -429,6 +429,11 @@ const STATUS_BY_STATUS: Partial<Record<ThreadListV2Status, StatusEntry>> = {
     label: msg({ context: "thread status, its workspace is being set up" })`Setting up`,
     icon: "circle.dashed",
     color: (theme) => theme.working,
+  },
+  queued: {
+    label: msg({ context: "thread status, waiting for capacity" })`Queued`,
+    icon: "hourglass",
+    color: (theme) => theme.request,
   },
   working: {
     label: msg({ context: "thread status" })`Working`,
@@ -506,15 +511,20 @@ function threadCardStatus(
   const status = resolveThreadListV2RowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null;
-  const busy = status === "preparing" || status === "working" || status === "waiting";
+  const busy =
+    status === "preparing" || status === "queued" || status === "working" || status === "waiting";
   return {
     status,
     showsWoke,
     entry:
       status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
-        : // A completion read from rows that are still checking in can be old news.
-          (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
+        : status === "ready"
+          ? // A completion read from rows that are still checking in can be old news.
+            isUnread && !syncing
+            ? DONE_STATUS
+            : undefined
+          : STATUS_BY_STATUS[status],
     /** When the timer after the label started, or null for no timer. */
     timerStartedAt: !busy
       ? null
