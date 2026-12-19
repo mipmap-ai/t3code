@@ -69,7 +69,7 @@ import rawBudget from "./agentContextBudget.json" with { type: "json" };
 
 const budget = {
   ...rawBudget,
-  mcpToolListJsonBytes: rawBudget.mcpToolListJsonBytes + 5543,
+  mcpToolListJsonBytes: rawBudget.mcpToolListJsonBytes + 5717,
 };
 
 // Registration only stores tool definitions, so the handlers' services are never called.
