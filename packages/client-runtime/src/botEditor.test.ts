@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  ThreadId,
   type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
@@ -9,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   needsBotHostUpdate,
   activeBotPicker,
+  activeSentBotMessage,
   botMessage,
   botChoices,
   botPreset,
@@ -21,6 +23,7 @@ import {
   readBotFeatures,
   readBotSkills,
   saveBot,
+  shouldNavigateAfterBotSend,
 } from "./botEditor.ts";
 
 const first = EnvironmentId.make("first");
@@ -90,6 +93,20 @@ describe("Bot composer", () => {
     const source = { id: "t", environmentId: first, title: "Release" };
     const text = "  Review @file\n\nSource thread: my own words  ";
     expect(botMessage(bot.id, text, source)).toEqual({ type: "message", id: bot.id, text, source });
+  });
+  it("stays in the current thread on Bot sends from an existing thread, navigates from drafts, and scopes the sent-Bot chip to its owner", () => {
+    expect(shouldNavigateAfterBotSend(undefined)).toBe(true);
+    expect(shouldNavigateAfterBotSend({ id: "thread-1" })).toBe(false);
+    const sent = {
+      owner: "thread-1",
+      environmentId: first,
+      threadId: ThreadId.make("thread:bot-chat:1"),
+      botName: bot.name,
+      environment: "first",
+    };
+    expect(activeSentBotMessage(null, "thread-1")).toBeNull();
+    expect(activeSentBotMessage(sent, "thread-2")).toBeNull();
+    expect(activeSentBotMessage(sent, "thread-1")).toBe(sent);
   });
   it("groups mirrored and same-name bots across environments while keeping duplicates on one environment distinct", () => {
     const grouped = groupScopedBots(

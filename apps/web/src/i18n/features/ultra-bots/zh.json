@@ -265,6 +265,8 @@
   "e0fed759ade71a69": "Assigned skills",
   "e12425113df9129d": "在云端调度并仅分发到此主机。云端 Webhook 要求发送方已连接到 Tailscale。",
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
+  "e51b0cbeb3a47ad6": ["已发送给 ", ["name"]],
+  "e6a303e4c6bade09": "查看对话",
   "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "无机器人",
   "e8020e194fef6c8c": "Webhook",

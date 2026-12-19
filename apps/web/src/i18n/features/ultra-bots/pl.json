@@ -272,6 +272,8 @@
   "e0fed759ade71a69": "Assigned skills",
   "e12425113df9129d": "Zaplanowane w chmurze i wysyłane tylko na ten host. Webhooki w chmurze wymagają, aby nadawca był połączony z Tailscale.",
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
+  "e51b0cbeb3a47ad6": ["Wysłano do ", ["name"]],
+  "e6a303e4c6bade09": "Pokaż wątek",
   "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "Bez bota",
   "e8020e194fef6c8c": "Webhook",
