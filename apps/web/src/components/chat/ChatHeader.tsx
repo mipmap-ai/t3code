@@ -17,7 +17,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { BotIcon, ChevronDownIcon } from "lucide-react";
+import { BotIcon, ChevronDownIcon, StarIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -41,6 +41,7 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadTagsControl } from "./ThreadTagsControl";
 import { useAtomValue } from "@effect/atom-react";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -439,6 +440,12 @@ export const ChatHeader = memo(function ChatHeader({
               threadRef={activeThreadRef}
             />
           ) : null}
+          {renamingTitle === null && isServerThread ? (
+            <ChatHeaderFavoriteButton
+              environmentId={activeThreadEnvironmentId}
+              threadId={activeThreadId}
+            />
+          ) : null}
           {renamingTitle === null && activeThreadLinkOrigin ? (
             <SharedTooltipTrigger
               render={<Badge variant="info" size="sm" />}
@@ -468,6 +475,52 @@ export const ChatHeader = memo(function ChatHeader({
     </div>
   );
 });
+
+function ChatHeaderFavoriteButton({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const favoritesEnabled = useFeatureEnabled("supernovaWorkspace");
+  const favorite = useAtomValue(serverEnvironment.threadFavoritesAtom(environmentId), (entries) =>
+    entries === null ? null : entries[threadId] === true,
+  );
+  const canFavorite = useAtomValue(serverEnvironment.updateSettings.permissionAtom(environmentId));
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: true,
+  });
+  if (!favoritesEnabled || favorite === null || (!canFavorite && !favorite)) return null;
+  const label = favorite ? gt`Remove from favorites` : gt`Add to favorites`;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          data-testid="chat-header-favorite"
+          aria-pressed={favorite}
+          disabled={!canFavorite}
+          aria-label={label}
+          className={cn(
+            "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default disabled:opacity-50",
+            favorite ? "text-warning" : "text-muted-foreground hover:text-warning",
+          )}
+          onClick={() => {
+            void updateSettings({
+              environmentId,
+              input: { patch: { favoriteThreads: { [threadId]: favorite ? null : true } } },
+            });
+          }}
+        />
+      }
+      label={label}
+    >
+      <StarIcon aria-hidden className={cn("size-3.5", favorite && "fill-current")} />
+    </SharedTooltipTrigger>
+  );
+}
 
 function ChatHeaderBotBadge({
   environmentId,
