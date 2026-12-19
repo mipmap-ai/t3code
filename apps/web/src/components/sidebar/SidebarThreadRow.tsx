@@ -1,4 +1,4 @@
-import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { botColor, isBotThread, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useFeatureEnabled } from "../../featureControls";
@@ -154,6 +154,7 @@ import {
 } from "./SidebarThreadHostPressure";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
+  resolveBotThreadRowLayout,
   resolveSidebarRowLines,
   sidebarRowItemFlexClassName,
   type SidebarRowItemId,
@@ -1311,19 +1312,24 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
   });
 
+  const rowLayout = resolveBotThreadRowLayout(
+    props.layout,
+    variant === "card" && isBotThread(thread),
+  );
+
   // A spacer on the title's line takes the free space, so the title keeps its natural width.
   const titleStretches =
     variant !== "card" ||
     !(["top", "middle", "bottom"] as const).some(
       (line) =>
-        props.layout[line].some((token) => token.id === "title") &&
-        props.layout[line].some((token) => token.id === "spacer"),
+        rowLayout[line].some((token) => token.id === "title") &&
+        rowLayout[line].some((token) => token.id === "spacer"),
     );
   // Cards can let a long title wrap onto a second line; slim and folder rows stay one line.
   const titleWraps =
     variant === "card" &&
     (["top", "middle", "bottom"] as const).some((line) =>
-      props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
+      rowLayout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
   const title = isRenaming ? (
     <ThreadRenameInput
@@ -1775,11 +1781,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const titleLine =
     (["top", "middle", "bottom"] as const).find((line) =>
-      props.layout[line].some((token) => token.id === "title"),
+      rowLayout[line].some((token) => token.id === "title"),
     ) ?? "middle";
   // Under Fit, a wrapped title takes a second line only when it needs one. Same height reserves it,
   // and so does the top line, where hover controls narrow the title and would make it rewrap.
-  const titleGrows = titleWraps && titleLine !== "top" && props.layout.keepLines.length === 0;
+  const titleGrows = titleWraps && titleLine !== "top" && rowLayout.keepLines.length === 0;
   const inFolderVariant = variant !== "card" && variant !== "slim";
   // Folder and outline rows sit under a heading and draw the title themselves: the title's line
   // keeps its other items, and every other line joins one line under it.
@@ -1801,14 +1807,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? {
           lines: {
             top: [],
-            middle: withoutFolderItems(props.layout[titleLine]),
+            middle: withoutFolderItems(rowLayout[titleLine]),
             bottom: withoutStraySpacers(
               (["top", "middle", "bottom"] as const)
                 .filter((line) => line !== titleLine)
-                .flatMap((line) => withoutFolderItems(props.layout[line]))
+                .flatMap((line) => withoutFolderItems(rowLayout[line]))
                 .concat(
                   (["pullRequest", "agents"] as const).flatMap((id) =>
-                    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
+                    [...rowLayout.top, ...rowLayout.middle, ...rowLayout.bottom].filter(
                       (token) => endsOutline(token) && token.id === id,
                     ),
                   ),
@@ -1818,13 +1824,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           titleLine: "middle",
           // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
           // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+          keepLines: rowLayout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
           hasContent: (token) => nodeFor(token) !== null,
         }
       : {
-          lines: props.layout,
+          lines: rowLayout,
           titleLine,
-          keepLines: props.layout.keepLines,
+          keepLines: rowLayout.keepLines,
           hasContent: (token) => nodeFor(token) !== null,
         },
   );
@@ -1833,10 +1839,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const tokensFor = (line: "top" | "middle" | "bottom") => resolvedLines[line] ?? [];
   // A time that ends the top line sits in the status slot, where hover swaps it for row controls.
   // Read from the layout: agents folded in from another line join after it.
-  const slotTime = props.layout.top.at(-1)?.id === "time" ? props.layout.top.at(-1) : undefined;
+  const slotTime = rowLayout.top.at(-1)?.id === "time" ? rowLayout.top.at(-1) : undefined;
   const timeInStatusSlot = slotTime !== undefined;
   // A hidden time leaves the status in the corner, so a status never goes missing.
-  const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
+  const statusInSlot = timeInStatusSlot || rowLayout.hidden.some((token) => token.id === "time");
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
@@ -1866,7 +1872,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     titleLine,
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
-  const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+  const shows = (id: SidebarRowItemId) => !rowLayout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
     const outline = variant === "outline";

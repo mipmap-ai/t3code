@@ -1,5 +1,5 @@
 import { SidebarShortcuts } from "./SidebarShortcuts";
-import { BotIcon, ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, BotIcon, SettingsIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
@@ -223,6 +223,7 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 }
 
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+  const gt = useGT();
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -252,6 +253,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     closeMobileSidebar();
     void navigate({ to: "/settings" });
   };
+  const handleBotsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/bots" });
+  };
   const handlePicksClick = () => {
     closeMobileSidebar();
     void navigate({ to: "/picks" });
@@ -273,6 +278,23 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   return (
     <SidebarMenu className="flex-row items-center">
+      {!isOnUtilityPage ? (
+        <SidebarMenuItem className="shrink-0">
+          <SharedTooltipTrigger
+            render={
+              <SidebarMenuButton
+                aria-label={gt`Bots`}
+                onClick={handleBotsClick}
+                size="icon"
+                className={isMobile ? "size-11" : "size-9"}
+              >
+                <BotIcon />
+              </SidebarMenuButton>
+            }
+            label={gt`Bots`}
+          />
+        </SidebarMenuItem>
+      ) : null}
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -287,7 +309,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           mobile={isMobile}
           openPicks={openPicks}
           actions={{
-            settings: handleSettingsClick,
+            settings: undefined,
             pullRequests: pullRequestsSupported ? handlePullRequestsClick : undefined,
             issues: issuesSupported ? handleIssuesClick : undefined,
             picks: handlePicksClick,
@@ -301,18 +323,20 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         />
       )}
       {!isOnUtilityPage ? (
-        <SidebarMenuItem>
-          <SidebarMenuButton
-            onClick={() => {
-              closeMobileSidebar();
-              void navigate({ to: "/settings/bots" });
-            }}
-          >
-            <BotIcon />
-            <span>
-              <T>Bots</T>
-            </span>
-          </SidebarMenuButton>
+        <SidebarMenuItem className="shrink-0">
+          <SharedTooltipTrigger
+            render={
+              <SidebarMenuButton
+                aria-label={gt`Settings`}
+                onClick={handleSettingsClick}
+                size="icon"
+                className={isMobile ? "size-11" : "size-9"}
+              >
+                <SettingsIcon />
+              </SidebarMenuButton>
+            }
+            label={gt`Settings`}
+          />
         </SidebarMenuItem>
       ) : null}
       {isOnUtilityPage ? <SidebarTstackLoopsPill /> : null}

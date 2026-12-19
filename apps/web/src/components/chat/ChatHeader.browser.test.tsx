@@ -1,9 +1,12 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 const persisted = vi.hoisted(() => ({ title: "" }));
 const openMenu = vi.hoisted(() => vi.fn());
+const updateSettings = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" as const })));
+const favoritesState = vi.hoisted(() => ({ entries: {} as Record<string, true> }));
 vi.mock(import("../../state/session"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentScope: () => true,
@@ -17,6 +20,23 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
       return { _tag: "Success" };
     }) as never,
 }));
+vi.mock(import("../../state/use-atom-command"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useAtomCommand: (() => updateSettings) as never,
+}));
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    serverEnvironment: {
+      ...original.serverEnvironment,
+      threadFavoritesAtom: () => Atom.make(() => favoritesState.entries),
+      updateSettings: Object.assign(original.serverEnvironment.updateSettings, {
+        permissionAtom: () => Atom.make(true),
+      }),
+    },
+  };
+});
 vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
   useThreadActionMenu: () => ({ openMenu, closeMenu: () => {}, readMenu: () => null }),
 }));
@@ -24,10 +44,11 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 import { render } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, key?: string) {
   return (
     <>
       <ChatHeader
+        key={key}
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
@@ -85,3 +106,29 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
+
+it("toggles thread favorite state from the header star button", async () => {
+  updateSettings.mockClear();
+  favoritesState.entries = {};
+  await using screen = await render(header("Feature thread"));
+  const star = screen.getByRole("button", { name: "Add to favorites" });
+  await expect.element(star).toHaveAttribute("aria-pressed", "false");
+
+  await star.click();
+  expect(updateSettings).toHaveBeenCalledWith({
+    environmentId: EnvironmentId.make("environment"),
+    input: { patch: { favoriteThreads: { [ThreadId.make("thread")]: true } } },
+  });
+
+  favoritesState.entries = { [ThreadId.make("thread")]: true };
+  await screen.rerender(header("Feature thread", "favorited"));
+  const unfave = screen.getByRole("button", { name: "Remove from favorites" });
+  await expect.element(unfave).toHaveAttribute("aria-pressed", "true");
+
+  updateSettings.mockClear();
+  await unfave.click();
+  expect(updateSettings).toHaveBeenCalledWith({
+    environmentId: EnvironmentId.make("environment"),
+    input: { patch: { favoriteThreads: { [ThreadId.make("thread")]: null } } },
+  });
+});

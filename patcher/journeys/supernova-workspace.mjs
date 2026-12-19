@@ -116,13 +116,6 @@ async function openThread(page, title) {
   );
 }
 
-const timelineScrollTop = (page) =>
-  page.evaluate(() => {
-    let element = document.querySelector("[data-timeline-root]");
-    while (element && element.scrollHeight <= element.clientHeight) element = element.parentElement;
-    return element ? Math.round(element.scrollTop) : -1;
-  });
-
 try {
   await journey(
     "supernova-workspace",
@@ -225,54 +218,16 @@ try {
       await page.getByTestId("supernova-thread-filter-running").click();
       expectEqual(await sidebarRows(page), ["Weather alerts"], "Running rows");
 
-      step("switching Studio and Focus keeps the draft and the scroll position");
+      step("focus mode button is removed");
       await page.getByTestId("supernova-thread-filter-all").click();
       await openThread(page, "Frame cache notes");
       await page.getByText("Step 24").first().waitFor({ timeout: STEP_TIMEOUT_MS });
-      const composer = page.getByTestId("composer-editor");
-      await composer.click();
-      await composer.pressSequentially("Keep this draft");
-      await page.getByText("Step 9", { exact: false }).first().scrollIntoViewIfNeeded();
-      const scrollBefore = await timelineScrollTop(page);
-      await page.getByTestId("supernova-workspace-mode-focus").click();
-      await page.waitForFunction(
-        () => document.documentElement.dataset.workspaceMode === "focus",
-        undefined,
-        { timeout: STEP_TIMEOUT_MS },
-      );
       expectEqual(
-        await page.locator('[data-slot="sidebar"]').first().getAttribute("data-state"),
-        "collapsed",
-        "Focus hides the sidebar",
+        await page.getByTestId("supernova-workspace-mode").count(),
+        0,
+        "workspace mode toggle is removed",
       );
-      expectEqual((await composer.innerText()).trim(), "Keep this draft", "draft kept in Focus");
-      const scrollInFocus = await timelineScrollTop(page);
-      if (scrollBefore <= 0 || Math.abs(scrollInFocus - scrollBefore) > 48) {
-        throw new Error(`scroll moved entering Focus: ${scrollBefore} -> ${scrollInFocus}`);
-      }
-      await screenshot("04-focus-dark");
       await page.emulateMedia({ colorScheme: "light" });
-      await screenshot("05-focus-light");
-      await page.getByTestId("supernova-workspace-mode-studio").click();
-      await page.waitForFunction(
-        () => document.documentElement.dataset.workspaceMode === "studio",
-        undefined,
-        { timeout: STEP_TIMEOUT_MS },
-      );
-      expectEqual(
-        await page.locator('[data-slot="sidebar"]').first().getAttribute("data-state"),
-        "expanded",
-        "Studio restores the sidebar",
-      );
-      expectEqual(
-        (await composer.innerText()).trim(),
-        "Keep this draft",
-        "draft kept back in Studio",
-      );
-      const scrollAfter = await timelineScrollTop(page);
-      if (Math.abs(scrollAfter - scrollBefore) > 48) {
-        throw new Error(`scroll moved returning to Studio: ${scrollBefore} -> ${scrollAfter}`);
-      }
       await screenshot("06-studio-light");
 
       step("the chosen filter survives a reload");

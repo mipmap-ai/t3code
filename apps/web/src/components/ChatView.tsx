@@ -385,7 +385,6 @@ import {
   ThreadPanelHeaderControl,
   WorkspaceTitlebarControls,
 } from "./chat/PanelLayoutControls";
-import { WorkspaceModeToggle } from "../supernova/WorkspaceModeToggle";
 import { isFeatureEnabled, useFeatureEnabled } from "../featureControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
@@ -1289,7 +1288,6 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const duplicateViewEnabled = useFeatureEnabled("duplicateView");
-  const supernovaWorkspaceEnabled = useFeatureEnabled("supernovaWorkspace");
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -4054,26 +4052,10 @@ export default function ChatView(props: ChatViewProps) {
     "rightPanel.toggleMaximized",
   );
   const panelToggleControls = (
-    <>
-      {/* The layout toggle shows or hides the main window's sidebar, which a pop-out lacks. */}
-      {embedded || poppedOut || !supernovaWorkspaceEnabled ? null : (
-        <WorkspaceModeToggle
-          onEnterFocus={() => {
-            // The details card opens inline once the sidebar frees the room, so close it there too.
-            if (activeThreadRef) {
-              const panels = useRightPanelStore.getState();
-              panels.setThreadPanelOpen(activeThreadRef, "inline", false);
-              panels.setThreadPanelOpen(activeThreadRef, "popover", false);
-            }
-            if (rightPanelOpen) toggleRightPanelStable();
-          }}
-        />
-      )}
-      <PanelLayoutControls
-        {...panelToggleControlProps}
-        showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
-      />
-    </>
+    <PanelLayoutControls
+      {...panelToggleControlProps}
+      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
+    />
   );
   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
   const panelLayoutControls = (

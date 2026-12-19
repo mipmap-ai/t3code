@@ -2,9 +2,6 @@ import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as Schema from "effect/Schema";
 
-export const WorkspaceMode = Schema.Literals(["studio", "focus"]);
-export type WorkspaceMode = typeof WorkspaceMode.Type;
-
 export const ThreadFilter = Schema.Literals(["all", "tags", "running", "favorites"]);
 export type ThreadFilter = typeof ThreadFilter.Type;
 

@@ -51,6 +51,7 @@ import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
 import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
+import { DEFAULT_SIDEBAR_ROW_LAYOUT, resolveBotThreadRowLayout } from "./sidebar/sidebarRowLayout";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
@@ -1170,5 +1171,20 @@ describe("hidden launched threads in sidebar", () => {
         delegatedUnderParent: new Set(),
       }),
     ).toBeNull();
+  });
+});
+
+describe("resolveBotThreadRowLayout", () => {
+  it("moves title to the first line before time only for bot threads", () => {
+    expect(resolveBotThreadRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT, false)).toBe(
+      DEFAULT_SIDEBAR_ROW_LAYOUT,
+    );
+
+    const botLayout = resolveBotThreadRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT, true);
+    expect(botLayout.top.map((token) => token.id)).toEqual(["title", "time"]);
+    expect(botLayout.middle.map((token) => token.id)).toEqual(["projectIcon", "projectName"]);
+    expect(botLayout.bottom.map((token) => token.id)).toEqual(
+      DEFAULT_SIDEBAR_ROW_LAYOUT.bottom.map((token) => token.id),
+    );
   });
 });
