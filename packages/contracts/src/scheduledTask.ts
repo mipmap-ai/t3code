@@ -373,6 +373,7 @@ export function botMcpToolCatalog<B extends UltraBot>(
 }
 
 export const UltraBot = Schema.Struct({
+  avatarDescription: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   description: Schema.String,

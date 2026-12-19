@@ -1816,6 +1816,18 @@ function TaskForm({
               inputClassName="min-h-[44px] font-sans text-base text-foreground android:min-h-[48px]"
               onChange={(title) => setDraft((current) => ({ ...current, title }))}
             />
+            <FormField
+              label={gt`Avatar description`}
+              value={draft.avatarDescription ?? ""}
+              placeholder={gt`Clockwork heron, fox, bear or robot`}
+              disabled={saving}
+              onChange={(avatarDescription) =>
+                setDraft((current) => ({
+                  ...current,
+                  avatarDescription: avatarDescription.slice(0, 512),
+                }))
+              }
+            />
             {promptField}
           </SettingsSection>
 

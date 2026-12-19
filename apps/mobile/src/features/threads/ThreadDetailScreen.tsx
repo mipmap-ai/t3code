@@ -1,3 +1,7 @@
+import { BotPortal, BotTyping } from "./BotPortal";
+import { serverEnvironment } from "../../state/server";
+import { composerBots, isBotThread, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { portalActivity, mobilePortalCue, showTyping } from "@t3tools/client-runtime/bot-portal";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -437,6 +441,7 @@ const threadVisitTracker = createThreadVisitTracker({
 const COMPOSER_HEIGHT_SETTLE_MS = 220;
 // Android's default long-press timeout, when a TextView starts its selection.
 const ANDROID_LONG_PRESS_MS = 400;
+const portalBots = composerBots(serverEnvironment);
 const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
   Atom.withLabel("mobile-thread-run-stop:empty"),
 );
@@ -1035,6 +1040,23 @@ function ThreadDetailBody(
     devicePreviewCount > 0 ||
     browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
+  const botEntries = useAtomValue(
+    portalBots(isBotThread(props.selectedThread) ? JSON.stringify([props.environmentId]) : ""),
+  );
+  const portalBot = threadBot(
+    props.selectedThread.title,
+    botEntries.map((entry) => entry.bot),
+  );
+  const portalActive = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
+  const portalState = portalBot
+    ? portalActivity(
+        portalActive,
+        props.activePendingApproval !== null ||
+          props.activePendingUserInput !== null ||
+          props.activityRun?.status === "waiting",
+        portalActive ? mobilePortalCue(selectedThreadFeed, props.activityRun?.runId) : undefined,
+      )
+    : "idle";
   // A palette message result opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
   const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
@@ -1682,6 +1704,15 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
+          {portalBot && (
+            <View style={{ paddingTop: navigationHeaderHeight }}>
+              <BotPortal
+                bot={portalBot}
+                activity={portalState}
+                compact={isKeyboardVisible || screenAreaHeight < 540}
+              />
+            </View>
+          )}
           <RenderErrorBoundary
             key={selectedThreadKey}
             resetKeys={[props.threadCwd]}
@@ -1707,7 +1738,9 @@ function ThreadDetailBody(
                     pendingHandoff={props.pendingHandoff}
                     statusLines={statusLines}
                     footer={
-                      props.missingWorkspace ? (
+                      showTyping(portalState) && !props.missingWorkspace ? (
+                        <BotTyping />
+                      ) : props.missingWorkspace ? (
                         <MissingWorkspaceCard
                           thread={props.selectedThread}
                           workspace={props.missingWorkspace}

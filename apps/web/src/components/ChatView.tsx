@@ -1,3 +1,6 @@
+import { BotPortal, BotTyping } from "./chat/BotPortal";
+import { threadBot } from "@t3tools/client-runtime/bot-editor";
+import { portalActivity, showTyping, latestPortalCue } from "@t3tools/client-runtime/bot-portal";
 import { BotComposerContext, BotComposerStack, BotLock, useBotComposer } from "./chat/BotComposer";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -3881,7 +3884,26 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
+  const portalBot =
+    isServerThread && activeThread
+      ? threadBot(
+          activeThread.title,
+          botComposer.choices
+            .filter((c) => c.environmentId === activeThread.environmentId)
+            .map((c) => c.bot),
+        )
+      : botComposer.selected?.bot;
+  const portalState = portalBot
+    ? portalActivity(
+        isWorking || botComposer.busy,
+        activePendingApproval !== null ||
+          activePendingUserInput !== null ||
+          activeRuntime?.status === "waiting",
+        isWorking ? latestPortalCue(serverVisibleTurnItems, activeActivityRun?.runId) : undefined,
+      )
+    : "idle";
   const timelineFooter =
+    !showTyping(portalState) &&
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -3899,6 +3921,7 @@ export default function ChatView(props: ChatViewProps) {
             />
           </div>
         )}
+        {showTyping(portalState) && <BotTyping />}
         <ThreadNow key={routeThreadKey} attention={attentionNow} work={workNow} goal={goalNow} />
         {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
@@ -4202,6 +4225,7 @@ export default function ChatView(props: ChatViewProps) {
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
+            {portalBot && <BotPortal key={portalBot.id} bot={portalBot} activity={portalState} />}
             <div
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"

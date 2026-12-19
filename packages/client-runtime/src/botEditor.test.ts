@@ -176,6 +176,19 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     interactionMode: "default",
   };
 
+  it("saves avatar edits separately from private instructions and clears them explicitly", () => {
+    const existing = { ...bot, avatarDescription: "A bear" };
+    const fields = botPreset({ kind: "edit", bot: existing });
+    expect(fields.avatarDescription).toBe("A bear");
+    const save = (avatarDescription: string) =>
+      saveBot({ ...fields, avatarDescription }, baseUpsert, () => "unused")?.bot;
+    expect(save(" A robot ")).toMatchObject({
+      avatarDescription: "A robot",
+      instructions: baseUpsert.prompt,
+    });
+    expect(save("")).toMatchObject({ avatarDescription: "" });
+  });
+
   it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
     expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
     expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });

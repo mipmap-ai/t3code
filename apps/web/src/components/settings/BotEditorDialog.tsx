@@ -218,6 +218,7 @@ export function BotEditorDialog({
 interface BotFormState {
   readonly id: string;
   readonly name: string;
+  readonly avatarDescription: string;
   readonly instructions: string;
   readonly enabled: boolean;
   readonly projectId: string;
@@ -361,6 +362,7 @@ function BotEditorForm({
           id: initialBot.id,
           name: initialBot.name,
           instructions: initialBot.instructions,
+          avatarDescription: initialBot.avatarDescription ?? "",
           enabled: initialBot.enabled,
           projectId: initialBot.projectId,
           modelSelection: initialBot.modelSelection,
@@ -381,6 +383,7 @@ function BotEditorForm({
           id: randomUUID(),
           name: "",
           instructions: "",
+          avatarDescription: "",
           enabled: true,
           projectId: defaultScheduledTaskProjectId(projectsOn(initialEnvironmentId), scope),
           modelSelection: null,
@@ -708,6 +711,7 @@ function BotEditorForm({
         skills: form.skills,
         cloudMode: form.cloudMode,
         notifications: form.notifications,
+        avatarDescription: form.avatarDescription,
         mcpToolEnabled: form.mcpToolEnabled,
         mcpToolName: form.mcpToolName,
         mcpToolDescription: form.mcpToolDescription,
@@ -1227,6 +1231,15 @@ function BotEditorForm({
             </BotField>
           </div>
 
+          <BotField label={gt`Avatar description`} htmlFor="bot-editor-avatar">
+            <Input
+              id="bot-editor-avatar"
+              maxLength={512}
+              placeholder={gt`Clockwork heron, fox, bear or robot`}
+              value={form.avatarDescription}
+              onChange={(event) => updateForm({ avatarDescription: event.target.value })}
+            />
+          </BotField>
           <BotField label={gt`Standing instructions`} htmlFor="bot-editor-instructions">
             <Textarea
               id="bot-editor-instructions"

@@ -58,7 +58,13 @@ function applyBotPatch(
       incoming.mcpTool === undefined && live.mcpTool !== undefined
         ? { ...incoming, mcpTool: live.mcpTool }
         : incoming;
-    return preserveEnabled ? { ...withTool, enabled: live.enabled } : withTool;
+    return {
+      ...withTool,
+      ...(incoming.avatarDescription === undefined && live.avatarDescription !== undefined
+        ? { avatarDescription: live.avatarDescription }
+        : {}),
+      ...(preserveEnabled ? { enabled: live.enabled } : {}),
+    };
   }
   const has = (field: BotSavePatchField) => patchFields.has(field);
   const nextSkills = has("skills") ? incoming.skills : live.skills;
@@ -68,6 +74,9 @@ function applyBotPatch(
   const nextMcpTool = has("mcpTool") ? incoming.mcpTool : live.mcpTool;
   return normalizeBot({
     id: live.id,
+    avatarDescription: has("avatarDescription")
+      ? incoming.avatarDescription
+      : live.avatarDescription,
     name: has("name") ? incoming.name : live.name,
     description: has("description") ? incoming.description : live.description,
     instructions: has("instructions") ? incoming.instructions : live.instructions,

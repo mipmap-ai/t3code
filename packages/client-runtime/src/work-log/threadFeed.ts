@@ -244,6 +244,10 @@ type ThreadFeedEntryContent =
       readonly expanded: boolean;
       readonly summary: string;
       readonly summaryKind: ToolGroupSummaryKind;
+      readonly liveItem?: Pick<
+        OrchestrationV2ProjectedTurnItem["item"],
+        "type" | "status" | "runId"
+      >;
       readonly toolSurface?: WorkLogPresentationEntry["toolSurface"];
       readonly toolIcon?: WorkLogPresentationEntry["toolIcon"];
       /** The group's tool source, so a client can show an icon the provider didn't send. */
@@ -2847,6 +2851,15 @@ function appendToolGroupRows(
     hiddenCount: activities.length,
     expanded,
     summary,
+    ...(live
+      ? {
+          liveItem: {
+            type: latestActivity.projectedItem.item.type,
+            status: latestActivity.projectedItem.item.status,
+            runId: latestActivity.projectedItem.item.runId,
+          },
+        }
+      : {}),
     summaryKind: toolGroupSummaryKind(
       (live ? [latestActivity] : activities).map((activity) => activity.workEntry),
     ),

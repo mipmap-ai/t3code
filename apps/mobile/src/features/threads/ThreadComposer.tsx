@@ -1,3 +1,4 @@
+import { BotPortal } from "./BotPortal";
 import {
   activeBotPicker,
   activeSentBotMessage,
@@ -955,6 +956,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
+        {props.isDraft && selected && (
+          <BotPortal bot={selected.bot} activity={busyBot ? "starting" : "idle"} compact />
+        )}
         {lastSentBot && !selected && (
           <View className="mb-1.5 flex-row items-center px-3">
             <View className="flex-row items-center rounded-full border border-border bg-surface pl-3 pr-1">

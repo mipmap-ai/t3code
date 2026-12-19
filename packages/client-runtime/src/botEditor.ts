@@ -100,6 +100,7 @@ export const botNotificationLabels = {
 } as const;
 
 export type BotEditorFields = {
+  readonly avatarDescription?: string | undefined;
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
   readonly limit?: string;
@@ -209,6 +210,7 @@ export function botPreset(action: BotAction) {
     return {
       ...common,
       bot: null,
+      avatarDescription: "",
       triggerBotId: undefined,
       runtimeMode: "approval-required" as const,
       skills: [] as readonly string[],
@@ -223,6 +225,7 @@ export function botPreset(action: BotAction) {
   return {
     ...common,
     bot: trigger ? undefined : bot,
+    avatarDescription: trigger ? "" : (bot.avatarDescription ?? ""),
     triggerBotId: trigger ? bot.id : undefined,
     title: bot.name,
     prompt: trigger ? "" : bot.instructions,
@@ -271,6 +274,7 @@ export function saveBot(
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
     // Preserve any legacy wire description opaquely on existing Bots; send empty on new Bots.
     name: input.title.trim() || "Bot",
+    avatarDescription: fields.avatarDescription?.trim() ?? fields.bot?.avatarDescription,
     instructions: input.prompt,
     description: fields.bot?.description ?? "",
     limitMinutes,

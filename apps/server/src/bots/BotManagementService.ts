@@ -1022,6 +1022,7 @@ const make = Effect.gen(function* () {
       triggerCount: botTriggers.length,
       triggers: botTriggers.map(toTriggerInspect),
       instructions: bot.instructions,
+      avatarDescription: bot.avatarDescription,
       modelSelection: bot.modelSelection,
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,
@@ -1801,6 +1802,7 @@ const make = Effect.gen(function* () {
               id: targetBotId,
               name,
               description: "",
+              avatarDescription: input.avatarDescription,
               instructions,
               enabled: input.enabled ?? true,
               projectId,
@@ -1961,6 +1963,7 @@ const make = Effect.gen(function* () {
               id: existing.id,
               name: input.name ?? existing.name,
               description: existing.description,
+              avatarDescription: input.avatarDescription ?? existing.avatarDescription,
               instructions: input.instructions ?? existing.instructions,
               enabled: input.enabled ?? existing.enabled,
               projectId: nextProjectId,
@@ -1986,6 +1989,7 @@ const make = Effect.gen(function* () {
 
             const patchFields = new Set<BotSavePatchField>();
             if (input.name !== undefined) patchFields.add("name");
+            if (input.avatarDescription !== undefined) patchFields.add("avatarDescription");
             if (input.instructions !== undefined) patchFields.add("instructions");
             if (input.enabled !== undefined) patchFields.add("enabled");
             if (input.projectId !== undefined) patchFields.add("projectId");
