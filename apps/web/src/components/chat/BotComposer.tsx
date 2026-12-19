@@ -1,17 +1,27 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  activeSentBotMessage,
   botMessage,
   botChoices,
   botSettings,
   composerBots,
   matchingBots,
+  shouldNavigateAfterBotSend,
   type BotChoice,
+  type SentBotMessage,
 } from "@t3tools/client-runtime/bot-editor";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { BotIcon, CheckIcon, ChevronDownIcon, LockKeyholeIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  LockKeyholeIcon,
+  XIcon,
+} from "lucide-react";
 import { createContext, useContext, useRef, useState } from "react";
 import { useProjects } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
@@ -32,7 +42,9 @@ export function useBotComposer(owner: string) {
   const entries = useAtomValue(bots(JSON.stringify(connected.map((e) => e.environmentId))));
   const choices = botChoices(entries, connected, useProjects());
   const [selection, setSelection] = useState<{ owner: string; choice: BotChoice } | null>(null);
+  const [sent, setSent] = useState<SentBotMessage | null>(null);
   const selected = selection?.owner === owner ? selection.choice : undefined;
+  const lastSent = activeSentBotMessage(sent, owner);
   const current = selected && choices.find((c) => c.key === selected.key);
   const gt = useGT();
   const reason =
@@ -46,6 +58,17 @@ export function useBotComposer(owner: string) {
   const pending = useRef(false);
   const [busy, setBusy] = useState(false);
   const select = (choice?: BotChoice) => setSelection(choice ? { owner, choice } : null);
+  const openLastSent = () => {
+    if (!lastSent) return;
+    setSent((prev) => (prev?.owner === owner ? null : prev));
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: lastSent.environmentId, threadId: lastSent.threadId },
+    });
+  };
+  const dismissLastSent = () => {
+    setSent((prev) => (prev?.owner === owner ? null : prev));
+  };
   const send = async (
     text: string,
     clear: () => void,
@@ -72,7 +95,29 @@ export function useBotComposer(owner: string) {
       if (!threadId) return;
       clear();
       setSelection((prev) => (prev?.owner === owner ? null : prev));
-      await navigate({ to: "/$environmentId/$threadId", params: { environmentId, threadId } });
+      if (shouldNavigateAfterBotSend(source)) {
+        await navigate({ to: "/$environmentId/$threadId", params: { environmentId, threadId } });
+        return;
+      }
+      setSent({
+        owner,
+        environmentId,
+        threadId,
+        botName: bot.name,
+        environment: current.environment,
+      });
+      const toastId = toastManager.add({
+        type: "success",
+        title: gt`Sent to ${{ name: bot.name }}`,
+        actionProps: {
+          children: gt`View thread`,
+          onClick: () => {
+            toastManager.close(toastId);
+            setSent((prev) => (prev?.owner === owner ? null : prev));
+            void navigate({ to: "/$environmentId/$threadId", params: { environmentId, threadId } });
+          },
+        },
+      });
     };
     await dispatch()
       .catch((error: unknown) => {
@@ -83,7 +128,17 @@ export function useBotComposer(owner: string) {
         setBusy(false);
       });
   };
-  return { choices, selected: current ?? selected, reason, select, busy, send };
+  return {
+    choices,
+    selected: current ?? selected,
+    lastSent,
+    reason,
+    select,
+    openLastSent,
+    dismissLastSent,
+    busy,
+    send,
+  };
 }
 
 export const BotComposerContext = createContext<ReturnType<typeof useBotComposer> | null>(null);
@@ -95,12 +150,42 @@ export function BotComposerStack({
   value: ReturnType<typeof useBotComposer>;
   children: React.ReactNode;
 }) {
+  const gt = useGT();
   return (
     <BotComposerContext value={value}>
       <div
         data-chat-composer-stack="true"
         className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
       >
+        {value.lastSent && !value.selected && (
+          <div data-sent-bot-chip="true" className="mb-1.5 flex items-center justify-start px-1">
+            <div className="inline-flex max-w-full items-center gap-1 rounded-full border border-border/80 bg-card/95 py-1 pl-2.5 pr-1 text-xs shadow-xs backdrop-blur-xs">
+              <button
+                type="button"
+                className="inline-flex min-w-0 items-center gap-1.5 text-left text-foreground transition-colors hover:text-info-foreground"
+                onClick={value.openLastSent}
+              >
+                <BotIcon className="size-3.5 shrink-0 text-info-foreground" />
+                <span className="truncate font-medium">
+                  {gt`Sent to ${{ name: value.lastSent.botName }}`}
+                </span>
+                <span className="shrink-0 text-muted-foreground">·</span>
+                <span className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                  {gt`View thread`}
+                  <ArrowUpRightIcon className="size-3" />
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={gt`Dismiss`}
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                onClick={value.dismissLastSent}
+              >
+                <XIcon className="size-3" />
+              </button>
+            </div>
+          </div>
+        )}
         {children}
       </div>
     </BotComposerContext>

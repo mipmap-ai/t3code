@@ -1,11 +1,14 @@
 import {
   activeBotPicker,
+  activeSentBotMessage,
   botMessage,
   botChoices,
   botSettings,
   composerBots,
   mobileBotPicker,
+  shouldNavigateAfterBotSend,
   type BotChoice,
+  type SentBotMessage,
 } from "@t3tools/client-runtime/bot-editor";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useEnvironments } from "../../state/environments";
@@ -621,7 +624,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     choice: BotChoice | null;
     search: string | null;
   } | null>(null);
+  const [sentBot, setSentBot] = useState<SentBotMessage | null>(null);
   const botState = activeBotPicker(picker, botOwner, botSuspended);
+  const lastSentBot = activeSentBotMessage(sentBot, botOwner);
   const search = botState?.search ?? null;
   const { selected, available, matches, mention } = mobileBotPicker(
     botChoices(botEntries, botTargets, botProjects),
@@ -677,8 +682,18 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       if (result._tag !== "Success" || !result.value.threadId) return;
       if (getComposerDraftSnapshot(composerDraftKey).text === draft.text)
         setComposerDraftText(composerDraftKey, "");
-      openBotThread({ environmentId: target, threadId: result.value.threadId });
       setPicker(null);
+      if (shouldNavigateAfterBotSend(source)) {
+        openBotThread({ environmentId: target, threadId: result.value.threadId });
+        return;
+      }
+      setSentBot({
+        owner: botOwner,
+        environmentId: target,
+        threadId: result.value.threadId,
+        botName: bot.name,
+        environment: selected.environment,
+      });
     };
     await dispatch()
       .catch((error: unknown) => {
@@ -940,6 +955,36 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         className="relative w-full self-center"
         style={{ maxWidth: props.contentMaxWidth }}
       >
+        {lastSentBot && !selected && (
+          <View className="mb-1.5 flex-row items-center px-3">
+            <View className="flex-row items-center rounded-full border border-border bg-surface pl-3 pr-1">
+              <Pressable
+                accessibilityRole="button"
+                className="min-h-9 flex-row items-center gap-1.5 pr-2"
+                onPress={() => {
+                  setSentBot(null);
+                  openBotThread({
+                    environmentId: lastSentBot.environmentId,
+                    threadId: lastSentBot.threadId,
+                  });
+                }}
+              >
+                <Text className="text-xs font-medium text-foreground">
+                  {"🤖 " + gt`Sent to ${{ name: lastSentBot.botName }}`}
+                </Text>
+                <Text className="text-xs text-foreground-muted">{"· " + gt`View thread`}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Dismiss`}
+                className="min-h-9 min-w-8 items-center justify-center"
+                onPress={() => setSentBot(null)}
+              >
+                <Text className="text-xs text-foreground-muted">×</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
         {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
         {selected && (
           <>

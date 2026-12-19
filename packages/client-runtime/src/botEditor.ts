@@ -8,6 +8,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
+  type ThreadId,
   type UltraBot,
 } from "@t3tools/contracts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
@@ -364,6 +365,29 @@ export function botSettings(bot: UltraBot) {
     bot.runtimeMode,
     bot.interactionMode,
   ].join(" · ");
+}
+
+export type SentBotMessage = {
+  readonly owner: string;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly botName: string;
+  readonly environment: string;
+};
+
+/**
+ * Keep the user in their current thread when messaging a Bot from an existing thread.
+ * Draft (new thread) sends still navigate to the Bot's thread since there is no active thread to stay in.
+ */
+export function shouldNavigateAfterBotSend(source: { readonly id: string } | undefined): boolean {
+  return source === undefined;
+}
+
+export function activeSentBotMessage(
+  sent: SentBotMessage | null,
+  owner: string,
+): SentBotMessage | null {
+  return sent?.owner === owner ? sent : null;
 }
 
 export function botMessage(

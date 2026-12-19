@@ -269,6 +269,8 @@
   "e0fed759ade71a69": "Assigned skills",
   "e12425113df9129d": "クラウドでスケジュールされ、このホストにのみ配信されます。クラウドWebhookを使用するには、送信元がTailscaleに接続されている必要があります。",
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
+  "e51b0cbeb3a47ad6": [["name"], " に送信しました"],
+  "e6a303e4c6bade09": "スレッドを表示",
   "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "ボットなし",
   "e8020e194fef6c8c": "Webhook",

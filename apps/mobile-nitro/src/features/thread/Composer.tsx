@@ -1,11 +1,14 @@
 import {
   activeBotPicker,
+  activeSentBotMessage,
   botMessage,
   botChoices,
   botSettings,
   composerBots,
   mobileBotPicker,
+  shouldNavigateAfterBotSend,
   type BotChoice,
+  type SentBotMessage,
 } from "@t3tools/client-runtime/bot-editor";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { settingsTargetsAtom } from "../settings/EnvironmentPicker.tsx";
@@ -871,7 +874,9 @@ export function Composer(props: {
     choice: BotChoice | null;
     search: string | null;
   } | null>(null);
+  const [sentBot, setSentBot] = useState<SentBotMessage | null>(null);
   const botState = activeBotPicker(picker, botOwner, botSuspended);
+  const lastSentBot = activeSentBotMessage(sentBot, botOwner);
   const search = botState?.search ?? null;
   const { selected, available, matches, mention } = mobileBotPicker(
     botChoices(botEntries, botTargets, botProjects),
@@ -933,13 +938,23 @@ export function Composer(props: {
         return;
       }
       if (draftRef.current === text) replaceDraft("");
-      navigation.push("Thread", {
+      setPicker(null);
+      if (shouldNavigateAfterBotSend(source)) {
+        navigation.push("Thread", {
+          environmentId: target,
+          threadId: result.value.threadId,
+          title: bot.name,
+          subtitle: selected.environment,
+        });
+        return;
+      }
+      setSentBot({
+        owner: botOwner,
         environmentId: target,
         threadId: result.value.threadId,
-        title: bot.name,
-        subtitle: selected.environment,
+        botName: bot.name,
+        environment: selected.environment,
       });
-      setPicker(null);
     };
     await dispatch()
       .catch((error: unknown) => {
@@ -1459,6 +1474,37 @@ export function Composer(props: {
       />
       {levelFloats ? <DictationLevelPill levels={dictation.levels} /> : null}
       {props.accessory}
+      {lastSentBot && !selected && (
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 6, paddingLeft: 4 }}>
+          <Pressable
+            layout={{ minHeight: 36, justifyContent: "center", paddingHorizontal: 10 }}
+            onPress={() => {
+              setSentBot(null);
+              navigation.push("Thread", {
+                environmentId: lastSentBot.environmentId,
+                threadId: lastSentBot.threadId,
+                title: lastSentBot.botName,
+                subtitle: lastSentBot.environment,
+              });
+            }}
+          >
+            <Text fontSize={13} color={theme.primaryText}>
+              {"🤖 " +
+                m(msg`Sent to ${{ name: lastSentBot.botName }}`) +
+                " · " +
+                m(msg("View thread"))}
+            </Text>
+          </Pressable>
+          <Pressable
+            layout={{ minHeight: 36, minWidth: 32, alignItems: "center", justifyContent: "center" }}
+            onPress={() => setSentBot(null)}
+          >
+            <Text fontSize={14} color={theme.secondary}>
+              ×
+            </Text>
+          </Pressable>
+        </View>
+      )}
       {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
       {selected && (
         <>
