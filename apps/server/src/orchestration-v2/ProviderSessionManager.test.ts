@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 
@@ -751,6 +752,7 @@ function layerTest(input: {
     ),
   );
   return Layer.mergeAll(
+    layerTestDatabase,
     layerTestStores,
     layerConfiguredEventSink,
     layerTestProjectService,
@@ -892,6 +894,7 @@ function runBrowserAccessScenario(input: {
   readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly projectMcpServers?: McpServerProjectOverrides;
   readonly disabledAgentMcpServers?: ReadonlyArray<string>;
+  readonly exposedBot?: boolean;
 }) {
   return Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
@@ -908,6 +911,10 @@ function runBrowserAccessScenario(input: {
       const now = yield* DateTime.now;
       if (input.projectExists !== false) {
         yield* seedBrowserAccessProject(projectId);
+      }
+      if (input.exposedBot === true) {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO ultra_bots(id, definition) VALUES('bot-exposed', '{"enabled":true,"mcpTool":{"enabled":true}}')`;
       }
       const providerSessionId = yield* idAllocator.allocate.providerSession({
         providerInstanceId: modelSelection.instanceId,
@@ -1663,6 +1670,11 @@ it.effect(
         );
 
         assert.isFalse(yield* captured!.hasPendingWake!);
+        // A Bot this thread started through MCP will report back, so the session stays pinned.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,invoker_thread_id,invoker_status)
+          VALUES('bot-message:pending','bot-1','thread:bot-run','','Review','2026-01-01T00:00:00.000Z','new_thread',${threadId},'pending')`;
+        assert.isTrue(yield* captured!.hasPendingWake!);
 
         yield* manager.close(providerSessionId);
         assert.isUndefined(yield* mcpSessions.read(threadId));
@@ -2180,6 +2192,43 @@ it.effect.each(["missing", "file"] as const)(
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("ProviderSessionManagerV2 gives a top-level thread the exposed Bots' MCP server", () =>
+  Effect.gen(function* () {
+    const botServers = (config: McpProviderSession.McpProviderSessionConfig | undefined) =>
+      config?.tools?.servers.filter((server) => server.name === "ultra-bots") ?? [];
+    const exposed = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: false,
+      projectOverride: false,
+      exposedBot: true,
+    });
+    assert.deepInclude(botServers(exposed)[0]?.transport, {
+      type: "http",
+      url: `${exposed?.endpoint}/bots`,
+    });
+    const none = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: false,
+      projectOverride: false,
+    });
+    assert.deepEqual(botServers(none), []);
+    // A user's own server by that name wins; the Bot server is left out rather than shadowing it.
+    const shadowed = yield* runBrowserAccessScenario({
+      enableAgentBrowserAccess: false,
+      projectOverride: false,
+      exposedBot: true,
+      mcpServers: {
+        "ultra-bots": {
+          enabled: true,
+          transport: { type: "stdio", command: "user-bots", args: [], env: [] },
+        },
+      },
+    });
+    assert.deepEqual(
+      botServers(shadowed).map((server) => server.transport.type),
+      ["stdio"],
+    );
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 withholds device tools while device support is off", () =>

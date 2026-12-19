@@ -6,13 +6,15 @@ import {
   ScheduledTaskError,
   UltraBot,
   botAutoSettle,
+  botMcpToolCatalog,
+  type ProjectId,
   type BotCommand,
   type BotResult,
   type BotRun,
   type ScheduledTask,
   ThreadId,
   linkOriginIsFenced,
-  type RunId,
+  RunId,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -51,13 +53,19 @@ function applyBotPatch(
   preserveEnabled: boolean,
 ): UltraBot {
   if (patchFields === undefined) {
-    return preserveEnabled ? { ...incoming, enabled: live.enabled } : incoming;
+    // An older client's full save omits `mcpTool`; newer ones send `{ enabled: false }` to stop.
+    const withTool =
+      incoming.mcpTool === undefined && live.mcpTool !== undefined
+        ? { ...incoming, mcpTool: live.mcpTool }
+        : incoming;
+    return preserveEnabled ? { ...withTool, enabled: live.enabled } : withTool;
   }
   const has = (field: BotSavePatchField) => patchFields.has(field);
   const nextSkills = has("skills") ? incoming.skills : live.skills;
   const nextCloudMode = has("cloudMode") ? incoming.cloudMode : live.cloudMode;
   const nextNotifications = has("notifications") ? incoming.notifications : live.notifications;
   const nextAutoSettle = has("autoSettle") ? incoming.autoSettle : live.autoSettle;
+  const nextMcpTool = has("mcpTool") ? incoming.mcpTool : live.mcpTool;
   return normalizeBot({
     id: live.id,
     name: has("name") ? incoming.name : live.name,
@@ -75,6 +83,7 @@ function applyBotPatch(
     ...(nextSkills === undefined ? {} : { skills: nextSkills }),
     ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
     ...(nextNotifications === undefined ? {} : { notifications: nextNotifications }),
+    ...(nextMcpTool === undefined ? {} : { mcpTool: nextMcpTool }),
   });
 }
 
@@ -105,7 +114,33 @@ export interface BotCommandOptions {
    * SQL transaction. When omitted, `save` performs a full replacement (Settings save).
    */
   readonly patchFields?: ReadonlySet<BotSavePatchField>;
+  /** For `run`: an agent's MCP tool call. Server-only, never on the wire; needs `grant`. */
+  readonly invoker?: BotMcpInvocation["invoker"];
+  readonly requireMcpExposed?: BotMcpInvocation["requireMcpExposed"];
+  readonly invokerTitle?: string;
 }
+
+/** A run requested by an agent through the Bot's MCP tool. */
+export interface BotMcpInvocation {
+  readonly invoker: { readonly threadId: ThreadId };
+  /** Checked again under the Bot's lock, so a rename or unexpose in between refuses the call. */
+  readonly requireMcpExposed: { readonly expectedBotId: string; readonly expectedToolName: string };
+  readonly invokerTitle?: string;
+}
+
+export interface BotWakeReceipt {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly runId: RunId;
+  readonly messageId: MessageId;
+}
+
+/** How many MCP Bot runs one thread may wait on at once. */
+const MAX_PENDING_BOT_MCP_RUNS = 3;
+/** A row whose message never reached the Bot thread is given up after this long. */
+const ORPHANED_MCP_RUN_GRACE_MS = 60_000;
+const MAX_MCP_RESULT_CHARS = 8_000;
+const TERMINAL_RUN_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 
 export interface ScheduledTaskUpsertOptions {
   /** Atomically fail inside the SQLite write transaction if a task row already exists. */
@@ -314,75 +349,117 @@ export const makeBots = Effect.gen(function* () {
     }
   });
 
-  const wake = Effect.fn("UltraBots.wake")(
-    function* (
-      id: string,
-      commandId: CommandId,
-      messageId: MessageId,
-      assignment: string,
-      task?: ScheduledTask,
-      grant?: BotCallerGrant,
-      composer?: Extract<BotCommand, { type: "message" }>,
-    ) {
-      const { bot, threadId } = yield* load(id);
-      if (task) {
-        const [current] =
-          yield* sql`SELECT 1 FROM scheduled_tasks WHERE task_id=${task.id} AND bot_id=${id} AND created_at=${task.createdAt}`;
-        if (!current) return yield* error("Bot trigger no longer exists.");
-      }
-      if ((task || composer || grant?.requireEnabled) && !bot.enabled)
-        return yield* error("Bot is paused.");
-      if (grant) yield* assertGrant(bot, grant, { checkEnabled: true });
-      const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
-      if (denial) return yield* error(denial);
-      const requestedAt = DateTime.formatIso(yield* DateTime.now);
-      const source = composer?.source;
-      const sourceContext = source
-        ? `Source thread: ${source.title} (${source.environmentId} / ${source.id})`
+  // A row inserted for an MCP call whose message never reached the Bot thread wakes no one.
+  const dropUnacceptedMcpRun = Effect.fn("UltraBots.dropUnacceptedMcpRun")(
+    function* (messageId: MessageId, threadId: ThreadId) {
+      const accepted =
+        yield* sql`SELECT 1 FROM orchestration_v2_projection_messages WHERE message_id=${messageId} AND thread_id=${threadId} LIMIT 1`;
+      if (accepted.length === 0)
+        yield* sql`UPDATE ultra_bot_runs SET invoker_status='dropped' WHERE message_id=${messageId} AND invoker_status='pending'`;
+    },
+    (effect) => Effect.ignore(effect),
+  );
+
+  const wakeLocked = Effect.fn("UltraBots.wakeLocked")(function* (
+    id: string,
+    commandId: CommandId,
+    messageId: MessageId,
+    assignment: string,
+    task?: ScheduledTask,
+    grant?: BotCallerGrant,
+    composer?: Extract<BotCommand, { type: "message" }>,
+    mcp?: BotMcpInvocation,
+  ) {
+    const { bot, threadId } = yield* load(id);
+    if (task) {
+      const [current] =
+        yield* sql`SELECT 1 FROM scheduled_tasks WHERE task_id=${task.id} AND bot_id=${id} AND created_at=${task.createdAt}`;
+      if (!current) return yield* error("Bot trigger no longer exists.");
+    }
+    if ((task || composer || mcp || grant?.requireEnabled) && !bot.enabled)
+      return yield* error("Bot is paused.");
+    if (mcp) {
+      if (bot.mcpTool?.enabled !== true || mcp.requireMcpExposed.expectedBotId !== id)
+        return yield* error("This Bot is no longer available as an MCP tool.");
+      const entry = botMcpToolCatalog(yield* list()).find((candidate) => candidate.bot.id === id);
+      if (entry?.toolName !== mcp.requireMcpExposed.expectedToolName)
+        return yield* error("This Bot's MCP tool changed. List the tools again.");
+    }
+    if (grant) yield* assertGrant(bot, grant, { checkEnabled: true });
+    const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
+    if (denial) return yield* error(denial);
+    const requestedAt = DateTime.formatIso(yield* DateTime.now);
+    const source = composer?.source;
+    const sourceContext = source
+      ? `Source thread: ${source.title} (${source.environmentId} / ${source.id})`
+      : mcp
+        ? `Requested by an agent through this Bot's MCP tool, from thread ${mcp.invokerTitle ? `${mcp.invokerTitle} ` : ""}(${mcp.invoker.threadId}). Your final answer is sent back to that thread.`
         : "";
-      const chat = composer !== undefined && !isBotRunRequest(assignment, bot.name);
-      const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
-      const message = {
-        messageId,
-        text: assignment.trim() ? assignment : (task?.title ?? `Run ${bot.name}`),
-        attachments: [],
-        ...(task ? { scheduledTaskId: task.id } : {}),
-      };
-      const actor = {
-        createdBy: task?.createdBy ?? "user",
-        creationSource: task?.creationSource ?? "web",
-      } as const;
-      const shell =
-        !chat && threadId && bot.threadMode !== "new_thread"
-          ? yield* threads.getThreadShell(threadId)
-          : null;
-      const reuse = threadId && shell?.projectId === projectId && !shell.deletedAt;
-      const [prior] = yield* sql<{
-        bot_id: string;
-        thread_id: ThreadId;
-        run_id: string;
-      }>`SELECT bot_id,thread_id,run_id FROM ultra_bot_runs WHERE message_id=${messageId}`;
-      if (prior && prior.bot_id !== id) return yield* error("Bot wake ownership changed.");
-      if (prior?.run_id) return prior.thread_id;
-      const target =
-        prior?.thread_id ??
-        (reuse
-          ? threadId
-          : ThreadId.make((chat ? "thread:bot-chat:" : "thread:") + (yield* random.uuidV4())));
-      // Commit authority before dispatch. Until the receipt arrives, the message identifies
-      // an accepted run even if dispatch or the final write fails.
-      // Remember the owner even when the first message is a job. A question sent
-      // afterwards must never inherit the job's execution permissions.
-      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source)
-        VALUES(${target},${id},${sourceContext || null})
-        ON CONFLICT(thread_id) DO UPDATE SET source=excluded.source
-        WHERE ultra_bot_chats.bot_id=excluded.bot_id`;
-      if (!chat && !prior) {
-        const autoSettle = botAutoSettle(bot) ? 1 : 0;
+    const chat = composer !== undefined && !isBotRunRequest(assignment, bot.name);
+    const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
+    const message = {
+      messageId,
+      text: assignment.trim() ? assignment : (task?.title ?? `Run ${bot.name}`),
+      attachments: [],
+      ...(task ? { scheduledTaskId: task.id } : {}),
+      ...(mcp ? { senderThreadId: mcp.invoker.threadId } : {}),
+    };
+    const actor = mcp
+      ? ({ createdBy: "agent", creationSource: "mcp" } as const)
+      : ({
+          createdBy: task?.createdBy ?? "user",
+          creationSource: task?.creationSource ?? "web",
+        } as const);
+    const shell =
+      !chat && threadId && bot.threadMode !== "new_thread"
+        ? yield* threads.getThreadShell(threadId)
+        : null;
+    const reuse = threadId && shell?.projectId === projectId && !shell.deletedAt;
+    const [prior] = yield* sql<{
+      bot_id: string;
+      thread_id: ThreadId;
+      run_id: string;
+    }>`SELECT bot_id,thread_id,run_id FROM ultra_bot_runs WHERE message_id=${messageId}`;
+    if (prior && prior.bot_id !== id) return yield* error("Bot wake ownership changed.");
+    if (prior?.run_id)
+      return { threadId: prior.thread_id, projectId, runId: RunId.make(prior.run_id) };
+    const target =
+      prior?.thread_id ??
+      (reuse
+        ? threadId
+        : ThreadId.make((chat ? "thread:bot-chat:" : "thread:") + (yield* random.uuidV4())));
+    // Commit authority before dispatch. Until the receipt arrives, the message identifies
+    // an accepted run even if dispatch or the final write fails.
+    // Remember the owner even when the first message is a job. A question sent
+    // afterwards must never inherit the job's execution permissions.
+    yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source)
+      VALUES(${target},${id},${sourceContext || null})
+      ON CONFLICT(thread_id) DO UPDATE SET source=excluded.source
+      WHERE ultra_bot_chats.bot_id=excluded.bot_id`;
+    if (!chat && !prior) {
+      const autoSettle = botAutoSettle(bot) ? 1 : 0;
+      const privateContext = formatBotWakeText(bot, sourceContext);
+      if (mcp) {
+        // Callers are serialized per invoker, so the count and insert cannot interleave.
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const [pending] = yield* sql<{ count: number }>`
+              SELECT COUNT(*) AS count FROM ultra_bot_runs
+              WHERE invoker_thread_id=${mcp.invoker.threadId} AND invoker_status='pending'`;
+            if ((pending?.count ?? 0) >= MAX_PENDING_BOT_MCP_RUNS)
+              return yield* error(
+                `This thread is already waiting on ${MAX_PENDING_BOT_MCP_RUNS} Bot runs. Wait for one to report back before starting another.`,
+              );
+            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,invoker_thread_id,invoker_status)
+              VALUES(${messageId},${id},${target},'',${assignment},${null},${null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${mcp.invoker.threadId},'pending')`;
+          }),
+        );
+      } else {
         yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle)
-          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${formatBotWakeText(bot, sourceContext)},${autoSettle})`;
+          VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle})`;
       }
-      let runId: RunId;
+    }
+    const dispatchRun = Effect.gen(function* () {
       if (reuse && threadId === target) {
         if (shell.runtimeMode !== runtimeMode)
           yield* threads.dispatch({
@@ -408,40 +485,236 @@ export const makeBots = Effect.gen(function* () {
           modelSelection,
           freshContext: bot.threadMode === "fresh_session",
         });
-        runId = sent.run.id;
-      } else {
-        const result = yield* launch.launch({
-          ...actor,
-          commandId,
-          projectId,
-          threadId: target,
-          title: "◇ " + bot.name,
-          titleRenamed: true,
-          modelSelection,
-          runtimeMode,
-          interactionMode,
-          workspaceStrategy: { type: "root" },
-          initialMessage: message,
-        });
-        if (result.threadId !== target) return yield* error("Bot launch changed thread.");
-        if (chat) return target;
-        const run = result.projection.runs.find((r) => r.userMessageId === messageId);
-        if (!run) return yield* error("Bot launch returned no matching run.");
-        runId = run.id;
+        return sent.run.id;
       }
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* sql`UPDATE ultra_bot_runs SET run_id=${runId} WHERE message_id=${messageId}`;
-          if (bot.threadMode !== "new_thread")
-            yield* sql`UPDATE ultra_bots SET thread_id=${target} WHERE id=${id}`;
-        }),
-      );
-      yield* settleSupersededRuns(id, target).pipe(Effect.ignore);
-      return target;
+      const result = yield* launch.launch({
+        ...actor,
+        commandId,
+        projectId,
+        threadId: target,
+        title: "◇ " + bot.name,
+        titleRenamed: true,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+        workspaceStrategy: { type: "root" },
+        initialMessage: message,
+      });
+      if (result.threadId !== target) return yield* error("Bot launch changed thread.");
+      if (chat) return undefined;
+      const run = result.projection.runs.find((r) => r.userMessageId === messageId);
+      if (!run) return yield* error("Bot launch returned no matching run.");
+      return run.id;
+    });
+    const runId = yield* mcp
+      ? dispatchRun.pipe(Effect.tapError(() => dropUnacceptedMcpRun(messageId, target)))
+      : dispatchRun;
+    if (runId === undefined) return { threadId: target, projectId, runId: undefined };
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE ultra_bot_runs SET run_id=${runId} WHERE message_id=${messageId}`;
+        if (bot.threadMode !== "new_thread")
+          yield* sql`UPDATE ultra_bots SET thread_id=${target} WHERE id=${id}`;
+      }),
+    );
+    yield* settleSupersededRuns(id, target).pipe(Effect.ignore);
+    return { threadId: target, projectId, runId };
+  }, Effect.mapError(wrap));
+
+  const wake = Effect.fn("UltraBots.wake")(
+    function* (
+      id: string,
+      commandId: CommandId,
+      messageId: MessageId,
+      assignment: string,
+      task?: ScheduledTask,
+      grant?: BotCallerGrant,
+      composer?: Extract<BotCommand, { type: "message" }>,
+    ) {
+      return (yield* wakeLocked(id, commandId, messageId, assignment, task, grant, composer))
+        .threadId;
     },
     (work, id) => serialized(id, work),
     Effect.mapError(wrap),
   );
+
+  const invokerLocks = yield* RcMap.make({ lookup: (_id: ThreadId) => Semaphore.make(1) });
+  /** Runs a Bot for an agent's MCP tool call; the Bot's final answer is sent back later. */
+  const wakeWithReceipt = Effect.fn("UltraBots.wakeWithReceipt")(
+    function* (id: string, assignment: string, grant: BotCallerGrant, mcp: BotMcpInvocation) {
+      const key = yield* random.uuidV4();
+      const messageId = MessageId.make("bot-message:" + key);
+      const woke = yield* serialized(
+        id,
+        wakeLocked(
+          id,
+          CommandId.make("bot:" + key),
+          messageId,
+          assignment,
+          undefined,
+          { ...grant, requireEnabled: true },
+          undefined,
+          mcp,
+        ),
+      );
+      if (woke.runId === undefined) return yield* error("The Bot run did not start.");
+      return {
+        threadId: woke.threadId,
+        projectId: woke.projectId,
+        runId: woke.runId,
+        messageId,
+      } satisfies BotWakeReceipt;
+    },
+    (work, _id, _assignment, _grant, mcp) =>
+      RcMap.get(invokerLocks, mcp.invoker.threadId).pipe(
+        Effect.flatMap((lock) => lock.withPermits(1)(work)),
+        Effect.scoped,
+      ),
+    Effect.mapError(wrap),
+  );
+
+  const markInvoker = Effect.fn("UltraBots.markInvoker")(function* (
+    messageId: MessageId,
+    status: "notified" | "dropped",
+  ) {
+    const at = status === "notified" ? DateTime.formatIso(yield* DateTime.now) : null;
+    yield* sql`UPDATE ultra_bot_runs SET invoker_status=${status}, invoker_notified_at=${at}
+      WHERE message_id=${messageId} AND invoker_status='pending'`;
+  });
+
+  const finalReport = Effect.fn("UltraBots.finalReport")(function* (
+    threadId: ThreadId,
+    runId: RunId,
+  ) {
+    const [row] = yield* sql<{ report: string | null }>`
+      SELECT substr(COALESCE(NULLIF(json_extract(i.payload_json,'$.text'),''),json_extract(m.payload_json,'$.text')),1,${MAX_MCP_RESULT_CHARS}) AS report
+      FROM orchestration_v2_projection_turn_items i
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON m.message_id=json_extract(i.payload_json,'$.messageId') AND m.thread_id=i.thread_id
+      WHERE i.run_id=${runId} AND i.thread_id=${threadId} AND i.type='assistant_message'
+        AND i.parent_item_id IS NULL AND i.status='completed'
+        AND COALESCE(json_extract(i.payload_json,'$.phase'),'final_answer')='final_answer'
+        AND json_extract(i.payload_json,'$.delivery') IS NULL
+      ORDER BY i.ordinal DESC LIMIT 1`;
+    return row?.report?.trim() || null;
+  });
+
+  const reconcileMcpCompletion = Effect.fn("UltraBots.reconcileMcpCompletion")(function* (
+    row: {
+      readonly message_id: MessageId;
+      readonly thread_id: ThreadId;
+      readonly bot_id: string;
+      readonly invoker_thread_id: ThreadId;
+      readonly requested_at: string;
+      readonly run_id: RunId | null;
+      readonly run_status: string | null;
+      readonly definition: string | null;
+    },
+    now: number,
+  ) {
+    const invoker = yield* threads.getThreadShell(row.invoker_thread_id);
+    if (!invoker || invoker.deletedAt !== null || invoker.archivedAt !== null)
+      return yield* markInvoker(row.message_id, "dropped");
+    const graceOver = now - Date.parse(row.requested_at) >= ORPHANED_MCP_RUN_GRACE_MS;
+    const botShell = yield* threads.getThreadShell(row.thread_id);
+    let status: string;
+    let report: string | null;
+    if (!botShell || botShell.deletedAt !== null) {
+      status = "failed";
+      report = "The Bot's thread was deleted before it reported back.";
+    } else if (row.run_id === null || row.run_status === null) {
+      if (graceOver) yield* markInvoker(row.message_id, "dropped");
+      return;
+    } else {
+      if (!TERMINAL_RUN_STATUSES.includes(row.run_status)) return;
+      // Follows a restart continuation and waits out one still pending.
+      const settled = yield* threads.waitForThread({
+        projectId: botShell.projectId,
+        threadId: row.thread_id,
+        runId: row.run_id,
+        timeoutMs: 1,
+      });
+      if (settled.timedOut || settled.run === null) return;
+      status = settled.run.status;
+      report = yield* finalReport(row.thread_id, settled.run.id);
+    }
+    const name = row.definition
+      ? yield* decode(row.definition).pipe(
+          Effect.map((bot) => bot.name),
+          Effect.orElseSucceed(() => row.bot_id),
+        )
+      : row.bot_id;
+    const text = [
+      `◇ Bot "${name}" ${status === "completed" ? "finished" : `ended: ${status}`}. Bot thread: ${row.thread_id}`,
+      report ?? `The Bot's run ${status === "completed" ? "returned no final answer" : status}.`,
+    ].join("\n\n");
+    const commandId = CommandId.make(`bot-mcp-complete:${row.message_id}`);
+    if (!(yield* threads.hasReceipt(commandId))) {
+      const sent = yield* threads
+        .sendToThread({
+          projectId: invoker.projectId,
+          commandId,
+          threadId: row.invoker_thread_id,
+          messageId: MessageId.make(`bot-mcp-complete-msg:${row.message_id}`),
+          senderThreadId: row.thread_id,
+          text,
+          attachments: [],
+          mode: "queue",
+          createdBy: "agent",
+          creationSource: "mcp",
+        })
+        .pipe(Effect.result);
+      if (sent._tag === "Failure") {
+        const tag = (sent.failure as { readonly _tag?: string })._tag;
+        const current = yield* threads.getThreadShell(row.invoker_thread_id);
+        if (
+          tag === "ThreadManagementThreadArchivedError" ||
+          tag === "ThreadManagementThreadNotFoundError" ||
+          !current ||
+          current.deletedAt !== null ||
+          current.archivedAt !== null
+        )
+          return yield* markInvoker(row.message_id, "dropped");
+        // Anything else (a question waiting on the user, a busy thread) is retried next tick.
+        return;
+      }
+    }
+    yield* markInvoker(row.message_id, "notified");
+  });
+
+  /** Sends each finished MCP Bot run's answer to the thread that asked for it. */
+  const reconcileMcpCompletions = Effect.fn("UltraBots.reconcileMcpCompletions")(function* () {
+    const rows = yield* sql<{
+      message_id: MessageId;
+      thread_id: ThreadId;
+      bot_id: string;
+      invoker_thread_id: ThreadId;
+      requested_at: string;
+      run_id: RunId | null;
+      run_status: string | null;
+      definition: string | null;
+    }>`
+      SELECT b.message_id,b.thread_id,b.bot_id,b.invoker_thread_id,b.requested_at,
+        r.run_id,r.status AS run_status,u.definition
+      FROM ultra_bot_runs b
+      LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+      LEFT JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
+      LEFT JOIN ultra_bots u ON u.id=b.bot_id
+      WHERE b.invoker_status='pending'
+      ORDER BY b.requested_at LIMIT 50`;
+    if (rows.length === 0) return;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    for (const row of rows) {
+      yield* reconcileMcpCompletion(row, now).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not deliver an MCP Bot result", {
+            messageId: row.message_id,
+            cause,
+          }),
+        ),
+      );
+    }
+  });
 
   const expire = Effect.fn("UltraBots.expire")(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -513,7 +786,7 @@ export const makeBots = Effect.gen(function* () {
     input: BotCommand,
     resume: (bot: UltraBot) => Effect.Effect<void, E>,
     options?: BotCommandOptions,
-  ): Effect.fn.Return<BotResult, unknown> {
+  ): Effect.fn.Return<BotResult & { readonly receipt?: BotWakeReceipt }, unknown> {
     if (input.type === "history") {
       const rows = yield* sql<Omit<BotRun, "timedOut"> & { timedOut: number }>`
        SELECT b.message_id AS messageId,b.thread_id AS threadId,COALESCE(NULLIF(b.run_id,''),m.run_id) AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut
@@ -522,6 +795,21 @@ export const makeBots = Effect.gen(function* () {
        LEFT JOIN orchestration_v2_projection_runs r ON COALESCE(NULLIF(b.run_id,''),m.run_id)=r.run_id AND r.thread_id=b.thread_id
        WHERE b.bot_id=${input.id} AND (b.run_id<>'' OR m.run_id IS NOT NULL) ORDER BY b.requested_at DESC,b.rowid DESC LIMIT 50 OFFSET ${input.offset}`;
       return { runs: rows.map((row) => ({ ...row, timedOut: row.timedOut === 1 })) };
+    }
+    if (options?.invoker !== undefined || options?.requireMcpExposed !== undefined) {
+      if (
+        input.type !== "run" ||
+        options.invoker === undefined ||
+        options.requireMcpExposed === undefined ||
+        options.grant === undefined
+      )
+        return yield* error("Invalid MCP Bot invocation.");
+      const receipt = yield* wakeWithReceipt(input.id, input.assignment, options.grant, {
+        invoker: options.invoker,
+        requireMcpExposed: options.requireMcpExposed,
+        ...(options.invokerTitle === undefined ? {} : { invokerTitle: options.invokerTitle }),
+      });
+      return { runs: [], threadId: receipt.threadId, receipt };
     }
     if (input.type === "run" || input.type === "message") {
       if (input.type === "message" && !input.text.trim()) {
@@ -635,5 +923,15 @@ export const makeBots = Effect.gen(function* () {
     );
     return { runs: [] };
   }, Effect.mapError(wrap));
-  return { command, load, list, authority, wake, expire, withBotLock };
+  return {
+    command,
+    load,
+    list,
+    authority,
+    wake,
+    wakeWithReceipt,
+    expire,
+    reconcileMcpCompletions,
+    withBotLock,
+  };
 });

@@ -292,6 +292,8 @@ describe("scheduledTaskDraft", () => {
     );
     expect(afterPartial.bot).toEqual(savedBot);
     expect(isBotFieldsDirty(afterPartial.botBaseline, savedBot)).toBe(false);
+    expect(isBotFieldsDirty(savedBot, { ...savedBot, mcpTool: { enabled: true } })).toBe(true);
+    expect(isBotFieldsDirty({ ...savedBot, mcpTool: { enabled: false } }, savedBot)).toBe(false);
     expect(afterPartial.removedBotTriggerIds).toEqual([]);
     expect(afterPartial.botTriggers?.[0]).toMatchObject({ persisted: true, dirty: false });
     expect(afterPartial.botTriggers?.[1]).toMatchObject({ persisted: false, dirty: true });

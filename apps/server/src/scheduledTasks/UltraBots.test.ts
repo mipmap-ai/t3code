@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   CommandId,
@@ -7,6 +8,7 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  normalizeBotMcpToolName,
   type ManagedPolicyDocument,
   type RuntimeMode,
   type UltraBot,
@@ -18,11 +20,13 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as BotConversation from "../bots/BotConversation.ts";
 import { isBotRunRequest } from "../bots/BotConversation.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { UltraBotCloud } from "./UltraBotCloud.ts";
 import { type BotCallerGrant, makeBots } from "./UltraBots.ts";
 
@@ -719,3 +723,263 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
     expect(settledThreads).not.toContain(otherThread);
   }).pipe(Effect.provide(layer));
 });
+
+it.effect(
+  "a full Settings save without mcpTool keeps the Bot exposed; an explicit off unexposes it",
+  () => {
+    const { layer } = makeTestLayer();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const noopResume = () => Effect.void;
+      const bot = makeBot("bot-mcp-save", { mcpTool: { enabled: true, name: "reviewer" } });
+      yield* bots.command({ type: "save", create: true, bot }, noopResume);
+
+      // An older client that never heard of mcpTool sends the whole Bot without it.
+      const { mcpTool: _dropped, ...legacy } = { ...bot, instructions: "Edited by an old client" };
+      yield* bots.command({ type: "save", create: false, bot: legacy }, noopResume);
+      const kept = (yield* bots.load(bot.id)).bot;
+      expect(kept.instructions).toBe("Edited by an old client");
+      expect(kept.mcpTool).toEqual({ enabled: true, name: "reviewer" });
+
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...bot, mcpTool: { enabled: false } } },
+        noopResume,
+      );
+      expect((yield* bots.load(bot.id)).bot.mcpTool).toEqual({ enabled: false });
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+const MCP_GRANT: BotCallerGrant = {
+  maxRuntimeMode: "approval-required",
+  maxInteractionMode: "plan",
+  allowElevatedScheduling: false,
+};
+const INVOKER = ThreadId.make("thread:mcp-invoker");
+
+function makeMcpLayer() {
+  const launches: Array<Record<string, unknown>> = [];
+  const sent: Array<{
+    readonly threadId: ThreadId;
+    readonly text: string;
+    readonly commandId: CommandId;
+  }> = [];
+  const receipts = new Set<CommandId>();
+  const archived = new Set<ThreadId>();
+  const state = { failLaunch: false, failSend: false, runSeq: 0 };
+
+  const layer = Layer.mergeAll(
+    Sqlite.layerMemory,
+    NodeCrypto.layer,
+    ManagedPolicy.layerTest(),
+    Layer.succeed(UltraBotCloud, null),
+    Layer.succeed(ThreadManagementService.ThreadManagementService, {
+      getThreadShell: (threadId: ThreadId) =>
+        Effect.succeed({
+          id: threadId,
+          projectId: PROJECT_ID,
+          deletedAt: null,
+          archivedAt: archived.has(threadId) ? "2026-06-02T00:00:00.000Z" : null,
+          pinnedAt: null,
+          settledOverride: null,
+          activeRunId: null,
+        }),
+      dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
+      hasReceipt: (commandId: CommandId) => Effect.succeed(receipts.has(commandId)),
+      waitForThread: (input: { readonly runId: RunId }) =>
+        Effect.succeed({ timedOut: false, run: { id: input.runId, status: "completed" } }),
+      sendToThread: (input: {
+        readonly threadId: ThreadId;
+        readonly text: string;
+        readonly commandId: CommandId;
+      }) =>
+        state.failSend
+          ? Effect.fail({ _tag: "ThreadManagementThreadBusyError" })
+          : Effect.sync(() => {
+              sent.push({ threadId: input.threadId, text: input.text, commandId: input.commandId });
+              receipts.add(input.commandId);
+              return { run: { id: RunId.make("run-invoker") } };
+            }),
+    } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+    Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+      launch: (input: {
+        readonly threadId: ThreadId;
+        readonly initialMessage: { readonly messageId: MessageId };
+      }) => {
+        if (state.failLaunch) return Effect.fail({ _tag: "ThreadLaunchRefused" as const });
+        launches.push(input as unknown as Record<string, unknown>);
+        state.runSeq += 1;
+        return Effect.succeed({
+          threadId: input.threadId,
+          projection: {
+            runs: [
+              {
+                id: RunId.make(`run-mcp-${state.runSeq}`),
+                userMessageId: input.initialMessage.messageId,
+              },
+            ],
+          },
+        });
+      },
+    } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]),
+  );
+  return { layer, launches, sent, archived, state };
+}
+
+const mcpRun = (botId: string, toolName: string, invoker: ThreadId = INVOKER) =>
+  ({
+    grant: MCP_GRANT,
+    invoker: { threadId: invoker },
+    requireMcpExposed: { expectedBotId: botId, expectedToolName: toolName },
+  }) as const;
+
+it.effect(
+  "an MCP tool call launches the Bot as an agent, caps waiting runs per thread, and drops a run that never started",
+  () => {
+    const { layer, launches, state } = makeMcpLayer();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const noopResume = () => Effect.void;
+      const bot = makeBot("bot-mcp-run", { mcpTool: { enabled: true, name: "reviewer" } });
+      yield* bots.command({ type: "save", create: true, bot }, noopResume);
+      const run = { type: "run", id: bot.id, assignment: "Review the diff" } as const;
+
+      const first = yield* bots.command(run, noopResume, mcpRun(bot.id, "reviewer"));
+      expect(first.receipt?.runId).toBe(RunId.make("run-mcp-1"));
+      expect(launches[0]).toMatchObject({
+        createdBy: "agent",
+        creationSource: "mcp",
+        workspaceStrategy: { type: "root" },
+        initialMessage: { senderThreadId: INVOKER },
+      });
+
+      const stale = yield* Effect.flip(bots.command(run, noopResume, mcpRun(bot.id, "renamed")));
+      expect(stale.message).toContain("List the tools again");
+
+      yield* bots.command(run, noopResume, mcpRun(bot.id, "reviewer"));
+      yield* bots.command(run, noopResume, mcpRun(bot.id, "reviewer"));
+      const capped = yield* Effect.flip(bots.command(run, noopResume, mcpRun(bot.id, "reviewer")));
+      expect(capped.message).toContain("already waiting on 3 Bot runs");
+      expect(launches).toHaveLength(3);
+
+      state.failLaunch = true;
+      yield* Effect.flip(
+        bots.command(run, noopResume, mcpRun(bot.id, "reviewer", ThreadId.make("thread:other"))),
+      );
+      const rows = yield* sql<{ invoker_status: string }>`
+        SELECT invoker_status FROM ultra_bot_runs WHERE invoker_thread_id='thread:other'`;
+      expect(rows.map((row) => row.invoker_status)).toEqual(["dropped"]);
+
+      state.failLaunch = false;
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...bot, mcpTool: { enabled: false } } },
+        noopResume,
+      );
+      const unexposed = yield* Effect.flip(
+        bots.command(run, noopResume, mcpRun(bot.id, "reviewer", ThreadId.make("thread:third"))),
+      );
+      expect(unexposed.message).toContain("no longer available as an MCP tool");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "sends a finished MCP Bot run's answer to the invoker once, retries a busy thread, and drops an archived one",
+  () => {
+    const { layer, sent, archived, state } = makeMcpLayer();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const noopResume = () => Effect.void;
+      const bot = makeBot("bot-mcp-done", { mcpTool: { enabled: true } });
+      yield* bots.command({ type: "save", create: true, bot }, noopResume);
+      const toolName = normalizeBotMcpToolName(bot.name);
+      const run = { type: "run", id: bot.id, assignment: "Summarize" } as const;
+      const { receipt } = yield* bots.command(run, noopResume, mcpRun(bot.id, toolName));
+      const archivedInvoker = ThreadId.make("thread:mcp-archived");
+      const second = yield* bots.command(
+        run,
+        noopResume,
+        mcpRun(bot.id, toolName, archivedInvoker),
+      );
+      const statusOf = (messageId: MessageId | undefined) =>
+        sql<{
+          invoker_status: string;
+        }>`SELECT invoker_status FROM ultra_bot_runs WHERE message_id=${messageId!}`.pipe(
+          Effect.map(([row]) => row?.invoker_status),
+        );
+
+      // Still running: nothing is delivered.
+      for (const r of [receipt!, second.receipt!])
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+          VALUES(${r.runId}, ${r.threadId}, 1, 'codex', 'running', '2026-06-02T00:00:00.000Z', '{}')`;
+      yield* bots.reconcileMcpCompletions();
+      expect(sent).toHaveLength(0);
+
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed'`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items(turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        VALUES('item-final', ${receipt!.threadId}, ${receipt!.runId}, 1, 'assistant_message', 'completed', '2026-06-02T00:00:00.000Z', '{"text":"All clear."}')`;
+      archived.add(archivedInvoker);
+
+      state.failSend = true;
+      yield* bots.reconcileMcpCompletions();
+      expect(yield* statusOf(receipt!.messageId)).toBe("pending");
+      expect(yield* statusOf(second.receipt!.messageId)).toBe("dropped");
+
+      state.failSend = false;
+      yield* bots.reconcileMcpCompletions();
+      yield* bots.reconcileMcpCompletions();
+      expect(sent).toEqual([
+        {
+          threadId: INVOKER,
+          commandId: CommandId.make(`bot-mcp-complete:${receipt!.messageId}`),
+          text: `◇ Bot "${bot.name}" finished. Bot thread: ${receipt!.threadId}\n\nAll clear.`,
+        },
+      ]);
+      expect(yield* statusOf(receipt!.messageId)).toBe("notified");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect(
+  "a server restart's continuation of a Bot job keeps the job's context, through a chain",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const conversation = yield* BotConversation.make;
+      const threadId = ThreadId.make("thread:bot-restarted");
+      yield* sql`INSERT INTO ultra_bots(id,definition) VALUES('bot-restart',${JSON.stringify(makeBot("bot-restart"))})`;
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${threadId},'bot-restart',NULL)`;
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,private_context)
+      VALUES('bot-message:job',${"bot-restart"},${threadId},'run-job','Audit','2026-06-02T00:00:00.000Z','new_thread','JOB CONTEXT')`;
+      for (const [run, resumed, ordinal] of [
+        ["run-resume-1", "run-job", 2],
+        ["run-resume-2", "run-resume-1", 3],
+      ] as const)
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES(${run}, ${threadId}, ${ordinal}, 'codex', 'running', '2026-06-02T00:00:00.000Z', ${JSON.stringify({ restartContinuationOfRunId: resumed })})`;
+      const resolve = (messageId: string) =>
+        conversation.resolveBotTurn(
+          { id: threadId, projectId: PROJECT_ID } as never,
+          { restartContinuationOfRunId: RunId.make("run-resume-2") } as never,
+          { id: MessageId.make(messageId), role: "user", attachments: [] } as never,
+        );
+      expect(yield* resolve("message:restart-continuation:run-resume-2")).toEqual({
+        kind: "job",
+        instructions: "JOB CONTEXT",
+      });
+      // Only the exact continuation message inherits the job; anything else is treated as chat.
+      expect((yield* Effect.flip(resolve("bot-message:other"))).message).toBe(
+        "Bot chat accepts direct text messages only.",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Sqlite.layerMemory,
+          NodeServices.layer,
+          Layer.succeed(TextGeneration, {} as never),
+        ),
+      ),
+    ),
+);

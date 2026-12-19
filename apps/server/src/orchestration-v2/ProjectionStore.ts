@@ -829,6 +829,11 @@ export interface ProjectionStoreV2Shape {
   readonly isBotConversation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** A Bot the thread invoked as an MCP tool still owes it a completion message. */
+  readonly hasPendingBotMcpRun: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  readonly hasAnyMcpExposedBot: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -7304,6 +7309,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    // Matches delegatedTaskWillWake: an archived or deleted invoker is never woken.
+    const hasPendingBotMcpRun: ProjectionStoreV2Shape["hasPendingBotMcpRun"] = (threadId) =>
+      sql`
+        SELECT 1 FROM ultra_bot_runs b
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = b.invoker_thread_id
+        WHERE b.invoker_thread_id = ${threadId} AND b.invoker_status = 'pending'
+          AND t.deleted_at IS NULL AND t.archived_at IS NULL
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
+    const hasAnyMcpExposedBot: ProjectionStoreV2Shape["hasAnyMcpExposedBot"] = () =>
+      sql`
+        SELECT 1 FROM ultra_bots
+        WHERE json_extract(definition, '$.enabled') = 1
+          AND json_extract(definition, '$.mcpTool.enabled') = 1
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(
+          (cause) =>
+            new ProjectionStoreReadError({ threadId: ThreadId.make("thread:ultra-bots"), cause }),
+        ),
+      );
+
     const hasProviderThread: ProjectionStoreV2Shape["hasProviderThread"] = Effect.fn(
       "ProjectionStore.hasProviderThread",
     )((threadId, providerThreadId) =>
@@ -12398,6 +12430,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
       isBotConversation: readOnReader(isBotConversation),
+      hasPendingBotMcpRun: readOnReader(hasPendingBotMcpRun),
+      hasAnyMcpExposedBot: readOnReader(hasAnyMcpExposedBot),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

@@ -4320,6 +4320,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return [...paths.values()];
     });
 
+    /**
+     * The thread's user servers OpenCode may hold. An external server never gets one that
+     * authenticates with T3's session bearer (gateway relays, Ultra's `/bots`).
+     */
+    const userMcpServersFor = (
+      session: Pick<McpProviderSession.McpProviderSessionConfig, "endpoint" | "tools"> | undefined,
+    ) => {
+      const servers = session?.tools?.servers ?? [];
+      if (session === undefined || !connection.external) return servers;
+      return servers.filter(
+        (server) =>
+          server.transport.type !== "http" ||
+          !server.transport.url.startsWith(`${session.endpoint}/`),
+      );
+    };
+
     const rulesFor = Effect.fnUntraced(function* (
       thread: Pick<ThreadState, "directory" | "agent" | "grants">,
       policy: RulesPolicy,
@@ -4331,11 +4347,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         policy.runtimeMode === "full-access" && !plan
           ? []
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
-      const tools =
-        appThreadId === null
-          ? undefined
-          : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
-      const servers = tools?.servers ?? [];
+      const session =
+        appThreadId === null ? undefined : yield* mcpSessions.read(ThreadId.make(appThreadId));
+      const tools = session?.tools;
+      const servers = userMcpServersFor(session);
       const prefix =
         appThreadId === null || servers.length === 0
           ? undefined
@@ -4720,7 +4735,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     ) {
       // Unlike T3's own endpoint, the user's servers do not depend on reaching
       // T3, so an external OpenCode server gets them too.
-      const servers = mcpSession?.tools?.servers ?? [];
+      const servers = userMcpServersFor(mcpSession);
+      const withheld = (mcpSession?.tools?.servers.length ?? 0) - servers.length;
+      if (withheld > 0) {
+        yield* Effect.logWarning(
+          "Left out MCP servers that use T3's session credential from an external OpenCode server.",
+          { threadId, withheld },
+        );
+      }
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));

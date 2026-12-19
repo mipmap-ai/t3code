@@ -1,4 +1,5 @@
 import {
+  botMcpToolSignature,
   normalizeBotSkills,
   readBotCloudMode,
   readBotSkills,
@@ -86,6 +87,7 @@ function normalizedBotSignature(bot: UltraBotWithFeatures): string {
     bot.limitMinutes,
     normalizeBotSkills(readBotSkills(bot)),
     readBotCloudMode(bot) ?? null,
+    botMcpToolSignature(bot.mcpTool),
   ]);
 }
 

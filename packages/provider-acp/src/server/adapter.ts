@@ -1313,8 +1313,13 @@ function acpUserMcpServers(
   );
 }
 
+/** T3's own HTTP servers under the session endpoint: gateway relays and Ultra's `/bots`. */
 function isGatewayRoutedHttpMcpServer(server: ResolvedMcpServer, endpoint: string): boolean {
-  return server.transport.type === "http" && server.transport.url.startsWith(`${endpoint}/up/`);
+  return (
+    server.transport.type === "http" &&
+    (server.transport.url.startsWith(`${endpoint}/up/`) ||
+      server.transport.url === `${endpoint}/bots`)
+  );
 }
 
 export function acpMcpContext(

@@ -47,6 +47,7 @@ import {
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
+  normalizeBotMcpToolName,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
@@ -2235,6 +2236,56 @@ function TaskForm({
                     triggers here.
                   </T>
                 </Text>
+                <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+                  <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+                    {gt`Expose as MCP tool`}
+                  </Text>
+                  <ThemedSwitch
+                    accessibilityLabel={gt`Expose as MCP tool`}
+                    value={draft.mcpToolEnabled === true}
+                    onValueChange={(mcpToolEnabled) =>
+                      setDraft((current) => ({ ...current, mcpToolEnabled }))
+                    }
+                  />
+                </View>
+                <Text className="px-4 pb-3 text-xs text-foreground-muted">
+                  <T>
+                    Agents in your threads can start this Bot as a tool. Its answer comes back to
+                    the thread that asked.
+                  </T>
+                </Text>
+                {draft.mcpToolEnabled === true ? (
+                  <>
+                    <FormField
+                      label={gt`Tool name`}
+                      disabled={saving}
+                      value={draft.mcpToolName ?? ""}
+                      placeholder={normalizeBotMcpToolName(draft.title)}
+                      borderTop
+                      onChange={(mcpToolName) =>
+                        setDraft((current) => ({ ...current, mcpToolName }))
+                      }
+                    />
+                    <FormField
+                      label={gt`Tool description`}
+                      disabled={saving}
+                      value={draft.mcpToolDescription ?? ""}
+                      placeholder={gt`What the Bot does, for the agent choosing a tool`}
+                      borderTop
+                      onChange={(mcpToolDescription) =>
+                        setDraft((current) => ({ ...current, mcpToolDescription }))
+                      }
+                    />
+                    {draft.threadMode === "continue" ? (
+                      <Text className="px-4 pb-3 text-xs text-foreground-muted">
+                        <T>
+                          This Bot keeps one conversation, so calls from several agents share it and
+                          run one after another.
+                        </T>
+                      </Text>
+                    ) : null}
+                  </>
+                ) : null}
               </>
             ) : null}
           </SettingsSection>

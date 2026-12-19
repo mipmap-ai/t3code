@@ -45,9 +45,11 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
+  BOT_MCP_TOOL_NAME_MAX_CHARS,
   botAutoSettle,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
+  normalizeBotMcpToolName,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
   type EnvironmentId,
@@ -229,6 +231,9 @@ interface BotFormState {
   readonly skills: ReadonlyArray<string>;
   readonly cloudMode: BotCloudMode | undefined;
   readonly notifications: BotNotificationPolicy;
+  readonly mcpToolEnabled: boolean;
+  readonly mcpToolName: string;
+  readonly mcpToolDescription: string;
 }
 
 interface BotEditorDraftState {
@@ -368,6 +373,9 @@ function BotEditorForm({
           skills: readBotSkills(initialBot),
           cloudMode: readBotCloudMode(initialBot),
           notifications: readBotNotifications(initialBot),
+          mcpToolEnabled: initialBot.mcpTool?.enabled === true,
+          mcpToolName: initialBot.mcpTool?.name ?? "",
+          mcpToolDescription: initialBot.mcpTool?.description ?? "",
         }
       : {
           id: randomUUID(),
@@ -385,6 +393,9 @@ function BotEditorForm({
           skills: [],
           cloudMode: undefined,
           notifications: "attention",
+          mcpToolEnabled: false,
+          mcpToolName: "",
+          mcpToolDescription: "",
         },
   );
   const [draftState, setDraftState] = useState<BotEditorDraftState>(() => ({
@@ -697,6 +708,9 @@ function BotEditorForm({
         skills: form.skills,
         cloudMode: form.cloudMode,
         notifications: form.notifications,
+        mcpToolEnabled: form.mcpToolEnabled,
+        mcpToolName: form.mcpToolName,
+        mcpToolDescription: form.mcpToolDescription,
       },
       baseUpsertForBot,
       () => form.id,
@@ -1618,6 +1632,59 @@ function BotEditorForm({
                         </T>
                       )}
                     </p>
+                  </div>
+
+                  <div className="space-y-3 rounded-lg border border-border/70 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <Label htmlFor="bot-editor-mcp-tool">{gt`Expose as MCP tool`}</Label>
+                        <p className="text-2xs text-muted-foreground">
+                          {gt`Agents in your threads can start this Bot as a tool. Its answer comes back to the thread that asked.`}
+                        </p>
+                      </div>
+                      <Switch
+                        id="bot-editor-mcp-tool"
+                        checked={form.mcpToolEnabled}
+                        onCheckedChange={(checked) =>
+                          updateForm({ mcpToolEnabled: Boolean(checked) })
+                        }
+                      />
+                    </div>
+                    {form.mcpToolEnabled ? (
+                      <div className="space-y-3">
+                        <BotField label={gt`Tool name`} htmlFor="bot-editor-mcp-tool-name">
+                          <Input
+                            id="bot-editor-mcp-tool-name"
+                            maxLength={BOT_MCP_TOOL_NAME_MAX_CHARS}
+                            placeholder={normalizeBotMcpToolName(form.name)}
+                            value={form.mcpToolName}
+                            onChange={(event) => updateForm({ mcpToolName: event.target.value })}
+                          />
+                        </BotField>
+                        <BotField
+                          label={gt`Tool description`}
+                          htmlFor="bot-editor-mcp-tool-description"
+                        >
+                          <Input
+                            id="bot-editor-mcp-tool-description"
+                            maxLength={1024}
+                            placeholder={gt`What the Bot does, for the agent choosing a tool`}
+                            value={form.mcpToolDescription}
+                            onChange={(event) =>
+                              updateForm({ mcpToolDescription: event.target.value })
+                            }
+                          />
+                        </BotField>
+                        {form.threadMode === "continue" ? (
+                          <p className="text-xs text-muted-foreground">
+                            <T>
+                              This Bot keeps one conversation, so calls from several agents share it
+                              and run one after another.
+                            </T>
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
 
                   {showCloudField ? (

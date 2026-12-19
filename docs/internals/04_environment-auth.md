@@ -61,6 +61,15 @@ model.
   picks its own modes, so only a caller at the broadest mode a thread may run in here (full access,
   or an administrator's ceiling below it) can start or change runs, change what workflows store, or
   read webhook paths. Narrower callers can still read runs.
+- **`/mcp/bots` accepts only a provider session's own bearer.** Ultra's Bot tools
+  ([BotMcpHttpServer](../../apps/server/src/mcp/BotMcpHttpServer.ts)) resolve the token through
+  `McpSessionRegistry` alone, like the `/mcp/up/` gateway: no OAuth `mcp-client` session, linked
+  environment or browser Origin gets in. A tool name a credential has listed stays bound to the
+  same Bot for that credential's life, so renaming or re-exposing Bots cannot point an agent's
+  earlier tool at a different Bot; the call is re-checked under the Bot's lock and runs with the
+  calling thread's own modes. Only providers whose bearer stays in T3's process tree get the
+  server ([`botMcpTools.ts`](../../apps/server/src/mcp/botMcpTools.ts)); an external OpenCode
+  server is never handed an HTTP server under the session endpoint.
 - **A project's worktree layout commands run only as a person approved them.** The commands come
   from the project folder's `t3.json` and run as the server's OS user, so each runs only after a
   client session holding `terminal:operate` approved its exact text for that project.

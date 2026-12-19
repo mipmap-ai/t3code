@@ -60,7 +60,13 @@ import {
 import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { type Caller, readCaller, resolveProjectId, unavailable } from "../mcp/threadAccess.ts";
+import {
+  type Caller,
+  assertLiveCaller,
+  readCaller,
+  resolveProjectId,
+  unavailable,
+} from "../mcp/threadAccess.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
@@ -71,6 +77,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import {
   type BotCallerGrant,
   type BotCommandOptions,
+  type BotWakeReceipt,
   type BotSavePatchField,
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions,
@@ -127,7 +134,7 @@ type ScheduledTaskServiceInternal = ScheduledTaskService.ScheduledTaskService["S
   readonly botCommand: (
     input: BotCommand,
     options?: BotCommandOptions,
-  ) => Effect.Effect<BotResult, ScheduledTaskError>;
+  ) => Effect.Effect<BotResult & { readonly receipt?: BotWakeReceipt }, ScheduledTaskError>;
   readonly upsert: (
     input: ScheduledTaskUpsertInput,
     creatorBotId?: string,
@@ -308,6 +315,7 @@ function toBotSummary(candidate: BotDiscoveryCandidate): BotSummarySchema {
     projectTitle: candidate.projectTitle,
     ...(candidate.skills.length > 0 ? { skills: candidate.skills } : {}),
     ...(candidate.cloudMode === undefined ? {} : { cloudMode: candidate.cloudMode }),
+    ...(candidate.mcpTool === undefined ? {} : { mcpTool: candidate.mcpTool }),
     triggerCount: candidate.triggerCount,
     triggers: candidate.triggers,
   };
@@ -327,6 +335,7 @@ function toPeerDiscoveryCandidate(
     projectTitle: item.projectTitle,
     skills: item.skills ?? [],
     ...(item.cloudMode === undefined ? {} : { cloudMode: item.cloudMode }),
+    ...(item.mcpTool === undefined ? {} : { mcpTool: item.mcpTool }),
     triggerCount: item.triggerCount,
     triggers: item.triggers,
   };
@@ -501,8 +510,30 @@ export class BotManagementService extends Context.Service<
       scope: McpInvocationContext.McpInvocationScope,
       input: BotManageInput,
     ) => Effect.Effect<BotManageResult, OrchestratorMcpFailure>;
+    /** Runs a Bot an agent called through its MCP tool, with the calling thread's authority. */
+    readonly invokeExposed: (
+      scope: McpInvocationContext.McpThreadInvocationScope,
+      input: BotInvokeExposedInput,
+    ) => Effect.Effect<BotInvokeExposedReceipt, OrchestratorMcpFailure>;
   }
 >()("t3/bots/BotManagementService") {}
+
+export interface BotInvokeExposedInput {
+  readonly botId: string;
+  readonly toolName: string;
+  readonly task: string;
+  readonly context?: string | undefined;
+}
+
+export interface BotInvokeExposedReceipt {
+  readonly status: "running";
+  readonly botId: string;
+  readonly botName: string;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly link: string;
+  readonly next: string;
+}
 
 const make = Effect.gen(function* () {
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -822,6 +853,7 @@ const make = Effect.gen(function* () {
           projectTitle: projectTitles.get(bot.projectId) ?? null,
           skills: readBotSkills(bot),
           ...(cloudMode === undefined ? {} : { cloudMode }),
+          ...(bot.mcpTool === undefined ? {} : { mcpTool: bot.mcpTool }),
           triggerCount: botTriggers.length,
           triggers: botTriggers.map(toTriggerBrief),
         },
@@ -986,6 +1018,7 @@ const make = Effect.gen(function* () {
       ...(skills.length > 0 ? { skills } : {}),
       ...(cloudMode === undefined ? {} : { cloudMode }),
       ...(notifications === undefined ? {} : { notifications }),
+      ...(bot.mcpTool === undefined ? {} : { mcpTool: bot.mcpTool }),
       triggerCount: botTriggers.length,
       triggers: botTriggers.map(toTriggerInspect),
       instructions: bot.instructions,
@@ -1783,6 +1816,7 @@ const make = Effect.gen(function* () {
               ...(input.notifications === undefined || input.notifications === null
                 ? {}
                 : { notifications: input.notifications }),
+              ...(input.mcpTool === undefined ? {} : { mcpTool: input.mcpTool }),
             };
 
             const createOutcome = yield* scheduledTasksInternal
@@ -1945,6 +1979,9 @@ const make = Effect.gen(function* () {
               ...(nextSkills.length > 0 ? { skills: nextSkills } : {}),
               ...(nextCloudMode === undefined ? {} : { cloudMode: nextCloudMode }),
               ...(nextNotifications === undefined ? {} : { notifications: nextNotifications }),
+              ...((input.mcpTool ?? existing.mcpTool) === undefined
+                ? {}
+                : { mcpTool: input.mcpTool ?? existing.mcpTool }),
             };
 
             const patchFields = new Set<BotSavePatchField>();
@@ -1962,6 +1999,7 @@ const make = Effect.gen(function* () {
             if (input.skills !== undefined) patchFields.add("skills");
             if (input.cloudMode !== undefined) patchFields.add("cloudMode");
             if (input.notifications !== undefined) patchFields.add("notifications");
+            if (input.mcpTool !== undefined) patchFields.add("mcpTool");
 
             yield* scheduledTasksInternal
               .botCommand(
@@ -2448,7 +2486,61 @@ const make = Effect.gen(function* () {
     }
   });
 
-  return BotManagementService.of({ preflightRemote, completeForwardedManage, find, manage });
+  const invokeExposed: BotManagementService["Service"]["invokeExposed"] = Effect.fn(
+    "BotManagementService.invokeExposed",
+  )(function* (scope, input) {
+    const provenance = yield* resolveProvenance(scope);
+    yield* assertLiveCaller(provenance.caller);
+    yield* assertCanMutateBots(provenance, "run Bots");
+    const listed = yield* listTasksAndBots();
+    const bot = (listed.bots ?? []).find((candidate) => candidate.id === input.botId);
+    if (bot === undefined || !bot.enabled || bot.mcpTool?.enabled !== true) {
+      return yield* fail("invalid_request", "This Bot is no longer available as a tool.");
+    }
+    yield* assertBotWithinCallerLimits(
+      provenance,
+      bot,
+      listed.tasks.filter((task) => task.botId === bot.id),
+    );
+    const context = input.context?.trim();
+    const assignment = context ? `${input.task.trim()}\n\nContext:\n${context}` : input.task.trim();
+    const result = yield* scheduledTasksInternal
+      .botCommand(
+        { type: "run", id: bot.id, assignment },
+        {
+          grant: callerGrant(provenance, { requireEnabled: true }),
+          invoker: { threadId: scope.thread.threadId },
+          requireMcpExposed: { expectedBotId: bot.id, expectedToolName: input.toolName },
+          ...(provenance.caller.caller ? { invokerTitle: provenance.caller.caller.title } : {}),
+        },
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          mapScheduledTaskError("orchestration_error", "Could not run Bot", error),
+        ),
+      );
+    if (result.receipt === undefined) {
+      return yield* fail("orchestration_error", "The Bot run did not start.");
+    }
+    const { threadId, runId } = result.receipt;
+    return {
+      status: "running",
+      botId: bot.id,
+      botName: bot.name,
+      threadId,
+      runId,
+      link: McpInvocationContext.threadLinkFor(scope, threadId, `◇ ${bot.name}`),
+      next: `The Bot is working in its own thread. Its final answer arrives here as a new message when it finishes; don't poll. If nothing arrives for a long time, read the Bot's thread with t3_thread_read (threadId ${threadId}).`,
+    };
+  });
+
+  return BotManagementService.of({
+    preflightRemote,
+    completeForwardedManage,
+    find,
+    manage,
+    invokeExposed,
+  });
 });
 
 export const layer = Layer.effect(BotManagementService, make).pipe(

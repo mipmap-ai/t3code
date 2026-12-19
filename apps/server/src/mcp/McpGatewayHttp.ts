@@ -28,7 +28,7 @@ import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
 
 /** JSON-RPC requests are small; a body past this is not one an MCP client sends. */
-const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+export const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const SESSION_HEADER = "mcp-session-id";
 
 const isForwardedRequestHeader = (name: string) =>
@@ -53,7 +53,7 @@ class RequestTooLarge {
 }
 
 /** Reads at most `MAX_REQUEST_BYTES`, whatever Content-Length claims. */
-const readBounded = (request: HttpServerRequest.HttpServerRequest) =>
+export const readBounded = (request: HttpServerRequest.HttpServerRequest) =>
   Effect.suspend(() => {
     const chunks: Array<Uint8Array> = [];
     let size = 0;
