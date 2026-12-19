@@ -1,6 +1,7 @@
 import { Atom } from "effect/reactivity";
 import {
   botAutoSettle,
+  normalizeBotMcpToolName,
   type BotCommand,
   type BotRun,
   type EnvironmentId,
@@ -106,7 +107,32 @@ export type BotEditorFields = {
   readonly skills?: readonly string[] | undefined;
   readonly cloudMode?: BotCloudMode | undefined;
   readonly notifications?: BotNotificationPolicy | undefined;
+  /** Left undefined by editors without the MCP tool fields; the saved setting is kept. */
+  readonly mcpToolEnabled?: boolean | undefined;
+  readonly mcpToolName?: string | undefined;
+  readonly mcpToolDescription?: string | undefined;
 };
+
+/** What the editor saves for the Bot's MCP tool. Off is sent explicitly so a save turns it off. */
+function botMcpToolFromFields(
+  fields: Pick<BotEditorFields, "bot" | "mcpToolEnabled" | "mcpToolName" | "mcpToolDescription">,
+): UltraBot["mcpTool"] {
+  if (fields.mcpToolEnabled === undefined) return fields.bot?.mcpTool;
+  if (!fields.mcpToolEnabled) return { enabled: false };
+  const name = fields.mcpToolName?.trim();
+  const description = fields.mcpToolDescription?.trim();
+  return {
+    enabled: true,
+    ...(name ? { name: normalizeBotMcpToolName(name) } : {}),
+    ...(description ? { description } : {}),
+  };
+}
+
+/** Compares MCP tool settings for dirty checks; a missing setting is the same as off. */
+export function botMcpToolSignature(mcpTool: UltraBot["mcpTool"]): string {
+  if (mcpTool?.enabled !== true) return "off";
+  return JSON.stringify([mcpTool.name?.trim() ?? "", mcpTool.description?.trim() ?? ""]);
+}
 
 export const botRunLabels: Record<NonNullable<BotRun["status"]>, string> = {
   preparing: msg("Preparing"),
@@ -187,6 +213,9 @@ export function botPreset(action: BotAction) {
       skills: [] as readonly string[],
       cloudMode: undefined as BotCloudMode | undefined,
       notifications: "attention" as BotNotificationPolicy,
+      mcpToolEnabled: false,
+      mcpToolName: "",
+      mcpToolDescription: "",
     };
   const { bot } = action;
   const trigger = action.kind === "trigger";
@@ -208,6 +237,9 @@ export function botPreset(action: BotAction) {
     skills: readBotSkills(bot),
     cloudMode: readBotCloudMode(bot),
     notifications: readBotNotifications(bot),
+    mcpToolEnabled: bot.mcpTool?.enabled === true,
+    mcpToolName: bot.mcpTool?.name ?? "",
+    mcpToolDescription: bot.mcpTool?.description ?? "",
   };
 }
 
@@ -232,6 +264,7 @@ export function saveBot(
         ? fields.cloudMode
         : undefined;
   const resolvedNotifications = fields.notifications ?? fields.bot?.notifications;
+  const mcpTool = botMcpToolFromFields(fields);
   const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
@@ -253,6 +286,7 @@ export function saveBot(
     ...(resolvedNotifications !== undefined && resolvedNotifications !== "attention"
       ? { notifications: resolvedNotifications }
       : {}),
+    ...(mcpTool !== undefined ? { mcpTool } : {}),
   };
   return { type: "save" as const, create: !fields.bot, bot };
 }

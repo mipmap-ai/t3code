@@ -18,6 +18,7 @@ import {
   ScheduledTaskUpsertSchedule,
   ThreadId,
   TrimmedNonEmptyString,
+  UltraBotMcpTool,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -77,6 +78,7 @@ const BotSummarySchema = Schema.Struct({
   projectTitle: Schema.NullOr(Schema.String),
   skills: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   cloudMode: Schema.optional(BotCloudModeSchema),
+  mcpTool: Schema.optional(UltraBotMcpTool),
   triggerCount: NonNegativeInt,
   triggers: Schema.Array(BotTriggerBriefSchema),
 });
@@ -203,6 +205,10 @@ export const BotManageInput = Schema.Struct({
   }),
   notifications: Schema.optional(Schema.NullOr(BotNotificationPolicySchema)).annotateKey({
     advertiseNull: true,
+  }),
+  mcpTool: Schema.optional(UltraBotMcpTool).annotate({
+    description:
+      "Offer the Bot to other agents' sessions as an MCP tool. { enabled: false } stops it.",
   }),
   assignment: Schema.optional(
     Schema.String.check(Schema.isMaxLength(20_000)).annotate({

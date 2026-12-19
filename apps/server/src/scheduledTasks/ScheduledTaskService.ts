@@ -39,6 +39,7 @@ import {
   type BotCallerGrant,
   type BotCommandOptions,
   type BotRunGrant,
+  type BotWakeReceipt,
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
@@ -357,7 +358,7 @@ export class ScheduledTaskService extends Context.Service<
     readonly botCommand: (
       input: BotCommand,
       options?: BotCommandOptions,
-    ) => Effect.Effect<BotResult, ScheduledTaskError>;
+    ) => Effect.Effect<BotResult & { readonly receipt?: BotWakeReceipt }, ScheduledTaskError>;
     readonly botAuthority: (
       threadId: ThreadId,
       task?: ScheduledTask,
@@ -2144,6 +2145,7 @@ export const layer = Layer.effect(
     );
 
     yield* scheduler.register("bot-timeouts", bots.expire());
+    yield* scheduler.register("bot-mcp-completions", bots.reconcileMcpCompletions());
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>

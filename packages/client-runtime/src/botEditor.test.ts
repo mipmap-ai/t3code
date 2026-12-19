@@ -229,6 +229,26 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     expect(clearedOnNewHost?.bot).not.toHaveProperty("cloudMode");
   });
 
+  it("keeps an untouched MCP tool, normalizes a typed name, and saves an explicit off", () => {
+    const exposed = { ...bot, mcpTool: { enabled: true, name: "scout", description: "Scouts" } };
+    const save = (fields: Parameters<typeof saveBot>[0]) =>
+      saveBot(fields, baseUpsert, () => "unused", { skills: true, cloud: true })?.bot.mcpTool;
+    expect(save({ bot: exposed })).toEqual(exposed.mcpTool);
+    expect(botPreset({ kind: "edit", bot: exposed })).toMatchObject({
+      mcpToolEnabled: true,
+      mcpToolName: "scout",
+    });
+    expect(
+      save({
+        bot: exposed,
+        mcpToolEnabled: true,
+        mcpToolName: " Release scout! ",
+        mcpToolDescription: "",
+      }),
+    ).toEqual({ enabled: true, name: "Release_scout" });
+    expect(save({ bot: exposed, mcpToolEnabled: false })).toEqual({ enabled: false });
+  });
+
   it("never derives automatic name or description from standing instructions on new Bots", () => {
     const secretInstructions = "Use internal token alpha-99 to audit private repo.";
     const saved = saveBot(

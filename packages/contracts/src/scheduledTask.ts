@@ -309,6 +309,69 @@ export type UltraBotCloudMode = typeof UltraBotCloudMode.Type;
 export const UltraBotNotificationPolicy = Schema.Literals(["attention", "all", "off"]);
 export type UltraBotNotificationPolicy = typeof UltraBotNotificationPolicy.Type;
 
+/** Leaves room for the longest client prefix (`mcp__ultra-bots__`) and a collision suffix in 64. */
+export const BOT_MCP_TOOL_NAME_MAX_CHARS = 36;
+const BOT_MCP_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,36}$/;
+
+export const UltraBotMcpTool = Schema.Struct({
+  enabled: Schema.Boolean,
+  name: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isPattern(BOT_MCP_TOOL_NAME_PATTERN)).annotate({
+      description: "Letters, digits, '_' or '-', up to 36 characters.",
+    }),
+  ),
+  description: Schema.optional(Schema.String.check(Schema.isMaxLength(1024))),
+});
+export type UltraBotMcpTool = typeof UltraBotMcpTool.Type;
+
+/** A tool name every MCP client accepts, derived from what the user typed or the Bot's name. */
+export function normalizeBotMcpToolName(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/_{2,}/g, "_")
+    .replace(/^[_-]+/, "")
+    .slice(0, BOT_MCP_TOOL_NAME_MAX_CHARS)
+    .replace(/[_-]+$/, "");
+  return cleaned || "bot";
+}
+
+const shortBotIdHash = (id: string): string => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < id.length; index += 1) {
+    hash ^= id.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+};
+
+export interface BotMcpToolEntry<B extends UltraBot = UltraBot> {
+  readonly toolName: string;
+  readonly bot: B;
+}
+
+/**
+ * Tools for enabled Bots exposed over MCP, ordered by Bot id. The first Bot keeps a contested
+ * name; later ones get a short suffix from their id, so names stay stable as Bots are added.
+ */
+export function botMcpToolCatalog<B extends UltraBot>(
+  bots: ReadonlyArray<B>,
+): ReadonlyArray<BotMcpToolEntry<B>> {
+  const taken = new Set<string>();
+  const entries: Array<BotMcpToolEntry<B>> = [];
+  for (const bot of [...bots].sort((left, right) => (left.id < right.id ? -1 : 1))) {
+    if (!bot.enabled || bot.mcpTool?.enabled !== true) continue;
+    const base = normalizeBotMcpToolName(bot.mcpTool.name ?? bot.name);
+    let toolName = base;
+    for (let attempt = 0; taken.has(toolName.toLowerCase()); attempt += 1) {
+      toolName = `${base}_${shortBotIdHash(attempt === 0 ? bot.id : `${bot.id}:${attempt}`)}`;
+    }
+    taken.add(toolName.toLowerCase());
+    entries.push({ toolName, bot });
+  }
+  return entries;
+}
+
 export const UltraBot = Schema.Struct({
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
@@ -326,6 +389,8 @@ export const UltraBot = Schema.Struct({
   skills: Schema.optional(Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64))),
   cloudMode: Schema.optional(UltraBotCloudMode),
   notifications: Schema.optional(UltraBotNotificationPolicy),
+  /** Environment-local: never part of the cloud projection. */
+  mcpTool: Schema.optional(UltraBotMcpTool),
 });
 export type UltraBot = typeof UltraBot.Type;
 

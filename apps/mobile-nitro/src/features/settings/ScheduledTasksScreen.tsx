@@ -60,6 +60,7 @@ import {
   managedRuntimeModeDenial,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
+  normalizeBotMcpToolName,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
   trimAsciiWhitespace,
@@ -2348,6 +2349,70 @@ function ScheduledTaskEditor(props: {
                   )}
                 </Caption>
               </View>
+              <View key="mcp-tool">
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                    minHeight: 52,
+                    paddingLeft: 18,
+                    paddingRight: 18,
+                  }}
+                >
+                  <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+                    {m(msg("Expose as MCP tool"))}
+                  </Text>
+                  <Switch
+                    value={draft.mcpToolEnabled === true}
+                    disabled={disabled}
+                    onChange={(mcpToolEnabled) =>
+                      updateDraft((current) => ({ ...current, mcpToolEnabled }))
+                    }
+                  />
+                </View>
+                <Caption>
+                  {m(
+                    msg(
+                      "Agents in your threads can start this Bot as a tool. Its answer comes back to the thread that asked.",
+                    ),
+                  )}
+                </Caption>
+              </View>
+              {draft.mcpToolEnabled === true ? (
+                <FormField
+                  key="mcp-tool-name"
+                  label={m(msg("Tool name"))}
+                  placeholder={normalizeBotMcpToolName(draft.title)}
+                  defaultValue={draft.mcpToolName ?? ""}
+                  disabled={saving}
+                  onChange={(mcpToolName) =>
+                    updateDraft((current) => ({ ...current, mcpToolName }))
+                  }
+                />
+              ) : null}
+              {draft.mcpToolEnabled === true ? (
+                <View key="mcp-tool-description">
+                  <FormField
+                    label={m(msg("Tool description"))}
+                    placeholder={m(msg("What the Bot does, for the agent choosing a tool"))}
+                    defaultValue={draft.mcpToolDescription ?? ""}
+                    disabled={saving}
+                    onChange={(mcpToolDescription) =>
+                      updateDraft((current) => ({ ...current, mcpToolDescription }))
+                    }
+                  />
+                  {draft.threadMode === "continue" ? (
+                    <Caption>
+                      {m(
+                        msg(
+                          "This Bot keeps one conversation, so calls from several agents share it and run one after another.",
+                        ),
+                      )}
+                    </Caption>
+                  ) : null}
+                </View>
+              ) : null}
             </>
           ) : null}
         </GroupedSection>

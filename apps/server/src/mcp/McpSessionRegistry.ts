@@ -36,6 +36,18 @@ export interface McpSessionRegistryShape {
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeAll: Effect.Effect<void>;
+  /**
+   * Records the Bot each listed tool name runs for this credential and returns its bindings.
+   * A name already bound keeps its Bot until the credential is replaced.
+   */
+  readonly bindBotTools: (
+    providerSessionId: string,
+    tools: ReadonlyArray<{ readonly toolName: string; readonly botId: string }>,
+  ) => Effect.Effect<ReadonlyMap<string, string>>;
+  readonly botToolBinding: (
+    providerSessionId: string,
+    toolName: string,
+  ) => Effect.Effect<string | undefined>;
 }
 
 export class McpSessionRegistry extends Context.Service<
@@ -54,6 +66,8 @@ interface CredentialRecord {
   readonly lastAlive: AliveMark;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
   readonly expired: boolean;
+  /** `/mcp/bots` tool name → Bot id, fixed for the credential's life once listed. */
+  readonly botMcpBindings: ReadonlyMap<string, string>;
 }
 
 interface RegistryState {
@@ -147,7 +161,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
-        next.set(tokenHash, { tokenHash, scope, lastAlive: issuedAlive, expired: false });
+        next.set(tokenHash, {
+          tokenHash,
+          scope,
+          lastAlive: issuedAlive,
+          expired: false,
+          botMcpBindings: new Map(),
+        });
         return { records: next };
       });
       return {
@@ -200,6 +220,40 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     },
   );
 
+  const bindBotTools: McpSessionRegistryShape["bindBotTools"] = Effect.fn(
+    "McpSessionRegistry.bindBotTools",
+  )(function* (providerSessionId, tools) {
+    return yield* SynchronizedRef.modify(state, ({ records }) => {
+      const entry = Array.from(records).find(
+        ([, record]) => record.scope.thread.providerSessionId === providerSessionId,
+      );
+      if (entry === undefined) return [new Map<string, string>(), { records }] as const;
+      const [tokenHash, record] = entry;
+      const bindings = new Map(record.botMcpBindings);
+      for (const { toolName, botId } of tools) {
+        if (!bindings.has(toolName)) bindings.set(toolName, botId);
+      }
+      if (bindings.size === record.botMcpBindings.size) {
+        return [record.botMcpBindings, { records }] as const;
+      }
+      const next = new Map(records);
+      next.set(tokenHash, { ...record, botMcpBindings: bindings });
+      return [bindings, { records: next }] as const;
+    });
+  });
+
+  const botToolBinding: McpSessionRegistryShape["botToolBinding"] = Effect.fn(
+    "McpSessionRegistry.botToolBinding",
+  )(function* (providerSessionId, toolName) {
+    const { records } = yield* SynchronizedRef.get(state);
+    for (const record of records.values()) {
+      if (record.scope.thread.providerSessionId === providerSessionId) {
+        return record.botMcpBindings.get(toolName);
+      }
+    }
+    return undefined;
+  });
+
   const revokeWhere = (predicate: (record: CredentialRecord) => boolean) =>
     SynchronizedRef.update(state, ({ records }) => ({
       records: new Map(Array.from(records).filter(([, record]) => !predicate(record))),
@@ -218,6 +272,8 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       yield* revokeWhere((record) => record.scope.thread.threadId === threadId);
     }),
     revokeAll: SynchronizedRef.set(state, { records: new Map() }),
+    bindBotTools,
+    botToolBinding,
   });
 });
 

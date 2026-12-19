@@ -4,6 +4,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  linkOriginIsFenced,
   ModelSelection,
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
@@ -67,6 +68,11 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import {
+  botMcpServer,
+  isBotMcpDriverSupported,
+  ULTRA_BOTS_MCP_SERVER_NAME,
+} from "../mcp/botMcpTools.ts";
 import {
   environmentReferenceNames,
   expandEnvironmentReferences,
@@ -837,6 +843,41 @@ export const layerWithOptions = (
               gatewaySignInRequired: (server: string) =>
                 mcpGateway.value.signInRequired(threadId, server),
             };
+      /** Ultra: the Bots the user exposed as tools, at `/mcp/bots`, for top-level user threads. */
+      const withBotMcpTools = Effect.fn("ProviderSessionManagerV2.withBotMcpTools")(
+        function* (
+          threadId: ThreadId,
+          providerInstanceId: ProviderInstanceId,
+          credential: { readonly endpoint: string; readonly authorizationHeader: string },
+          subagent: boolean,
+          tools: McpProviderSessionTools,
+        ) {
+          if (subagent || !(yield* projectionStore.hasAnyMcpExposedBot())) return tools;
+          const thread = yield* projectionStore.getThread(threadId);
+          if (
+            thread.lineage.relationshipToParent === "subagent" ||
+            (thread.linkOrigin != null && linkOriginIsFenced(thread.linkOrigin)) ||
+            (yield* projectionStore.isBotConversation(threadId))
+          )
+            return tools;
+          const adapter = yield* registry.get(providerInstanceId);
+          if (!isBotMcpDriverSupported(adapter.driver)) return tools;
+          if (tools.servers.some((server) => server.name === ULTRA_BOTS_MCP_SERVER_NAME)) {
+            yield* Effect.logWarning(
+              "A user MCP server is named ultra-bots, so the Bot tools are left out.",
+              { threadId },
+            );
+            return tools;
+          }
+          return agentTools(
+            [...tools.servers, botMcpServer(credential)],
+            tools.disabledSkills,
+            tools.disabledAgentMcpServers,
+          );
+        },
+        (effect, _threadId, _providerInstanceId, _credential, _subagent, tools) =>
+          effect.pipe(Effect.orElseSucceed(() => tools)),
+      );
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
@@ -907,11 +948,12 @@ export const layerWithOptions = (
                   yield* mcpSessions.set({
                     ...existing,
                     ...gatewaySignInRequiredFor(threadId),
-                    tools: yield* routeThroughGateway(
+                    tools: yield* withBotMcpTools(
                       threadId,
                       providerInstanceId,
                       existing,
-                      tools,
+                      subagent,
+                      yield* routeThroughGateway(threadId, providerInstanceId, existing, tools),
                     ),
                   });
                 }).pipe(
@@ -945,18 +987,22 @@ export const layerWithOptions = (
             yield* mcpSessions.set({
               ...credential.config,
               ...gatewaySignInRequiredFor(threadId),
-              tools: yield* routeThroughGateway(
+              tools: yield* withBotMcpTools(
                 threadId,
                 providerInstanceId,
                 credential.config,
-                tools,
+                subagent,
+                yield* routeThroughGateway(threadId, providerInstanceId, credential.config, tools),
               ),
-              hasPendingWake: projectionStore
-                .getThreadRecords(threadId, ["runs", "subagents"])
-                .pipe(
+              hasPendingWake: Effect.all([
+                projectionStore.getThreadRecords(threadId, ["runs", "subagents"]).pipe(
                   Effect.map(delegatedTaskWillWake),
                   Effect.orElseSucceed(() => false),
                 ),
+                projectionStore
+                  .hasPendingBotMcpRun(threadId)
+                  .pipe(Effect.orElseSucceed(() => false)),
+              ]).pipe(Effect.map(([delegated, botRun]) => delegated || botRun)),
             });
             reserveMcpCredential(threadId, credential.config.providerSessionId);
             return { mcpCredentialId: credential.config.providerSessionId, issued: true };

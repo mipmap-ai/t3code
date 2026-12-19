@@ -5,7 +5,7 @@ import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3t
 import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
 
 describe("acpMcpContext", () => {
-  it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
+  it("reaches gateway-routed and Bot servers over the stdio bridge when the agent takes no HTTP", () => {
     const endpoint = "http://127.0.0.1:3773/mcp";
     const context = acpMcpContext(
       {
@@ -26,6 +26,14 @@ describe("acpMcpContext", () => {
                 headers: [{ name: "Authorization", value: "Bearer session", sensitive: true }],
               },
             },
+            {
+              name: McpServerName.make("ultra-bots"),
+              transport: {
+                type: "http",
+                url: `${endpoint}/bots`,
+                headers: [{ name: "Authorization", value: "Bearer session", sensitive: true }],
+              },
+            },
           ],
           disabledSkills: [],
           fingerprint: "",
@@ -43,6 +51,9 @@ describe("acpMcpContext", () => {
         { name: "T3_ACP_MCP_ENDPOINT", value: `${endpoint}/up/notes` },
         { name: "T3_ACP_MCP_AUTHORIZATION", value: "Bearer session" },
       ]),
+    });
+    expect(context.servers.find((server) => server.name === "ultra-bots")).toMatchObject({
+      env: expect.arrayContaining([{ name: "T3_ACP_MCP_ENDPOINT", value: `${endpoint}/bots` }]),
     });
     // An agent that takes HTTP gets the gateway address directly.
     expect(context.httpServers.find((server) => server.name === "notes")).toMatchObject({

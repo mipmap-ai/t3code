@@ -1,4 +1,10 @@
-import type { EnvironmentId, IsoDateTime, ProjectId, ScheduledTaskId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ScheduledTaskId,
+  UltraBotMcpTool,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -54,6 +60,7 @@ export interface BotDiscoveryCandidate {
   readonly projectTitle: string | null;
   readonly skills: ReadonlyArray<string>;
   readonly cloudMode?: BotCloudMode | undefined;
+  readonly mcpTool?: UltraBotMcpTool | undefined;
   readonly triggerCount: number;
   readonly triggers: ReadonlyArray<BotTriggerBrief>;
 }

@@ -17,6 +17,8 @@ import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 const decodeBot = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
 const encodeContext = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const isTaskError = Schema.is(ScheduledTaskError);
+/** Restart continuations stop after a few hops; anything longer is not a real chain. */
+const MAX_RESTART_CHAIN = 8;
 
 export function formatBotWakeText(
   bot: Pick<UltraBot, "instructions" | "skills">,
@@ -105,6 +107,31 @@ export const make = Effect.gen(function* () {
   const generator = yield* TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
 
+  /** Walks a continuation chain back to the job run it resumes. */
+  const restartedJobContext = Effect.fn("BotConversation.restartedJobContext")(function* (
+    threadId: OrchestrationV2AppThread["id"],
+    sourceRunId: OrchestrationV2Run["id"],
+  ) {
+    const visited: Array<string> = [sourceRunId];
+    while (visited.length <= MAX_RESTART_CHAIN) {
+      const runId = visited[visited.length - 1]!;
+      const [job] = yield* sql<{ private_context: string | null }>`
+        SELECT b.private_context FROM ultra_bot_runs b
+        LEFT JOIN orchestration_v2_projection_messages m
+          ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
+        WHERE b.thread_id = ${threadId} AND COALESCE(NULLIF(b.run_id, ''), m.run_id) = ${runId}
+      `;
+      if (job) return job.private_context ?? undefined;
+      const [previous] = yield* sql<{ resumed: string | null }>`
+        SELECT json_extract(payload_json, '$.restartContinuationOfRunId') AS resumed
+        FROM orchestration_v2_projection_runs WHERE run_id = ${runId} AND thread_id = ${threadId}
+      `;
+      if (!previous?.resumed || visited.includes(previous.resumed)) break;
+      visited.push(previous.resumed);
+    }
+    return undefined;
+  });
+
   const resolveBotTurn = Effect.fn("BotConversation.resolveTurn")(
     function* (
       thread: OrchestrationV2AppThread,
@@ -130,6 +157,13 @@ export const make = Effect.gen(function* () {
         return execution.private_context === null
           ? undefined
           : { kind: "job", instructions: execution.private_context };
+      }
+      // The server's own resume of a job a restart cut short keeps that job's context. Only the
+      // exact continuation message qualifies; other agent messages on a Bot thread stay denied.
+      const resumed = run.restartContinuationOfRunId;
+      if (resumed !== undefined && message.id === `message:restart-continuation:${resumed}`) {
+        const context = yield* restartedJobContext(thread.id, resumed);
+        if (context !== undefined) return { kind: "job", instructions: context };
       }
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)

@@ -18,6 +18,7 @@ import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { ULTRA_BOTS_MCP_SERVER_NAME } from "../../botMcpTools.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
@@ -349,6 +350,10 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
       const update = Effect.gen(function* () {
         const { caller } = yield* check;
+        // Removing one saved before the name was reserved stays allowed.
+        if (name === ULTRA_BOTS_MCP_SERVER_NAME && server !== null) {
+          return yield* invalid(`"${name}" is reserved for T3 Code's Bot tools.`);
+        }
         const { settings } = yield* access;
         const current = yield* settings.getSettings.pipe(Effect.mapError(unavailable));
         if (projectId !== undefined) {
