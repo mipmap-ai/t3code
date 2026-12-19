@@ -320,13 +320,13 @@ function expectNoAudioSent() {
 }
 
 it.each([["nothing is configured", {}]])(
-  "opens destination setup without sending audio when %s",
+  "hides voice input without sending audio when %s",
   async (_, legacy) => {
     setup();
     mocks.settings = { ...legacy, speechSilenceFiltering: true };
     await using screen = await render(<Probe />);
     // The composer mic and the dictation shortcut both gate on this.
-    expect(mocks.voice.available).toBe(true);
+    expect(mocks.voice.available).toBe(false);
     await act(() => mocks.voice.start());
     expect(screen.router?.state.location).toMatchObject({
       pathname: "/settings/voice",

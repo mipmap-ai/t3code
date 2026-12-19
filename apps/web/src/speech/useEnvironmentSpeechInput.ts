@@ -606,13 +606,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   }, [grantId, session, prepared, status, input.ownerKey, input.disabled, start]);
 
   const destinationReady =
-    grantId === null
-      ? Boolean(destination.localDefaultEnvironmentId) ||
-        (Boolean(destination.offerFirstRunSetup) && input.offerSetup !== false)
-      : onDevice ||
-        (prepared !== null &&
-          (cloudProvider !== undefined ||
-            (status?.prepared === prepared && status.value?.supported !== false)));
+    grantId !== null &&
+    (onDevice ||
+      (prepared !== null &&
+        (cloudProvider !== undefined ||
+          (status?.prepared === prepared && status.value?.supported !== false))));
   const { inline: inlineSetup, ...setupState } = setup;
   return {
     available:

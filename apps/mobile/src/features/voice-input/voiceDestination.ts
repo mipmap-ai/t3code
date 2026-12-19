@@ -35,7 +35,12 @@ import { environmentSession, sessionHasScope } from "../../state/session";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { uuidv4 } from "../../lib/uuid";
 import { createEnvironmentTranscriber } from "./environmentTranscriber";
-import { readVoiceGrant, writeVoiceGrant, type VoiceGrant } from "./voiceGrantStorage";
+import {
+  readVoiceGrant,
+  writeVoiceGrant,
+  type MobileVoiceDestination,
+  type VoiceGrant,
+} from "./voiceGrantStorage";
 
 const storedGrant = Atom.make(Effect.promise(readVoiceGrant)).pipe(Atom.keepAlive);
 const choice = Atom.make<VoiceGrant | null | undefined>(undefined).pipe(Atom.keepAlive);
@@ -60,19 +65,21 @@ function cloudVoiceDestination(
 }
 
 export function chooseVoiceDestination(
-  environmentId: EnvironmentId | null,
+  environmentId: EnvironmentId | "device" | null,
   provider?: CloudSpeechProvider,
   model?: CloudSpeechModelId,
 ) {
   choiceRevision++;
   // A failed change must not leave the old destination armed in this session.
   appAtomRegistry.set(choice, null);
-  const destination: VoiceTranscriptionDestination | null =
+  const destination: MobileVoiceDestination | null =
     environmentId === null
       ? null
-      : provider
-        ? cloudVoiceDestination(environmentId, provider, model)
-        : { kind: "environment", environmentId };
+      : environmentId === "device"
+        ? { kind: "device" }
+        : provider
+          ? cloudVoiceDestination(environmentId, provider, model)
+          : { kind: "environment", environmentId };
   const grant: VoiceGrant | null = destination && { id: uuidv4(), destination };
   writeVoiceGrant(grant);
   appAtomRegistry.set(choice, grant);
@@ -259,10 +266,13 @@ export const voiceSpeechBenchmarksAtom = Atom.family((id: EnvironmentId) =>
   speechAtom(id, (prepared) => getEnvironmentSpeechModels(prepared, true)),
 );
 
-// null selects on-device; a grant with no usable transcriber must never fall back.
+// null means unconfigured; { kind: "device" } selects on-device; a grant with no usable transcriber must never fall back.
 export const voiceRouteAtom = Atom.make((get) => {
   const grant = get(voiceGrantAtom);
   if (!grant) return null;
+  if (grant.destination.kind === "device") {
+    return { kind: "device" as const, transcriber: null };
+  }
   const cloud = grant.destination.kind === "cloud" ? grant.destination : undefined;
   const connectionAtom = (cloud ? cloudVoiceConnectionAtom : voiceConnectionAtom)(
     grant.destination.environmentId,
@@ -270,6 +280,7 @@ export const voiceRouteAtom = Atom.make((get) => {
   const connection = get(connectionAtom);
   const registry = get.registry;
   return {
+    kind: grant.destination.kind,
     transcriber:
       connection &&
       environmentTranscriber(

@@ -139,7 +139,6 @@ import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings"
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const OFF = "off";
-const UNSET = "unset";
 const DEVICE = "device";
 const formatSize = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 const SHORTCUT_MODES: Record<VoiceShortcutMode, { label: string | Msg; hint: string }> = {
@@ -1471,9 +1470,7 @@ export function VoiceSettingsPanel() {
       ? JSON.stringify(["cloud", destination.environmentId, destination.cloudProvider])
       : destination.environmentId
         ? JSON.stringify(["environment", destination.environmentId])
-        : destination.offerFirstRunSetup
-          ? UNSET
-          : OFF;
+        : OFF;
   const cloudEnvironment = environments.find(
     (env) => env.environmentId === pendingCloud?.environmentId,
   );
@@ -1485,9 +1482,6 @@ export function VoiceSettingsPanel() {
     !destination.cloudProvider &&
     chosenEnvironment?.serverConfig != null &&
     chosenEnvironment.serverConfig.environment.capabilities.voiceTranscription !== true;
-  const localDefaultEnvironment = environments.find(
-    (environment) => environment.environmentId === destination.localDefaultEnvironmentId,
-  );
   const model = prepared && modelStatus?.supported ? modelStatus : null;
   const advancedTargetIds = [
     "voice-input",
@@ -1533,9 +1527,7 @@ export function VoiceSettingsPanel() {
           description={
             destination.environmentId && chosenUnsupported
               ? gt`${{ label: chosenEnvironment.label }} can’t transcribe audio locally. Choose another destination.`
-              : destinationValue === UNSET && localDefaultEnvironment
-                ? gt`Your first dictation uses ${{ label: localDefaultEnvironment.label }}, so audio stays on this computer.`
-                : gt`Where your speech is turned into text.`
+              : gt`Where your speech is turned into text.`
           }
           control={
             <div className="flex w-full min-w-0 items-center gap-1.5 @min-[32rem]/settings-row:w-auto">
@@ -1573,8 +1565,7 @@ export function VoiceSettingsPanel() {
                         <LaptopIcon aria-hidden className="size-4" />
                       ) : destination.cloudProvider ? (
                         <CloudSpeechLogo provider={destination.cloudProvider} />
-                      ) : destination.environmentId ||
-                        (destinationValue === UNSET && localDefaultEnvironment) ? (
+                      ) : destination.environmentId ? (
                         <MonitorIcon aria-hidden className="size-4" />
                       ) : (
                         <MicOffIcon aria-hidden className="size-4" />
@@ -1586,11 +1577,7 @@ export function VoiceSettingsPanel() {
                             ? CLOUD_SPEECH_LABELS[destination.cloudProvider]
                             : destination.environmentId
                               ? (chosenEnvironment?.label ?? gt`Chosen environment (unavailable)`)
-                              : destinationValue === UNSET && localDefaultEnvironment
-                                ? localDefaultEnvironment.label
-                                : destination.offerFirstRunSetup
-                                  ? gt`Not set`
-                                  : gt`Off`}
+                              : gt`Off`}
                         {destination.cloudProvider && (
                           <span className="text-muted-foreground">
                             {" via "}

@@ -124,7 +124,7 @@ const UNAVAILABLE_EXPLANATION =
         "Dictation on this device needs iOS 26 or later, a supported device, and a supported language. Your keyboard’s dictation is separate.",
       );
 
-function saveDestination(id: EnvironmentId | null) {
+function saveDestination(id: EnvironmentId | "device" | null) {
   try {
     chooseVoiceDestination(id);
   } catch {
@@ -191,7 +191,10 @@ function EnvironmentMethodSections({
   const gt = useGT();
   const [cloudOpen, setCloudOpen] = useState(false);
   const id = environment.environmentId;
-  const destination = grant?.destination.environmentId === id ? grant.destination : null;
+  const destination =
+    grant && grant.destination.kind !== "device" && grant.destination.environmentId === id
+      ? grant.destination
+      : null;
   const cloudCapable =
     environment.serverConfig?.environment.capabilities.cloudVoiceTranscription === true ||
     destination?.kind === "cloud";
@@ -223,11 +226,11 @@ function EnvironmentMethodSections({
 function useGrantEnvironment() {
   const grant = useAtomValue(voiceGrantAtom);
   const { environments, isReady } = useEnvironments();
-  const grantEnvironment = grant
-    ? environments.find(
-        (environment) => environment.environmentId === grant.destination.environmentId,
-      )
-    : undefined;
+  const destination = grant?.destination;
+  const grantEnvironment =
+    destination && destination.kind !== "device"
+      ? environments.find((environment) => environment.environmentId === destination.environmentId)
+      : undefined;
   return { grant, environments, isReady, grantEnvironment };
 }
 
@@ -248,7 +251,7 @@ export function SettingsVoiceRouteScreen() {
   const insets = useSafeAreaInsets();
   const { permission, request: requestPermission } = useMicrophonePermission();
   const destination = grant?.destination;
-  const status = !destination ? (
+  const status = !destination ? null : destination.kind === "device" ? (
     <VoiceStatusRow
       label={gt`On-device transcription`}
       description={
@@ -280,12 +283,21 @@ export function SettingsVoiceRouteScreen() {
       >
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow
-            label={gt`This device`}
-            description={gt`Audio stays on this device and is transcribed here.`}
+            label={gt`Off`}
             selected={!grant && !sheetEnvironment}
             onPress={() => {
               setCloudSheet(null);
               saveDestination(null);
+            }}
+          />
+          <ListChoiceRow
+            label={gt`This device`}
+            description={gt`Audio stays on this device and is transcribed here.`}
+            separated
+            selected={destination?.kind === "device" && !sheetEnvironment}
+            onPress={() => {
+              setCloudSheet(null);
+              saveDestination("device");
             }}
           />
           {hasEnvironmentVoiceCapture &&
@@ -296,12 +308,14 @@ export function SettingsVoiceRouteScreen() {
                 selected={
                   sheetEnvironment
                     ? sheetEnvironment.environmentId === environment.environmentId
-                    : grant?.destination.environmentId === environment.environmentId
+                    : destination !== undefined &&
+                      destination.kind !== "device" &&
+                      destination.environmentId === environment.environmentId
                 }
                 onCloudOnly={() => setCloudSheet(environment.environmentId)}
               />
             ))}
-          {isReady && grant && !grantEnvironment ? (
+          {isReady && grant && grant.destination.kind !== "device" && !grantEnvironment ? (
             <ListChoiceRow
               label={gt`Previously selected environment`}
               description={gt`No longer paired`}
@@ -314,7 +328,11 @@ export function SettingsVoiceRouteScreen() {
         </SettingsSection>
         {status ? (
           <SettingsSection
-            footer={!grant && transcriber === null ? m(UNAVAILABLE_EXPLANATION) : undefined}
+            footer={
+              destination?.kind === "device" && transcriber === null
+                ? m(UNAVAILABLE_EXPLANATION)
+                : undefined
+            }
           >
             {status}
           </SettingsSection>
