@@ -647,6 +647,37 @@ export const layer = Layer.effect(
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     const eventTriggerGuards = createEventTriggerGuardStore();
     const runningEventTaskIds = new Set<ScheduledTaskId>();
+    const pendingDelayedEventFibers = new Map<
+      ScheduledTaskId,
+      { readonly fiber: Fiber.Fiber<void, never>; readonly botId: string | undefined }
+    >();
+
+    const cancelPendingEventTrigger = Effect.fnUntraced(function* (
+      taskId: ScheduledTaskId,
+      clearGuards = false,
+    ) {
+      const pending = pendingDelayedEventFibers.get(taskId);
+      if (pending !== undefined) {
+        pendingDelayedEventFibers.delete(taskId);
+        yield* Fiber.interrupt(pending.fiber);
+      }
+      if (clearGuards || pending !== undefined) {
+        eventTriggerGuards.clear(taskId);
+      }
+    });
+
+    const cancelPendingEventTriggersForBot = Effect.fnUntraced(function* (
+      botId: string,
+      clearGuards = false,
+    ) {
+      const matching: Array<ScheduledTaskId> = [];
+      for (const [taskId, pending] of pendingDelayedEventFibers) {
+        if (pending.botId === botId) matching.push(taskId);
+      }
+      for (const taskId of matching) {
+        yield* cancelPendingEventTrigger(taskId, clearGuards);
+      }
+    });
     // A folder that is not a Git repository, Scratch included, cannot hold a worktree.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
     // since stopped being a repository, still carry a worktree strategy. Selected tracked
@@ -2594,7 +2625,15 @@ export const layer = Layer.effect(
               ) {
                 yield* recordCloudSecretChangedIntentInTx(id);
               }
-              return { task, isCloudBot: bot?.cloudMode !== undefined };
+              const scheduleChanged =
+                latestTask !== null && !isSameSchedule(latestTask.schedule, schedule);
+              return {
+                task,
+                isCloudBot: bot?.cloudMode !== undefined,
+                cancelPendingEvent:
+                  latestTask !== null && (!effectiveInput.enabled || scheduleChanged),
+                clearEventGuards: scheduleChanged,
+              };
             }),
           )
           .pipe(
@@ -2605,6 +2644,9 @@ export const layer = Layer.effect(
             ),
           );
 
+        if (commitResult.cancelPendingEvent) {
+          yield* cancelPendingEventTrigger(id, commitResult.clearEventGuards);
+        }
         if (commitResult.isCloudBot) {
           yield* wakeCloudSync();
         }
@@ -2680,6 +2722,9 @@ export const layer = Layer.effect(
       if (updated.length === 0) {
         return yield* taskError("Schedule task not found.", { taskId: input.id });
       }
+      if (!input.enabled) {
+        yield* cancelPendingEventTrigger(input.id);
+      }
       if (existing.botId !== undefined) {
         const owner = yield* bots.load(existing.botId).pipe(Effect.orElseSucceed(() => null));
         if (owner?.bot.cloudMode !== undefined) yield* wakeCloudSync();
@@ -2735,6 +2780,7 @@ export const layer = Layer.effect(
               ? yield* bots.load(initial.botId).pipe(Effect.orElseSucceed(() => null))
               : null;
           yield* deleteRow(input.id);
+          yield* cancelPendingEventTrigger(input.id, true);
           yield* forgetWebhookTask(input.id);
           if (owner?.bot.cloudMode !== undefined) {
             yield* wakeCloudSync();
@@ -2807,6 +2853,7 @@ export const layer = Layer.effect(
             ),
           );
 
+        yield* cancelPendingEventTrigger(input.id, true);
         yield* forgetWebhookTask(input.id);
         if (wasCloudBot) yield* wakeCloudSync();
         yield* notifyChanged;
@@ -5763,6 +5810,12 @@ export const layer = Layer.effect(
 
       const result = yield* bots.command(input, resumeTriggers, options);
 
+      if (input.type === "delete") {
+        yield* cancelPendingEventTriggersForBot(input.id, true);
+      } else if (input.type === "setEnabled" && !input.enabled) {
+        yield* cancelPendingEventTriggersForBot(input.id);
+      }
+
       let cloudRelevant = false;
       if (input.type === "delete" && previous?.bot.cloudMode !== undefined) {
         cloudRelevant = true;
@@ -5817,7 +5870,10 @@ export const layer = Layer.effect(
           taskId: task.id,
           schedule: task.schedule,
           episodeKey: dispatch.episodeKey,
-          isRunning: task.lastRunStatus === "running" || runningEventTaskIds.has(task.id),
+          isRunning:
+            task.lastRunStatus === "running" ||
+            runningEventTaskIds.has(task.id) ||
+            pendingDelayedEventFibers.has(task.id),
           nowMs,
         });
         if (!decision.allow) {
@@ -5825,18 +5881,74 @@ export const layer = Layer.effect(
           continue;
         }
         eventTriggerGuards.recordDispatched(task.id, dispatch.episodeKey, nowMs);
-        runningEventTaskIds.add(task.id);
         triggered += 1;
-        const prompt = appendEventDetailsToPrompt(task.prompt, dispatch.details);
-        yield* runTask(task, "event", undefined, undefined, undefined, prompt).pipe(
-          Effect.catchCause(() => Effect.void),
+        const delaySeconds = task.schedule.delaySeconds ?? 0;
+        if (delaySeconds <= 0) {
+          runningEventTaskIds.add(task.id);
+          const prompt = appendEventDetailsToPrompt(task.prompt, dispatch.details);
+          yield* runTask(task, "event", undefined, undefined, undefined, prompt).pipe(
+            Effect.catchCause(() => Effect.void),
+            Effect.ensuring(
+              Effect.sync(() => {
+                runningEventTaskIds.delete(task.id);
+              }),
+            ),
+            Effect.forkIn(serviceScope),
+          );
+          continue;
+        }
+        // Pending event delays live in memory and are cancelled on server shutdown/restart.
+        const delayedTaskId = task.id;
+        let delayedFiber: Fiber.Fiber<void, never> | undefined;
+        const delayedRun = Effect.gen(function* () {
+          yield* Effect.sleep(Duration.seconds(delaySeconds));
+          const latest = yield* findTask(delayedTaskId).pipe(
+            Effect.catchCause(() => Effect.succeed(null)),
+          );
+          if (
+            latest === null ||
+            !latest.enabled ||
+            latest.schedule.type !== "event" ||
+            latest.schedule.event !== dispatch.event ||
+            (dispatch.projectId !== undefined && latest.projectId !== dispatch.projectId) ||
+            (dispatch.ref !== undefined && (latest.schedule.ref ?? "HEAD") !== dispatch.ref) ||
+            latest.lastRunStatus === "running" ||
+            runningEventTaskIds.has(delayedTaskId)
+          ) {
+            return;
+          }
+          // Release pending-wait handle before runTask starts so pause/edit/delete
+          // cannot interrupt an already-started run mid-send.
+          if (pendingDelayedEventFibers.get(delayedTaskId)?.fiber === delayedFiber) {
+            pendingDelayedEventFibers.delete(delayedTaskId);
+          }
+          const fireNowMs = DateTime.toEpochMillis(yield* localNow);
+          eventTriggerGuards.recordDispatched(delayedTaskId, dispatch.episodeKey, fireNowMs);
+          runningEventTaskIds.add(delayedTaskId);
+          const prompt = appendEventDetailsToPrompt(latest.prompt, dispatch.details);
+          yield* runTask(latest, "event", undefined, undefined, undefined, prompt).pipe(
+            Effect.catchCause(() => Effect.void),
+            Effect.ensuring(
+              Effect.sync(() => {
+                runningEventTaskIds.delete(delayedTaskId);
+              }),
+            ),
+          );
+        });
+        delayedFiber = yield* delayedRun.pipe(
           Effect.ensuring(
             Effect.sync(() => {
-              runningEventTaskIds.delete(task.id);
+              if (pendingDelayedEventFibers.get(delayedTaskId)?.fiber === delayedFiber) {
+                pendingDelayedEventFibers.delete(delayedTaskId);
+              }
             }),
           ),
           Effect.forkIn(serviceScope),
         );
+        pendingDelayedEventFibers.set(delayedTaskId, {
+          fiber: delayedFiber,
+          botId: task.botId,
+        });
       }
       return { triggered, skipped };
     });

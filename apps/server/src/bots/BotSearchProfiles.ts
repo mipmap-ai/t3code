@@ -366,6 +366,10 @@ function canonicalizeSchedule(schedule: ScheduledTaskSchedule): Record<string, u
         event: schedule.event,
         ref: schedule.ref ?? null,
         cooldownSeconds: schedule.cooldownSeconds ?? null,
+        delaySeconds:
+          schedule.delaySeconds !== undefined && schedule.delaySeconds > 0
+            ? schedule.delaySeconds
+            : null,
       };
   }
 }

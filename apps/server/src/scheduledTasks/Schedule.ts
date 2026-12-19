@@ -67,7 +67,8 @@ export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedul
       b.type === "event" &&
       a.event === b.event &&
       (a.ref ?? null) === (b.ref ?? null) &&
-      (a.cooldownSeconds ?? null) === (b.cooldownSeconds ?? null)
+      (a.cooldownSeconds ?? null) === (b.cooldownSeconds ?? null) &&
+      (a.delaySeconds ?? 0) === (b.delaySeconds ?? 0)
     );
   }
   if (a.type === "once") return b.type === "once" && Date.parse(a.runAt) === Date.parse(b.runAt);

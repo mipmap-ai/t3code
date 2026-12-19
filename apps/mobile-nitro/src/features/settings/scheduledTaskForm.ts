@@ -1,4 +1,7 @@
-import { formatBotIntervalSummary } from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  formatBotEventDelay,
+  formatBotIntervalSummary,
+} from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   parseMaxDeliveryAge,
   parseWebhookFilterDrafts,
@@ -229,6 +232,12 @@ export function describeSchedule(
 ): string {
   if (task.schedule.type === "webhook") return resolve(msg("On webhook"));
   if (task.schedule.type === "event") {
+    const delaySeconds = task.schedule.delaySeconds ?? 0;
+    if (delaySeconds > 0) {
+      return resolve(
+        msg`On event (${{ event: task.schedule.event }} · +${{ delay: formatBotEventDelay(delaySeconds, resolve) }})`,
+      );
+    }
     return resolve(msg`On event (${{ event: task.schedule.event }})`);
   }
   if (task.schedule.type === "once") {

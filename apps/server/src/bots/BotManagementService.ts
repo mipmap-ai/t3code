@@ -254,10 +254,21 @@ function summarizeSchedule(schedule: ScheduledTaskSchedule): string {
       return `once at ${schedule.runAt}`;
     case "webhook":
       return schedule.signature !== null ? "webhook (signed)" : "webhook";
-    case "event":
-      return schedule.ref
-        ? `event (${schedule.event} · ${schedule.ref})`
-        : `event (${schedule.event})`;
+    case "event": {
+      const parts: Array<string> = [schedule.event];
+      if (schedule.ref) parts.push(schedule.ref);
+      const delay = schedule.delaySeconds ?? 0;
+      if (delay > 0) {
+        parts.push(
+          delay % 3600 === 0
+            ? `+${delay / 3600}h`
+            : delay % 60 === 0
+              ? `+${delay / 60}m`
+              : `+${delay}s`,
+        );
+      }
+      return `event (${parts.join(" · ")})`;
+    }
   }
 }
 

@@ -1,4 +1,5 @@
 import {
+  BOT_EVENT_DELAY_UNIT_SECONDS,
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
   botTriggerNeedsSecondPrecision,
@@ -8,6 +9,7 @@ import {
   hasPreservedInterval,
   intervalMinutesFromDraft,
   toLocalDateTimeInput,
+  type BotEventDelayUnit,
   type BotIntervalUnit,
   type BotTriggerDraft,
   type BotTriggerMode,
@@ -23,7 +25,13 @@ import {
   WEBHOOK_FILTER_OPS,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
-import { MAX_WEBHOOK_FILTERS, type ScheduledTask } from "@t3tools/contracts";
+import {
+  DEFAULT_EVENT_COOLDOWN_SECONDS,
+  MAX_WEBHOOK_FILTERS,
+  ULTRA_BOT_EVENT_TYPES,
+  type ScheduledTask,
+  type UltraBotEventType,
+} from "@t3tools/contracts";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -84,6 +92,24 @@ function formatRunAtTime(value: Date): string {
 function parseOnceDate(runAt: string, nowMs: number): Date {
   const parsed = runAt ? new Date(runAt) : new Date(nowMs);
   return Number.isNaN(parsed.getTime()) ? new Date(nowMs) : parsed;
+}
+
+function delayUnitDisplayLabel(
+  unit: BotEventDelayUnit,
+  singular: boolean,
+  gt: ReturnType<typeof useGT>,
+): string {
+  if (unit === "seconds") return singular ? gt`second` : gt`seconds`;
+  if (unit === "minutes") return singular ? gt`minute` : gt`minutes`;
+  return singular ? gt`hour` : gt`hours`;
+}
+
+function eventTypeDisplayLabel(eventType: UltraBotEventType, gt: ReturnType<typeof useGT>): string {
+  if (eventType === "host.disk.low") return gt`Low disk space (host.disk.low)`;
+  if (eventType === "git.remote_ref.updated") {
+    return gt`Git remote ref updated (git.remote_ref.updated)`;
+  }
+  return eventType;
 }
 
 function unitDisplayLabel(
@@ -350,6 +376,7 @@ export function BotTriggerEditor(props: {
     ...(props.webhookDenial === undefined || working.mode === "webhook"
       ? [{ value: "webhook" as const, label: gt`Webhook` }]
       : []),
+    { value: "event", label: gt`Event` },
   ];
 
   const stepInterval = (delta: number) => {
@@ -768,6 +795,150 @@ export function BotTriggerEditor(props: {
               </View>
             );
           })
+        ) : working.mode === "event" ? (
+          <>
+            <Menu
+              actions={ULTRA_BOT_EVENT_TYPES.map((eventType) => ({
+                id: eventType,
+                title: eventTypeDisplayLabel(eventType, gt),
+                state:
+                  (working.eventName ?? "host.disk.low") === eventType
+                    ? ("on" as const)
+                    : undefined,
+              }))}
+              onPressAction={({ nativeEvent }) => {
+                const known = ULTRA_BOT_EVENT_TYPES.find(
+                  (eventType) => eventType === nativeEvent.event,
+                );
+                if (known) {
+                  updateWorking((current) => ({ ...current, eventName: known }));
+                }
+              }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt`Ultra event`}
+                disabled={props.disabled}
+                className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3 active:opacity-70"
+              >
+                <Text textRole="body" className="text-foreground">
+                  <T>Ultra event</T>
+                </Text>
+                <Text
+                  textRole="footnote"
+                  className="min-w-0 flex-1 text-right text-foreground-muted"
+                  numberOfLines={1}
+                >
+                  {eventTypeDisplayLabel(working.eventName ?? "host.disk.low", gt)}
+                </Text>
+                <SymbolView
+                  name="chevron.down"
+                  size={14}
+                  tintColorClassName="accent-chevron"
+                  type="monochrome"
+                />
+              </Pressable>
+            </Menu>
+            {working.eventName === "git.remote_ref.updated" ? (
+              <TriggerFormField
+                label={gt`Git ref`}
+                value={working.eventRef ?? ""}
+                placeholder="refs/heads/ultra"
+                disabled={props.disabled}
+                borderTop
+                onChange={(eventRef) => updateWorking((current) => ({ ...current, eventRef }))}
+              />
+            ) : null}
+            <View className="gap-2 border-t border-border-subtle px-4 py-3">
+              <Text className="text-sm text-foreground-muted">
+                <T>Delay after event</T>
+              </Text>
+              <View className="flex-row items-center gap-2">
+                <RNTextInput
+                  accessibilityLabel={gt`Delay after event`}
+                  value={working.eventDelayAmount ?? ""}
+                  placeholder="0"
+                  placeholderTextColorClassName="accent-foreground-muted"
+                  readOnly={props.disabled}
+                  keyboardType="number-pad"
+                  onChangeText={(eventDelayAmount) =>
+                    updateWorking((current) => ({ ...current, eventDelayAmount }))
+                  }
+                  style={{ minHeight: minTapHeight }}
+                  className="w-24 rounded-xl border border-border-subtle bg-screen px-3 text-center font-sans text-base text-foreground"
+                />
+                <View className="min-w-[128px] flex-1">
+                  <Menu
+                    actions={(Object.keys(BOT_EVENT_DELAY_UNIT_SECONDS) as BotEventDelayUnit[]).map(
+                      (unit) => ({
+                        id: unit,
+                        title: delayUnitDisplayLabel(
+                          unit,
+                          Number((working.eventDelayAmount ?? "").trim()) === 1,
+                          gt,
+                        ),
+                        state:
+                          (working.eventDelayUnit ?? "minutes") === unit
+                            ? ("on" as const)
+                            : undefined,
+                      }),
+                    )}
+                    onPressAction={({ nativeEvent }) => {
+                      const unit = nativeEvent.event;
+                      if (unit === "seconds" || unit === "minutes" || unit === "hours") {
+                        updateWorking((current) => ({ ...current, eventDelayUnit: unit }));
+                      }
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Delay unit`}
+                      disabled={props.disabled}
+                      style={{ minHeight: minTapHeight }}
+                      className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 active:opacity-70"
+                    >
+                      <Text textRole="body" numberOfLines={1} className="shrink text-foreground">
+                        {delayUnitDisplayLabel(
+                          working.eventDelayUnit ?? "minutes",
+                          Number((working.eventDelayAmount ?? "").trim()) === 1,
+                          gt,
+                        )}
+                      </Text>
+                      <SymbolView
+                        name="chevron.down"
+                        size={14}
+                        tintColorClassName="accent-chevron"
+                        type="monochrome"
+                      />
+                    </Pressable>
+                  </Menu>
+                </View>
+              </View>
+              <Text className="text-xs text-foreground-muted">
+                <T>
+                  Wait this long after the event fires before running the Bot. Leave blank or 0 for
+                  no offset.
+                </T>
+              </Text>
+            </View>
+            <TriggerFormField
+              label={gt`Cooldown (seconds)`}
+              value={working.eventCooldownSeconds ?? String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+              placeholder={String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+              keyboardType="number-pad"
+              disabled={props.disabled}
+              borderTop
+              onChange={(eventCooldownSeconds) =>
+                updateWorking((current) => ({ ...current, eventCooldownSeconds }))
+              }
+            />
+            <Text className="px-4 pb-3 text-sm text-foreground-muted">
+              <T>
+                Fires once per episode with single-flight protection and this minimum cooldown
+                between runs.
+              </T>
+            </Text>
+          </>
         ) : props.webhookDenial !== undefined && working.enabled ? (
           <Text className="border-t border-border-subtle px-4 py-3 text-sm text-danger-foreground">
             {gt`${{ reason: props.webhookDenial }} Switch the trigger to a timer, or turn it off, to save it.`}
@@ -884,6 +1055,16 @@ export function BotTriggerEditor(props: {
             <Text className="text-sm text-danger-foreground">{forecast.error}</Text>
           ) : preview.kind === "paused" ? (
             <Text className="text-sm text-foreground-muted">{preview.pausedMessage}</Text>
+          ) : preview.kind === "webhook" && working.mode === "event" ? (
+            <View className="gap-1">
+              <View className="flex-row items-center gap-2">
+                <SymbolView name="alarm" size={16} tintColorClassName="accent-primary-text" />
+                <Text className="font-t3-medium text-sm text-foreground">
+                  <T>Waiting for Ultra event</T>
+                </Text>
+              </View>
+              <Text className="text-sm text-foreground-muted">{forecast.cadenceHint}</Text>
+            </View>
           ) : preview.kind === "webhook" ? (
             <View className="gap-1">
               <View className="flex-row items-center gap-2">

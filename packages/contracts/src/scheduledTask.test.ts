@@ -34,6 +34,44 @@ it.each(["literal", "{{body.bad", "{{unknown.field}}"])(
   },
 );
 
+describe("ScheduledTaskEventSchedule delaySeconds", () => {
+  it("defaults to omitted delaySeconds and accepts valid non-negative bounds", () => {
+    expect(decodeUpsertSchedule({ type: "event", event: "host.disk.low" })).toEqual({
+      type: "event",
+      event: "host.disk.low",
+    });
+    expect(
+      decodeUpsertSchedule({ type: "event", event: "host.disk.low", delaySeconds: 0 }),
+    ).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      delaySeconds: 0,
+    });
+    expect(
+      decodeUpsertSchedule({ type: "event", event: "host.disk.low", delaySeconds: 300 }),
+    ).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      delaySeconds: 300,
+    });
+    expect(
+      decodeUpsertSchedule({ type: "event", event: "host.disk.low", delaySeconds: 86_400 }),
+    ).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      delaySeconds: 86_400,
+    });
+  });
+
+  it("rejects negative, fractional, or over-limit delaySeconds", () => {
+    for (const delaySeconds of [-1, 1.5, 86_401]) {
+      expect(() =>
+        decodeUpsertSchedule({ type: "event", event: "host.disk.low", delaySeconds }),
+      ).toThrow();
+    }
+  });
+});
+
 describe("UltraBot cloud and skills contract", () => {
   const baseBot = {
     id: "bot:1",

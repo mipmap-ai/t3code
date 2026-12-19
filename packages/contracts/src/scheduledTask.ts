@@ -215,10 +215,20 @@ export const DEFAULT_EVENT_COOLDOWN_SECONDS = 30 * 60;
 export const MIN_EVENT_COOLDOWN_SECONDS = 60;
 export const MAX_EVENT_COOLDOWN_SECONDS = 24 * 60 * 60;
 
+const MIN_EVENT_DELAY_SECONDS = 0;
+export const MAX_EVENT_DELAY_SECONDS = 24 * 60 * 60;
+
 const EventCooldownSeconds = Schema.Int.check(
   Schema.isBetween({ minimum: MIN_EVENT_COOLDOWN_SECONDS, maximum: MAX_EVENT_COOLDOWN_SECONDS }),
 ).annotate({
   description: "Minimum seconds between runs for this event trigger. Default: 1800 (30 min).",
+});
+
+const EventDelaySeconds = Schema.Int.check(
+  Schema.isBetween({ minimum: MIN_EVENT_DELAY_SECONDS, maximum: MAX_EVENT_DELAY_SECONDS }),
+).annotate({
+  description:
+    "Seconds to wait after the event fires before running the Bot. Default: 0 (immediate).",
 });
 
 export const ScheduledTaskEventSchedule = Schema.Struct({
@@ -228,9 +238,10 @@ export const ScheduledTaskEventSchedule = Schema.Struct({
     description: "Optional git ref for git.remote_ref.updated, such as refs/heads/ultra.",
   }),
   cooldownSeconds: Schema.optional(EventCooldownSeconds),
+  delaySeconds: Schema.optional(EventDelaySeconds),
 }).annotate({
   description:
-    "Run when a native Ultra event fires (such as host.disk.low or git.remote_ref.updated).",
+    "Run when a native Ultra event fires (such as host.disk.low or git.remote_ref.updated), optionally after a delay.",
 });
 export type ScheduledTaskEventSchedule = typeof ScheduledTaskEventSchedule.Type;
 

@@ -2,6 +2,7 @@ import {
   DEFAULT_EVENT_COOLDOWN_SECONDS,
   isWebhookDedupeTemplate,
   MAX_EVENT_COOLDOWN_SECONDS,
+  MAX_EVENT_DELAY_SECONDS,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MIN_EVENT_COOLDOWN_SECONDS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -31,6 +32,13 @@ import {
 
 export type BotTriggerMode = "interval" | "fixed" | "once" | "webhook" | "event";
 export type BotIntervalUnit = "minutes" | "hours" | "days";
+export type BotEventDelayUnit = "seconds" | "minutes" | "hours";
+
+export const BOT_EVENT_DELAY_UNIT_SECONDS: Record<BotEventDelayUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600,
+};
 
 export const BOT_INTERVAL_UNIT_MINUTES: Record<BotIntervalUnit, number> = {
   minutes: 1,
@@ -123,6 +131,8 @@ export interface BotTriggerDraft {
   readonly eventName?: UltraBotEventType | undefined;
   readonly eventRef?: string | undefined;
   readonly eventCooldownSeconds?: string | undefined;
+  readonly eventDelayAmount?: string | undefined;
+  readonly eventDelayUnit?: BotEventDelayUnit | undefined;
 }
 
 /** Formats a Date as a local `YYYY-MM-DDTHH:MM` value (browser/device time zone). */
@@ -194,6 +204,55 @@ export function effectiveIntervalMsFromDraft(
   return minutes === null ? null : minutes * 60_000;
 }
 
+function eventDelayFromSeconds(delaySeconds: number | undefined): {
+  readonly amount: string;
+  readonly unit: BotEventDelayUnit;
+} {
+  if (delaySeconds === undefined || !Number.isSafeInteger(delaySeconds) || delaySeconds <= 0) {
+    return { amount: "", unit: "minutes" };
+  }
+  if (delaySeconds % 3600 === 0) {
+    return { amount: String(delaySeconds / 3600), unit: "hours" };
+  }
+  if (delaySeconds % 60 === 0) {
+    return { amount: String(delaySeconds / 60), unit: "minutes" };
+  }
+  return { amount: String(delaySeconds), unit: "seconds" };
+}
+
+function eventDelaySecondsFromDraft(
+  draft: Pick<BotTriggerDraft, "eventDelayAmount" | "eventDelayUnit">,
+): number | null {
+  const raw = (draft.eventDelayAmount ?? "").trim();
+  if (!raw) return 0;
+  if (!/^\d+$/.test(raw)) return null;
+  const amount = Number(raw);
+  if (!Number.isSafeInteger(amount) || amount < 0) return null;
+  const unit = draft.eventDelayUnit ?? "minutes";
+  const totalSeconds = amount * BOT_EVENT_DELAY_UNIT_SECONDS[unit];
+  if (
+    !Number.isSafeInteger(totalSeconds) ||
+    totalSeconds < 0 ||
+    totalSeconds > MAX_EVENT_DELAY_SECONDS
+  ) {
+    return null;
+  }
+  return totalSeconds;
+}
+
+export function formatBotEventDelay(delaySeconds: number, resolve: M = mFallback): string {
+  if (delaySeconds > 0 && delaySeconds % 3600 === 0) {
+    return formatBotIntervalAmount(delaySeconds / 3600, "hours", resolve);
+  }
+  if (delaySeconds > 0 && delaySeconds % 60 === 0) {
+    return formatBotIntervalAmount(delaySeconds / 60, "minutes", resolve);
+  }
+  const seconds = Math.max(0, Math.round(delaySeconds));
+  return resolve(
+    msg`${plural({ count: seconds }, { one: part`${{ count: seconds }} second`, other: part`${{ count: seconds }} seconds` })}`,
+  );
+}
+
 export function createEmptyBotTriggerDraft(
   uuid: () => string,
   options?: { readonly mode?: BotTriggerMode; readonly nowMs?: number },
@@ -242,6 +301,8 @@ export function createEmptyBotTriggerDraft(
     eventName: "host.disk.low",
     eventRef: "",
     eventCooldownSeconds: String(DEFAULT_EVENT_COOLDOWN_SECONDS),
+    eventDelayAmount: "",
+    eventDelayUnit: "minutes",
   };
 }
 
@@ -286,6 +347,10 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     schedule.type === "webhook" && schedule.dedupe?.coalesceWindowSeconds !== undefined
       ? String(schedule.dedupe.coalesceWindowSeconds)
       : "";
+  const eventDelay =
+    schedule.type === "event"
+      ? eventDelayFromSeconds(schedule.delaySeconds)
+      : { amount: "", unit: "minutes" as const };
   return {
     id: task.id,
     persisted: true,
@@ -335,6 +400,8 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
       schedule.type === "event" && schedule.cooldownSeconds !== undefined
         ? String(schedule.cooldownSeconds)
         : String(DEFAULT_EVENT_COOLDOWN_SECONDS),
+    eventDelayAmount: eventDelay.amount,
+    eventDelayUnit: eventDelay.unit,
   };
 }
 
@@ -441,6 +508,13 @@ export function validateBotTriggerDraft(
     return null;
   }
   if (draft.mode === "event") {
+    if (eventDelaySecondsFromDraft(draft) === null) {
+      return resolve(
+        msg(
+          "Delay offset must be a whole duration up to 24 hours, or leave it blank for no offset.",
+        ),
+      );
+    }
     const cooldownRaw = (draft.eventCooldownSeconds ?? "").trim();
     if (cooldownRaw) {
       const parsed = Number(cooldownRaw);
@@ -577,6 +651,8 @@ export function botTriggerScheduleFromDraft(
     return { type: "once", runAt: instant.toISOString() };
   }
   if (draft.mode === "event") {
+    const delaySeconds = eventDelaySecondsFromDraft(draft);
+    if (delaySeconds === null) return null;
     const cooldownRaw = (draft.eventCooldownSeconds ?? "").trim();
     const cooldownSeconds = cooldownRaw ? Number(cooldownRaw) : undefined;
     if (
@@ -593,6 +669,7 @@ export function botTriggerScheduleFromDraft(
       event: draft.eventName ?? "host.disk.low",
       ...(eventRef ? { ref: eventRef } : {}),
       ...(cooldownSeconds !== undefined ? { cooldownSeconds } : {}),
+      ...(delaySeconds > 0 ? { delaySeconds } : {}),
     };
   }
   const maxDeliveryAgeMinutes = parseMaxDeliveryAge(draft.maxDeliveryAgeMinutes);
@@ -888,9 +965,20 @@ export function computeBotTriggerForecast(
   }
 
   if (draft.mode === "event") {
+    const event = draft.eventName ?? "host.disk.low";
+    const delaySeconds = eventDelaySecondsFromDraft(draft);
+    if (delaySeconds !== null && delaySeconds > 0) {
+      const delay = formatBotEventDelay(delaySeconds, resolve);
+      return {
+        runs: [],
+        summary: resolve(msg`On event · ${{ event }} (+${{ delay }})`),
+        cadenceHint: resolve(msg`Runs ${{ delay }} after this Ultra event fires`),
+        error,
+      };
+    }
     return {
       runs: [],
-      summary: resolve(msg`On event · ${{ event: draft.eventName ?? "host.disk.low" }}`),
+      summary: resolve(msg`On event · ${{ event }}`),
       cadenceHint: resolve(msg("Runs when this Ultra event fires")),
       error,
     };

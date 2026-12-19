@@ -1,4 +1,5 @@
 import {
+  BOT_EVENT_DELAY_UNIT_SECONDS,
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
   botTriggerNeedsSecondPrecision,
@@ -8,6 +9,7 @@ import {
   hasPreservedInterval,
   intervalMinutesFromDraft,
   toLocalDateTimeInput,
+  type BotEventDelayUnit,
   type BotIntervalUnit,
   type BotTriggerDraft,
   type BotTriggerMode,
@@ -190,6 +192,13 @@ export function BotTriggerDraftEditor({
   const intervalMinutes = intervalMinutesFromDraft(draft);
   const amountNum = Number(draft.intervalAmount.trim());
   const isSingular = amountNum === 1;
+  const delayAmountNum = Number((draft.eventDelayAmount ?? "").trim());
+  const isDelaySingular = delayAmountNum === 1;
+  const delayUnitLabel = (unit: BotEventDelayUnit) => {
+    if (unit === "seconds") return isDelaySingular ? gt`second` : gt`seconds`;
+    if (unit === "minutes") return isDelaySingular ? gt`minute` : gt`minutes`;
+    return isDelaySingular ? gt`hour` : gt`hours`;
+  };
   const unitLabel = (unit: BotIntervalUnit) => {
     if (unit === "minutes") return isSingular ? gt`minute` : gt`minutes`;
     if (unit === "hours") return isSingular ? gt`hour` : gt`hours`;
@@ -249,7 +258,8 @@ export function BotTriggerDraftEditor({
                   next !== "interval" &&
                   next !== "fixed" &&
                   next !== "once" &&
-                  next !== "webhook"
+                  next !== "webhook" &&
+                  next !== "event"
                 )
                   return;
                 const suggested = next === "once" && !draft.runAt ? nextLocalHour(nowMs) : null;
@@ -515,6 +525,57 @@ export function BotTriggerDraftEditor({
                   </div>
                 ) : null}
                 <div className="space-y-1.5">
+                  <TriggerField
+                    label={gt`Delay after event`}
+                    hint={gt`Optional`}
+                    htmlFor="bot-trigger-event-delay"
+                  >
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="w-28">
+                        <Input
+                          id="bot-trigger-event-delay"
+                          type="number"
+                          nativeInput
+                          min={0}
+                          max={Math.floor(
+                            86400 / BOT_EVENT_DELAY_UNIT_SECONDS[draft.eventDelayUnit ?? "minutes"],
+                          )}
+                          placeholder="0"
+                          value={draft.eventDelayAmount ?? ""}
+                          onChange={(event) => patch({ eventDelayAmount: event.target.value })}
+                        />
+                      </div>
+                      <div className="min-w-28">
+                        <Select
+                          value={draft.eventDelayUnit ?? "minutes"}
+                          onValueChange={(value) => {
+                            if (value === "seconds" || value === "minutes" || value === "hours") {
+                              patch({ eventDelayUnit: value });
+                            }
+                          }}
+                        >
+                          <SelectTrigger size="sm" aria-label={gt`Delay unit`}>
+                            <SelectValue>
+                              {delayUnitLabel(draft.eventDelayUnit ?? "minutes")}
+                            </SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            <SelectItem value="seconds">{delayUnitLabel("seconds")}</SelectItem>
+                            <SelectItem value="minutes">{delayUnitLabel("minutes")}</SelectItem>
+                            <SelectItem value="hours">{delayUnitLabel("hours")}</SelectItem>
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    </div>
+                  </TriggerField>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Wait this long after the event fires before running the Bot. Leave blank or 0
+                      for no offset.
+                    </T>
+                  </p>
+                </div>
+                <div className="space-y-1.5">
                   <label className="text-xs font-medium text-foreground">
                     <T>Cooldown (seconds)</T>
                   </label>
@@ -747,6 +808,14 @@ export function BotTriggerDraftEditor({
               </p>
             ) : preview.kind === "paused" ? (
               <p className="text-xs text-muted-foreground">{preview.pausedMessage}</p>
+            ) : preview.kind === "webhook" && draft.mode === "event" ? (
+              <div className="rounded-xl border border-info/25 bg-info/5 px-3.5 py-3 text-xs">
+                <div className="flex items-center gap-2 font-medium text-info-foreground">
+                  <ZapIcon className="size-3.5 shrink-0" />
+                  <T>Waiting for Ultra event</T>
+                </div>
+                <p className="mt-1 text-muted-foreground">{forecast.cadenceHint}</p>
+              </div>
             ) : preview.kind === "webhook" ? (
               <div className="rounded-xl border border-info/25 bg-info/5 px-3.5 py-3 text-xs">
                 <div className="flex items-center gap-2 font-medium text-info-foreground">
