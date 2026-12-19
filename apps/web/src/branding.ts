@@ -2,6 +2,7 @@ import type { DesktopAppBranding } from "@t3tools/contracts";
 import {
   appHeaderName,
   formatAppDisplayName,
+  formatAppDisplayVersion,
   resolveHostedAppChannelLabel,
   resolveWebAppStageLabel,
 } from "./branding.logic";
@@ -32,6 +33,16 @@ export const APP_DISPLAY_NAME =
   injectedDesktopAppBranding?.displayName ??
   formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
 export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
+const APP_BUILD_NUMBER =
+  injectedDesktopAppBranding?.buildNumber?.trim() ||
+  import.meta.env.APP_BUILD_NUMBER?.trim() ||
+  null;
+const APP_BUILD_SHA = import.meta.env.APP_BUILD_SHA?.trim() || null;
+export const APP_DISPLAY_VERSION = formatAppDisplayVersion({
+  version: APP_VERSION,
+  buildNumber: APP_BUILD_NUMBER,
+  buildSha: APP_BUILD_SHA,
+});
 export const DESKTOP_DOWNLOAD_URL = "https://t3.codes/download";
 // Redirects to the App Store or Google Play to match the phone that opens it.
 export const MOBILE_APP_URL = "https://t3.codes/mobile";

@@ -6,6 +6,19 @@ export function appHeaderName(baseName: string) {
   return baseName === "Ultra" ? ULTRA_HEADER_NAME : baseName;
 }
 
+export function formatAppDisplayVersion(input: {
+  readonly version: string;
+  readonly buildNumber?: string | null;
+  readonly buildSha?: string | null;
+}): string {
+  const version = input.version.trim();
+  const buildNumber = input.buildNumber?.trim() || null;
+  const distinctBuildNumber = buildNumber && buildNumber !== version ? buildNumber : null;
+  const buildSha = input.buildSha?.trim() || null;
+  const details = [distinctBuildNumber, buildSha].filter((part): part is string => part !== null);
+  return details.length > 0 ? `${version} (${details.join(" · ")})` : version;
+}
+
 export function formatAppDisplayName(input: {
   readonly baseName: string;
   readonly stageLabel: string;

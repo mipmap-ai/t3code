@@ -36,6 +36,7 @@ import {
   SHADOW_HOME_DIR_NAME,
   SHADOW_PROTOCOL_SCHEME,
   SHADOW_PROTOCOL_SCHEME_DEV,
+  extractMacOsBundleVersion,
   isIsolatedPatcherLaunchAllowed,
   isLiveT3HomePath,
   isLoopbackHttpUrl,
@@ -407,4 +408,45 @@ describe("ShadowIdentity and ShadowServices", () => {
       ),
     );
   });
+
+  it("extracts distinct macOS CFBundleVersion values from Info.plist", () => {
+    const testFlightPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.15</string>
+  <key>CFBundleVersion</key>
+  <string>42</string>
+</dict>
+</plist>`;
+    assert.equal(extractMacOsBundleVersion(testFlightPlist, "0.1.15"), "42");
+    assert.equal(extractMacOsBundleVersion(testFlightPlist, "42"), null);
+    assert.equal(extractMacOsBundleVersion("<plist><dict></dict></plist>", "0.1.15"), null);
+  });
+
+  it.effect("reads macOS Info.plist CFBundleVersion into packaged desktop branding", () =>
+    Effect.gen(function* () {
+      const env = yield* DesktopEnvironment.DesktopEnvironment;
+      assert.equal(env.branding.buildNumber, "42");
+    }).pipe(
+      Effect.provide(
+        ShadowServices.layerDesktopEnvironment(defaultEnvironmentInput).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              FileSystem.layerNoop({
+                readFileString: (filePath) =>
+                  filePath === "/Applications/Ultra.app/Contents/Info.plist"
+                    ? Effect.succeed(
+                        "<plist><dict><key>CFBundleVersion</key><string>42</string></dict></plist>",
+                      )
+                    : Effect.succeed(""),
+              }),
+              NodePath.layerPosix,
+              DesktopConfig.layerTest({}),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 });

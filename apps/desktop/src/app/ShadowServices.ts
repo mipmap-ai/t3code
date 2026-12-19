@@ -35,6 +35,7 @@ import {
   SHADOW_APP_COPYRIGHT,
   SHADOW_CLI_COMMAND_DISABLED_REASON,
   SHADOW_UPDATES_DISABLED_REASON,
+  extractMacOsBundleVersion,
   isIsolatedPatcherLaunchAllowed,
   isLiveT3HomePath,
   isLoopbackHttpUrl,
@@ -128,6 +129,7 @@ export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnv
     Effect.gen(function* () {
       const upstream = yield* DesktopEnvironment.DesktopEnvironment;
       const config = yield* DesktopConfig.DesktopConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
       const path = upstream.path;
       const baseDir = resolveShadowBaseDir({
         homeDirectory: upstream.homeDirectory,
@@ -141,8 +143,18 @@ export const layerDesktopEnvironment = (input: DesktopEnvironment.MakeDesktopEnv
         joinPath: path.join,
         t3Home: config.t3Home,
       });
+      const buildNumber =
+        upstream.platform === "darwin" && upstream.isPackaged
+          ? yield* fileSystem
+              .readFileString(path.resolve(upstream.resourcesPath, "../Info.plist"))
+              .pipe(
+                Effect.map((plistXml) => extractMacOsBundleVersion(plistXml, upstream.appVersion)),
+                Effect.orElseSucceed(() => null),
+              )
+          : null;
       const branding = resolveShadowDesktopAppBranding({
         isDevelopment: upstream.isDevelopment,
+        buildNumber,
       });
       return DesktopEnvironment.DesktopEnvironment.of({
         ...upstream,
