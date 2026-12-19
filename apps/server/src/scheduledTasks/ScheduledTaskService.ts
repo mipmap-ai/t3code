@@ -5807,6 +5807,12 @@ export const layer = Layer.effect(
         ) {
           continue;
         }
+        if (dispatch.projectId !== undefined && task.projectId !== dispatch.projectId) {
+          continue;
+        }
+        if (dispatch.ref !== undefined && (task.schedule.ref ?? "HEAD") !== dispatch.ref) {
+          continue;
+        }
         const decision = eventTriggerGuards.check({
           taskId: task.id,
           schedule: task.schedule,

@@ -207,7 +207,7 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",
 });
 
-export const ULTRA_BOT_EVENT_TYPES = ["host.disk.low"] as const;
+export const ULTRA_BOT_EVENT_TYPES = ["host.disk.low", "git.remote_ref.updated"] as const;
 export const UltraBotEventType = Schema.Literals(ULTRA_BOT_EVENT_TYPES);
 export type UltraBotEventType = typeof UltraBotEventType.Type;
 
@@ -224,9 +224,13 @@ const EventCooldownSeconds = Schema.Int.check(
 export const ScheduledTaskEventSchedule = Schema.Struct({
   type: Schema.Literal("event"),
   event: UltraBotEventType,
+  ref: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "Optional git ref for git.remote_ref.updated, such as refs/heads/ultra.",
+  }),
   cooldownSeconds: Schema.optional(EventCooldownSeconds),
 }).annotate({
-  description: "Run when a native Ultra event fires (such as host.disk.low).",
+  description:
+    "Run when a native Ultra event fires (such as host.disk.low or git.remote_ref.updated).",
 });
 export type ScheduledTaskEventSchedule = typeof ScheduledTaskEventSchedule.Type;
 

@@ -1,21 +1,30 @@
 import {
   DEFAULT_EVENT_COOLDOWN_SECONDS,
   type HostPressure,
+  type ProjectId,
   type ScheduledTaskEventSchedule,
   type ScheduledTaskId,
   type UltraBotEventType,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import { ScheduledTaskService } from "./ScheduledTaskService.ts";
+
+const GIT_REF_POLL_INTERVAL = Duration.seconds(60);
 
 export interface UltraBotEventDispatch {
   readonly event: UltraBotEventType;
   readonly episodeKey: string;
+  readonly projectId?: ProjectId;
+  readonly ref?: string;
   readonly details?: string;
 }
 
@@ -164,11 +173,109 @@ const runUltraEventTriggerBridge = Effect.fn("UltraEventTriggers.runBridge")(fun
   );
 });
 
+export function parseGitLsRemoteSha(stdout: string): string | null {
+  const firstLine = stdout.trim().split("\n")[0];
+  if (!firstLine) return null;
+  const sha = firstLine.split(/\s+/)[0];
+  return sha && /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+}
+
+export function advanceGitRemoteRefState(
+  seen: ReadonlyMap<string, string>,
+  input: {
+    readonly projectId: ProjectId;
+    readonly ref: string;
+    readonly sha: string;
+  },
+): {
+  readonly next: Map<string, string>;
+  readonly dispatch: UltraBotEventDispatch | null;
+} {
+  const key = `${input.projectId}\0${input.ref}`;
+  const prevSha = seen.get(key);
+  const next = new Map(seen);
+  next.set(key, input.sha);
+  // First observation records baseline so server restarts do not trigger spurious runs.
+  if (prevSha === undefined || prevSha === input.sha) {
+    return { next, dispatch: null };
+  }
+  return {
+    next,
+    dispatch: {
+      event: "git.remote_ref.updated",
+      projectId: input.projectId,
+      ref: input.ref,
+      episodeKey: `git.remote_ref.updated:${input.projectId}:${input.ref}:${input.sha}`,
+      details: [
+        "Event: git.remote_ref.updated",
+        `Ref: ${input.ref}`,
+        `Previous SHA: ${prevSha}`,
+        `New SHA: ${input.sha}`,
+      ].join("\n"),
+    },
+  };
+}
+
+const pollGitRemoteRefs = Effect.fn("UltraEventTriggers.pollGitRemoteRefs")(function* (seenRef: {
+  current: Map<string, string>;
+}) {
+  const scheduledTasks = yield* ScheduledTaskService;
+  const projectStore = yield* ProjectStoreV2;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { tasks } = yield* scheduledTasks.list();
+  const targets = new Map<string, { readonly projectId: ProjectId; readonly ref: string }>();
+  for (const task of tasks) {
+    if (
+      !task.enabled ||
+      task.schedule.type !== "event" ||
+      task.schedule.event !== "git.remote_ref.updated"
+    ) {
+      continue;
+    }
+    const ref = task.schedule.ref ?? "HEAD";
+    targets.set(`${task.projectId}\0${ref}`, { projectId: task.projectId, ref });
+  }
+  if (targets.size === 0) return;
+
+  const projectIds = [...new Set([...targets.values()].map((t) => t.projectId))];
+  const projects = yield* projectStore.list({ projectIds });
+  const rootByProject = new Map(projects.map((p) => [p.projectId, p.workspaceRoot]));
+
+  for (const target of targets.values()) {
+    const cwd = rootByProject.get(target.projectId);
+    if (!cwd) continue;
+    const stdout = yield* spawner
+      .string(ChildProcess.make("git", ["ls-remote", "origin", target.ref], { cwd }))
+      .pipe(
+        Effect.timeout("10 seconds"),
+        Effect.catchCause(() => Effect.succeed("")),
+      );
+    const sha = parseGitLsRemoteSha(stdout);
+    if (!sha) continue;
+    const { next, dispatch } = advanceGitRemoteRefState(seenRef.current, {
+      projectId: target.projectId,
+      ref: target.ref,
+      sha,
+    });
+    seenRef.current = next;
+    if (dispatch !== null) {
+      yield* scheduledTasks.triggerEvent(dispatch).pipe(Effect.ignoreCause);
+    }
+  }
+});
+
 export const layerBridge = Layer.effectDiscard(
   Effect.gen(function* () {
     const scheduledTasks = yield* ScheduledTaskService;
     yield* runUltraEventTriggerBridge((dispatch) =>
       scheduledTasks.triggerEvent(dispatch).pipe(Effect.asVoid),
     ).pipe(Effect.forkScoped);
+
+    const seenGitRefs = { current: new Map<string, string>() };
+    yield* pollGitRemoteRefs(seenGitRefs).pipe(
+      Effect.ignoreCause,
+      Effect.repeat(Schedule.spaced(GIT_REF_POLL_INTERVAL)),
+      Effect.forkScoped,
+    );
   }),
 );

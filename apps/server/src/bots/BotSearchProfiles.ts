@@ -364,6 +364,7 @@ function canonicalizeSchedule(schedule: ScheduledTaskSchedule): Record<string, u
       return {
         type: "event",
         event: schedule.event,
+        ref: schedule.ref ?? null,
         cooldownSeconds: schedule.cooldownSeconds ?? null,
       };
   }
@@ -461,7 +462,9 @@ function summarizeScheduleForEvidence(schedule: ScheduledTaskSchedule): string {
       return header ? `webhook (signed via ${header})` : "webhook";
     }
     case "event":
-      return `event (${schedule.event})`;
+      return schedule.ref
+        ? `event (${schedule.event} · ${schedule.ref})`
+        : `event (${schedule.event})`;
   }
 }
 
