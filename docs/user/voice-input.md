@@ -4,11 +4,11 @@ Dictate into the composer, citation comments, diff/file annotations, PR comments
 
 ## Choose where audio goes
 
-- **Web and desktop**: When T3 Code runs on the computer you are using (the desktop app, or a browser on `localhost`), the first microphone press picks that computer, downloads its speech model once, and keeps your audio there. Anywhere else, nothing is recorded or sent until you choose a destination in **Settings → Voice → Transcribe with**, which is also where you change it:
+- **Web and desktop**: Voice input is off and its microphone button stays hidden until you choose a destination in **Settings → Voice → Transcribe with**, which is also where you change or turn it off:
   - **On this Mac (Apple Speech)** (macOS 26+ desktop): Transcribes locally on your Mac (silence filtering and filler removal unavailable; dictionary applies only with cleanup enabled).
   - **A connected environment**: Sends audio over your authenticated connection to transcribe locally on that host and discards the audio. Never silently fails over to another host.
   - **Cloud providers (OpenAI, Grok Voice Transcribe, OpenRouter, ElevenLabs)**: Configure an API key (or [secret reference](./secrets.md)) on an environment to forward recordings to that provider. For OpenRouter you can choose **Sign in with OpenRouter** instead of pasting a key. Dictation starts on a default OpenRouter model; each user can pick another from its live STT catalog in **Settings → Voice**, and T3 Code requests zero data retention.
-- **Mobile (iOS and Android)**: Transcribes on-device by default (iOS 26+ or Android 12+ with compatible Google speech services; first use may download a speech model, then works offline). To transcribe on a paired environment or cloud provider instead, configure **Settings → Voice → Transcribe on**. Keep T3 Code open while dictating on Android.
+- **Mobile (iOS and Android)**: Voice input is off and its microphone button stays hidden until you choose a destination in **Settings → Voice → Transcribe on** (**This device** for on-device iOS 26+ / Android 12+ speech services, a paired environment, or a cloud provider). Keep T3 Code open while dictating on Android.
 
 ## Where settings live
 

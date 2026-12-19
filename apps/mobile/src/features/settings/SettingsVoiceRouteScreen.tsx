@@ -283,8 +283,17 @@ export function SettingsVoiceRouteScreen() {
       >
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow
+            label={gt`Off`}
+            selected={!grant && !sheetEnvironment}
+            onPress={() => {
+              setCloudSheet(null);
+              saveDestination(null);
+            }}
+          />
+          <ListChoiceRow
             label={gt`This device`}
             description={gt`Audio stays on this device and is transcribed here.`}
+            separated
             selected={destination?.kind === "device" && !sheetEnvironment}
             onPress={() => {
               setCloudSheet(null);

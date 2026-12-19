@@ -91,7 +91,14 @@ it.each(["secure store", "marker"])(
     try {
       chooseVoiceDestination(host);
       expect(marker).toBe(appAtomRegistry.get(voiceGrantAtom)?.id);
-      expect((await readVoiceGrant())?.destination.environmentId).toBe(host);
+      expect(await readVoiceGrant()).toMatchObject({
+        destination: { kind: "environment", environmentId: host },
+      });
+      chooseVoiceDestination("device");
+      expect(await readVoiceGrant()).toMatchObject({
+        destination: { kind: "device" },
+      });
+      chooseVoiceDestination(host);
       mocks.markerRead.mockReturnValueOnce("");
       expect(await readVoiceGrant()).toBeNull();
       const old = { saved, marker };
@@ -121,13 +128,18 @@ it.each(["secure store", "marker"])(
   },
 );
 
-it("keeps local as the default and never reuses consent for an offline or reselected host", async () => {
+it("starts unconfigured, supports explicit on-device selection, and never reuses consent for an offline or reselected host", async () => {
   const unmount = appAtomRegistry.mount(voiceRouteAtom);
   try {
     expect(appAtomRegistry.get(voiceRouteAtom)).toBeNull();
     expect(mocks.probe).not.toHaveBeenCalled();
+    chooseVoiceDestination("device");
+    expect(appAtomRegistry.get(voiceRouteAtom)).toEqual({ kind: "device", transcriber: null });
     chooseVoiceDestination(EnvironmentId.make("offline"));
-    expect(appAtomRegistry.get(voiceRouteAtom)).toEqual({ transcriber: null });
+    expect(appAtomRegistry.get(voiceRouteAtom)).toEqual({
+      kind: "environment",
+      transcriber: null,
+    });
     const host = EnvironmentId.make("my-server");
     chooseVoiceDestination(host);
     const first = appAtomRegistry.get(voiceRouteAtom)?.transcriber;

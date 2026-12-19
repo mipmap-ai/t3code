@@ -647,6 +647,11 @@ export function VoiceScreen() {
     <SettingsPage>
       <GroupedSection title={m(msg("Transcribe on"))}>
         <ChoiceRow
+          title={m(msg("Off"))}
+          selected={grant === null}
+          onPress={() => void saveVoiceDestination(null, m)}
+        />
+        <ChoiceRow
           title={m(msg("This device"))}
           description={m(msg("Audio stays on this device and is transcribed here."))}
           selected={destination?.kind === "device"}

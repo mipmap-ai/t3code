@@ -610,9 +610,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     (onDevice ||
       (prepared !== null &&
         (cloudProvider !== undefined ||
-          (status?.prepared === prepared &&
-            status.value?.supported === true &&
-            status.value.state === "ready"))));
+          (status?.prepared === prepared && status.value?.supported !== false))));
   const { inline: inlineSetup, ...setupState } = setup;
   return {
     available:
