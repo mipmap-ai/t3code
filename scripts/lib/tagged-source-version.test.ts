@@ -5,7 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";
 
-import { releasePackageFiles, resolveTaggedSourceVersion } from "./tagged-source-version.ts";
+import {
+  releasePackageFiles,
+  resolveSourceGitSha,
+  resolveTaggedSourceVersion,
+} from "./tagged-source-version.ts";
 
 function makeRoot() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tagged-source-version-"));
@@ -51,4 +55,23 @@ it("reports the single stable tag on HEAD unless a release manifest was edited",
 
   repo.git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "after release");
   expect(resolve()).toBe("0.1.5");
+});
+
+it("resolves the short git commit SHA or empty string outside a git repo", () => {
+  using repo = makeRoot();
+  expect(resolveSourceGitSha(repo.root)).toBe("");
+
+  repo.writeManifest("apps/web/package.json", "0.1.5");
+  repo.git("init", "--quiet");
+  repo.git("add", ".");
+  repo.git("commit", "--quiet", "--no-gpg-sign", "-m", "initial");
+
+  const expected = NodeChildProcess.execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+    cwd: repo.root,
+    encoding: "utf8",
+    stdio: "pipe",
+  })
+    .trim()
+    .toLowerCase();
+  expect(resolveSourceGitSha(repo.root)).toBe(expected);
 });

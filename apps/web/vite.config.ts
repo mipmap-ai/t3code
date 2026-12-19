@@ -16,7 +16,10 @@ import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
-import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
+import {
+  resolveSourceGitSha,
+  resolveTaggedSourceVersion,
+} from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
@@ -412,6 +415,9 @@ export default defineConfig(({ command, mode }) => {
     (command === "build" && !builtDev
       ? resolveTaggedSourceVersion(`${import.meta.dirname}/../..`, pkg.version)
       : pkg.version);
+  const configuredAppBuildNumber = process.env.APP_BUILD_NUMBER?.trim() || "";
+  const configuredAppBuildSha =
+    process.env.APP_BUILD_SHA?.trim() || resolveSourceGitSha(`${import.meta.dirname}/../..`);
   return {
     run: {
       tasks: {},
@@ -479,6 +485,8 @@ export default defineConfig(({ command, mode }) => {
       ),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
+      "import.meta.env.APP_BUILD_NUMBER": JSON.stringify(configuredAppBuildNumber),
+      "import.meta.env.APP_BUILD_SHA": JSON.stringify(configuredAppBuildSha),
     },
     resolve: {
       tsconfigPaths: true,

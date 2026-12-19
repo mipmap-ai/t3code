@@ -56,14 +56,29 @@ export function sanitizeShadowT3Home(
   return Option.some(expandTildePath(trimmed, homeDirectory));
 }
 
+const CF_BUNDLE_VERSION_PATTERN =
+  /<key>\s*CFBundleVersion\s*<\/key>\s*<string>\s*([^<]+?)\s*<\/string>/u;
+
+export function extractMacOsBundleVersion(plistXml: string, appVersion: string): string | null {
+  const match = CF_BUNDLE_VERSION_PATTERN.exec(plistXml);
+  const raw = match?.[1]?.trim();
+  if (!raw || raw === appVersion.trim()) {
+    return null;
+  }
+  return raw;
+}
+
 export function resolveShadowDesktopAppBranding(input: {
   readonly isDevelopment: boolean;
+  readonly buildNumber?: string | null;
 }): DesktopAppBranding {
   const stageLabel = input.isDevelopment ? "Dev" : "Beta";
+  const buildNumber = input.buildNumber?.trim() || null;
   return {
     baseName: SHADOW_APP_BASE_NAME,
     stageLabel,
     displayName: input.isDevelopment ? SHADOW_APP_DEV_DISPLAY_NAME : SHADOW_APP_DISPLAY_NAME,
+    ...(buildNumber ? { buildNumber } : {}),
   };
 }
 

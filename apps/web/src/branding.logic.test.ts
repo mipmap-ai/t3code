@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   appHeaderName,
   formatAppDisplayName,
+  formatAppDisplayVersion,
   resolveServerBackedAppDisplayName,
 } from "./branding.logic";
 
@@ -19,5 +20,21 @@ describe("Ultra Code headings", () => {
         primaryServerVersion: "0.1.16-nightly.20261213.1",
       }),
     ).toBe("Ultra Code (Nightly)");
+  });
+});
+
+describe("formatAppDisplayVersion", () => {
+  it("appends distinct build numbers and short git SHAs without duplicating the version", () => {
+    expect(formatAppDisplayVersion({ version: "0.1.1" })).toBe("0.1.1");
+    expect(formatAppDisplayVersion({ version: "0.1.1", buildSha: "199451bc" })).toBe(
+      "0.1.1 (199451bc)",
+    );
+    expect(formatAppDisplayVersion({ version: "0.1.1", buildNumber: "42" })).toBe("0.1.1 (42)");
+    expect(
+      formatAppDisplayVersion({ version: "0.1.1", buildNumber: "42", buildSha: "199451bc" }),
+    ).toBe("0.1.1 (42 · 199451bc)");
+    expect(
+      formatAppDisplayVersion({ version: "0.1.1", buildNumber: "0.1.1", buildSha: "199451bc" }),
+    ).toBe("0.1.1 (199451bc)");
   });
 });

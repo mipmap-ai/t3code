@@ -8,6 +8,25 @@ export const releasePackageFiles = [
   "packages/contracts/package.json",
 ] as const;
 
+const GIT_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+
+/**
+ * Resolves the short git commit SHA for the checkout so local and packaged builds can display
+ * which revision they were built from alongside the semver version.
+ */
+export function resolveSourceGitSha(repoRoot: string): string {
+  try {
+    const sha = NodeChildProcess.execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+    return GIT_SHA_PATTERN.test(sha) ? sha.toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * A release is tagged on the commit it was built from, and the manifest bump lands on main
  * afterwards, so source at `vX.Y.Z` still carries the previous version. Server, web and desktop
