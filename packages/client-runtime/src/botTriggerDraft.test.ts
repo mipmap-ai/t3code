@@ -771,4 +771,87 @@ describe("botTriggerDraft", () => {
     expect(reconciled.hasStoredSecret).toBe(true);
     expect(reconciled.signatureHeader).toBe("x-sig");
   });
+
+  it("supports optional event trigger delay offsets and defaults to no offset", () => {
+    const emptyEvent = createEmptyBotTriggerDraft(() => "t-event", {
+      mode: "event",
+      nowMs: Date.parse("2026-12-17T10:00:00.000Z"),
+    });
+    expect(emptyEvent.eventDelayAmount).toBe("");
+    expect(emptyEvent.eventDelayUnit).toBe("minutes");
+    expect(botTriggerScheduleFromDraft(emptyEvent)).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      cooldownSeconds: 1800,
+    });
+
+    const fiveMinDelay = {
+      ...emptyEvent,
+      eventDelayAmount: "5",
+      eventDelayUnit: "minutes" as const,
+    };
+    expect(botTriggerScheduleFromDraft(fiveMinDelay)).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      cooldownSeconds: 1800,
+      delaySeconds: 300,
+    });
+    const forecast = computeBotTriggerForecast(fiveMinDelay, {
+      nowMs: Date.parse("2026-12-17T10:00:00.000Z"),
+    });
+    expect(forecast.error).toBeNull();
+    expect(forecast.summary).toBe("On event · host.disk.low (+5 minutes)");
+    expect(forecast.cadenceHint).toBe("Runs 5 minutes after this Ultra event fires");
+
+    // Round-trip legacy event task without delaySeconds -> blank / no offset
+    const legacyDraft = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "event", event: "host.disk.low" },
+    });
+    expect(legacyDraft.eventDelayAmount).toBe("");
+    expect(legacyDraft.eventDelayUnit).toBe("minutes");
+    expect(botTriggerScheduleFromDraft(legacyDraft)).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      cooldownSeconds: 1800,
+    });
+
+    // Round-trip persisted delays in hours, minutes, and seconds
+    expect(
+      taskToBotTriggerDraft({
+        ...baseTask,
+        schedule: { type: "event", event: "host.disk.low", delaySeconds: 7200 },
+      }),
+    ).toMatchObject({ eventDelayAmount: "2", eventDelayUnit: "hours" });
+    expect(
+      taskToBotTriggerDraft({
+        ...baseTask,
+        schedule: { type: "event", event: "host.disk.low", delaySeconds: 300 },
+      }),
+    ).toMatchObject({ eventDelayAmount: "5", eventDelayUnit: "minutes" });
+    expect(
+      taskToBotTriggerDraft({
+        ...baseTask,
+        schedule: { type: "event", event: "host.disk.low", delaySeconds: 45 },
+      }),
+    ).toMatchObject({ eventDelayAmount: "45", eventDelayUnit: "seconds" });
+
+    // Validation rejects invalid delay offsets
+    expect(
+      validateBotTriggerDraft({ ...emptyEvent, eventDelayAmount: "25", eventDelayUnit: "hours" }),
+    ).not.toBeNull();
+    expect(
+      validateBotTriggerDraft({ ...emptyEvent, eventDelayAmount: "-5", eventDelayUnit: "minutes" }),
+    ).not.toBeNull();
+    expect(
+      validateBotTriggerDraft({
+        ...emptyEvent,
+        eventDelayAmount: "1.5",
+        eventDelayUnit: "minutes",
+      }),
+    ).not.toBeNull();
+    expect(
+      validateBotTriggerDraft({ ...emptyEvent, eventDelayAmount: "0", eventDelayUnit: "minutes" }),
+    ).toBeNull();
+  });
 });

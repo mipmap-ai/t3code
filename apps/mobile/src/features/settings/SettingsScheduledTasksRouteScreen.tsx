@@ -27,6 +27,7 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  formatBotEventDelay,
   formatBotIntervalSummary,
   resolveBotTriggerTitle,
   resolveBotTriggerWebhookSignatureConflict,
@@ -204,6 +205,12 @@ function describeSchedule(
 ): string {
   if (task.schedule.type === "webhook") return resolve(msg("On webhook"));
   if (task.schedule.type === "event") {
+    const delaySeconds = task.schedule.delaySeconds ?? 0;
+    if (delaySeconds > 0) {
+      return resolve(
+        msg`On event (${{ event: task.schedule.event }} · +${{ delay: formatBotEventDelay(delaySeconds, resolve) }})`,
+      );
+    }
     return resolve(msg`On event (${{ event: task.schedule.event }})`);
   }
   if (task.schedule.type === "once") {

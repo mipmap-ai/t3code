@@ -1179,3 +1179,211 @@ it.effect("a task paused while the scheduler checks for a queued run does not st
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "event triggers delay execution by delaySeconds, default to immediate, and cancel when paused",
+  () =>
+    Effect.gen(function* () {
+      const sentPrompts = yield* Ref.make<Array<string>>([]);
+      const immediateRan = yield* Deferred.make<void>();
+      const delayedRan = yield* Deferred.make<void>();
+      const threadId = ThreadId.make("thread:event-delay");
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(threadShell(ProjectId.make("project:test"))),
+              getThreadRecords: () =>
+                Effect.succeed({ runs: [], providerThreads: [], messages: [] } as never),
+              sendToThread: (input) =>
+                Ref.update(sentPrompts, (all) => [...all, input.text]).pipe(
+                  Effect.andThen(
+                    input.text.includes("Immediate disk check")
+                      ? Deferred.succeed(immediateRan, undefined)
+                      : input.text.includes("Delayed disk check")
+                        ? Deferred.succeed(delayedRan, undefined)
+                        : Effect.void,
+                  ),
+                  Effect.as({} as never),
+                ),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            NodeCrypto.layer,
+            Layer.succeed(Scheduler.Scheduler, {
+              register: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const baseInput = {
+          enabled: true,
+          projectId: ProjectId.make("project:test"),
+          threadId,
+          workspaceStrategy: { type: "root" as const },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+        };
+
+        // Legacy / no-offset event trigger runs immediately
+        yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:event-immediate"),
+          title: "Immediate disk check",
+          prompt: "Immediate disk check",
+          schedule: { type: "event", event: "host.disk.low" },
+        });
+
+        // Delayed event trigger waits 5 minutes (300s) before firing
+        yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:event-delayed"),
+          title: "Delayed disk check",
+          prompt: "Delayed disk check",
+          schedule: { type: "event", event: "host.disk.low", delaySeconds: 300 },
+        });
+
+        // Delayed event trigger that will be paused before the offset elapses
+        const cancelledTask = yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:event-cancelled"),
+          title: "Cancelled disk check",
+          prompt: "Cancelled disk check",
+          schedule: { type: "event", event: "host.disk.low", delaySeconds: 300 },
+        });
+
+        // Delayed event trigger whose delay is edited before the offset elapses
+        const editedTask = yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:event-edited"),
+          title: "Edited disk check",
+          prompt: "Edited disk check",
+          schedule: { type: "event", event: "host.disk.low", delaySeconds: 300 },
+        });
+
+        const first = yield* service.triggerEvent({
+          event: "host.disk.low",
+          episodeKey: "host.disk.low:1000",
+          details: "Event: host.disk.low\nLevel: elevated",
+        });
+        assert.deepEqual(first, { triggered: 4, skipped: 0 });
+
+        yield* Deferred.await(immediateRan);
+        assert.lengthOf(yield* Ref.get(sentPrompts), 1);
+
+        // Duplicate episode while delayed tasks are pending is skipped
+        const dup = yield* service.triggerEvent({
+          event: "host.disk.low",
+          episodeKey: "host.disk.low:1000",
+          details: "Event: host.disk.low\nLevel: elevated",
+        });
+        assert.deepEqual(dup, { triggered: 0, skipped: 4 });
+
+        // Advance 4 minutes: delayed tasks must still not have fired
+        yield* TestClock.adjust("240 seconds");
+        assert.lengthOf(yield* Ref.get(sentPrompts), 1);
+
+        // Pause one delayed trigger and update another's delay before the 5-minute offset elapses
+        yield* service.setEnabled({ id: cancelledTask.task.id, enabled: false });
+        yield* service.upsert({
+          ...baseInput,
+          id: editedTask.task.id,
+          title: "Edited disk check",
+          prompt: "Edited disk check",
+          schedule: { type: "event", event: "host.disk.low", delaySeconds: 600 },
+        });
+
+        // Advance remaining 60 seconds: only the untouched delayed trigger runs
+        yield* TestClock.adjust("60 seconds");
+        yield* Deferred.await(delayedRan);
+        const prompts = yield* Ref.get(sentPrompts);
+        assert.lengthOf(prompts, 2);
+        assert.isTrue(prompts.some((p) => p.includes("Immediate disk check")));
+        assert.isTrue(
+          prompts.some(
+            (p) => p.includes("Delayed disk check") && p.includes("Event: host.disk.low"),
+          ),
+        );
+        assert.isFalse(prompts.some((p) => p.includes("Cancelled disk check")));
+        assert.isFalse(prompts.some((p) => p.includes("Edited disk check")));
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("pausing a delayed event trigger after its run starts does not interrupt the run", () =>
+  Effect.gen(function* () {
+    const sendStarted = yield* Deferred.make<void>();
+    const releaseSend = yield* Deferred.make<void>();
+    const sendFinished = yield* Deferred.make<void>();
+    const interrupted = yield* Ref.make(false);
+    const threadId = ThreadId.make("thread:event-delay-in-flight");
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: () => Effect.succeed(threadShell(ProjectId.make("project:test"))),
+            getThreadRecords: () =>
+              Effect.succeed({ runs: [], providerThreads: [], messages: [] } as never),
+            sendToThread: () =>
+              Deferred.succeed(sendStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseSend)),
+                Effect.andThen(Deferred.succeed(sendFinished, undefined)),
+                Effect.onInterrupt(() => Ref.set(interrupted, true)),
+                Effect.as({} as never),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Layer.succeed(Scheduler.Scheduler, {
+            register: () => Effect.void,
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:event-delay-in-flight"),
+        title: "In-flight delayed check",
+        prompt: "In-flight delayed check",
+        enabled: true,
+        schedule: { type: "event", event: "host.disk.low", delaySeconds: 60 },
+        projectId: ProjectId.make("project:test"),
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+
+      yield* service.triggerEvent({
+        event: "host.disk.low",
+        episodeKey: "host.disk.low:2000",
+      });
+      yield* TestClock.adjust("60 seconds");
+      yield* Deferred.await(sendStarted);
+
+      // Pausing after sendToThread started must not interrupt the running dispatch
+      yield* service.setEnabled({ id: task.id, enabled: false });
+      yield* Deferred.succeed(releaseSend, undefined);
+      yield* Deferred.await(sendFinished);
+      assert.isFalse(yield* Ref.get(interrupted));
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

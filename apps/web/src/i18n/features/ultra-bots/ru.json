@@ -26,6 +26,7 @@
     ]
   ],
   "0e02a90e03893958": "Auto-settle after run",
+  "0fd7c66ec6ef0612": ["Runs ", ["delay"], " after this Ultra event fires"],
   "1004ba0541754f52": "Подключите окружение, чтобы управлять ботами.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1162929d25eb77aa": "Trigger type",
@@ -52,12 +53,14 @@
   "27f32f1c36a59e73": "Изменить бота",
   "2b028c697b0e7858": "Once",
   "2b3a07f2576e616d": [["count"], " per week"],
+  "2d95bc734f61a44f": "Delay after event",
   "2f0aa8da483ba268": "Event",
   "2fd0bb6cf4185b7d": "Loading run history…",
   "3079611f0353811f": "minutes",
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "3206638940ff5e0b": "Move completed runs to Settled automatically. Failed or interrupted runs stay active.",
+  "34705db0d68dac23": ["On event · ", ["event"], " (+", ["delay"], ")"],
   "35ba446b79347ddf": "Новый бот",
   "37303f3851f78a17": ["Bot · ", ["name"]],
   "39ca41c35271387c": "At a time",
@@ -75,6 +78,7 @@
   "48b51ccbd68ac426": "Изменить триггер",
   "499f5e0160bec5ab": "Текущая ветка",
   "4bf971de5d4b9391": "Этот триггер удалён или относится к другому проекту. Проверьте фильтр проектов.",
+  "4f1bf962db0f6499": "seconds",
   "4fbd3406ce57b057": "История запусков",
   "50acf4ce052eb6a5": "Сохранить бота",
   "5156afbd9f703716": "Trigger name",
@@ -105,6 +109,7 @@
   "6b663395a9f6aeb5": "Укажите название и допустимое расписание.",
   "6d876c60a2f14d6e": "Could not save Bot",
   "6e2456239deaa882": "day",
+  "6ffada7577ea1017": "second",
   "71b578af6a19f196": "Ответы отправляются в текущий сеанс.",
   "71f2936a8cb1bd0c": ["On event (", ["event"], ")"],
   "7288ca18c1067a21": "Бот недоступен",
@@ -162,6 +167,7 @@
       }
     ]
   ],
+  "94ffbc69456d5dbb": ["On event (", ["event"], " · +", ["delay"], ")"],
   "96ae1a4686bba54a": "Optional assignment for this trigger",
   "975af68260d69cfa": "Для поддержки ботов требуется обновление. Обновите хост или выберите другую среду.",
   "9af30506fb3e6f7c": "Time",
@@ -202,6 +208,7 @@
   "b6c0ae20b6f0f5b6": "Управление ботами",
   "b721bd58f0342841": "Добавить триггер",
   "b89b6b3934300496": "Remove trigger",
+  "bc4d830f0e022ecc": "Delay unit",
   "bde7d50ae33cc3c3": "Удалить бота и триггеры",
   "be9b5a886465ea6f": "Weekdays",
   "c353a1ed36b9f09f": "Cloud · Pinned host",
@@ -211,6 +218,7 @@
   "c6bdb0d383aa94ac": "Следующие 3 запуска",
   "c8d73c720bb8b924": "These permissions control what the Bot can schedule. You can always set its triggers here.",
   "c9011f4eb2a164ff": "Задание и контекст (необязательно)",
+  "ca391537c01813a3": "Wait this long after the event fires before running the Bot. Leave blank or 0 for no offset.",
   "cc84de5aae856d4e": "Без ограничений",
   "cf569fa5c17be3bc": [
     [
@@ -241,6 +249,7 @@
   "d46a5c1810ce27f2": "Every day",
   "d602018a3f5fd4ae": "Этот параметр задан ботом. Чтобы изменить его, выберите «Без бота».",
   "d7b9408b1362c085": "Отправлено",
+  "dbe6f0c0a42289c1": "Delay offset must be a whole duration up to 24 hours, or leave it blank for no offset.",
   "dc23e15f4c6a4acb": "Could not save trigger",
   "dd8ad7131ca34290": "История запусков",
   "de7f446026fe37da": [
@@ -274,6 +283,7 @@
   "fbc920bc510ed1e4": "Fix the trigger or click Retry save. The Bot will not be duplicated.",
   "fbe10344798995dc": "On demand only",
   "fc07d5ba6f172109": "Confirm removal",
+  "fce27d0677366914": "Waiting for Ultra event",
   "fd347e202d7cafbb": "Управление ботами",
   "fde19a5afa6ba80f": "Interval",
   "ffaf0677bed122d5": "Retry remaining trigger changes"

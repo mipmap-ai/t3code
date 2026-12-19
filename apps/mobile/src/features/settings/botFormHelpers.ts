@@ -63,6 +63,11 @@ export function botTriggerDraftSignature(trigger: BotTriggerDraft): string {
     trigger.coalesceKey,
     trigger.coalesceWindowSeconds,
     trigger.filters.map(({ path, op, value }) => [path, op, value]),
+    trigger.eventName ?? "host.disk.low",
+    trigger.eventRef ?? "",
+    trigger.eventCooldownSeconds ?? "",
+    trigger.eventDelayAmount ?? "",
+    trigger.eventDelayUnit ?? "minutes",
   ]);
 }
 
@@ -130,6 +135,12 @@ export function formatBotTriggerDetail(params: {
     return active
       ? resolve(msg("Webhook · When a request arrives"))
       : resolve(msg("Webhook · Paused"));
+  }
+  if (params.trigger.mode === "event") {
+    const status = active ? params.forecast.cadenceHint : resolve(msg("Paused"));
+    return params.trigger.name.trim().length > 0
+      ? resolve(msg`${{ summary: params.forecast.summary }} · ${{ status }}`)
+      : status;
   }
   const hasCustomName = params.trigger.name.trim().length > 0;
   const firstRun = params.forecast.runs[0];

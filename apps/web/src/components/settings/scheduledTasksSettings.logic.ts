@@ -23,6 +23,7 @@ import {
   webhookFilterDraftsChanged,
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
+import { formatBotEventDelay } from "@t3tools/client-runtime/bot-trigger-draft";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { msg, type Msg } from "gt-react";
@@ -58,7 +59,15 @@ export function scheduleLabel(
   locale: string = getActiveLocale(),
 ): string {
   if (schedule.type === "webhook") return resolve(msg("On webhook"));
-  if (schedule.type === "event") return resolve(msg`On event (${{ event: schedule.event }})`);
+  if (schedule.type === "event") {
+    const delaySeconds = schedule.delaySeconds ?? 0;
+    if (delaySeconds > 0) {
+      return resolve(
+        msg`On event (${{ event: schedule.event }} · +${{ delay: formatBotEventDelay(delaySeconds, resolve) }})`,
+      );
+    }
+    return resolve(msg`On event (${{ event: schedule.event }})`);
+  }
   if (schedule.type === "once") {
     return resolve(
       msg`Once, ${{ time: formatDateTimeTimestamp(schedule.runAt, timestampFormat) }}`,
