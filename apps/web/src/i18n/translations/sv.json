@@ -20734,11 +20734,6 @@
   "f08f50f15e5fb4d4": "Hantera nyckel",
   "a00f790f49e96b07": "Inte nedladdad",
   "5d91deb6e6c5cb88": "Klar",
-  "d659486fcc3a2f0b": [
-    "Din första diktering använder ",
-    ["label"],
-    ", så ljudet stannar på den här datorn."
-  ],
   "d72471303c3d1414": "Igenkänning",
   "c24ee4d1a8a1787a": "Röstinmatning använder den första anslutna mikrofonen i listan.",
   "6b881c141776e1a9": "Kortkommando för diktering",

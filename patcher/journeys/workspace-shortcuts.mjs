@@ -13,14 +13,15 @@ await journey("workspace-shortcuts", async ({ page, screenshot }, step) => {
   }
   await page.setViewportSize({ width: 1280, height: 900 });
   step("Reorder visible shortcuts");
-  await button("Settings").waitFor();
-  await drag("Settings", "Picks");
+  // Settings is pinned outside the sortable shortcuts, so reorder two that remain sortable.
+  await button("Usage").waitFor();
+  await drag("Usage", "Picks");
   await page.waitForFunction(() => {
     const names = Array.from(
       document.querySelectorAll('[data-sidebar="footer"] ul ul button'),
       (b) => b.getAttribute("aria-label"),
     );
-    return names.indexOf("Picks") >= 0 && names.indexOf("Settings") === names.indexOf("Picks") + 1;
+    return names.indexOf("Usage") >= 0 && names.indexOf("Picks") === names.indexOf("Usage") + 1;
   });
   await screenshot("01-footer");
   await button("Settings").click();
