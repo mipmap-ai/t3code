@@ -24,7 +24,9 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadProjectionJson,
+  type RunId,
   ScheduledTaskId,
   type ServerProvider,
   ThreadId,
@@ -80,6 +82,7 @@ import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { type CapturedTurn, makeCapturingCodexAdapter } from "./testkit/CapturingCodexAdapter.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { isBotJobContinuation } from "../bots/BotConversation.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const projectId = ProjectId.make("project:launch-test");
@@ -3729,5 +3732,234 @@ it.live("keeps Bot chat read-only and private across a question, a direct job an
       assert.lengthOf((yield* history).runs, 1);
       assert.deepEqual(yield* Ref.get(jobs), captured);
     }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
+  }),
+);
+
+const continuationBot = {
+  id: "watcher",
+  name: "Watcher",
+  description: "",
+  instructions: "Watch the build and report.",
+  enabled: true,
+  projectId,
+  modelSelection,
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  threadMode: "new_thread",
+  scheduling: "disabled",
+  limitMinutes: null,
+} as const;
+
+const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
+  Effect.gen(function* () {
+    const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const harness = makeHarness({
+      adapters: [
+        makeCapturingCodexAdapter(jobs, {
+          modelSelection,
+          response: "Done.",
+          ...(holdTurn && { holdTurn }),
+        }),
+      ],
+      generateBotReply: () => Effect.succeed({ answer: "No recorded runs." }),
+    });
+    const scheduler = ScheduledTasks.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          harness.layer,
+          NodeCrypto.layer,
+          Scheduler.layer,
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          ManagedPolicy.layerTest(),
+        ),
+      ),
+    );
+    const layer = Layer.merge(harness.layer, scheduler);
+    const tools = Effect.gen(function* () {
+      const tasks = yield* ScheduledTasks.ScheduledTaskService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const settled = (threadId: ThreadId, ordinal: number) =>
+        Effect.gen(function* () {
+          yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.payload.ordinal === ordinal &&
+                ["completed", "failed"].includes(event.payload.status),
+            ),
+            Stream.runHead,
+          );
+          const projection = yield* threads.getThreadProjection(threadId);
+          const run = projection.runs.find((candidate) => candidate.ordinal === ordinal);
+          return {
+            run,
+            projection,
+            errors: projection.turnItems.flatMap((item) =>
+              item.type === "error" && item.runId === run?.id
+                ? [[item.title, item.failure.message]]
+                : [],
+            ),
+          };
+        });
+      const continueBot = (
+        threadId: ThreadId,
+        id: string,
+        sender: Pick<
+          OrchestrationV2ConversationMessage,
+          "createdBy" | "creationSource" | "senderThreadId"
+        >,
+        dispatchMode:
+          | { readonly type: "queue_after_active" }
+          | { readonly type: "steer_active"; readonly targetRunId: RunId } = {
+          type: "queue_after_active",
+        },
+      ) =>
+        threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("continuation:" + id),
+          threadId,
+          messageId: MessageId.make("continuation-message:" + id),
+          text: "Background task finished.",
+          // The orchestrator refuses a notification from any other sender before a Bot sees it.
+          ...(isBotJobContinuation(sender) && {
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "updated",
+              summary: "Background activity updated",
+            },
+          }),
+          attachments: [],
+          dispatchMode,
+          ...sender,
+        });
+      return { tasks, threads, settled, continueBot };
+    });
+    return { jobs, layer, tools };
+  });
+
+it.live("lets a Bot job's own continuations resume it and rejects every other sender", () =>
+  Effect.gen(function* () {
+    const { jobs, layer, tools } = yield* makeBotContinuationTest();
+    yield* Effect.gen(function* () {
+      const { tasks, settled, continueBot } = yield* tools;
+      yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: continuationBot.id,
+        assignment: "Check the build",
+      });
+      assert.isDefined(threadId);
+      assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
+      assert.lengthOf(yield* Ref.get(jobs), 1);
+      assert.include((yield* Ref.get(jobs))[0]!.text, continuationBot.instructions);
+
+      const cases = [
+        ["provider", { createdBy: "agent", creationSource: "provider" }, null],
+        ["server", { createdBy: "agent", creationSource: "server" }, null],
+        [
+          "mcp",
+          { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
+          "Bot chat accepts direct text messages only.",
+        ],
+        [
+          "system",
+          { createdBy: "system", creationSource: "server" },
+          "Bot chat accepts direct text messages only.",
+        ],
+        [
+          "forged",
+          { createdBy: "user", creationSource: "provider" },
+          "Bot chat accepts direct text messages only.",
+        ],
+      ] as const;
+      let ordinal = 1;
+      for (const [id, sender, rejection] of cases) {
+        const before = (yield* Ref.get(jobs)).length;
+        yield* continueBot(threadId, id, sender);
+        const { run, errors } = yield* settled(threadId, ++ordinal);
+        const captured = yield* Ref.get(jobs);
+        if (rejection === null) {
+          assert.equal(run?.status, "completed", id);
+          assert.deepEqual(errors, [], id);
+          assert.lengthOf(captured, before + 1, id);
+          assert.notInclude(captured.at(-1)!.text, continuationBot.instructions, id);
+        } else {
+          assert.equal(run?.status, "failed", id);
+          assert.deepEqual(errors, [["Bot unavailable", rejection]], id);
+          assert.lengthOf(captured, before, id);
+        }
+      }
+
+      const { threadId: chat } = yield* tasks.botCommand({
+        type: "message",
+        id: continuationBot.id,
+        text: "What do you watch?",
+      });
+      assert.isDefined(chat);
+      assert.isTrue(chat.startsWith("thread:bot-chat:"));
+      assert.equal((yield* settled(chat, 1)).run?.status, "completed");
+      const beforeChat = (yield* Ref.get(jobs)).length;
+      yield* continueBot(chat, "chat", { createdBy: "agent", creationSource: "server" });
+      const chatContinuation = yield* settled(chat, 2);
+      assert.equal(chatContinuation.run?.status, "failed");
+      assert.deepEqual(chatContinuation.errors, [
+        ["Bot unavailable", "Bot chat accepts direct text messages only."],
+      ]);
+      assert.lengthOf(yield* Ref.get(jobs), beforeChat);
+
+      yield* tasks.botCommand({ type: "delete", id: continuationBot.id });
+      yield* continueBot(threadId, "deleted", { createdBy: "agent", creationSource: "provider" });
+      const deleted = yield* settled(threadId, ++ordinal);
+      assert.equal(deleted.run?.status, "failed");
+      assert.deepEqual(deleted.errors, [["Bot unavailable", "This Bot is no longer available."]]);
+      assert.lengthOf(yield* Ref.get(jobs), beforeChat);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.live("queues an outside agent's steer into a running Bot job for the Bot to refuse", () =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>();
+    const { jobs, layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
+    yield* Effect.gen(function* () {
+      const { tasks, threads, settled, continueBot } = yield* tools;
+      yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: continuationBot.id,
+        assignment: "Check the build",
+      });
+      assert.isDefined(threadId);
+      const job = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.runHead,
+        Effect.map((running) => Option.getOrThrow(running).event.runId!),
+      );
+      yield* continueBot(
+        threadId,
+        "steer",
+        { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
+        { type: "steer_active", targetRunId: job },
+      );
+      const queued = yield* threads.getThreadProjection(threadId);
+      const message = queued.messages.find(
+        (candidate) => candidate.id === MessageId.make("continuation-message:steer"),
+      );
+      assert.isDefined(message);
+      assert.notEqual(message.runId, job);
+      assert.equal(queued.runs.find((run) => run.id === message.runId)?.status, "queued");
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
+      const refused = yield* settled(threadId, 2);
+      assert.equal(refused.run?.id, message.runId);
+      assert.equal(refused.run?.status, "failed");
+      assert.deepEqual(refused.errors, [
+        ["Bot unavailable", "Bot chat accepts direct text messages only."],
+      ]);
+      assert.lengthOf(yield* Ref.get(jobs), 1);
+    }).pipe(Effect.provide(layer));
   }),
 );
