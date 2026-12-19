@@ -212,18 +212,6 @@ export function NewTaskEnvironmentPickerRouteScreen() {
   const { onSetEnvironmentPinned } = useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const [autoState, setAutoState] = useState<"idle" | "busy" | "failed">("idle");
-  const pickAuto = async () => {
-    if (!flow.pickAutoEnvironment || autoState === "busy") return;
-    setAutoState("busy");
-    const target = await flow.pickAutoEnvironment();
-    if (!navigation.isFocused()) {
-      setAutoState("idle");
-      return;
-    }
-    if (target && flow.applyAutoEnvironment(target)) navigation.goBack();
-    else setAutoState("failed");
-  };
   const pinnedEnvironments = flow.environments.filter((environment) => environment.isPinned);
   const otherEnvironments = flow.environments.filter((environment) => !environment.isPinned);
   const renderRows = (environments: typeof flow.environments) => (
@@ -234,10 +222,10 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           environmentId={environment.environmentId}
           pinned={environment.isPinned}
           isLast={index === environments.length - 1}
-          disabled={autoState === "busy" || flow.switchingToEnvironmentId !== null}
+          disabled={flow.switchingToEnvironmentId !== null}
           onPress={() => {
             void Haptics.selectionAsync();
-            void flow.switchEnvironment(environment.environmentId).then((switched) => {
+            void flow.chooseEnvironment(environment.environmentId).then((switched) => {
               if (switched) navigation.goBack();
             });
           }}
@@ -245,7 +233,10 @@ export function NewTaskEnvironmentPickerRouteScreen() {
             void Haptics.selectionAsync();
             void onSetEnvironmentPinned(environment.environmentId, !environment.isPinned);
           }}
-          selected={flow.selectedEnvironmentId === environment.environmentId}
+          selected={
+            !flow.autoEnvironmentSelected &&
+            flow.selectedEnvironmentId === environment.environmentId
+          }
           title={environment.environmentLabel}
         />
       ))}
@@ -268,19 +259,18 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           {flow.pickAutoEnvironment && (
             <PickerSurface>
               <SelectionRow
+                icon="bolt.circle"
                 title={gt`Auto`}
-                selected={false}
+                subtitle={gt`Runs on the least busy machine when you send`}
+                selected={flow.autoEnvironmentSelected}
                 isFirst
                 isLast
-                subtitle={
-                  autoState === "busy"
-                    ? gt`Checking…`
-                    : autoState === "failed"
-                      ? gt`Unavailable`
-                      : undefined
-                }
-                disabled={autoState === "busy" || flow.switchingToEnvironmentId !== null}
-                onPress={() => void pickAuto()}
+                disabled={flow.switchingToEnvironmentId !== null}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  flow.selectAutoEnvironment();
+                  navigation.goBack();
+                }}
               />
             </PickerSurface>
           )}

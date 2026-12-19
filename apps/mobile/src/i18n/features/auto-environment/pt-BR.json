@@ -1,0 +1,8 @@
+{
+  "43679dd7aa6c6db3": "Nenhuma máquina disponível",
+  "443839b22b95ac98": "Automático",
+  "51415343a90d21d6": "Executa na máquina menos ocupada ao enviar",
+  "5681ca2c56f1ce6d": "Escolher ambiente, Automático",
+  "c9d64f6d351683dc": "Automático",
+  "e40335ebee776c17": "O modo automático não encontrou nenhuma máquina conectada que possa executar esta thread agora. Tente novamente ou escolha uma máquina."
+}

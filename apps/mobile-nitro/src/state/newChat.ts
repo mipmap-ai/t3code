@@ -51,6 +51,8 @@ export type NewChatDraft = {
   readonly repositories: ReadonlyArray<string> | null;
   /** A pull request the thread starts from, in its own worktree at the PR's head. */
   readonly pullRequestReference?: string;
+  /** Auto picks the machine when the draft is sent; `environmentId` is the one shown until then. */
+  readonly autoEnvironment?: boolean;
 };
 
 const freshDraft = (previous?: NewChatDraft): NewChatDraft => ({
@@ -61,6 +63,7 @@ const freshDraft = (previous?: NewChatDraft): NewChatDraft => ({
   baseBranch: null,
   startFromOrigin: null,
   repositories: null,
+  autoEnvironment: readPreferences().newThreadAutoEnvironment === true,
 });
 
 /** Points the draft at another project; its branch and repository picks belonged to the old one. */
@@ -201,21 +204,33 @@ export async function startNewChat(input: {
   readonly isGitRepo: boolean | null;
   /** A non-Git project folder whose tracked Git repositories can still get a worktree. */
   readonly tracksGitRepositories: boolean;
+  /** The machine Auto picked, when it is not the draft's own, with the model to run there. */
+  readonly autoTarget?: {
+    readonly project: EnvironmentProject;
+    readonly modelSelection: ModelSelection;
+  };
 }): Promise<{ readonly failure: string } | { readonly failure: null; readonly queued: boolean }> {
   const { draft, text } = input;
   if (draft.environmentId === null || draft.projectId === null) {
     return { failure: mNow(msg("Choose a project first.")) };
   }
-  const environmentId = draft.environmentId;
-  const project = appAtomRegistry.get(
-    environmentProjects.projectAtom({ environmentId, projectId: draft.projectId }),
-  );
+  // The composer's settings and chips stay under the draft's own machine.
+  const draftEnvironmentId = draft.environmentId;
+  const environmentId = input.autoTarget?.project.environmentId ?? draftEnvironmentId;
+  const project =
+    input.autoTarget?.project ??
+    appAtomRegistry.get(
+      environmentProjects.projectAtom({ environmentId, projectId: draft.projectId }),
+    );
   if (project === null) return { failure: mNow(msg("This project is not loaded yet.")) };
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
   const settings = appAtomRegistry.get(
-    composerSettingsAtom({ environmentId, threadId: draft.threadId }),
+    composerSettingsAtom({ environmentId: draftEnvironmentId, threadId: draft.threadId }),
   );
-  const modelSelection = settings.modelSelection ?? defaultNewThreadModel(config, project);
+  const modelSelection =
+    input.autoTarget?.modelSelection ??
+    settings.modelSelection ??
+    defaultNewThreadModel(config, project);
   if (modelSelection === null) {
     return { failure: mNow(msg("No model is available on this environment.")) };
   }
@@ -234,7 +249,10 @@ export async function startNewChat(input: {
     input.isGitRepo !== false &&
     (draft.startFromOrigin ?? projectSettingsOf(config, project).newWorktreesStartFromOrigin);
   // Context chips added to the draft, such as the pull request it starts from.
-  const chips = takeReviewComments({ environmentId, threadId: draft.threadId }, text);
+  const chips = takeReviewComments(
+    { environmentId: draftEnvironmentId, threadId: draft.threadId },
+    text,
+  );
   const records = [...(input.mentions?.records ?? []), ...(chips.context?.records ?? [])];
   const title = deriveThreadTitleSeed(
     {

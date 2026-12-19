@@ -1,0 +1,8 @@
+{
+  "43679dd7aa6c6db3": "No hay ninguna máquina disponible",
+  "443839b22b95ac98": "Automático",
+  "51415343a90d21d6": "Se ejecuta en la máquina menos ocupada al enviar",
+  "5681ca2c56f1ce6d": "Elegir entorno, Automático",
+  "c9d64f6d351683dc": "Automático",
+  "e40335ebee776c17": "El modo automático no encontró ninguna máquina conectada que pueda ejecutar este hilo ahora mismo. Inténtalo de nuevo o elige una máquina."
+}

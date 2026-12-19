@@ -20,7 +20,11 @@ import { Text, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import type { DraftAttachment } from "../../state/composerAttachments.ts";
+import {
+  type DraftAttachment,
+  readDraftAttachments,
+  useDraftAttachments,
+} from "../../state/composerAttachments.ts";
 import { readEnvironmentReady } from "../../state/threadOutbox.ts";
 import {
   type NewChatDraft,
@@ -44,6 +48,7 @@ import { alert, dismissKeyboard } from "../../ui/uikit.ts";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../home/ThreadListRow.tsx";
 import { changeRequestTermKind } from "../pull-requests/pullRequestPresentation.ts";
 import { Composer } from "../thread/Composer.tsx";
+import { autoEnvironmentEligible, resolveAutoEnvironmentTarget } from "./autoEnvironment.ts";
 import { useNewChatContext } from "./newChatContext.ts";
 import { ProjectCloneBanner } from "./ProjectCloneBanner.tsx";
 import { useDraftGitMenu } from "./useDraftGitMenu.ts";
@@ -186,6 +191,10 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     baseBranch,
   };
   const threadRef = environmentId === null ? null : { environmentId, threadId: draft.threadId };
+  const autoSource = { draft, ...context };
+  const draftAttachments = useDraftAttachments(`${environmentId}:${draft.threadId}`);
+  const autoSelected =
+    draft.autoEnvironment === true && autoEnvironmentEligible(autoSource, draftAttachments.length);
 
   const addProject = () => {
     dismissKeyboard();
@@ -248,29 +257,52 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
     if (ready && branchesResult._tag === "Initial" && project !== null && !isScratchDraft)
       return m(msg("Still reading the project's branches."));
     setSubmitting(true);
+    // Read again: what the draft holds may have changed since the last render.
+    const sendsOnAuto =
+      draft.autoEnvironment === true &&
+      autoEnvironmentEligible(
+        autoSource,
+        readDraftAttachments(`${environmentId}:${draft.threadId}`).length,
+      );
+    const auto = sendsOnAuto
+      ? await resolveAutoEnvironmentTarget({ ...autoSource, workspaceMode, baseBranch })
+      : null;
+    if (sendsOnAuto && auto === null) {
+      setSubmitting(false);
+      return m(
+        msg(
+          "Auto found no connected machine that can run this thread right now. Try again, or choose a machine.",
+        ),
+      );
+    }
+    const moved = auto !== null && auto.project.environmentId !== environmentId;
     const result = await startNewChat({
-      draft: effective,
+      draft: moved ? { ...effective, baseBranch: auto.baseBranch } : effective,
       text,
       attachments,
       mentions,
-      currentBranch,
+      currentBranch: moved ? null : currentBranch,
       isGitRepo: isScratchDraft ? false : branchList === null && !ready ? null : isGitRepo,
       tracksGitRepositories: context.tracksGitRepositories,
+      ...(moved ? { autoTarget: auto } : {}),
     });
     if (result.failure !== null) {
       setSubmitting(false);
       return result.failure;
     }
-    if (result.queued || environmentId === null) {
+    const threadEnvironmentId = moved ? auto.project.environmentId : environmentId;
+    if (result.queued || threadEnvironmentId === null) {
       navigation.goBack();
     } else {
       // The stack holds the replace while the draft's editor keeps the keyboard up.
       dismissKeyboard();
       navigation.replace("Thread", {
-        environmentId,
+        environmentId: threadEnvironmentId,
         threadId: draft.threadId,
         title: text.split("\n")[0]!.slice(0, 60) || mNow(msg("New thread")),
-        subtitle: isScratchDraft ? mNow(msg("No project")) : (project?.title ?? ""),
+        subtitle: isScratchDraft
+          ? mNow(msg("No project"))
+          : ((moved ? auto.project.title : project?.title) ?? ""),
       });
     }
     resetNewChat(draft);
@@ -285,10 +317,15 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
   const headingFirstLine = headingBreak < 0 ? headingBefore : headingBefore.slice(0, headingBreak);
   const headingLead = headingBreak < 0 ? "" : headingBefore.slice(headingBreak + 1);
   const contextProjectLabel = isScratchDraft ? m(msg("No project")) : (projectLabel ?? "");
-  const environmentLabel = target?.label ?? m(msg("Environment"));
-  const machineIcon = ENVIRONMENT_MACHINE_SYMBOLS[resolveEnvironmentMachineKind(context.config)];
+  const autoLabel = m(
+    msg({ context: "environment control, the machine is picked automatically" })`Auto`,
+  );
+  const environmentLabel = autoSelected ? autoLabel : (target?.label ?? m(msg("Environment")));
+  const machineIcon = autoSelected
+    ? "bolt.circle"
+    : ENVIRONMENT_MACHINE_SYMBOLS[resolveEnvironmentMachineKind(context.config)];
   const offlineDot =
-    target?.connected === false ? (
+    !autoSelected && target?.connected === false ? (
       <View
         layout={{ width: 6, height: 6 }}
         style={{ background: theme.danger, cornerRadius: 3 }}
@@ -347,7 +384,7 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
         ellipsizeMode="tail"
         layout={{ flexShrink: 1 }}
       >
-        {m(msg`on ${{ label: environmentLabel }}`)}
+        {autoSelected ? autoLabel : m(msg`on ${{ label: environmentLabel }}`)}
       </Text>
       <Icon name="chevron.right" size={11} color={theme.iconMuted} />
       {offlineDot}

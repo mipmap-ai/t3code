@@ -1,21 +1,4 @@
-import {
-  clearComposerDraft,
-  readComposerDraft,
-  setComposerDraftText,
-} from "../../state/composerDrafts.ts";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  hasSharedRepository,
-  pickBalancedProject,
-  resolveBalancedModelSelection,
-} from "@t3tools/client-runtime/load-balancing";
-import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
-import { projectEnvironment } from "../../state/projects.ts";
-import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { serverEnvironment } from "../../state/server.ts";
-import { composerSettingsAtom } from "../../state/threads.ts";
-import { readDraftAttachments, useDraftAttachments } from "../../state/composerAttachments.ts";
-import { defaultNewThreadModel } from "../../state/newChat.ts";
+import { useDraftAttachments } from "../../state/composerAttachments.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { readRefExists } from "@t3tools/client-runtime/state/vcs";
 import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
@@ -48,6 +31,7 @@ import {
   environmentStatusText,
   phaseColor,
 } from "../settings/environmentStatus.ts";
+import { autoEnvironmentEligible, setNewChatAutoEnvironment } from "./autoEnvironment.ts";
 import { useNewChatContext } from "./newChatContext.ts";
 
 function EnvironmentRow(props: {
@@ -168,36 +152,66 @@ function EnvironmentRow(props: {
   );
 }
 
+function AutoEnvironmentRow(props: { readonly selected: boolean; readonly onPress: () => void }) {
+  const theme = useTheme();
+  const m = useMessages();
+  return (
+    <Pressable
+      onPress={props.onPress}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 11,
+        minHeight: 64,
+        paddingLeft: 14,
+        paddingRight: 16,
+        paddingTop: 12,
+        paddingBottom: 12,
+      }}
+    >
+      <Icon name="bolt.circle" size={20} color={theme.iconMuted} />
+      <View layout={{ flex: 1, gap: 4 }}>
+        <Text
+          fontSize={16}
+          fontWeight="medium"
+          color={theme.foreground}
+          numberOfLines={1}
+          iosRenderer="label"
+        >
+          {m(msg("Auto"))}
+        </Text>
+        <Text fontSize={12} color={theme.muted} numberOfLines={2}>
+          {m(msg("Runs on the least busy machine when you send"))}
+        </Text>
+      </View>
+      {props.selected ? <Icon name="checkmark" size={16} color={theme.foreground} /> : null}
+    </Pressable>
+  );
+}
+
 function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
   const navigation = useNavigation();
-  const { targets, allProjects, environmentId, project, workspaceMode, isScratchDraft } =
-    useNewChatContext(props.draft);
-  const sourceKey = `${environmentId}:${props.draft.threadId}`;
-  const attachments = useDraftAttachments(sourceKey);
-  const canChooseAuto =
-    environmentId !== null &&
-    !props.draft.pullRequestReference &&
-    attachments.length === 0 &&
-    !readComposerDraft(sourceKey).records.length &&
-    (isScratchDraft
-      ? targets.filter(
-          (target) =>
-            target.connected &&
-            appAtomRegistry.get(serverEnvironment.configValueAtom(target.environmentId))
-              ?.scratchWorkspaceRoot,
-        ).length > 1 && !isTriagePrompt(readComposerDraft(sourceKey).text)
-      : hasSharedRepository(project, allProjects));
-  const [autoState, setAutoState] = useState<"idle" | "busy" | "failed">("idle");
-  const select = (chosen: EnvironmentId, automatic?: EnvironmentProject) => {
+  const context = useNewChatContext(props.draft);
+  const { targets, allProjects, environmentId, project, workspaceMode } = context;
+  const attachments = useDraftAttachments(`${environmentId}:${props.draft.threadId}`);
+  const canChooseAuto = autoEnvironmentEligible(
+    { draft: props.draft, ...context },
+    attachments.length,
+  );
+  const autoSelected = canChooseAuto && props.draft.autoEnvironment === true;
+  const chooseAuto = () => {
+    setNewChatAutoEnvironment(true);
+    navigation.goBack();
+  };
+  const select = (chosen: EnvironmentId) => {
+    setNewChatAutoEnvironment(false);
     if (chosen !== environmentId) {
       // The same project on the other machine, matched by title as apps/mobile falls back to.
-      const match =
-        automatic ??
-        allProjects.find(
-          (entry) => entry.environmentId === chosen && entry.title === project?.title,
-        );
+      const match = allProjects.find(
+        (entry) => entry.environmentId === chosen && entry.title === project?.title,
+      );
       // A base picked for a new worktree goes along; one the destination lacks falls back below.
       const base =
         match !== undefined && match.workspaceRoot !== "" && workspaceMode === "worktree"
@@ -228,91 +242,6 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
     }
     navigation.goBack();
   };
-  const pickAuto = async () => {
-    if (!project || !environmentId || autoState === "busy") return;
-    const config = (id: EnvironmentId) =>
-      appAtomRegistry.get(serverEnvironment.configValueAtom(id));
-    const selection =
-      appAtomRegistry.get(composerSettingsAtom({ environmentId, threadId: props.draft.threadId }))
-        .modelSelection ?? defaultNewThreadModel(config(environmentId), project);
-    if (
-      !selection ||
-      readComposerDraft(sourceKey).records.length ||
-      readDraftAttachments(`${environmentId}:${props.draft.threadId}`).length
-    ) {
-      setAutoState("failed");
-      return;
-    }
-    setAutoState("busy");
-    const target = await pickBalancedProject({
-      now: Date.now,
-      project,
-      projects: allProjects,
-      ...(isScratchDraft
-        ? {
-            openScratch: async (environmentId: EnvironmentId) => {
-              const result = await runAtomCommand(
-                appAtomRegistry,
-                projectEnvironment.openScratch,
-                { environmentId, input: {} },
-                { reportFailure: false },
-              );
-              return result._tag === "Success" ? result.value : null;
-            },
-          }
-        : {}),
-      selection,
-      config,
-      connected: new Set(targets.filter((t) => t.connected).map((t) => t.environmentId)),
-      read: async (environmentId, signal) => {
-        const result = await executeAtomQuery(
-          appAtomRegistry,
-          serverEnvironment.hostResources({ environmentId, input: {} }),
-          { refresh: true, reportFailure: false, signal },
-        );
-        return result._tag === "Success" ? result.value : null;
-      },
-    });
-    if (!navigation.isFocused() || appAtomRegistry.get(newChatDraftAtom) !== props.draft) {
-      setAutoState("idle");
-      return;
-    }
-    if (!target) {
-      setAutoState("failed");
-      return;
-    }
-    if (target.environmentId !== environmentId) {
-      const ref = { environmentId, threadId: props.draft.threadId };
-      const source = `${environmentId}:${ref.threadId}`;
-      const destination = `${target.environmentId}:${ref.threadId}`;
-      const draft = readComposerDraft(source);
-      const other = readComposerDraft(destination);
-      if (
-        draft.records.length ||
-        other.records.length ||
-        other.text ||
-        readDraftAttachments(destination).length ||
-        readDraftAttachments(source).length
-      ) {
-        setAutoState("failed");
-        return;
-      }
-      setComposerDraftText(destination, draft.text);
-      clearComposerDraft(source);
-      const resolvedSelection = resolveBalancedModelSelection({
-        selection,
-        sourceProviders: config(environmentId)?.providers ?? [],
-        targetProviders: config(target.environmentId)?.providers ?? [],
-        targetSettings: config(target.environmentId)?.settings,
-        targetProjectId: target.id,
-      });
-      appAtomRegistry.set(composerSettingsAtom({ ...ref, environmentId: target.environmentId }), {
-        ...appAtomRegistry.get(composerSettingsAtom(ref)),
-        modelSelection: resolvedSelection,
-      });
-    }
-    select(target.environmentId, target);
-  };
   const pinnedTargets = targets.filter((target) => target.pinned);
   const otherTargets = targets.filter((target) => !target.pinned);
   const renderRows = (items: typeof targets) =>
@@ -322,10 +251,8 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         environmentId={target.environmentId}
         title={target.label}
         pinned={target.pinned}
-        selected={target.environmentId === environmentId}
-        onPress={() => {
-          if (autoState !== "busy") select(target.environmentId);
-        }}
+        selected={!autoSelected && target.environmentId === environmentId}
+        onPress={() => select(target.environmentId)}
       />
     ));
   return (
@@ -333,19 +260,10 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
       <NavigationBar title={{ text: m(msg("Environment")) }} />
       <ScrollPage paddingTop={16} paddingBottom={24} paddingHorizontal={16}>
         {canChooseAuto ? (
-          <View layout={{ paddingBottom: 16 }}>
-            <Button
-              tone="secondary"
-              disabled={autoState === "busy"}
-              label={
-                autoState === "busy"
-                  ? m(msg("Checking…"))
-                  : autoState === "failed"
-                    ? m(msg("Unavailable"))
-                    : m(msg("Auto"))
-              }
-              onPress={() => void pickAuto()}
-            />
+          <View layout={{ paddingBottom: 20 }}>
+            <GroupedSection key="auto">
+              <AutoEnvironmentRow selected={autoSelected} onPress={chooseAuto} />
+            </GroupedSection>
           </View>
         ) : null}
         {pinnedTargets.length > 0 ? (

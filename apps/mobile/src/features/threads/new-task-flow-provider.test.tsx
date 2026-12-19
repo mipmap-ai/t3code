@@ -39,6 +39,8 @@ const mocks = vi.hoisted(() => ({
   prepareTriage: vi.fn(),
   repositoryChoices: vi.fn(),
   refreshRepositoryChoices: vi.fn(),
+  pickBalancedProject: vi.fn(),
+  runAtomCommand: vi.fn(),
   appActive: new Set<() => void>(),
 }));
 vi.mock("../../state/atom-registry", () => ({
@@ -55,6 +57,21 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map(),
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { hostResources: vi.fn() } }));
+vi.mock("../../state/preferences", () => ({
+  // Read lazily: the module is imported before this file's atoms are created.
+  get mobilePreferencesAtom() {
+    return preferencesAtom;
+  },
+  saveMobilePreferences: {},
+}));
+vi.mock("@t3tools/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/state/runtime")>()),
+  runAtomCommand: mocks.runAtomCommand,
+}));
+vi.mock("@t3tools/client-runtime/load-balancing", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@t3tools/client-runtime/load-balancing")>()),
+  pickBalancedProject: mocks.pickBalancedProject,
+}));
 vi.mock("../../state/vcs", () => ({
   vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
 }));
@@ -129,6 +146,13 @@ vi.mock("../../state/use-worktree-repository-choices", () => ({
 
 import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 
+interface SavedPreferences {
+  readonly newThreadAutoEnvironment?: boolean;
+}
+const preferencesAtom = Atom.make<AsyncResult.AsyncResult<SavedPreferences>>(
+  AsyncResult.success({}),
+).pipe(Atom.keepAlive);
+
 function project(environment: string, id: string): EnvironmentProject {
   return {
     environmentId: EnvironmentId.make(environment),
@@ -156,6 +180,15 @@ function setup() {
   });
   const registry = AtomRegistry.make();
   mocks.registry.mockReturnValue(registry);
+  mocks.runAtomCommand.mockImplementation(
+    async (target: AtomRegistry.AtomRegistry, _command: unknown, patch: SavedPreferences) => {
+      const current = target.get(preferencesAtom);
+      target.set(
+        preferencesAtom,
+        AsyncResult.success({ ...(AsyncResult.isSuccess(current) ? current.value : {}), ...patch }),
+      );
+    },
+  );
   const projects = [project("one", "a"), project("one", "b"), project("two", "b")];
   mocks.projects.mockReturnValue(projects);
   mocks.presentation.mockReturnValue({
@@ -265,6 +298,7 @@ function setup() {
       holdStatus = true;
     },
     snapshot,
+    registry,
     clearWorkspace(key: string) {
       act(() => write(key, { workspaceSelection: undefined }));
     },
@@ -485,4 +519,102 @@ it("saves the effort chosen in the picker over the previously remembered effort"
     ...selection,
     options,
   });
+});
+
+const codexConfig = {
+  settings: DEFAULT_SERVER_SETTINGS,
+  providers: [
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      auth: { status: "authenticated" },
+      models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+    },
+  ],
+};
+const sharedRepository = {
+  canonicalKey: "github.com/acme/repo",
+  rootPath: "/b",
+  locator: { remoteUrl: "https://github.com/acme/repo.git" },
+};
+const autoMetadata = {
+  commandId: "command-1",
+  messageId: "message-1",
+  threadId: "thread-1",
+  createdAt: "2026-10-26T00:00:00Z",
+};
+
+/** Project "b" is checked out on machines "one" and "two", so Auto can choose between them. */
+async function renderSharedDraft(screen: ReturnType<typeof setup>, preferences: SavedPreferences) {
+  mocks.serverConfig.mockReturnValue(codexConfig);
+  const projects = screen.projects.map((candidate) =>
+    candidate.id === "b" ? { ...candidate, repositoryIdentity: sharedRepository } : candidate,
+  );
+  mocks.projects.mockReturnValue(projects);
+  screen.registry.set(preferencesAtom, AsyncResult.success(preferences));
+  const draftId = mocks.createDraft({
+    environmentId: projects[1]!.environmentId,
+    projectId: projects[1]!.id,
+  });
+  mocks.writeSettings(draftId, {
+    text: "Fix the flaky test",
+    modelSelection: { instanceId: "codex", model: "test-model" },
+    workspaceSelection: { mode: "local", branch: "main", worktreePath: null },
+  });
+  await screen.render(true, undefined, draftId);
+  return projects;
+}
+
+const savedAuto = (screen: ReturnType<typeof setup>) => {
+  const preferences = screen.registry.get(preferencesAtom);
+  return AsyncResult.isSuccess(preferences) ? preferences.value.newThreadAutoEnvironment : null;
+};
+
+it("keeps a draft on Auto, remembering it, until a machine is picked by hand", async () => {
+  using screen = setup();
+  await renderSharedDraft(screen, {});
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
+
+  act(() => screen.current.selectAutoEnvironment());
+  expect(screen.current.autoEnvironmentSelected).toBe(true);
+  expect(savedAuto(screen)).toBe(true);
+  expect(screen.current.selectedEnvironmentId).toBe("one");
+  expect(mocks.pickBalancedProject).not.toHaveBeenCalled();
+
+  // Picking the machine the draft already shows still leaves Auto.
+  await act(async () => void (await screen.current.chooseEnvironment(EnvironmentId.make("one"))));
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
+  expect(savedAuto(screen)).toBe(false);
+});
+
+it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {
+  using screen = setup();
+  const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
+  expect(screen.current.autoEnvironmentSelected).toBe(true);
+
+  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
+  let target: Awaited<ReturnType<typeof screen.current.resolveAutoTarget>> = null;
+  await act(async () => {
+    target = await screen.current.resolveAutoTarget();
+  });
+  // The other machine takes its own checkout, not this one's branch.
+  expect(target).toEqual({ project: projects[2], branch: null });
+  const message = screen.current.buildPendingTaskMessage(autoMetadata, {
+    currentCheckoutBranch: "main",
+    autoTarget: target!,
+  });
+  expect(message?.environmentId).toBe("two");
+  expect(message?.creation).toMatchObject({ projectId: "b", projectCwd: "/b", branch: null });
+  expect(savedAuto(screen)).toBe(true);
+  expect(mocks.runAtomCommand).not.toHaveBeenCalled();
+
+  // Switching to a project Auto cannot serve runs on its own machine without forgetting Auto.
+  await act(async () => screen.current.setProject(screen.projects[0]!));
+  expect(screen.current.pickAutoEnvironment).toBeNull();
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
+  expect(savedAuto(screen)).toBe(true);
+  expect(mocks.runAtomCommand).not.toHaveBeenCalled();
 });

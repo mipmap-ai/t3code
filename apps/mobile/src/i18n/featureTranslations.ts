@@ -204,6 +204,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
       zh: () => require("./features/autopilot/zh.json"),
     },
   },
+  {
+    feature: "auto-environment",
+    load: {
+      de: () => require("./features/auto-environment/de.json"),
+      es: () => require("./features/auto-environment/es.json"),
+      fr: () => require("./features/auto-environment/fr.json"),
+      ja: () => require("./features/auto-environment/ja.json"),
+      ko: () => require("./features/auto-environment/ko.json"),
+      pl: () => require("./features/auto-environment/pl.json"),
+      "pt-BR": () => require("./features/auto-environment/pt-BR.json"),
+      ru: () => require("./features/auto-environment/ru.json"),
+      sv: () => require("./features/auto-environment/sv.json"),
+      zh: () => require("./features/auto-environment/zh.json"),
+    },
+  },
 ];
 
 function compareStrings(left: string, right: string): number {
