@@ -194,6 +194,42 @@ it.effect("creates the parent then a trigger, and replays both without writing a
   ),
 );
 
+it.effect("accepts sibling triggers at the create revision until the Bot itself changes", () =>
+  withHost(({ service, mutate }) =>
+    Effect.gen(function* () {
+      const parent = expectApplied(
+        yield* mutate("parent", { type: "createBot", bot: makeBot("a") }),
+      );
+      const add = (id: string) =>
+        mutate(id, {
+          type: "upsertTrigger",
+          botId: "a",
+          triggerId: ScheduledTaskId.make(id),
+          expectedTriggerRevision: null,
+          expectedBotRevision: parent.botRevision!,
+          trigger: interval(id),
+        });
+      expectApplied(yield* add("first"));
+      expectApplied(yield* add("second"));
+      yield* service.botCommand({
+        type: "save",
+        create: false,
+        bot: makeBot("a", { limitMinutes: 5 }),
+      });
+      assert.isTrue(expectApplied(yield* add("second")).replayed);
+      assert.deepInclude(yield* add("third"), {
+        status: "conflict",
+        target: "bot",
+        currentRevision: 2,
+      });
+      assert.sameMembers(
+        (yield* service.list()).tasks.map((task) => task.id),
+        ["first", "second"],
+      );
+    }),
+  ),
+);
+
 it.effect("rejects a parent that exists and leaves no receipt for a refused trigger", () =>
   withHost(({ service, mutate }) =>
     Effect.gen(function* () {
