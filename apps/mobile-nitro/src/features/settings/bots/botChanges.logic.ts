@@ -26,7 +26,6 @@ import {
   intervalFromEveryMs,
   reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
-  taskToBotTriggerDraft,
   toLocalDateTimeInput,
   validateBotTriggerDraft,
   type BotTriggerDraft,
@@ -239,22 +238,6 @@ export function botInstallationRunning(
     (live?.active ?? 0) + (live?.queued ?? 0) > 0 ||
     triggers.some((trigger) => trigger.lastRunStatus === "running")
   );
-}
-
-/**
- * The stored trigger with only `enabled` flipped, for a revision-checked pause or resume. Untouched
- * webhook settings, including its secret, are kept by omission. Null when the stored schedule does
- * not round-trip exactly, so the caller keeps the plain enable command.
- */
-export function botTriggerToggleDefinition(task: ScheduledTask): BotTriggerDefinition | null {
-  const schedule = botTriggerScheduleFromDraft(
-    { ...taskToBotTriggerDraft(task), enabled: !task.enabled },
-    { liveTask: task },
-  );
-  if (schedule === null || task.title.trim() === "") return null;
-  if (schedule.type !== "webhook" && canonicalJson(schedule) !== canonicalJson(task.schedule))
-    return null;
-  return { title: task.title, prompt: task.prompt, enabled: !task.enabled, schedule };
 }
 
 const canonicalJson = (value: unknown) =>

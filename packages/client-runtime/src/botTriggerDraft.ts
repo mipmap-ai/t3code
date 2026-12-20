@@ -7,6 +7,7 @@ import {
   MIN_EVENT_COOLDOWN_SECONDS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ScheduledTaskId,
+  type BotTriggerDefinition,
   type OrchestrationV2CreationSource,
   type RuntimeMode,
   type ScheduledTask,
@@ -304,6 +305,23 @@ export function createEmptyBotTriggerDraft(
     eventCooldownSeconds: String(DEFAULT_EVENT_COOLDOWN_SECONDS),
     eventDelayAmount: "",
     eventDelayUnit: "minutes",
+  };
+}
+
+/** Keep the stored schedule verbatim. Draft normalization can change weekdays or event defaults.
+ * Webhook fields are preserved by omission. Legacy sub-minute intervals cannot be upserted. */
+export function botTriggerToggleDefinition(task: ScheduledTask): BotTriggerDefinition | null {
+  const { schedule, title, prompt, enabled } = task;
+  if (
+    !title.trim() ||
+    (schedule.type === "interval" && schedule.everyMs < MIN_SCHEDULED_TASK_INTERVAL_MS)
+  )
+    return null;
+  return {
+    title,
+    prompt,
+    enabled: !enabled,
+    schedule: schedule.type === "webhook" ? { type: "webhook" } : schedule,
   };
 }
 

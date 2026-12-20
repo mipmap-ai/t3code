@@ -8,10 +8,7 @@ import {
   type BotMutationProgress,
   type BotTriggerChange,
 } from "@t3tools/client-runtime/bot-mutations";
-import {
-  botTriggerScheduleFromDraft,
-  taskToBotTriggerDraft,
-} from "@t3tools/client-runtime/bot-trigger-draft";
+import { botTriggerToggleDefinition } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   BOT_MUTATION_VERSION,
   type BotTriggerDefinition,
@@ -49,29 +46,6 @@ export function triggerRowWritePath(
   if ((destination.mutationVersion ?? 0) < BOT_MUTATION_VERSION) return "waiting";
   return destination.canMutate ? "guarded" : "denied";
 }
-
-/**
- * The stored trigger with only `enabled` flipped, for a revision-checked pause or resume. Untouched
- * webhook settings, including its signing secret, are kept by omission. Null when the stored
- * schedule does not round-trip exactly.
- */
-export function botTriggerToggleDefinition(task: ScheduledTask): BotTriggerDefinition | null {
-  const schedule = botTriggerScheduleFromDraft(
-    { ...taskToBotTriggerDraft(task), enabled: !task.enabled },
-    { liveTask: task },
-  );
-  if (schedule === null || task.title.trim() === "") return null;
-  if (schedule.type !== "webhook" && canonicalJson(schedule) !== canonicalJson(task.schedule))
-    return null;
-  return { title: task.title, prompt: task.prompt, enabled: !task.enabled, schedule };
-}
-
-const canonicalJson = (value: unknown) =>
-  JSON.stringify(value, (_key, inner: unknown) =>
-    inner !== null && typeof inner === "object" && !Array.isArray(inner)
-      ? Object.fromEntries(Object.entries(inner).sort(([left], [right]) => (left < right ? -1 : 1)))
-      : inner,
-  );
 
 export type TriggerRowAction =
   /** A host that predates reviewed changes, or a pause whose schedule can't be resent as is. */

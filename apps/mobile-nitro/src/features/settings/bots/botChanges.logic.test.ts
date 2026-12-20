@@ -12,6 +12,7 @@ import {
 import {
   createEmptyBotTriggerDraft,
   type BotTriggerDraft,
+  botTriggerToggleDefinition,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { computeBotTriggerDraftPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import {
@@ -39,7 +40,6 @@ import {
   botInstallationRunning,
   botTriggerDefinition,
   botTriggerDraftFromDefinition,
-  botTriggerToggleDefinition,
   botWriteAccess,
   emptyNewBotDraft,
   newBotDraftFromChange,
@@ -1017,12 +1017,12 @@ describe("Nitro Bot write gates", () => {
         ),
       )?.schedule,
     ).toEqual({ type: "webhook" });
-    // A stored schedule that would be rewritten keeps the plain enable command.
+    // An explicit list of weekdays is preserved, even when all seven are selected.
     expect(
       botTriggerToggleDefinition(
         task({ type: "fixed_time", timeOfDay: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }),
-      ),
-    ).toBeNull();
+      )?.schedule,
+    ).toEqual({ type: "fixed_time", timeOfDay: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] });
   });
 });
 

@@ -654,13 +654,17 @@ describe("trigger row actions", () => {
         ? Object.keys(step.trigger.schedule)
         : null,
     ).toEqual(["type"]);
-    // A schedule that would be rewritten flips only the enable flag; delete stays checked.
+    // All seven explicit weekdays survive without passing through draft normalization.
     const everyDay = task({
       type: "fixed_time",
       timeOfDay: "07:00",
       weekdays: [0, 1, 2, 3, 4, 5, 6],
     });
-    expect(plan(everyDay, "toggle")).toEqual({ kind: "legacy" });
+    expect(toggled(everyDay)).toMatchObject({
+      expectedTriggerRevision: 4,
+      trigger: { schedule: everyDay.schedule },
+    });
+    expect(plan(task({ type: "interval", everyMs: 30000 }), "toggle")).toEqual({ kind: "legacy" });
     expect(plan(everyDay, "delete").kind).toBe("planned");
   });
 });

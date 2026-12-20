@@ -29,6 +29,7 @@ import {
   validateBotTriggerDraft,
   type BotTriggerDraft,
   type BotTriggerMode,
+  botTriggerToggleDefinition,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   botMutationDestination,
@@ -154,7 +155,6 @@ import {
   botChangeRefusal,
   botInstallationRevision,
   botInstallationRunning,
-  botTriggerToggleDefinition,
   botWriteAccess,
   botWriteAccessText,
   guardedTriggerChanges,
