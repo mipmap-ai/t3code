@@ -12,10 +12,12 @@ import { ActionRow, Note, SettingsPage } from "../controls.tsx";
 import { BotRowLine, CardBody } from "./BotFleetParts.tsx";
 import {
   BOT_ROW_STATES,
+  botManageEmptyText,
   botRowSummary,
   botRowStateLabel,
   environmentLabelLookup,
   filterBotRows,
+  loadingBotFleetHosts,
   type BotRowState,
 } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
@@ -26,7 +28,8 @@ export function BotsManageScreen() {
   const m = useMessages();
   const theme = useTheme();
   const navigation = useNavigation<BotsNavigation>();
-  const { environments, rows, creatable } = useBotFleet();
+  const { environments, view, rows, creatable } = useBotFleet();
+  const loading = loadingBotFleetHosts(view);
   const [query, setQuery] = useState("");
   const [state, setState] = useState<BotRowState | null>(null);
   const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(null);
@@ -96,10 +99,14 @@ export function BotsManageScreen() {
             }
           },
         }}
-        actions={{
-          items: [{ id: "new", title: m(msg("New Bot")), systemImage: "plus" }],
-          onSelect: () => chooseNewBotHost(navigation, creatable, m),
-        }}
+        {...(creatable.length === 0
+          ? {}
+          : {
+              actions: {
+                items: [{ id: "new", title: m(msg("New Bot")), systemImage: "plus" }],
+                onSelect: () => chooseNewBotHost(navigation, creatable, m),
+              },
+            })}
       />
       <SettingsPage>
         {environments.length === 0 ? (
@@ -133,17 +140,16 @@ export function BotsManageScreen() {
           <GroupedSection>
             <CardBody>
               <Text fontSize={15} color={theme.secondary} numberOfLines={0}>
-                {rows.length === 0 ? m(msg("No Bots yet.")) : m(msg("No matching Bots."))}
+                {botManageEmptyText(rows.length, loading, m)}
               </Text>
             </CardBody>
             {filtered && rows.length > 0 ? (
               <ActionRow icon="xmark" title={m(msg("Clear filters"))} onPress={clear} />
             ) : null}
-            {rows.length === 0 ? (
+            {rows.length === 0 && loading.size === 0 && creatable.length > 0 ? (
               <ActionRow
                 icon="plus"
                 title={m(msg("New Bot"))}
-                disabled={creatable.length === 0}
                 onPress={() => chooseNewBotHost(navigation, creatable, m)}
               />
             ) : null}

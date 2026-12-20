@@ -142,12 +142,13 @@ function BotFleet(props: { readonly banner: ReactNode }) {
                 )}
               </Text>
             </CardBody>
-            <ActionRow
-              icon="plus"
-              title={m(msg("New Bot"))}
-              disabled={creatable.length === 0}
-              onPress={() => chooseNewBotHost(navigation, creatable, m)}
-            />
+            {creatable.length > 0 ? (
+              <ActionRow
+                icon="plus"
+                title={m(msg("New Bot"))}
+                onPress={() => chooseNewBotHost(navigation, creatable, m)}
+              />
+            ) : null}
           </GroupedSection>
           {hostGaps.map((gap) => (
             <Note key={gap.environmentId}>{gap.text}</Note>

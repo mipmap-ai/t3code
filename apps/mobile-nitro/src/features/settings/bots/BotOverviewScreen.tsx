@@ -23,8 +23,8 @@ import {
 import {
   botChartAxisLabels,
   botChartBars,
-  botCoverageGapText,
   botIssueReason,
+  botReliabilityText,
   botRowStateLabel,
   botRunOutcomeLabel,
   environmentLabelLookup,
@@ -64,7 +64,7 @@ export function BotOverviewScreen() {
   const runs = health.runs;
   const bars = botChartBars(view.timeline, runs.buckets);
   const problems = runs.failed + runs.timedOut + runs.neverStarted;
-  const decided = runs.completed + runs.failed + runs.timedOut;
+  const reliability = botReliabilityText(runs, loading, m);
   const activity =
     row.active > 0
       ? m(msg({ context: "Bot activity" })`Running`)
@@ -132,9 +132,7 @@ export function BotOverviewScreen() {
                   }).format(runs.completionRate)}
             </Text>
             <Text fontSize={14} color={theme.secondary} layout={{ flex: 1, paddingBottom: 5 }}>
-              {decided === 0
-                ? m(msg("No finished runs in this window"))
-                : m(msg`${{ completed: runs.completed }} of ${{ total: decided }} runs completed`)}
+              {reliability.summary}
             </Text>
           </View>
           <RunActivityBars
@@ -153,9 +151,9 @@ export function BotOverviewScreen() {
               )}
             </Text>
           )}
-          {runs.complete || loading.size > 0 ? null : (
+          {reliability.coverage === null ? null : (
             <Text fontSize={13} color={theme.muted} numberOfLines={0}>
-              {runs.gaps.map((gap) => botCoverageGapText(gap, m)).join(" ")}
+              {reliability.coverage}
             </Text>
           )}
         </CardBody>

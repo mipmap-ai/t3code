@@ -1,3 +1,4 @@
+import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fleet";
 import type {
   BotCoverageGap,
@@ -13,6 +14,7 @@ import type {
   BotFleetWindow,
   EnvironmentId,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";
@@ -79,6 +81,44 @@ export function scopeBotFleetTargets<T extends { readonly environmentId: Environ
     environments.filter((entry) => entry.connected).map((entry) => entry.environmentId),
   );
   return targets.filter((target) => connected.has(target.environmentId));
+}
+
+export interface BotCommandAccessSources {
+  readonly botCommand: {
+    readonly permissionAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  };
+}
+
+/**
+ * The hosts, among a comma-joined list of environment ids, that let this client send Bot
+ * commands. It follows each host's live grant, so New Bot appears and disappears with it.
+ */
+export const createBotCommandAccessAtom = (server: BotCommandAccessSources) =>
+  Atom.family((key: string) =>
+    Atom.make(
+      (get): ReadonlySet<EnvironmentId> =>
+        new Set(
+          (key.split(",").filter(Boolean) as EnvironmentId[]).filter((environmentId) =>
+            get(server.botCommand.permissionAtom(environmentId)),
+          ),
+        ),
+    ).pipe(Atom.withLabel(`nitro:bot-command-access:${key}`)),
+  );
+
+/** Scoped connected targets that can take a new Bot now: current enough and open to Bot commands. */
+export function newBotTargets<
+  T extends {
+    readonly environmentId: EnvironmentId;
+    readonly serverConfig: {
+      readonly environment: { readonly databaseMigration?: number | undefined };
+    };
+  },
+>(targets: readonly T[], canCommand: ReadonlySet<EnvironmentId>): readonly T[] {
+  return targets.filter(
+    (target) =>
+      canCommand.has(target.environmentId) &&
+      !needsBotHostUpdate(target.serverConfig.environment.databaseMigration),
+  );
 }
 
 /** Hosts whose first or window-switch reads are in flight; their missing-runs gaps are not yet warnings. */
@@ -215,10 +255,48 @@ export function filterBotRows(
       (input.state === null || row.state === input.state) &&
       (input.environmentId === null || row.environmentIds.includes(input.environmentId)) &&
       (query === "" ||
-        [row.name, ...row.environmentIds.map(labelOf)].some((text) =>
-          text.toLocaleLowerCase().includes(query),
-        )),
+        [
+          ...row.health.installations.map((entry) => entry.bot.name),
+          ...row.environmentIds.map(labelOf),
+        ].some((text) => text.toLocaleLowerCase().includes(query))),
   );
+}
+
+/** Manage's empty list: still loading while any host's reads are in flight, so never a false "none". */
+export function botManageEmptyText(
+  rowCount: number,
+  loading: ReadonlySet<EnvironmentId>,
+  resolve: MessageResolver,
+): string {
+  if (loading.size > 0) return resolve(msg("Loading Bots…"));
+  return rowCount === 0 ? resolve(msg("No Bots yet.")) : resolve(msg("No matching Bots."));
+}
+
+/**
+ * Overview's reliability lines. While any host in scope is loading it may still report runs or a
+ * mirror of this Bot, so the counts say they are updating instead of claiming none or listing gaps.
+ */
+export function botReliabilityText(
+  runs: LogicalBotHealth["runs"],
+  loading: ReadonlySet<EnvironmentId>,
+  resolve: MessageResolver,
+): { readonly summary: string; readonly coverage: string | null } {
+  const pending = loading.size > 0;
+  const updating = resolve(msg("Updating run activity…"));
+  const gaps = runs.complete
+    ? null
+    : runs.gaps.map((gap) => botCoverageGapText(gap, resolve)).join(" ");
+  const decided = runs.completed + runs.failed + runs.timedOut;
+  if (decided === 0) {
+    return {
+      summary: pending ? updating : resolve(msg("No finished runs in this window")),
+      coverage: pending ? null : gaps,
+    };
+  }
+  return {
+    summary: resolve(msg`${{ completed: runs.completed }} of ${{ total: decided }} runs completed`),
+    coverage: pending ? updating : gaps,
+  };
 }
 
 export function environmentLabelLookup(environments: readonly BotFleetEnvironment[]) {

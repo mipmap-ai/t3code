@@ -7,19 +7,23 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { mFallback } from "gt-i18n";
 
 import {
   botChartAxisLabels,
   botChartBars,
   botFleetHostGap,
+  botManageEmptyText,
+  botReliabilityText,
   botsNeedingAttention,
   buildBotFleetRows,
   countBotRowStates,
+  createBotCommandAccessAtom,
   filterBotRows,
   installationRowState,
   loadingBotFleetHosts,
+  newBotTargets,
   scopeBotFleetEnvironments,
   scopeBotFleetTargets,
   type BotFleetEnvironment,
@@ -412,6 +416,32 @@ describe("Nitro Bot Fleet presentation", () => {
     expect(names({ ...all, state: "paused" })).toEqual(["Nightly"]);
     expect(names({ ...all, environmentId: air })).toEqual(["Deploy", "Nightly"]);
     expect(names({ ...all, query: "zzz" })).toEqual([]);
+
+    // A mirror renamed on another host is found by either name.
+    const renamed = buildBotFleet(
+      [
+        source({
+          environmentId: air,
+          catalog: AsyncResult.success(
+            catalog([{ id: "scout-air", name: "Scout", logicalBotId: "scout" }], true),
+          ),
+          fleet: AsyncResult.success(fleetRead([{ botId: "scout-air", logicalBotId: "scout" }])),
+        }),
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(
+            catalog([{ id: "scout-mini", name: "Pathfinder", logicalBotId: "scout" }], true),
+          ),
+          fleet: AsyncResult.success(fleetRead([{ botId: "scout-mini", logicalBotId: "scout" }])),
+        }),
+      ],
+      query,
+    );
+    const linked = buildBotFleetRows(renamed, environments);
+    const search = (text: string) =>
+      filterBotRows(linked, { ...all, query: text }, environments).map((row) => row.logicalBotId);
+    expect(search("pathfinder")).toEqual(["scout"]);
+    expect(search("scout")).toEqual(["scout"]);
   });
 
   const member = (environmentId: EnvironmentId, id: string) => ({
@@ -447,6 +477,130 @@ describe("Nitro Bot Fleet presentation", () => {
     });
     expect(scopeBotFleetTargets(connectedTargets, projectHosts)).toEqual([{ environmentId: mini }]);
     expect(scopeBotFleetTargets(connectedTargets, environments)).toEqual(connectedTargets);
+  });
+
+  it("offers New Bot only where the live Bot command grant allows, and never on outdated hosts", () => {
+    const target = (environmentId: EnvironmentId, databaseMigration?: number) => ({
+      environmentId,
+      serverConfig: { environment: { databaseMigration } },
+    });
+    const grants = new Map([
+      [air, Atom.make(false)],
+      [mini, Atom.make(true)],
+      [old, Atom.make(true)],
+    ]);
+    const asked: EnvironmentId[] = [];
+    const access = createBotCommandAccessAtom({
+      botCommand: {
+        permissionAtom: (environmentId) => {
+          asked.push(environmentId);
+          return grants.get(environmentId)!;
+        },
+      },
+    });
+    // Archduke dropped its connection, so it is not a candidate and its grant is never read.
+    const candidates = scopeBotFleetTargets(
+      [target(air), target(mini), target(old)],
+      [...environments.slice(0, 2), { environmentId: old, label: "Archduke", connected: false }],
+    );
+    const key = candidates.map((entry) => entry.environmentId).join(",");
+    const registry = AtomRegistry.make();
+    const unmount = registry.mount(access(key));
+    const creatable = () =>
+      newBotTargets(candidates, registry.get(access(key))).map((entry) => entry.environmentId);
+
+    expect(creatable()).toEqual([mini]);
+    registry.set(grants.get(air)!, true);
+    registry.set(grants.get(mini)!, false);
+    expect(creatable()).toEqual([air]);
+    registry.set(grants.get(air)!, false);
+    expect(creatable()).toEqual([]);
+    expect(asked).not.toContain(old);
+    unmount();
+    registry.dispose();
+
+    expect(newBotTargets([target(air, 135), target(mini, 136)], new Set([air, mini]))).toEqual([
+      target(mini, 136),
+    ]);
+  });
+
+  it("holds Manage and Overview zero states until every pending host answers", () => {
+    const settledAir = source({
+      environmentId: air,
+      catalog: AsyncResult.success(
+        catalog([{ id: "scout-air", name: "Scout", logicalBotId: "scout" }], true),
+      ),
+      fleet: AsyncResult.success(fleetRead([{ botId: "scout-air", logicalBotId: "scout" }])),
+    });
+    const mixed = buildBotFleet(
+      [
+        settledAir,
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(
+            catalog([{ id: "scout-mini", name: "Scout", logicalBotId: "scout" }], true),
+          ),
+          fleet: AsyncResult.initial(true),
+        }),
+        // Catalog not in yet: it may still hold Bots or runs.
+        source({ environmentId: old }),
+      ],
+      query,
+    );
+    const loading = loadingBotFleetHosts(mixed);
+    expect([...loading]).toEqual([mini, old]);
+    const [scout] = buildBotFleetRows(mixed, environments);
+    expect(scout!.state).toBe("loading");
+    expect(botReliabilityText(scout!.health.runs, loading, mFallback)).toEqual({
+      summary: "Updating run activity…",
+      coverage: null,
+    });
+    expect(botManageEmptyText(0, loading, mFallback)).toBe("Loading Bots…");
+
+    const settled = buildBotFleet(
+      [
+        settledAir,
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(catalog([], true)),
+          fleet: AsyncResult.success(fleetRead([])),
+        }),
+      ],
+      query,
+    );
+    const done = loadingBotFleetHosts(settled);
+    const [idle] = buildBotFleetRows(settled, environments);
+    expect(botReliabilityText(idle!.health.runs, done, mFallback)).toEqual({
+      summary: "No finished runs in this window",
+      coverage: null,
+    });
+    expect(botManageEmptyText(0, done, mFallback)).toBe("No Bots yet.");
+    expect(botManageEmptyText(2, done, mFallback)).toBe("No matching Bots.");
+
+    const ran = buildBotFleet(
+      [
+        source({
+          environmentId: air,
+          catalog: settledAir.catalog,
+          fleet: AsyncResult.success(
+            fleetRead([
+              {
+                botId: "scout-air",
+                logicalBotId: "scout",
+                totals: counts({ completed: 2, failed: 1 }),
+              },
+            ]),
+          ),
+        }),
+        source({ environmentId: mini }),
+      ],
+      query,
+    );
+    const [busy] = buildBotFleetRows(ran, environments);
+    expect(botReliabilityText(busy!.health.runs, loadingBotFleetHosts(ran), mFallback)).toEqual({
+      summary: "2 of 3 runs completed",
+      coverage: "Updating run activity…",
+    });
   });
 
   it("counts only the chosen project's Bots across hosts, and every Bot unfiltered", () => {

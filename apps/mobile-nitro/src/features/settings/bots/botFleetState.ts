@@ -10,15 +10,17 @@ import { environmentPresentations } from "../../../state/environments.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { serverEnvironment } from "../../../state/server.ts";
 import { useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
-import { newBotTargets } from "./botNavigation.ts";
 import {
   buildBotFleetRows,
+  createBotCommandAccessAtom,
+  newBotTargets,
   scopeBotFleetEnvironments,
   scopeBotFleetTargets,
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
 const botFleetViews = createBotFleetAtoms(serverEnvironment);
+const botCommandAccess = createBotCommandAccessAtom(serverEnvironment);
 
 /** Shared by Fleet, Manage and Overview so one window drives every chart. */
 const botFleetWindowAtom = Atom.make<BotFleetWindow>("7d").pipe(
@@ -96,6 +98,10 @@ export function useBotFleet() {
     () => buildBotFleetRows(view, environments, locale),
     [view, environments, locale],
   );
-  const creatable = newBotTargets(scopeBotFleetTargets(selectedTargets, environments));
+  const candidates = scopeBotFleetTargets(selectedTargets, environments);
+  const commandable = useAtomValue(
+    botCommandAccess(candidates.map((target) => target.environmentId).join(",")),
+  );
+  const creatable = newBotTargets(candidates, commandable);
   return { environments, window, view, rows, creatable };
 }
