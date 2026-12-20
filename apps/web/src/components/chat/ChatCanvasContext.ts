@@ -11,7 +11,10 @@ export interface DetailsCardMeasurement {
 }
 
 export const ChatCanvasContext = createContext<{
+  viewport?: import("./canvasStore").ChatCanvasMeasurements["viewport"];
   container: { width: number; height: number };
+  /** The composer overlay's height at the bottom of the canvas. */
+  composerHeight: number;
   lane: { padding: number; minChatWidth: number };
   layout: ReturnType<typeof resolveChatCanvasLayout>;
   previewKey: string | null;

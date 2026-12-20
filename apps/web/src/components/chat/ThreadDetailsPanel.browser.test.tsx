@@ -289,6 +289,7 @@ function Panel({
     <ChatCanvasContext
       value={{
         container,
+        composerHeight: 0,
         lane: { padding: 48, minChatWidth: 640 },
         layout: resolveChatCanvasLayout({ container, preview: null }),
         previewKey: null,
