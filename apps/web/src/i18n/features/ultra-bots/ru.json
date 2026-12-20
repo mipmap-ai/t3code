@@ -59,6 +59,11 @@
   "17cfa4a03d3382ef": "Run settings",
   "18a0676a43e1978d": "Save was interrupted.",
   "19080be9d27d52c6": ["Edit ", ["name"], " on ", ["host"]],
+  "19cd40f182f6a3ea": [
+    "Still reconnecting to ",
+    ["hosts"],
+    ". This Bot appears here once an environment that runs it answers."
+  ],
   "1a47c2cc18b465c1": "Repeat on",
   "1ab99de0aa14be86": ["≈ ", ["count"], " per day"],
   "1c18b60945a34df7": "Send mobile push alerts for every run, failure, and question.",
@@ -410,6 +415,7 @@
   "d627a0f8eb474984": ["Last run ", ["outcome"], " on ", ["host"], ", before the latest edit"],
   "d6aea0c65ecc78f6": "All statuses",
   "d6ca5230972218b5": "Never started",
+  "d79dd9e5434d0b35": "Bot not reachable right now",
   "d7b9408b1362c085": "Отправлено",
   "d88e1b361475893a": ["Running on ", ["hosts"]],
   "d9765f39db3f2b44": "Этот бот ведёт один разговор, поэтому вызовы от нескольких агентов делят его и выполняются по очереди.",

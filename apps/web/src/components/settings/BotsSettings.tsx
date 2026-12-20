@@ -319,7 +319,8 @@ export function BotsSettings(target: {
     label: entry.label,
     link: botsHostLink(entry),
   }));
-  const connectingAny = hostLinks.some((entry) => entry.link === "connecting");
+  const connectionsPending =
+    !environmentsReady || hostLinks.some((entry) => entry.link === "connecting");
   const runSummary = summarizeRuns(
     rows.map((row) => row.health.runs),
     fleet.timeline,
@@ -696,7 +697,7 @@ export function BotsSettings(target: {
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
                   onConfigure={configureFromManage}
-                  loading={loadingHosts.size > 0 || connectingAny}
+                  loading={loadingHosts.size > 0 || connectionsPending}
                   notices={notices}
                   nameMatchCount={fleet.nameMatches.flat().length}
                 />
@@ -779,7 +780,11 @@ export function BotsSettings(target: {
               ) : (
                 <>
                   {notices}
-                  {rows.length === 0 && loadErrors.length > 0 ? null : (
+                  {rows.length === 0 && connectionsPending ? (
+                    <SettingsGroup>
+                      <SettingsRow role="status" title={gt`Loading Bots…`} />
+                    </SettingsGroup>
+                  ) : rows.length === 0 && loadErrors.length > 0 ? null : (
                     <BotsFleet
                       rows={rows}
                       view={fleet}
