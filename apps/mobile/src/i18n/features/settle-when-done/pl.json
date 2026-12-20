@@ -1,0 +1,15 @@
+{
+  "af9ff2d7661d3e82": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Dokończenie po zakończeniu: ", ["count"], " wątek"],
+        "few": ["Dokończenie po zakończeniu: ", ["count"], " wątki"],
+        "many": ["Dokończenie po zakończeniu: ", ["count"], " wątków"],
+        "other": ["Dokończenie po zakończeniu: ", ["count"], " wątków"]
+      }
+    ]
+  ],
+  "bc86f1e1a0868881": "Dokończy się po zakończeniu"
+}

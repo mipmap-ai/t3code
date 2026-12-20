@@ -1,0 +1,13 @@
+{
+  "af9ff2d7661d3e82": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Will settle ", ["count"], " thread when done"],
+        "other": ["Will settle ", ["count"], " threads when done"]
+      }
+    ]
+  ],
+  "bc86f1e1a0868881": "Settles when done"
+}
