@@ -106,9 +106,13 @@ it("keeps video transport connected across row and flip resizes, and preserves b
   shortcutsTrigger.focus();
   await userEvent.keyboard(" ");
   await expect.element(page.getByTestId("picker-shortcuts-popup")).toBeVisible();
+  // The popover can be visible before it takes focus. Pressing ? on the trigger
+  // instead would leave Space bound to the button and reopen the popover.
+  await expect.element(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toHaveFocus();
   expect(clips(screen).map((clip) => clip.paused)).toEqual([false, false]);
   await userEvent.keyboard("?");
   await expect.element(page.getByTestId("picker-shortcuts-popup")).not.toBeInTheDocument();
+  await expect.element(screen.getByTestId("picker")).toHaveFocus();
 
   // Resize across the Flip Mode threshold while playing: the exact same video elements stay mounted.
   await page.viewport(780, 780);
