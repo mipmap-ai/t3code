@@ -1,4 +1,5 @@
 import {
+  botMutationView,
   runBotMutationPlan,
   startBotMutationProgress,
   type BotMutationDestination,
@@ -135,6 +136,36 @@ describe("triggerWritePath", () => {
 });
 
 describe("planEditorTriggers", () => {
+  it("settles an already deleted trigger without treating a missing parent as success", async () => {
+    const planned = planEditorTriggers({
+      planId: "remove-gone",
+      environmentId: env,
+      bot,
+      expectedBotRevision: 7,
+      revisions: new Map([[id("gone"), 5]]),
+      saves: [],
+      removals: [{ triggerId: id("gone"), title: "Old check" }],
+      newOperationId: opIds(),
+    });
+    if (planned.kind !== "planned") throw new Error("expected a plan");
+    for (const target of ["trigger", "bot"] as const) {
+      const host = scriptedHost((input) => ({
+        ...base(input),
+        status: "rejected",
+        target,
+        reason: "not_found",
+        message: "Gone",
+      }));
+      const result = await run(startBotMutationProgress(planned.plan), host.send);
+      expect(botMutationView(result, [destination]).complete).toBe(target === "trigger");
+      expect(editorTriggerOutcomes(result, [destination])).toMatchObject([
+        target === "trigger"
+          ? { kind: "removed", triggerId: id("gone") }
+          : { kind: "failed", failure: "bot_missing" },
+      ]);
+    }
+  });
+
   it("plans only the changed triggers, pinned to the opened revisions and Bot", () => {
     const planned = planEditorTriggers({
       planId: "plan-1",

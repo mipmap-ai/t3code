@@ -228,6 +228,12 @@ export function editorTriggerOutcomes(
         case "conflict":
           return [failed(state.result.target === "bot" ? "bot_changed" : "trigger_changed")];
         case "rejected":
+          if (
+            action === "delete" &&
+            state.result.reason === "not_found" &&
+            state.result.target === "trigger"
+          )
+            return [{ kind: "removed", triggerId, botRevision: undefined }];
           if (state.result.reason === "not_found")
             return [failed(state.result.target === "bot" ? "bot_missing" : "trigger_missing")];
           if (state.result.reason === "foreign") return [failed("trigger_missing")];

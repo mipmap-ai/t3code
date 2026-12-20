@@ -595,10 +595,12 @@ export function botMutationView(
       };
     }),
   }));
-  // Another client may already have removed this exact installation. Keep its real receipt.
+  // Another client may already have removed this target. Keep the actual response.
   const states = hosts.flatMap((host) =>
     host.steps.flatMap(({ type, state }) =>
-      type === "deleteBot" && state.kind === "rejected" && state.result.reason === "not_found"
+      state.kind === "rejected" &&
+      state.result.reason === "not_found" &&
+      (type === "deleteBot" || (type === "deleteTrigger" && state.result.target === "trigger"))
         ? []
         : [state],
     ),
