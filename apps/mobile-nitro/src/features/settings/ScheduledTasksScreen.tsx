@@ -152,9 +152,11 @@ import {
 import {
   applyBotTriggerChangeResult,
   botChangeRefusal,
-  botChangeSettled,
   botInstallationRevision,
-  botMutationsSupported,
+  botInstallationRunning,
+  botTriggerToggleDefinition,
+  botWriteAccess,
+  botWriteAccessText,
   guardedTriggerChanges,
   queuedTriggerIds,
   type BotTriggerSubmission,
@@ -373,21 +375,39 @@ export function ScheduledTasksScreen() {
   );
 }
 
+type BotRemoval =
+  | { readonly kind: "guarded"; readonly remove: () => void }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "blocked"; readonly reason: string };
+
+/** Revision-checked trigger writes, the plain commands on a host proven old, or none and why. */
+type BotTriggerWrites =
+  | {
+      readonly kind: "guarded";
+      readonly delete: () => Promise<void>;
+      readonly toggle: () => Promise<void>;
+    }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "blocked"; readonly reason: string };
+
 function MobileBot({
   environmentId,
   bot,
   allowed,
   onEdit,
   onTrigger,
-  onRemove,
+  removal,
 }: {
   environmentId: EnvironmentId;
   bot: UltraBot;
   allowed: boolean;
   onEdit: () => void;
   onTrigger: () => void;
-  /** Removes this installation by revision on hosts that take reviewed changes; confirms itself. */
-  onRemove?: (() => void) | undefined;
+  /**
+   * Guarded removal confirms itself and checks the revision; the plain command is kept only for a
+   * host proven to predate reviewed changes. Blocked shows why removal is unavailable.
+   */
+  removal: BotRemoval;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -503,16 +523,17 @@ function MobileBot({
           <ActionRow
             icon="bolt"
             title={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
-            disabled={!allowed || busy}
+            disabled={!allowed || busy || removal.kind === "blocked"}
             onPress={() =>
-              onRemove !== undefined
-                ? onRemove()
-                : confirm
+              removal.kind === "guarded"
+                ? removal.remove()
+                : removal.kind === "legacy" && confirm
                   ? void act({ type: "delete", id: bot.id })
-                  : setConfirm(true)
+                  : setConfirm(removal.kind === "legacy")
             }
           />
-          {confirm && onRemove === undefined ? (
+          {removal.kind === "blocked" ? <TextBlock lines={[removal.reason]} /> : null}
+          {confirm && removal.kind === "legacy" ? (
             <ActionRow
               icon="bolt"
               title={m(msg("Cancel"))}
@@ -579,15 +600,17 @@ function TaskRow(props: {
   readonly ownerPaused?: boolean;
   readonly canOperate: boolean;
   readonly onEdit: () => void;
-  /** Deletes through a reviewed step by revision instead of the older unconditional delete. */
-  readonly onDelete?: (() => Promise<void>) | undefined;
+  /** A Bot trigger's pause, resume and delete; standalone tasks keep the plain commands. */
+  readonly writes?: BotTriggerWrites | undefined;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
   const { environmentId, task, canOperate } = props;
+  const writes = props.writes ?? { kind: "legacy" };
   const act = async (action: "run" | "toggle" | "delete") => {
-    if (action === "delete" && props.onDelete) return props.onDelete();
+    if (writes.kind === "guarded" && action !== "run") return writes[action]();
+    if (writes.kind === "blocked" && action !== "run") return;
     const input = { id: task.id };
     const outcome =
       action === "run"
@@ -651,12 +674,17 @@ function TaskRow(props: {
           {
             id: "toggle",
             title: task.enabled ? m(msg("Pause")) : m(msg("Resume")),
-            disabled: !canOperate,
+            disabled: !canOperate || writes.kind === "blocked",
           },
           ...(task.schedule.type === "webhook"
             ? []
             : [{ id: "run", title: m(msg("Run now")), disabled: !canOperate }]),
-          { id: "delete", title: m(msg("Delete")), destructive: true, disabled: !canOperate },
+          {
+            id: "delete",
+            title: m(msg("Delete")),
+            destructive: true,
+            disabled: !canOperate || writes.kind === "blocked",
+          },
         ]}
         onSelect={(id) => {
           if (id === "edit") props.onEdit();
@@ -686,10 +714,14 @@ export function BotInstallationActions(props: {
   readonly environmentLabel: string;
   /** Labels of this Bot's other installations in scope, which a removal here keeps. */
   readonly otherLabels: readonly string[];
+  /** The Fleet reports a run in progress or queued here, so removal waits. */
+  readonly running: boolean;
 }) {
   const m = useMessages();
   const navigation = useNavigation<Navigation>();
   const { environmentId } = props;
+  const connected =
+    useAtomValue(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canMutate = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
@@ -719,67 +751,97 @@ export function BotInstallationActions(props: {
   }
   const triggers = data.tasks.filter((task) => task.botId === bot.id);
   const revision = botInstallationRevision(data, bot.id);
-  const guardedDelete = (task: ScheduledTask) => {
+  const destination = botMutationDestination({
+    environmentId,
+    connected,
+    canMutate,
+    catalog: data,
+  });
+  const access = botWriteAccess(destination);
+  /** One reviewed trigger step; a refusal stays listed under unfinished changes. */
+  const submitTriggerChange = async (change: BotTriggerChange, failureTitle: string) => {
+    const destinations = [destination];
+    const outcome = await submitBotChange({
+      request: {
+        logicalBotId: props.logicalBotId,
+        hosts: [
+          {
+            kind: "triggers",
+            environmentId,
+            botId: bot.id,
+            ...(bot.cloudMode === undefined ? {} : { cloudMode: bot.cloudMode }),
+            changes: [change],
+          },
+        ],
+      },
+      label: bot.name,
+      destinations,
+    });
+    const state = botChangeRunState(outcome, destinations);
+    if (state?.view.complete) return;
+    const refusal = state === null ? null : botChangeRefusal(state.view, m);
+    void showAlert(failureTitle, refusal ?? botChangeRunNotice(outcome, m));
+  };
+  const blockedReason =
+    access === "guarded" || access === "legacy" ? null : botWriteAccessText(access, m);
+  const triggerWrites = (task: ScheduledTask): BotTriggerWrites => {
+    if (access === "legacy") return { kind: "legacy" };
     const expectedRevision = task.revision;
-    if (!canMutate || !botMutationsSupported(data) || expectedRevision === undefined)
-      return undefined;
-    return async () => {
-      const destinations = [
-        botMutationDestination({ environmentId, connected: true, canMutate, catalog: data }),
-      ];
-      const outcome = await submitBotChange({
-        request: {
-          logicalBotId: props.logicalBotId,
-          hosts: [
-            {
-              kind: "triggers",
-              environmentId,
-              botId: bot.id,
-              ...(bot.cloudMode === undefined ? {} : { cloudMode: bot.cloudMode }),
-              changes: [{ type: "delete", triggerId: task.id, expectedRevision }],
-            },
-          ],
-        },
-        label: bot.name,
-        destinations,
-      });
-      const state = botChangeRunState(outcome, destinations);
-      if (state?.view.complete) return;
-      const refusal = state === null ? null : botChangeRefusal(state.view, m);
-      // A refusal is final for this plan; an unanswered delete stays listed for retry.
-      if (state !== null && refusal !== null && botChangeSettled(state.view))
-        await discardBotChange(state.change.planId).catch(() => undefined);
-      void showAlert(m(msg("Could not delete task")), refusal ?? botChangeRunNotice(outcome, m));
+    if (blockedReason !== null || expectedRevision === undefined)
+      return { kind: "blocked", reason: blockedReason ?? m(msg("Reload this Bot to change it.")) };
+    return {
+      kind: "guarded",
+      delete: () =>
+        submitTriggerChange(
+          { type: "delete", triggerId: task.id, expectedRevision },
+          m(msg("Could not delete task")),
+        ),
+      toggle: async () => {
+        const trigger = botTriggerToggleDefinition(task);
+        if (trigger === null) {
+          // Not representable as a full trigger; the enable flag alone is still safe to flip.
+          const outcome = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.setScheduledTaskEnabled,
+            { environmentId, input: { id: task.id, enabled: !task.enabled } },
+          );
+          alertFailure(m(msg("Could not update task")), outcome);
+          return;
+        }
+        await submitTriggerChange(
+          { type: "update", triggerId: task.id, expectedRevision, trigger },
+          m(msg("Could not update task")),
+        );
+      },
     };
   };
-  const guardedRemove =
-    revision === null || !canMutate
-      ? undefined
-      : () =>
-          void confirmBotRemoval({
-            navigation,
-            resolve: m,
-            logicalBotId: props.logicalBotId,
-            name: bot.name,
-            installations: [{ environmentId, botId: bot.id, revision }],
-            labels: [props.environmentLabel],
-            keeping: props.otherLabels,
-            destinations: [
-              botMutationDestination({
-                environmentId,
-                connected: true,
-                canMutate,
-                catalog: data,
-              }),
-            ],
-          });
+  const removal: BotRemoval =
+    props.running || botInstallationRunning(undefined, triggers)
+      ? { kind: "blocked", reason: m(msg("Wait for its runs to finish before removing it.")) }
+      : access === "legacy"
+        ? { kind: "legacy" }
+        : access === "guarded" && revision !== null
+          ? {
+              kind: "guarded",
+              remove: () =>
+                void confirmBotRemoval({
+                  navigation,
+                  resolve: m,
+                  logicalBotId: props.logicalBotId,
+                  name: bot.name,
+                  installations: [{ environmentId, botId: bot.id, revision }],
+                  labels: [props.environmentLabel],
+                  keeping: props.otherLabels,
+                }),
+            }
+          : { kind: "blocked", reason: blockedReason ?? m(msg("Reload this Bot to remove it.")) };
   return (
     <View>
       <MobileBot
         bot={bot}
         environmentId={environmentId}
         allowed={canOperate}
-        onRemove={guardedRemove}
+        removal={removal}
         onEdit={() =>
           navigation.push("ScheduledTask", {
             environmentId,
@@ -807,7 +869,7 @@ export function BotInstallationActions(props: {
             now={props.now}
             ownerPaused={!bot.enabled}
             canOperate={canOperate}
-            onDelete={guardedDelete(task)}
+            writes={triggerWrites(task)}
             onEdit={() =>
               navigation.push("ScheduledTask", { environmentId, taskId: task.id, botId: bot.id })
             }
@@ -1203,8 +1265,18 @@ function ScheduledTaskEditor(props: {
     (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
   const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
-  // Exact-host trigger edits go through reviewed steps when the host can take them.
-  const guardedTriggerHost = botMutationsSupported(tasksData) && canMutateBots;
+  // Reviewed steps when the host takes them; the older writes only on a host proven to predate them.
+  const botAccess = botWriteAccess(
+    botMutationDestination({
+      environmentId,
+      connected: !environmentUnavailable,
+      canMutate: canMutateBots,
+      catalog: tasksData ?? undefined,
+    }),
+  );
+  const guardedTriggerHost = botAccess === "guarded";
+  /** Refused plans stay recoverable until the plan that corrects them is written. */
+  const refusedPlansRef = useRef<string[]>([]);
   const standalonePendingRef = useRef<{
     readonly planId: string;
     readonly signature: string;
@@ -1343,9 +1415,20 @@ function ScheduledTaskEditor(props: {
     }),
   ];
 
+  /** Once a newer plan is written, refused plans it corrects are no longer needed. */
+  const supersedeRefusedPlans = async (outcome: BotChangeRun) => {
+    const written = outcome.kind === "ran" || (outcome.kind === "storage" && outcome.change);
+    if (!written) return;
+    const newer = outcome.change?.planId;
+    const refused = refusedPlansRef.current.filter((planId) => planId !== newer);
+    refusedPlansRef.current = refusedPlansRef.current.filter((planId) => planId === newer);
+    for (const planId of refused) await discardBotChange(planId).catch(() => undefined);
+  };
+
   /**
-   * Applies a reviewed run to the editor draft. Refusals are shown on their triggers and the plan
-   * is forgotten; unanswered steps keep the plan so the next save resends only those.
+   * Applies a reviewed run to the editor draft. Refusals are shown on their triggers and their plan
+   * stays listed until a correction is written; unanswered steps keep the plan so the next save
+   * resends only those.
    */
   const settleGuardedTriggerRun = async (
     outcome: BotChangeRun,
@@ -1369,8 +1452,8 @@ function ScheduledTaskEditor(props: {
       m,
     );
     updateDraft(() => applied.draft);
-    if (applied.unresolved === 0 && botChangeSettled(state.view) && !state.view.complete)
-      await discardBotChange(state.change.planId).catch(() => undefined);
+    if (applied.refused > 0 && applied.unresolved === 0)
+      refusedPlansRef.current = [...refusedPlansRef.current, state.change.planId];
     if (outcome.kind === "storage") {
       void showAlert(m(msg("Partial save")), botChangeRunNotice(outcome, m));
       return false;
@@ -1420,7 +1503,7 @@ function ScheduledTaskEditor(props: {
         return stop(botChangeRunNotice(retried, m));
       standalonePendingRef.current = null;
       if (step.kind !== "applied") {
-        await discardBotChange(pending.planId).catch(() => undefined);
+        refusedPlansRef.current = [...refusedPlansRef.current, pending.planId];
         return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(retried, m));
       }
       revision = step.result.triggerRevision ?? revision;
@@ -1459,6 +1542,7 @@ function ScheduledTaskEditor(props: {
       destinations,
       newTriggerId: queuedTriggerIds([input.trigger.id], () => ScheduledTaskId.make(randomUUID())),
     });
+    await supersedeRefusedPlans(outcome);
     const state = botChangeRunState(outcome, destinations);
     const step = state?.view.hosts[0]?.steps[0]?.state;
     if (state === null || step === undefined) return stop(botChangeRunNotice(outcome, m));
@@ -1468,7 +1552,7 @@ function ScheduledTaskEditor(props: {
       return stop(botChangeRunNotice(outcome, m));
     }
     if (step.kind === "applied") return close();
-    await discardBotChange(state.change.planId).catch(() => undefined);
+    refusedPlansRef.current = [...refusedPlansRef.current, state.change.planId];
     return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(outcome, m));
   };
 
@@ -1565,11 +1649,15 @@ function ScheduledTaskEditor(props: {
       void showAlert(m(msg("Trigger")), m(incompleteTrigger));
       return;
     }
-    if (
-      guardedTriggerHost &&
-      ownerBot !== undefined &&
-      (draft.task === null || draft.task.revision !== undefined)
-    ) {
+    if (botAccess === "denied" || botAccess === "unknown") {
+      void showAlert(m(msg("Trigger")), botWriteAccessText(botAccess, m));
+      return;
+    }
+    if (guardedTriggerHost) {
+      if (ownerBot === undefined || (draft.task !== null && draft.task.revision === undefined)) {
+        void showAlert(m(msg("Trigger")), m(msg("This Bot changed. Reopen it and try again.")));
+        return;
+      }
       await saveStandaloneGuarded({
         bot: ownerBot,
         trigger: triggerToBuild,
@@ -1732,8 +1820,14 @@ function ScheduledTaskEditor(props: {
           input: triggerInput,
         });
       }
+      // A new Bot cannot overwrite anything, so only edits to an existing one need the guard.
+      const editsExisting = currentDraft.bot !== null && currentDraft.botBaseline != null;
+      if (editsExisting && (botAccess === "denied" || botAccess === "unknown")) {
+        void showAlert(m(msg("Bots")), botWriteAccessText(botAccess, m));
+        return;
+      }
       const guarded =
-        currentDraft.bot !== null && guardedTriggerHost
+        editsExisting && guardedTriggerHost
           ? guardedTriggerChanges({
               triggers: preparedTriggers.map((prepared) => ({
                 trigger: prepared.draft,
@@ -1744,6 +1838,13 @@ function ScheduledTaskEditor(props: {
               revisions: currentDraft.botTriggerRevisions ?? {},
             })
           : null;
+      if (editsExisting && guardedTriggerHost && guarded === null) {
+        void showAlert(
+          m(msg("Bots")),
+          m(msg("Some triggers changed elsewhere. Reopen this Bot and try again.")),
+        );
+        return;
+      }
       if (guarded !== null) {
         submissionPending.current = true;
         setSaving(true);
@@ -1813,6 +1914,7 @@ function ScheduledTaskEditor(props: {
             ScheduledTaskId.make(randomUUID()),
           ),
         });
+        await supersedeRefusedPlans(outcome);
         finish(await settleGuardedTriggerRun(outcome, destinations, guarded.submissions));
         return;
       }

@@ -5,7 +5,7 @@ import {
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { minuteTick } from "@t3tools/client-runtime/clock";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { ScheduledTaskId, type EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -30,18 +30,30 @@ import {
   normalizeFriendlyBotTrigger,
   removeBotTriggerEdit,
 } from "../botFormHelpers.ts";
-import { ActionRow, FieldRow, Note, SettingsPage, ToggleRow } from "../controls.tsx";
+import { ActionRow, FieldRow, Note, SettingsPage, TextBlock, ToggleRow } from "../controls.tsx";
 import { BotMenuRow, BotValueRow } from "./BotConfigureParts.tsx";
 import {
   newBotIssues,
+  newBotTriggerEditable,
+  newBotTriggerHosts,
+  newBotTriggerSigned,
   newBotTriggerTitles,
+  newBotTriggersFor,
   pendingNewBotHosts,
+  removeNewBotTrigger,
+  setNewBotTriggerSecret,
+  setNewBotTriggerSigned,
   sharedTimeZone,
+  splitNewBotTrigger,
+  toggleNewBotHost,
+  uncreatedNewBotHosts,
   type NewBotCloudMode,
   type NewBotDraft,
   type NewBotHostDraft,
+  type NewBotHostStatus,
   type NewBotIssue,
 } from "./botChanges.logic.ts";
+import { BotSecretRow } from "./BotSecretRow.tsx";
 import {
   defaultNewBotHost,
   dropNewBotDraft,
@@ -52,7 +64,6 @@ import {
   useNewBotDraft,
   useNewBotHosts,
   type NewBotCandidate,
-  type NewBotHostStatus,
 } from "./botNewState.ts";
 import { openNewBot, type BotsNavigation } from "./botNavigation.ts";
 
@@ -101,6 +112,14 @@ export function newBotIssueText(
       );
     case "trigger":
       return resolve(msg`${{ host: labelOf(issue.environmentId) }}: ${{ reason: issue.message }}`);
+    case "secret":
+      return resolve(msg`Enter the signing secret for ${{ host: labelOf(issue.environmentId) }}.`);
+    case "secret_mismatch":
+      return resolve(
+        msg(
+          "Environments that share a cloud trigger need the same signing secret. Enter it again on each.",
+        ),
+      );
     case "plan":
       return issue.issue.type === "mirror_mismatch"
         ? resolve(msg("Cloud triggers must match on every environment that shares them."))
@@ -187,6 +206,66 @@ function HostSettings(props: {
 }
 
 /**
+ * Signature checking for one webhook trigger and a secret per destination, each typed on its own.
+ * A trigger any destination already saved keeps its signature setting.
+ */
+function TriggerSigning(props: {
+  readonly draft: NewBotDraft;
+  readonly triggerId: ScheduledTaskId;
+  readonly title: string;
+  readonly labelOf: (environmentId: EnvironmentId) => string;
+}) {
+  const m = useMessages();
+  const { draft, triggerId } = props;
+  const trigger = draft.triggers.find((entry) => entry.id === triggerId);
+  if (trigger === undefined) return null;
+  const signed = newBotTriggerSigned(draft, trigger);
+  const owed = pendingNewBotHosts(draft).filter((host) =>
+    newBotTriggersFor(draft, host.environmentId).some((entry) => entry.id === triggerId),
+  );
+  return (
+    <GroupedSection
+      title={m(msg`Signature · ${{ title: props.title }}`)}
+      footer={
+        signed
+          ? m(
+              msg(
+                "Each environment gets only the secret entered for it. Secrets are kept in memory until saved and never copied.",
+              ),
+            )
+          : m(msg("Without a signature, the webhook URL alone authorizes a run."))
+      }
+    >
+      <ToggleRow
+        title={m(msg("Check request signatures"))}
+        description={`${trigger.signatureHeader} · ${trigger.signatureEncoding}`}
+        value={signed}
+        disabled={!newBotTriggerEditable(draft, triggerId)}
+        onChange={(next) =>
+          updateNewBotDraft(draft.key, (current) =>
+            setNewBotTriggerSigned(current, triggerId, next),
+          )
+        }
+      />
+      {signed
+        ? owed.map((host) => (
+            <BotSecretRow
+              key={host.environmentId}
+              title={props.labelOf(host.environmentId)}
+              entered={(draft.secrets[triggerId]?.[host.environmentId] ?? "") !== ""}
+              onEntered={(secret) =>
+                updateNewBotDraft(draft.key, (current) =>
+                  setNewBotTriggerSecret(current, triggerId, host.environmentId, secret),
+                )
+              }
+            />
+          ))
+        : null}
+    </GroupedSection>
+  );
+}
+
+/**
  * New Bot across environments: name and instructions once, explicit destinations, each with its
  * own settings, and triggers. Nothing is sent from here; Review shows exactly what will be.
  */
@@ -233,23 +312,36 @@ export function BotNewScreen() {
       </SettingsPage>
     );
   }
-  const created = new Set(draft.created);
+  const created = new Set(draft.created.map((entry) => entry.environmentId));
   const chosen = new Set(draft.hosts.map((host) => host.environmentId));
   const labelOf = (environmentId: EnvironmentId) =>
     candidates.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
   const pending = pendingNewBotHosts(draft);
+  const available = candidates.filter(
+    (candidate) =>
+      candidate.status === "ready" &&
+      !chosen.has(candidate.environmentId) &&
+      !created.has(candidate.environmentId),
+  );
   const blocking = newBotIssues(draft, contexts, { nowMs, resolve: m }).filter(
     (issue) => issue.kind === "name" || issue.kind === "instructions" || issue.kind === "hosts",
   );
   const zone = sharedTimeZone(pending.map((host) => contexts.get(host.environmentId)?.timeZone));
   const titles = newBotTriggerTitles(draft, { nowMs, timeZone: zone, locale, resolve: m });
   const toggleHost = (candidate: NewBotCandidate) =>
-    updateNewBotDraft(draftKey, (current) => ({
-      ...current,
-      hosts: current.hosts.some((host) => host.environmentId === candidate.environmentId)
-        ? current.hosts.filter((host) => host.environmentId !== candidate.environmentId)
-        : [...current.hosts, defaultNewBotHost(candidate)],
-    }));
+    updateNewBotDraft(draftKey, (current) =>
+      toggleNewBotHost(current, defaultNewBotHost(candidate)),
+    );
+  const chooseAvailable = () =>
+    updateNewBotDraft(draftKey, (current) =>
+      available.reduce(
+        (next, candidate) =>
+          next.hosts.some((host) => host.environmentId === candidate.environmentId)
+            ? next
+            : toggleNewBotHost(next, defaultNewBotHost(candidate)),
+        current,
+      ),
+    );
   const update = (patch: Partial<NewBotDraft>) =>
     updateNewBotDraft(draftKey, (current) => ({ ...current, ...patch }));
   const legacyOnly = candidates.filter(
@@ -261,7 +353,9 @@ export function BotNewScreen() {
       {draft.created.length > 0 ? (
         <Note>
           {m(
-            msg`Already created on ${{ hosts: draft.created.map(labelOf).join(", ") }}. Saving again only creates it on the other environments.`,
+            msg`Already created on ${{
+              hosts: draft.created.map((entry) => labelOf(entry.environmentId)).join(", "),
+            }}. Saving again only adds what is still missing.`,
           )}
         </Note>
       ) : null}
@@ -329,6 +423,13 @@ export function BotNewScreen() {
             </Pressable>
           );
         })}
+        {available.length > 1 ? (
+          <ActionRow
+            icon="checkmark.circle"
+            title={m(msg("Choose all available"))}
+            onPress={chooseAvailable}
+          />
+        ) : null}
         {candidates.length === 0 ? (
           <Note>{m(msg("Connect an environment to view and create Bots."))}</Note>
         ) : null}
@@ -342,7 +443,7 @@ export function BotNewScreen() {
         />
       ))}
 
-      {pending.map((host) => {
+      {uncreatedNewBotHosts(draft).map((host) => {
         const candidate = candidates.find((entry) => entry.environmentId === host.environmentId);
         return candidate === undefined ? null : (
           <HostSettings
@@ -384,11 +485,17 @@ export function BotNewScreen() {
             webhookDenial: undefined,
             resolve: m,
           });
+          const hosts = newBotTriggerHosts(draft, trigger.id);
+          const waiting = hosts.filter((id) => draft.saved[trigger.id]?.[id] === undefined);
           return (
             <BotValueRow
               key={trigger.id}
               title={titles.get(trigger.id) ?? m(msg("Trigger"))}
-              value={forecast.error ?? forecast.summary}
+              value={
+                newBotTriggerEditable(draft, trigger.id)
+                  ? (forecast.error ?? forecast.summary)
+                  : m(msg`Still to add on ${{ hosts: waiting.map(labelOf).join(", ") }}`)
+              }
               chevron
               onPress={() => navigation.push("BotNewTrigger", { draftKey, triggerId: trigger.id })}
             />
@@ -400,6 +507,18 @@ export function BotNewScreen() {
           onPress={() => navigation.push("BotNewTrigger", { draftKey, triggerId: null })}
         />
       </GroupedSection>
+
+      {draft.triggers
+        .filter((trigger) => trigger.mode === "webhook")
+        .map((trigger) => (
+          <TriggerSigning
+            key={trigger.id}
+            draft={draft}
+            triggerId={trigger.id}
+            title={titles.get(trigger.id) ?? m(msg("Trigger"))}
+            labelOf={labelOf}
+          />
+        ))}
 
       {blocking.map((issue) => (
         <Note key={issue.kind}>{newBotIssueText(issue, labelOf, m)}</Note>
@@ -423,7 +542,7 @@ export function BotNewTriggerScreen() {
   const navigation = useNavigation<BotsNavigation>();
   const { draftKey, triggerId } = useRoute().params as SettingsRoutes["BotNewTrigger"];
   const draft = useNewBotDraft(draftKey);
-  const { contexts } = useNewBotHosts();
+  const { candidates, contexts } = useNewBotHosts();
   const [opened] = useState<BotTriggerDraft | null>(() => {
     if (triggerId === null) return createEmptyBotTriggerDraft(randomUUID);
     return readNewBotDraft(draftKey)?.triggers.find((entry) => entry.id === triggerId) ?? null;
@@ -438,29 +557,72 @@ export function BotNewTriggerScreen() {
       </SettingsPage>
     );
   }
+  const labelOf = (environmentId: EnvironmentId) =>
+    candidates.find((entry) => entry.environmentId === environmentId)?.label ?? environmentId;
+  const editable = triggerId === null || newBotTriggerEditable(draft, opened.id);
   const pending = pendingNewBotHosts(draft)
     .map((host) => contexts.get(host.environmentId))
     .filter((context) => context !== undefined);
   const write = (
-    change: (
-      triggers: readonly BotTriggerDraft[],
-    ) =>
-      | { readonly triggers: readonly BotTriggerDraft[] }
-      | { readonly conflict: "removed" | "changed" },
+    change: (current: NewBotDraft) => NewBotDraft | { readonly conflict: "removed" | "changed" },
   ) => {
     const current = readNewBotDraft(draftKey);
-    const result = current === null ? { conflict: "removed" as const } : change(current.triggers);
+    const result = current === null ? { conflict: "removed" as const } : change(current);
     if ("conflict" in result) {
       void showAlert(m(msg("Trigger")), botTriggerConflictMessage(result.conflict, m)).then(() =>
         navigation.goBack(),
       );
       return;
     }
-    updateNewBotDraft(draftKey, (latest) => ({ ...latest, triggers: result.triggers }));
+    updateNewBotDraft(draftKey, () => result);
     navigation.goBack();
   };
+  const saved = Object.keys(draft.saved[opened.id] ?? {}) as EnvironmentId[];
+  const waiting = newBotTriggerHosts(draft, opened.id).filter((id) => !saved.includes(id));
+  const splitId = ScheduledTaskId.make(randomUUID());
+  const canSplit = !editable && splitNewBotTrigger(draft, opened.id, splitId) !== null;
   return (
     <SettingsPage>
+      {editable ? null : (
+        <GroupedSection
+          footer={m(
+            msg(
+              "Saved copies are not changed from here, so every environment keeps the same trigger.",
+            ),
+          )}
+        >
+          <TextBlock
+            lines={[
+              m(msg`Saved on ${{ hosts: saved.map(labelOf).join(", ") }}.`),
+              waiting.length > 0
+                ? m(msg`Still to add on ${{ hosts: waiting.map(labelOf).join(", ") }}.`)
+                : null,
+            ]}
+          />
+          {canSplit ? (
+            <ActionRow
+              icon="pencil"
+              title={m(msg("Edit a copy for the environments still waiting"))}
+              onPress={() => {
+                const current = readNewBotDraft(draftKey);
+                const next =
+                  current === null ? null : splitNewBotTrigger(current, opened.id, splitId);
+                if (next === null) return;
+                updateNewBotDraft(draftKey, () => next);
+                navigation.goBack();
+                navigation.push("BotNewTrigger", { draftKey, triggerId: splitId });
+              }}
+            />
+          ) : null}
+          {waiting.length > 0 ? (
+            <ActionRow
+              icon="xmark"
+              title={m(msg("Don’t add it to the environments still waiting"))}
+              onPress={() => write((current) => removeNewBotTrigger(current, opened.id))}
+            />
+          ) : null}
+        </GroupedSection>
+      )}
       <BotTriggerForm
         botName={draft.name || m(msg("New Bot"))}
         environmentLabel={m(msg("Each chosen environment"))}
@@ -472,16 +634,28 @@ export function BotNewTriggerScreen() {
         timeZone={sharedTimeZone(pending.map((context) => context.timeZone))}
         offersOnce={pending.every((context) => context.offersOnce)}
         webhookDenial={pending.find((context) => context.webhookDenial)?.webhookDenial}
-        disabled={false}
-        onApply={(updated) => write((triggers) => commitBotTriggerEdit(triggers, target, updated))}
+        disabled={!editable}
+        onApply={(updated) =>
+          write((current) => {
+            const committed = commitBotTriggerEdit(current.triggers, target, {
+              ...updated,
+              signatureSecret: "",
+            });
+            return "conflict" in committed
+              ? committed
+              : { ...current, triggers: committed.triggers };
+          })
+        }
         onCancel={() => navigation.goBack()}
-        {...(triggerId === null
+        {...(triggerId === null || !editable
           ? {}
           : {
               onRemove: () =>
-                write((triggers) => {
-                  const removed = removeBotTriggerEdit(triggers, [], target, "");
-                  return "conflict" in removed ? removed : { triggers: removed.triggers };
+                write((current) => {
+                  const removed = removeBotTriggerEdit(current.triggers, [], target, "");
+                  return "conflict" in removed
+                    ? removed
+                    : removeNewBotTrigger({ ...current, triggers: removed.triggers }, opened.id);
                 }),
             })}
       />

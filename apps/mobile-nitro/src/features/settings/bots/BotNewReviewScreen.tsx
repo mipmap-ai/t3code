@@ -19,11 +19,14 @@ import { Note, SettingsPage } from "../controls.tsx";
 import { BotValueRow } from "./BotConfigureParts.tsx";
 import { botChangeRunNotice, botChangeToneColor } from "./BotChangeScreen.tsx";
 import {
+  applyNewBotProgress,
   botChangeSettled,
   botTriggerPreviewCopy,
-  createdHosts,
+  newBotCreatedRevision,
   newBotIssues,
   newBotRequest,
+  newBotTriggerForHost,
+  newBotTriggersFor,
   newBotTriggerTitles,
   pendingNewBotHosts,
   sharedTimeZone,
@@ -75,10 +78,27 @@ export function BotNewReviewScreen() {
     pending.length > 1 && zone === undefined && draft.triggers.some((t) => t.mode === "fixed");
 
   const create = async () => {
-    const request = newBotRequest(draft, titles, contexts);
-    if (request === null || saving) return;
+    const built = newBotRequest(draft, titles, contexts);
+    if (built === null || saving) return;
+    // An earlier attempt still sending could make the same Bot or trigger twice.
+    const unsettled = plansForDraft(draftKey).some((planId) => {
+      const older = readBotChange(planId);
+      return older !== null && !botChangeSettled(botMutationView(older.progress, destinations));
+    });
+    if (unsettled) {
+      void showAlert(
+        m(msg("Review")),
+        m(msg("An earlier save still has steps waiting. Retry or finish those first.")),
+      );
+      return;
+    }
     setSaving(true);
-    const run = await submitBotChange({ request, label: draft.name.trim(), destinations });
+    const run = await submitBotChange({
+      request: built.request,
+      origins: built.origins,
+      label: draft.name.trim(),
+      destinations,
+    });
     setSaving(false);
     if (run.kind === "issues") {
       void showAlert(
@@ -94,20 +114,16 @@ export function BotNewReviewScreen() {
     }
     const { change } = run;
     if (change === null) return;
-    // A correction supersedes earlier attempts once they have nothing left to send.
+    // The correction is written, so earlier attempts with nothing left to send can go.
     for (const planId of plansForDraft(draftKey)) {
       const older = readBotChange(planId);
       if (older !== null && botChangeSettled(botMutationView(older.progress, destinations)))
         void discardBotChange(planId);
     }
-    const created = createdHosts(change.progress);
     if (run.kind === "ran" && run.view.complete) dropNewBotDraft(draftKey);
     else {
       linkPlanToDraft(change.planId, draftKey);
-      updateNewBotDraft(draftKey, (current) => ({
-        ...current,
-        created: [...new Set([...current.created, ...created])],
-      }));
+      updateNewBotDraft(draftKey, (current) => applyNewBotProgress(current, change));
     }
     navigation.pop(2);
     navigation.push("BotChange", { planId: change.planId });
@@ -125,7 +141,9 @@ export function BotNewReviewScreen() {
       {draft.created.length > 0 ? (
         <Note>
           {m(
-            msg`Already created on ${{ hosts: draft.created.map(labelOf).join(", ") }}; not sent again.`,
+            msg`Already created on ${{
+              hosts: draft.created.map((entry) => labelOf(entry.environmentId)).join(", "),
+            }}; not sent again.`,
           )}
         </Note>
       ) : null}
@@ -169,10 +187,21 @@ export function BotNewReviewScreen() {
           findModelOption(candidate?.config ?? null, options, host.modelSelection)?.label ??
           host.modelSelection?.model ??
           "–";
+        const owed = newBotTriggersFor(draft, host.environmentId);
+        const isCreated = newBotCreatedRevision(draft, host.environmentId) !== undefined;
         return (
           <GroupedSection key={host.environmentId} title={labelOf(host.environmentId)}>
-            <BotValueRow title={m(msg("Project"))} value={project?.title ?? "–"} />
-            <BotValueRow title={m(msg("Model"))} value={model} />
+            {isCreated ? (
+              <BotValueRow
+                title={m(msg("Bot"))}
+                value={m(msg("Already created · only missing triggers are added"))}
+              />
+            ) : (
+              <>
+                <BotValueRow title={m(msg("Project"))} value={project?.title ?? "–"} />
+                <BotValueRow title={m(msg("Model"))} value={model} />
+              </>
+            )}
             <BotValueRow
               title={m(msg("Run mode"))}
               value={
@@ -183,17 +212,20 @@ export function BotNewReviewScreen() {
                     : m(msg("Cloud · any eligible environment"))
               }
             />
-            {draft.triggers.map((trigger) => {
-              const preview = computeBotTriggerDraftPreview(trigger, {
-                nowMs,
-                bot: {
-                  enabled: draft.enabled,
-                  ...(host.cloudMode === "local" ? {} : { cloudMode: host.cloudMode }),
+            {owed.map((trigger) => {
+              const preview = computeBotTriggerDraftPreview(
+                newBotTriggerForHost(draft, trigger, host.environmentId),
+                {
+                  nowMs,
+                  bot: {
+                    enabled: draft.enabled,
+                    ...(host.cloudMode === "local" ? {} : { cloudMode: host.cloudMode }),
+                  },
+                  hostTimeZone: context?.timeZone,
+                  webhookPolicyBlock: context?.webhookDenial,
+                  count: 3,
                 },
-                hostTimeZone: context?.timeZone,
-                webhookPolicyBlock: context?.webhookDenial,
-                count: 3,
-              });
+              );
               const copy = botTriggerPreviewCopy(preview, {
                 nowMs,
                 locale,
@@ -232,7 +264,7 @@ export function BotNewReviewScreen() {
                 </View>
               );
             })}
-            {draft.triggers.length === 0 ? (
+            {owed.length === 0 ? (
               <BotValueRow title={m(msg("Triggers"))} value={m(msg("On demand only"))} />
             ) : null}
           </GroupedSection>
@@ -248,16 +280,28 @@ export function BotNewReviewScreen() {
         <Button
           label={
             saving
-              ? m(msg("Creating…"))
-              : m(
-                  msg`${plural(
-                    { count: pending.length },
-                    {
-                      one: part`Create on ${{ count: pending.length }} environment`,
-                      other: part`Create on ${{ count: pending.length }} environments`,
-                    },
-                  )}`,
-                )
+              ? m(msg("Saving…"))
+              : pending.every(
+                    (host) => newBotCreatedRevision(draft, host.environmentId) !== undefined,
+                  )
+                ? m(
+                    msg`${plural(
+                      { count: pending.length },
+                      {
+                        one: part`Add triggers on ${{ count: pending.length }} environment`,
+                        other: part`Add triggers on ${{ count: pending.length }} environments`,
+                      },
+                    )}`,
+                  )
+                : m(
+                    msg`${plural(
+                      { count: pending.length },
+                      {
+                        one: part`Create on ${{ count: pending.length }} environment`,
+                        other: part`Create on ${{ count: pending.length }} environments`,
+                      },
+                    )}`,
+                  )
           }
           tone="primary"
           fullWidth

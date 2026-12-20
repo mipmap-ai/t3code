@@ -5,6 +5,7 @@ import {
   planBotMutation,
   runBotMutationPlan,
   startBotMutationProgress,
+  type BotMutationCredential,
   type BotMutationCredentials,
   type BotMutationDestination,
   type BotMutationPlanIssue,
@@ -29,7 +30,9 @@ import {
   BOT_CHANGES_FILE,
   decodeBotChangesFile,
   encodeBotChangesFile,
+  newBotStepKeys,
   type BotChange,
+  type NewBotRequest,
 } from "./botChanges.logic.ts";
 
 /** Unfinished reviewed changes by plan ID, mirrored to one atomic cache file. */
@@ -46,8 +49,39 @@ const runningAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
   Atom.keepAlive,
   Atom.withLabel("nitro:bot-changes-running"),
 );
-/** Signing credentials stay in memory for the session that planned them; never written. */
-const credentialsByPlan = new Map<string, BotMutationCredentials>();
+/**
+ * Signing credentials by plan, in memory only and never written. Each is keyed by one step's
+ * operation, so a secret entered for one destination is never sent to another.
+ */
+const credentialsAtom = Atom.make<ReadonlyMap<string, BotMutationCredentials>>(new Map()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:bot-change-credentials"),
+);
+
+const credentialsFor = (planId: string): BotMutationCredentials =>
+  appAtomRegistry.get(credentialsAtom).get(planId) ?? new Map();
+
+function setCredentials(planId: string, credentials: BotMutationCredentials | null): void {
+  const next = new Map(appAtomRegistry.get(credentialsAtom));
+  if (credentials === null || credentials.size === 0) next.delete(planId);
+  else next.set(planId, credentials);
+  appAtomRegistry.set(credentialsAtom, next);
+}
+
+/** Holds a re-entered signing secret for exactly one step of one plan until the app closes. */
+export function setBotChangeCredential(
+  planId: string,
+  operationId: string,
+  credential: BotMutationCredential,
+): void {
+  setCredentials(planId, new Map(credentialsFor(planId)).set(operationId, credential));
+}
+
+export function useBotChangeCredentials(planId: string): BotMutationCredentials {
+  return useAtomValue(credentialsAtom, (all) => all.get(planId) ?? EMPTY_CREDENTIALS);
+}
+
+const EMPTY_CREDENTIALS: BotMutationCredentials = new Map();
 
 let loaded: Promise<void> | undefined;
 
@@ -99,7 +133,7 @@ async function dropChange(planId: string, finished?: BotChange): Promise<void> {
   const next = new Map(appAtomRegistry.get(changesAtom));
   next.delete(planId);
   appAtomRegistry.set(changesAtom, next);
-  credentialsByPlan.delete(planId);
+  setCredentials(planId, null);
   if (finished !== undefined) {
     const done = new Map(appAtomRegistry.get(finishedAtom));
     done.set(planId, finished);
@@ -144,7 +178,7 @@ async function run(
     const { progress, saved } = await runBotMutationPlan(change.progress, {
       send,
       destinations,
-      credentials: credentialsByPlan.get(change.planId) ?? new Map(),
+      credentials: credentialsFor(change.planId),
       persist: (next) => putChange({ ...change, progress: next }),
     });
     const next = { ...change, progress };
@@ -152,7 +186,7 @@ async function run(
       setChange(next);
       return { kind: "storage", change: next };
     }
-    const view = botMutationView(progress, destinations, credentialsByPlan.get(change.planId));
+    const view = botMutationView(progress, destinations, credentialsFor(change.planId));
     if (view.complete) await dropChange(change.planId, next).catch(() => undefined);
     else setChange(next);
     return { kind: "ran", change: next, view };
@@ -170,6 +204,8 @@ export async function submitBotChange(input: {
   readonly label: string;
   readonly destinations: readonly BotMutationDestination[];
   readonly newTriggerId?: () => ScheduledTaskId;
+  /** A New Bot request's trigger order, recorded so a restart can rebuild its correction. */
+  readonly origins?: NewBotRequest["origins"];
 }): Promise<BotChangeRun> {
   const planId = randomUUID();
   const planned = planBotMutation(
@@ -180,12 +216,16 @@ export async function submitBotChange(input: {
     },
   );
   if (!planned.ok) return { kind: "issues", issues: planned.issues };
-  if (planned.credentials.size > 0) credentialsByPlan.set(planId, planned.credentials);
+  const triggerKeys =
+    input.origins === undefined ? undefined : newBotStepKeys(planned.plan, input.origins);
+  if (triggerKeys === null) return { kind: "issues", issues: [] };
+  setCredentials(planId, planned.credentials);
   const change: BotChange = {
     planId,
     label: input.label,
     createdAt: Date.now(),
     progress: startBotMutationProgress(planned.plan),
+    ...(triggerKeys === undefined ? {} : { triggerKeys }),
   };
   try {
     await putChange(change);
@@ -217,7 +257,7 @@ export function botChangeRunState(
   const { change } = outcome;
   return {
     change,
-    view: botMutationView(change.progress, destinations, credentialsByPlan.get(change.planId)),
+    view: botMutationView(change.progress, destinations, credentialsFor(change.planId)),
   };
 }
 
@@ -288,5 +328,15 @@ const changeHosts = Atom.family((key: string) =>
 export function useBotChangeHosts(
   environmentIds: readonly EnvironmentId[],
 ): readonly BotChangeHost[] {
-  return useAtomValue(changeHosts([...new Set(environmentIds)].toSorted().join("\n")));
+  return useAtomValue(changeHosts(changeHostsKey(environmentIds)));
 }
+
+/** The same hosts read now, for a decision made after a confirmation the user may sit on. */
+export function readBotChangeHosts(
+  environmentIds: readonly EnvironmentId[],
+): readonly BotChangeHost[] {
+  return appAtomRegistry.get(changeHosts(changeHostsKey(environmentIds)));
+}
+
+const changeHostsKey = (environmentIds: readonly EnvironmentId[]) =>
+  [...new Set(environmentIds)].toSorted().join("\n");

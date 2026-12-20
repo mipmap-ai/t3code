@@ -1,4 +1,5 @@
 import {
+  botMutationDestination,
   botMutationView,
   encodeBotMutationProgress,
   planBotMutation,
@@ -19,20 +20,38 @@ import {
   ScheduledTaskId,
   type BotMutationInput,
   type BotMutationResult,
+  type ScheduledTask,
+  type ScheduledTaskListResult,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { mFallback } from "gt-i18n";
 
 import {
   applyBotTriggerChangeResult,
-  botChangeRefusal,
   botRemovalRequest,
   createdHosts,
   decodeBotChangesFile,
   encodeBotChangesFile,
   guardedTriggerChanges,
-  newBotDraftFromRefused,
+  applyNewBotProgress,
+  botInstallationRunning,
+  botTriggerDefinition,
+  botTriggerDraftFromDefinition,
+  botTriggerToggleDefinition,
+  botWriteAccess,
+  emptyNewBotDraft,
+  newBotDraftFromChange,
+  newBotHostStatus,
+  newBotIssues,
   newBotRequest,
+  newBotStepKeys,
+  newBotTriggerForHost,
+  pendingNewBotHosts,
   refusedCreateHosts,
+  setNewBotTriggerSecret,
+  setNewBotTriggerSigned,
+  splitNewBotTrigger,
+  type BotChange,
   type BotPendingTriggerChange,
   type NewBotDraft,
   type NewBotHostContext,
@@ -66,8 +85,7 @@ const context: NewBotHostContext = {
 };
 
 const newDraft = (): NewBotDraft => ({
-  key: "draft-1",
-  logicalBotId: "scout",
+  ...emptyNewBotDraft("draft-1", "scout"),
   name: "Scout",
   instructions: "Watch the queue",
   enabled: true,
@@ -79,17 +97,16 @@ const newDraft = (): NewBotDraft => ({
     cloudMode: "local",
   })),
   triggers: [trigger("hourly")],
-  created: [],
 });
 
-const plan = (request: Omit<BotMutationRequest, "planId">) => {
+const plan = (request: Omit<BotMutationRequest, "planId">, planId = "plan-1") => {
   let operation = 0;
   let triggerId = 0;
   const planned = planBotMutation(
-    { ...request, planId: "plan-1" },
+    { ...request, planId },
     {
-      newOperationId: () => `op-${++operation}`,
-      newTriggerId: () => ScheduledTaskId.make(`new-${++triggerId}`),
+      newOperationId: () => `${planId}-op-${++operation}`,
+      newTriggerId: () => ScheduledTaskId.make(`${planId}-new-${++triggerId}`),
     },
   );
   if (!planned.ok) throw new Error(JSON.stringify(planned.issues));
@@ -100,6 +117,7 @@ const result = (
   input: BotMutationInput,
   outcome: "applied" | "rejected" | "conflict",
   triggerRevision = 2,
+  botRevision = 1,
 ): BotMutationResult => {
   const base = {
     version: 1,
@@ -114,7 +132,7 @@ const result = (
     return {
       ...base,
       status: "applied",
-      botRevision: 1,
+      botRevision,
       ...(input.step.type === "upsertTrigger" ? { triggerRevision } : {}),
       appliedAt: "2026-12-20T09:00:00.000Z",
       replayed: false,
@@ -159,7 +177,7 @@ describe("Nitro reviewed Bot changes", () => {
             [envB, context],
             [envC, context],
           ]),
-        )!,
+        )!.request,
       ),
     );
     const file = JSON.parse(
@@ -192,7 +210,7 @@ describe("Nitro reviewed Bot changes", () => {
     );
 
     expect(
-      request?.hosts.map((host) =>
+      request?.request.hosts.map((host) =>
         host.kind === "create"
           ? {
               environmentId: host.environmentId,
@@ -227,46 +245,6 @@ describe("Nitro reviewed Bot changes", () => {
       },
     ]);
     expect(newBotRequest(newDraft(), new Map(), new Map([[envA, context]]))).toBeNull();
-  });
-
-  it("corrects only refused creates and never replans destinations that succeeded", async () => {
-    const draft = newDraft();
-    const progress = startBotMutationProgress(
-      plan(
-        newBotRequest(
-          draft,
-          new Map([[ScheduledTaskId.make("hourly"), "Hourly"]]),
-          new Map([
-            [envA, context],
-            [envB, context],
-            [envC, context],
-          ]),
-        )!,
-      ),
-    );
-    // A saves everything; B refuses the Bot; C creates the Bot but refuses its trigger.
-    const next = await runWith(progress, ready(envA, envB, envC), (environmentId, input) =>
-      environmentId === envB || (environmentId === envC && input.step.type === "upsertTrigger")
-        ? result(input, "rejected")
-        : result(input, "applied"),
-    );
-    const view = botMutationView(next, ready(envA, envB, envC));
-
-    expect(createdHosts(next)).toEqual([envA, envC]);
-    expect(refusedCreateHosts(next)).toEqual([envB]);
-    expect(view.needsReview).toBe(true);
-    expect(botChangeRefusal(view)).toBe("Model not allowed here.");
-    const hostB = view.hosts.find((host) => host.environmentId === envB);
-    expect(hostB?.steps.map((step) => step.state.kind)).toEqual(["rejected", "blocked"]);
-
-    const correction = newBotDraftFromRefused(next, "draft-2");
-    expect(correction).toMatchObject({
-      logicalBotId: "scout",
-      created: [envA, envC],
-      hosts: [{ environmentId: envB, projectId: "project-b", runtimeMode: "full-access" }],
-    });
-    const replanned = newBotRequest(correction!, new Map(), new Map([[envB, context]]));
-    expect(replanned?.hosts.map((host) => host.environmentId)).toEqual([envB]);
   });
 
   it("removes exactly the chosen installations by their revisions", () => {
@@ -397,5 +375,433 @@ describe("Nitro reviewed Bot changes", () => {
       planId: "plan-t",
       triggerIds: ["offline-delete"],
     });
+  });
+});
+
+const contexts = (...ids: EnvironmentId[]) => new Map(ids.map((id) => [id, context] as const));
+const titlesOf = (draft: NewBotDraft) =>
+  new Map(draft.triggers.map((entry) => [entry.id, entry.name || `Title ${entry.id}`]));
+const NOW = Date.parse("2026-12-20T09:00:00Z");
+let minted = 0;
+const restoreOptions = () => ({ key: "restored", nowMs: NOW, newId: () => `minted-${++minted}` });
+
+/** Plans a New Bot request the way the app does, keeping its trigger keys with the change. */
+function submitted(draft: NewBotDraft, planId: string, ids: readonly EnvironmentId[]) {
+  const built = newBotRequest(draft, titlesOf(draft), contexts(...ids));
+  if (built === null) throw new Error("request");
+  const planned = plan(built.request, planId);
+  const triggerKeys = newBotStepKeys(planned, built.origins);
+  if (triggerKeys === null) throw new Error("keys");
+  return { built, progress: startBotMutationProgress(planned), triggerKeys };
+}
+
+const asChange = (
+  progress: BotMutationProgress,
+  triggerKeys: Readonly<Record<string, string>>,
+): BotChange => ({
+  planId: progress.plan.planId,
+  label: "Scout",
+  createdAt: 1,
+  progress,
+  triggerKeys,
+});
+
+/** Survives the cache file, as after an app restart. */
+const restarted = (change: BotChange) => decodeBotChangesFile(encodeBotChangesFile([change]))[0]!;
+
+const stepsOf = (
+  source: BotMutationProgress | BotMutationProgress["plan"],
+  environmentId: EnvironmentId,
+) =>
+  ("plan" in source ? source.plan : source).hosts.find(
+    (host) => host.environmentId === environmentId,
+  )?.steps ?? [];
+
+describe("Nitro New Bot corrections", () => {
+  const draft = (): NewBotDraft => ({
+    ...newDraft(),
+    triggers: [
+      trigger("hourly", { name: "Hourly" }),
+      trigger("nightly", { name: "Nightly", mode: "fixed", timeOfDay: "02:00" }),
+    ],
+  });
+
+  /** A saves everything; B refuses the Bot; C creates the Bot (revision 7) but refuses Nightly. */
+  async function abc() {
+    const first = submitted(draft(), "plan-1", [envA, envB, envC]);
+    const progress = await runWith(
+      first.progress,
+      ready(envA, envB, envC),
+      (environmentId, input) => {
+        if (environmentId === envB) return result(input, "rejected");
+        if (
+          environmentId === envC &&
+          input.step.type === "upsertTrigger" &&
+          input.step.trigger.title === "Nightly"
+        )
+          return result(input, "rejected");
+        return result(input, "applied", 2, environmentId === envC ? 7 : 3);
+      },
+    );
+    return { ...first, change: asChange(progress, first.triggerKeys) };
+  }
+
+  const expectCorrection = (corrected: NewBotDraft, original: BotMutationProgress) => {
+    expect(pendingNewBotHosts(corrected).map((host) => host.environmentId)).toEqual([envB, envC]);
+    const request = newBotRequest(corrected, titlesOf(corrected), contexts(envB, envC))!.request;
+    const [hostB, hostC] = request.hosts;
+    expect(request.hosts.map((host) => [host.kind, host.environmentId])).toEqual([
+      ["create", envB],
+      ["triggers", envC],
+    ]);
+    // B gets exactly the triggers it would have made, never A's or C's ids.
+    const originalB = stepsOf(original, envB).flatMap(({ step }) =>
+      step.type === "upsertTrigger" ? [step.trigger] : [],
+    );
+    expect(hostB?.kind === "create" ? hostB.triggers.map((entry) => entry.trigger) : []).toEqual(
+      originalB,
+    );
+    expect(hostC).toMatchObject({ kind: "triggers", botId: "scout", expectedBotRevision: 7 });
+    expect(hostC?.kind === "triggers" ? hostC.changes.map((change) => change.type) : []).toEqual([
+      "create",
+    ]);
+    expect(
+      hostC?.kind === "triggers" && hostC.changes[0]?.type === "create"
+        ? hostC.changes[0].trigger.title
+        : null,
+    ).toBe("Nightly");
+    const replanned = plan(request, "plan-2");
+    expect(
+      stepsOf(replanned, envC).map(({ step }) =>
+        step.type === "upsertTrigger" ? step.expectedBotRevision : null,
+      ),
+    ).toEqual([7]);
+  };
+
+  it("corrects A saved, B refused and C's refused trigger without recreating A or C", async () => {
+    const { change } = await abc();
+
+    expect(createdHosts(change.progress)).toEqual([envA, envC]);
+    expect(refusedCreateHosts(change.progress)).toEqual([envB]);
+    expectCorrection(applyNewBotProgress(draft(), change), change.progress);
+    // Applying the same answers again changes nothing.
+    const once = applyNewBotProgress(draft(), change);
+    expect(applyNewBotProgress(once, change)).toEqual(once);
+  });
+
+  it("rebuilds the same correction from the saved change after a restart", async () => {
+    const { change } = await abc();
+    const restored = newBotDraftFromChange(restarted(change), restoreOptions());
+
+    expect(restored).toMatchObject({
+      logicalBotId: "scout",
+      name: "Scout",
+      instructions: "Watch the queue",
+      created: [
+        { environmentId: envA, botRevision: 3 },
+        { environmentId: envC, botRevision: 7 },
+      ],
+    });
+    expect(restored!.hosts.find((host) => host.environmentId === envB)).toMatchObject({
+      projectId: "project-b",
+      runtimeMode: "full-access",
+    });
+    expectCorrection(restored!, change.progress);
+  });
+
+  it("keeps the trigger and revision through a second refusal and restart", async () => {
+    const { change } = await abc();
+    const corrected = newBotDraftFromChange(restarted(change), restoreOptions())!;
+    const second = submitted(corrected, "plan-2", [envB, envC]);
+    // Everything refused again; nothing in the corrected plan may be lost.
+    const refusedAgain = await runWith(second.progress, ready(envB, envC), (_, input) =>
+      result(input, "rejected"),
+    );
+    const again = newBotDraftFromChange(
+      restarted(asChange(refusedAgain, second.triggerKeys)),
+      restoreOptions(),
+    )!;
+
+    expect(again.created).toEqual([{ environmentId: envC, botRevision: 7 }]);
+    expectCorrection(again, change.progress);
+  });
+
+  it("does not rebuild a change that is still sending or is not a New Bot", async () => {
+    const first = submitted({ ...draft(), hosts: draft().hosts.slice(0, 1) }, "plan-1", [envA]);
+    const waiting = await runWith(first.progress, ready(envA), (_, input) =>
+      input.step.type === "createBot" ? result(input, "applied") : null,
+    );
+    expect(
+      newBotDraftFromChange(asChange(waiting, first.triggerKeys), restoreOptions()),
+    ).toBeNull();
+    const removal = startBotMutationProgress(
+      plan(botRemovalRequest("scout", [{ environmentId: envA, botId: "scout", revision: 2 }])),
+    );
+    expect(newBotDraftFromChange(asChange(removal, {}), restoreOptions())).toBeNull();
+  });
+
+  it("keeps saved cloud-any mirror IDs when only some destinations are corrected", async () => {
+    const cloud: NewBotDraft = {
+      ...draft(),
+      hosts: draft().hosts.map((host) => ({ ...host, cloudMode: "any" })),
+      triggers: [trigger("hourly", { name: "Hourly" })],
+    };
+    const first = submitted(cloud, "plan-1", [envA, envB, envC]);
+    const mirrorId = stepsOf(first.progress, envA).flatMap(({ step }) =>
+      step.type === "upsertTrigger" ? [step.triggerId] : [],
+    )[0];
+    const progress = await runWith(
+      first.progress,
+      ready(envA, envB, envC),
+      (environmentId, input) =>
+        environmentId === envA ? result(input, "applied") : result(input, "rejected"),
+    );
+    const change = asChange(progress, first.triggerKeys);
+
+    for (const corrected of [
+      applyNewBotProgress(cloud, change),
+      newBotDraftFromChange(restarted(change), restoreOptions())!,
+    ]) {
+      const built = newBotRequest(corrected, titlesOf(corrected), contexts(envB, envC))!;
+      expect(built.request.savedMirrorIds?.get("hourly")).toBe(mirrorId);
+      // Planned last, after any other trigger, and still the saved mirror.
+      const replanned = plan(built.request, "plan-2");
+      for (const environmentId of [envB, envC])
+        expect(
+          stepsOf(replanned, environmentId).flatMap(({ step }) =>
+            step.type === "upsertTrigger" ? [step.triggerId] : [],
+          ),
+        ).toEqual([mirrorId]);
+    }
+  });
+
+  it("takes a signing secret per destination and never stores or copies one", async () => {
+    const webhook = trigger("hook", { name: "Hook", mode: "webhook" });
+    let signed = setNewBotTriggerSigned({ ...newDraft(), triggers: [webhook] }, "hook", true);
+    signed = setNewBotTriggerSecret(signed, "hook", envA, " secret-a ");
+    signed = setNewBotTriggerSecret(signed, "hook", envB, "secret-b");
+
+    expect(
+      newBotIssues(signed, contexts(envA, envB, envC), { nowMs: NOW, resolve: mFallback }),
+    ).toEqual([{ kind: "secret", environmentId: envC, triggerId: "hook" }]);
+    signed = setNewBotTriggerSecret(signed, "hook", envC, "secret-c");
+    const first = submitted(signed, "plan-1", [envA, envB, envC]);
+    const planned = planBotMutation(
+      { ...first.built.request, planId: "plan-s" },
+      {
+        newOperationId: (() => {
+          let n = 0;
+          return () => `s-${++n}`;
+        })(),
+        newTriggerId: () => ScheduledTaskId.make(`s-${++minted}`),
+      },
+    );
+    if (!planned.ok) throw new Error("plan");
+    expect([...planned.credentials.values()]).toEqual([
+      { secret: "secret-a" },
+      { secret: "secret-b" },
+      { secret: "secret-c" },
+    ]);
+    const file = encodeBotChangesFile([asChange(first.progress, first.triggerKeys)]);
+    expect(file).not.toMatch(/secret-[abc]/);
+
+    // Planned secrets live only in memory: after a restart the signed step waits for its own
+    // destination's secret again instead of being sent unsigned.
+    const created = await runWith(first.progress, ready(envA), (_, input) =>
+      input.step.type === "createBot" ? result(input, "applied") : null,
+    );
+    const view = botMutationView(
+      restarted(asChange(created, first.triggerKeys)).progress,
+      ready(envA),
+    );
+    expect(view.hosts[0]?.steps[1]?.state).toEqual({ kind: "pending", hold: "needs_credential" });
+    const header = newBotTriggerForHost(signed, webhook, envA);
+    expect(header).toMatchObject({ signatureEnabled: true, signatureSecret: "secret-a" });
+  });
+
+  it("asks cloud-any destinations of one signed trigger for matching secrets", () => {
+    const webhook = trigger("hook", { name: "Hook", mode: "webhook" });
+    let draft = setNewBotTriggerSigned(
+      {
+        ...newDraft(),
+        hosts: newDraft()
+          .hosts.slice(0, 2)
+          .map((host) => ({ ...host, cloudMode: "any" })),
+        triggers: [webhook],
+      },
+      "hook",
+      true,
+    );
+    draft = setNewBotTriggerSecret(draft, "hook", envA, "one");
+    draft = setNewBotTriggerSecret(draft, "hook", envB, "two");
+    expect(newBotIssues(draft, contexts(envA, envB), { nowMs: NOW, resolve: mFallback })).toEqual([
+      { kind: "secret_mismatch", triggerId: "hook" },
+    ]);
+  });
+
+  it("rebuilds trigger drafts that save exactly the recorded definition", () => {
+    const definitions = [
+      { type: "interval", everyMs: 90_000 },
+      { type: "interval", everyMs: 7_200_000 },
+      { type: "fixed_time", timeOfDay: "07:30", weekdays: [1, 3] },
+      { type: "fixed_time", timeOfDay: "07:30" },
+      { type: "once", runAt: "2030-03-04T05:06:00.000Z" },
+      {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "refs/heads/main",
+        cooldownSeconds: 60,
+        delaySeconds: 90,
+      },
+      { type: "event", event: "host.disk.low" },
+      {
+        type: "webhook",
+        signature: { header: "x-signature", encoding: "base64", prefix: "" },
+        maxDeliveryAgeMinutes: 15,
+        dedupe: { replayKey: "{{headers.x-id}}" },
+        filters: [{ path: "body.ref", op: "equals", value: "refs/heads/main" }],
+      },
+      { type: "webhook" },
+    ] as const;
+    for (const [index, schedule] of definitions.entries()) {
+      const id = ScheduledTaskId.make(`t-${index}`);
+      const definition = {
+        title: `T ${index}`,
+        prompt: "Do it",
+        enabled: index % 2 === 0,
+        schedule,
+      };
+      const restored = botTriggerDraftFromDefinition(definition, id, NOW);
+      const host = {
+        ...newDraft(),
+        triggers: [restored.trigger],
+        signed: restored.signed ? { [id]: true } : {},
+        secrets: restored.signed ? { [id]: { [envA]: "s3cret" } } : {},
+      };
+      const expected =
+        schedule.type === "webhook" && "signature" in schedule
+          ? {
+              ...definition,
+              schedule: { ...schedule, signature: { ...schedule.signature, secret: "s3cret" } },
+            }
+          : definition;
+      expect(
+        botTriggerDefinition(newBotTriggerForHost(host, restored.trigger, envA), definition.title),
+      ).toEqual(expected);
+    }
+  });
+
+  it("splits a partly saved local trigger and never a cloud-any one", async () => {
+    const { change } = await abc();
+    const corrected = applyNewBotProgress(draft(), change);
+    const split = splitNewBotTrigger(corrected, "nightly", ScheduledTaskId.make("nightly-2"))!;
+
+    expect(split.targets).toMatchObject({ nightly: [envA], "nightly-2": [envB, envC] });
+    expect(pendingNewBotHosts(split).map((host) => host.environmentId)).toEqual([envB, envC]);
+    expect(splitNewBotTrigger(corrected, "missing", ScheduledTaskId.make("x"))).toBeNull();
+    const cloudAny = {
+      ...corrected,
+      hosts: corrected.hosts.map((host) => ({ ...host, cloudMode: "any" as const })),
+    };
+    expect(splitNewBotTrigger(cloudAny, "nightly", ScheduledTaskId.make("x"))).toBeNull();
+  });
+});
+
+describe("Nitro Bot write gates", () => {
+  const catalog = (mutationVersion?: number): ScheduledTaskListResult => ({
+    tasks: [],
+    botFeatures: {
+      skills: true,
+      cloud: false,
+      ...(mutationVersion === undefined ? {} : { mutationVersion }),
+    },
+  });
+  const access = (input: {
+    connected: boolean;
+    canMutate: boolean;
+    catalog?: ScheduledTaskListResult;
+  }) =>
+    botWriteAccess(
+      botMutationDestination({ environmentId: envA, ...input, catalog: input.catalog }),
+    );
+
+  it("keeps the older commands only for a host whose catalog proves it is old", () => {
+    expect(botWriteAccess(undefined)).toBe("unknown");
+    expect(access({ connected: true, canMutate: true })).toBe("unknown");
+    expect(access({ connected: false, canMutate: true, catalog: catalog() })).toBe("unknown");
+    expect(access({ connected: true, canMutate: true, catalog: catalog() })).toBe("legacy");
+    expect(access({ connected: true, canMutate: false, catalog: catalog() })).toBe("denied");
+    expect(access({ connected: true, canMutate: false, catalog: catalog(1) })).toBe("denied");
+    expect(access({ connected: true, canMutate: true, catalog: catalog(1) })).toBe("guarded");
+  });
+
+  it("offers only ready destinations for a new Bot", () => {
+    const base = { connected: true, outdated: false, configLoaded: true, canMutate: true };
+    expect(newBotHostStatus({ ...base, catalog: catalog(1) })).toBe("ready");
+    expect(newBotHostStatus({ ...base, catalog: null })).toBe("loading");
+    expect(newBotHostStatus({ ...base, configLoaded: false, catalog: catalog(1) })).toBe("loading");
+    expect(newBotHostStatus({ ...base, catalog: catalog() })).toBe("unsupported");
+    expect(newBotHostStatus({ ...base, canMutate: false, catalog: catalog(1) })).toBe("denied");
+    expect(newBotHostStatus({ ...base, connected: false, catalog: catalog(1) })).toBe("offline");
+  });
+
+  it("holds removal while a run is live or queued", () => {
+    expect(botInstallationRunning({ active: 0, queued: 0 }, [])).toBe(false);
+    expect(botInstallationRunning({ active: 1, queued: 0 }, [])).toBe(true);
+    expect(botInstallationRunning({ active: 0, queued: 2 }, [])).toBe(true);
+    expect(botInstallationRunning(undefined, [{ lastRunStatus: "running" }])).toBe(true);
+  });
+
+  it("pauses and resumes through the stored trigger, keeping its signature", () => {
+    const task = (schedule: ScheduledTask["schedule"], extra?: Partial<ScheduledTask>) =>
+      ({
+        id: ScheduledTaskId.make("t"),
+        botId: "scout",
+        title: "Nightly",
+        prompt: "Check",
+        enabled: true,
+        schedule,
+        projectId: ProjectId.make("project-a"),
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "m" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: "2026-10-22T00:00:00.000Z",
+        updatedAt: "2026-10-22T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+        revision: 4,
+        ...extra,
+      }) satisfies ScheduledTask;
+
+    expect(botTriggerToggleDefinition(task({ type: "interval", everyMs: 3_600_000 }))).toEqual({
+      title: "Nightly",
+      prompt: "Check",
+      enabled: false,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+    });
+    expect(
+      botTriggerToggleDefinition(
+        task(
+          {
+            type: "webhook",
+            signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+          },
+          { webhook: { path: "/hooks/t", url: null, hasSecret: true } },
+        ),
+      )?.schedule,
+    ).toEqual({ type: "webhook" });
+    // A stored schedule that would be rewritten keeps the plain enable command.
+    expect(
+      botTriggerToggleDefinition(
+        task({ type: "fixed_time", timeOfDay: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }),
+      ),
+    ).toBeNull();
   });
 });

@@ -18,22 +18,28 @@ import type { Theme } from "../../../ui/theme.ts";
 import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, ConfirmRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
 import { showAlert } from "../../../ui/uikit.ts";
+import { randomUUID } from "../../../platform/native.ts";
 import {
+  applyNewBotProgress,
   botChangeInScope,
   botRemovalRequest,
   type BotInstallationRef,
   botChangeSettled,
   botChangeStepRows,
   botChangeSummary,
-  newBotDraftFromRefused,
-  refusedCreateHosts,
+  isNewBotPlan,
+  newBotDraftFromChange,
   type BotChangeTone,
 } from "./botChanges.logic.ts";
 import {
   discardBotChange,
+  readBotChange,
+  readBotChangeHosts,
   retryBotChange,
+  setBotChangeCredential,
   submitBotChange,
   useBotChange,
+  useBotChangeCredentials,
   useBotChangeHosts,
   useBotChanges,
   type BotChangeRun,
@@ -43,8 +49,10 @@ import {
   createNewBotDraft,
   draftForPlan,
   linkPlanToDraft,
+  plansForDraft,
   updateNewBotDraft,
 } from "./botNewState.ts";
+import { BotSecretRow } from "./BotSecretRow.tsx";
 import type { BotsNavigation } from "./botNavigation.ts";
 
 export function botChangeToneColor(theme: Theme, tone: BotChangeTone): ColorValue {
@@ -97,7 +105,6 @@ export async function confirmBotRemoval(input: {
   readonly name: string;
   readonly installations: readonly BotInstallationRef[];
   readonly labels: readonly string[];
-  readonly destinations: readonly BotMutationDestination[];
   /** Installations of this Bot that stay, named so the scope of the removal is explicit. */
   readonly keeping: readonly string[];
 }): Promise<void> {
@@ -127,10 +134,15 @@ export async function confirmBotRemoval(input: {
     ],
   );
   if (choice !== 1) return;
+  // Connection and grant may have changed while the confirmation was open; the host still
+  // refuses any installation that moved past its confirmed revision.
+  const destinations: readonly BotMutationDestination[] = readBotChangeHosts(
+    input.installations.map((installation) => installation.environmentId),
+  ).map((host) => host.destination);
   const run = await submitBotChange({
     request: botRemovalRequest(input.logicalBotId, input.installations),
     label: input.name,
-    destinations: input.destinations,
+    destinations,
   });
   const opened = run.kind === "ran" || run.kind === "storage" ? run.change : null;
   if (opened !== null) {
@@ -159,6 +171,7 @@ export function BotChangeScreen() {
   const navigation = useNavigation<BotsNavigation>();
   const { planId } = useRoute().params as SettingsRoutes["BotChange"];
   const { change, finished, running } = useBotChange(planId);
+  const credentials = useBotChangeCredentials(planId);
   const { environments } = useBotFleet();
   const labelOf = useEnvironmentLabel();
   const scope = new Set(environments.map((entry) => entry.environmentId));
@@ -176,33 +189,40 @@ export function BotChangeScreen() {
     );
   }
   const destinations = hosts.map((host) => host.destination);
-  const view = botMutationView(change.progress, destinations);
-  const refusedCreates = new Set(refusedCreateHosts(change.progress));
+  const view = botMutationView(change.progress, destinations, credentials);
   const uncertain = view.hosts.some((host) =>
     host.steps.some((step) => step.state.kind === "uncertain"),
   );
+  const settled = botChangeSettled(view);
+  // A New Bot change is corrected in its draft, rebuilt from this change after a restart.
+  const correctable =
+    view.needsReview && (draftForPlan(planId) !== null || isNewBotPlan(change.progress.plan));
 
   const retry = async () => {
     const run = await retryBotChange(planId, destinations);
     setNotice(botChangeRunNotice(run, m) || null);
   };
-  const correctCreate = () => {
+  const correct = () => {
+    // Only a settled change is corrected, so nothing still sending is planned a second time.
+    if (!settled) return;
     let key = draftForPlan(planId);
     if (key === null) {
-      const seed = newBotDraftFromRefused(change.progress, "");
+      const seed = newBotDraftFromChange(change, {
+        key: "",
+        nowMs: Date.now(),
+        newId: randomUUID,
+      });
       if (seed === null) return;
       const { key: _key, ...rest } = seed;
       key = createNewBotDraft(rest);
       linkPlanToDraft(planId, key);
     } else {
-      // Only refused destinations are planned again; one still waiting keeps its own step.
-      updateNewBotDraft(key, (draft) => ({
-        ...draft,
-        hosts: draft.hosts.filter(
-          (host) =>
-            refusedCreates.has(host.environmentId) || draft.created.includes(host.environmentId),
-        ),
-      }));
+      const draftKey = key;
+      for (const linked of plansForDraft(draftKey)) {
+        const older = readBotChange(linked);
+        if (older !== null)
+          updateNewBotDraft(draftKey, (draft) => applyNewBotProgress(draft, older));
+      }
     }
     navigation.push("BotNew", { draftKey: key });
   };
@@ -236,9 +256,8 @@ export function BotChangeScreen() {
           (catalog?.tasks ?? []).map((task) => [task.id as string, task.title]),
         );
         const rows = botChangeStepRows(host, steps, titles, m);
-        const parentRefused = refusedCreates.has(host.environmentId);
         const triggerRefused =
-          !parentRefused &&
+          !correctable &&
           rows.some(
             (row) =>
               row.state.kind === "conflict" ||
@@ -267,13 +286,18 @@ export function BotChangeScreen() {
                 </Text>
               </View>
             ))}
-            {parentRefused && !finished ? (
-              <ActionRow
-                icon="pencil"
-                title={m(msg`Edit and create on ${{ host: label }}`)}
-                onPress={correctCreate}
-              />
-            ) : null}
+            {rows.map((row) =>
+              (row.state.kind === "pending" || row.state.kind === "uncertain") &&
+              (row.state.hold === "needs_credential" || row.state.hold === "mirror_mismatch") ? (
+                <BotSecretRow
+                  key={`secret:${row.key}`}
+                  title={m(msg`Signing secret · ${{ step: row.title }}`)}
+                  entered={credentials.has(row.key)}
+                  disabled={running}
+                  onEntered={(secret) => setBotChangeCredential(planId, row.key, { secret })}
+                />
+              ) : null,
+            )}
             {triggerRefused && !finished ? (
               <ActionRow
                 icon="pencil"
@@ -292,6 +316,25 @@ export function BotChangeScreen() {
         );
       })}
 
+      {correctable && !finished ? (
+        settled ? (
+          <GroupedSection
+            footer={m(
+              msg(
+                "Saved steps are not sent again. Signing secrets are entered again for each environment.",
+              ),
+            )}
+          >
+            <ActionRow
+              icon="pencil"
+              title={m(msg("Fix refused steps and save again"))}
+              onPress={correct}
+            />
+          </GroupedSection>
+        ) : (
+          <Note>{m(msg("Retry the waiting steps first, then fix the refused ones."))}</Note>
+        )
+      ) : null}
       {finished ? (
         <View layout={{ paddingLeft: 4, paddingRight: 4 }}>
           <Button

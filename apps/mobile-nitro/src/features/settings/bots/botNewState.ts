@@ -12,7 +12,9 @@ import { serverEnvironment } from "../../../state/server.ts";
 import { environmentProjects } from "../../../state/threads.ts";
 import { scheduledTaskDefaultModel } from "../scheduledTaskDraft.ts";
 import {
-  botMutationsSupported,
+  emptyNewBotDraft,
+  newBotHostStatus,
+  type NewBotHostStatus,
   type NewBotDraft,
   type NewBotHostContext,
   type NewBotHostDraft,
@@ -30,18 +32,7 @@ const draftByPlan = new Map<string, string>();
 
 export function createNewBotDraft(seed?: Omit<NewBotDraft, "key">): string {
   const key = randomUUID();
-  const draft: NewBotDraft = seed
-    ? { ...seed, key }
-    : {
-        key,
-        logicalBotId: randomUUID(),
-        name: "",
-        instructions: "",
-        enabled: false,
-        hosts: [],
-        triggers: [],
-        created: [],
-      };
+  const draft: NewBotDraft = seed ? { ...seed, key } : emptyNewBotDraft(key, randomUUID());
   const next = new Map(appAtomRegistry.get(draftsAtom));
   next.set(key, draft);
   appAtomRegistry.set(draftsAtom, next);
@@ -102,14 +93,6 @@ export function draftForPlan(planId: string): string | null {
   return key !== undefined && readNewBotDraft(key) !== null ? key : null;
 }
 
-export type NewBotHostStatus =
-  | "ready"
-  | "offline"
-  | "loading"
-  | "outdated"
-  | "unsupported"
-  | "denied";
-
 export interface NewBotCandidate {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -135,12 +118,13 @@ function hostStatus(
   config: ServerConfig | null,
   host: BotChangeHost | undefined,
 ): NewBotHostStatus {
-  if (!connected) return "offline";
-  if (needsBotHostUpdate(config?.environment.databaseMigration)) return "outdated";
-  if (host?.catalog == null || config === null) return "loading";
-  if (!botMutationsSupported(host.catalog)) return "unsupported";
-  if (!host.destination.canMutate) return "denied";
-  return "ready";
+  return newBotHostStatus({
+    connected: connected && host?.destination.connected === true,
+    outdated: needsBotHostUpdate(config?.environment.databaseMigration),
+    configLoaded: config !== null,
+    canMutate: host?.destination.canMutate === true,
+    catalog: host?.catalog ?? null,
+  });
 }
 
 /** Pinned first, then the rest; archived projects are left out. */

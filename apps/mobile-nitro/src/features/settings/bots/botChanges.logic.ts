@@ -5,6 +5,8 @@ import {
   type BotMutationDestination,
   type BotMutationHold,
   type BotMutationHostPlan,
+  type BotMutationHostRequest,
+  type BotMutationPlan,
   type BotMutationPlannedStep,
   type BotMutationPlanIssue,
   type BotMutationProgress,
@@ -16,13 +18,19 @@ import {
 } from "@t3tools/client-runtime/bot-mutations";
 import type { BotTriggerPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import {
+  BOT_EVENT_DELAY_UNIT_SECONDS,
   botTriggerScheduleFromDraft,
+  createEmptyBotTriggerDraft,
   formatBotTriggerForecastSlot,
+  intervalFromEveryMs,
   reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
+  taskToBotTriggerDraft,
+  toLocalDateTimeInput,
   validateBotTriggerDraft,
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { webhookFilterDrafts } from "@t3tools/client-runtime/scheduled-task-webhook";
 import {
   BOT_MUTATION_VERSION,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -31,7 +39,8 @@ import {
   type ModelSelection,
   type ProjectId,
   type RuntimeMode,
-  type ScheduledTaskId,
+  ScheduledTaskId,
+  type ScheduledTask,
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertSchedule,
   type UltraBot,
@@ -58,6 +67,8 @@ export interface BotChange {
   readonly label: string;
   readonly createdAt: number;
   readonly progress: BotMutationProgress;
+  /** New Bot draft trigger IDs by operation, so a restart can rebuild a correction exactly. */
+  readonly triggerKeys?: Readonly<Record<string, string>> | undefined;
 }
 
 const StoredChange = Schema.Struct({
@@ -65,6 +76,7 @@ const StoredChange = Schema.Struct({
   label: Schema.String,
   createdAt: Schema.Number,
   progress: Schema.String,
+  triggerKeys: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const decodeFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -81,6 +93,7 @@ export function encodeBotChangesFile(changes: Iterable<BotChange>): string {
       label: change.label,
       createdAt: change.createdAt,
       progress: encodeBotMutationProgress(change.progress),
+      ...(change.triggerKeys === undefined ? {} : { triggerKeys: change.triggerKeys }),
     })),
   });
 }
@@ -104,6 +117,7 @@ export function decodeBotChangesFile(text: string | undefined): readonly BotChan
       label: stored.value.label,
       createdAt: stored.value.createdAt,
       progress,
+      ...(stored.value.triggerKeys === undefined ? {} : { triggerKeys: stored.value.triggerKeys }),
     });
   }
   return changes;
@@ -127,6 +141,62 @@ export function botChangeSettled(view: BotMutationView): boolean {
 export function botMutationsSupported(catalog: ScheduledTaskListResult | null | undefined) {
   return (catalog?.botFeatures?.mutationVersion ?? 0) >= BOT_MUTATION_VERSION;
 }
+
+/**
+ * How this client may write a Bot on one host right now. The older unguarded commands apply only
+ * when a loaded catalog proves the host predates reviewed changes; an unloaded one waits.
+ */
+export type BotWriteAccess = "guarded" | "legacy" | "denied" | "unknown";
+
+export function botWriteAccess(destination: BotMutationDestination | undefined): BotWriteAccess {
+  if (destination === undefined || !destination.connected) return "unknown";
+  if (!destination.canMutate) return "denied";
+  if (destination.legacy === true) return "legacy";
+  return (destination.mutationVersion ?? 0) >= BOT_MUTATION_VERSION ? "guarded" : "unknown";
+}
+
+export function botWriteAccessText(
+  access: Exclude<BotWriteAccess, "guarded" | "legacy">,
+  resolve: MessageResolver = mFallback,
+): string {
+  return access === "denied"
+    ? resolve(msg("You can’t change Bots on this environment"))
+    : resolve(msg("This environment’s Bots are not loaded yet. Reconnect and try again."));
+}
+
+/** A live run or queued request on this installation; removing it now would cut that off. */
+export function botInstallationRunning(
+  live: { readonly active: number; readonly queued: number } | undefined,
+  triggers: readonly Pick<ScheduledTask, "lastRunStatus">[],
+): boolean {
+  return (
+    (live?.active ?? 0) + (live?.queued ?? 0) > 0 ||
+    triggers.some((trigger) => trigger.lastRunStatus === "running")
+  );
+}
+
+/**
+ * The stored trigger with only `enabled` flipped, for a revision-checked pause or resume. Untouched
+ * webhook settings, including its secret, are kept by omission. Null when the stored schedule does
+ * not round-trip exactly, so the caller keeps the plain enable command.
+ */
+export function botTriggerToggleDefinition(task: ScheduledTask): BotTriggerDefinition | null {
+  const schedule = botTriggerScheduleFromDraft(
+    { ...taskToBotTriggerDraft(task), enabled: !task.enabled },
+    { liveTask: task },
+  );
+  if (schedule === null || task.title.trim() === "") return null;
+  if (schedule.type !== "webhook" && canonicalJson(schedule) !== canonicalJson(task.schedule))
+    return null;
+  return { title: task.title, prompt: task.prompt, enabled: !task.enabled, schedule };
+}
+
+const canonicalJson = (value: unknown) =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    inner !== null && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([left], [right]) => (left < right ? -1 : 1)))
+      : inner,
+  );
 
 // ── Presentation ────────────────────────────────────────────────────────────
 
@@ -330,6 +400,14 @@ export interface NewBotHostDraft {
   readonly cloudMode: NewBotCloudMode;
 }
 
+/** A destination that already has this Bot, at the revision its creation returned. */
+export interface NewBotCreated {
+  readonly environmentId: EnvironmentId;
+  readonly botRevision: number;
+}
+
+type ById<T> = Readonly<Record<string, T>>;
+
 export interface NewBotDraft {
   readonly key: string;
   /** Planned once, so every destination and every retry names the same logical Bot. */
@@ -337,10 +415,63 @@ export interface NewBotDraft {
   readonly name: string;
   readonly instructions: string;
   readonly enabled: boolean;
+  /** Destinations with work left. A created one only takes the triggers it still lacks. */
   readonly hosts: readonly NewBotHostDraft[];
+  /** Shared trigger settings. Signing is per destination: `signed` and `secrets`. */
   readonly triggers: readonly BotTriggerDraft[];
-  /** Destinations an earlier submission already created this Bot on; never planned again. */
-  readonly created: readonly EnvironmentId[];
+  /** Never planned to create again; their later triggers name this revision. */
+  readonly created: readonly NewBotCreated[];
+  /** Trigger IDs each destination already saved, by draft trigger ID then environment. */
+  readonly saved: ById<ById<ScheduledTaskId>>;
+  /** Cloud-any mirror IDs already planned, by draft trigger ID, so corrections keep them. */
+  readonly mirrors: ById<ScheduledTaskId>;
+  /** Destinations a trigger is limited to; absent means every destination. */
+  readonly targets: ById<readonly EnvironmentId[]>;
+  /** Webhook triggers that check a signature. The header settings live on the trigger. */
+  readonly signed: ById<boolean>;
+  /** Signing secrets by draft trigger ID then environment. In memory only, never copied. */
+  readonly secrets: ById<ById<string>>;
+}
+
+export function emptyNewBotDraft(key: string, logicalBotId: string): NewBotDraft {
+  return {
+    key,
+    logicalBotId,
+    name: "",
+    instructions: "",
+    enabled: false,
+    hosts: [],
+    triggers: [],
+    created: [],
+    saved: {},
+    mirrors: {},
+    targets: {},
+    signed: {},
+    secrets: {},
+  };
+}
+
+export type NewBotHostStatus =
+  | "ready"
+  | "offline"
+  | "loading"
+  | "outdated"
+  | "unsupported"
+  | "denied";
+
+/** Whether a destination can take a new Bot now; only `ready` ones can be chosen. */
+export function newBotHostStatus(input: {
+  readonly connected: boolean;
+  readonly outdated: boolean;
+  readonly configLoaded: boolean;
+  readonly canMutate: boolean;
+  readonly catalog: ScheduledTaskListResult | null;
+}): NewBotHostStatus {
+  if (!input.connected) return "offline";
+  if (input.outdated) return "outdated";
+  if (input.catalog === null || !input.configLoaded) return "loading";
+  if (!botMutationsSupported(input.catalog)) return "unsupported";
+  return input.canMutate ? "ready" : "denied";
 }
 
 /** What a destination allows, read from its live config and catalog. */
@@ -365,12 +496,190 @@ export type NewBotIssue =
       readonly triggerId: ScheduledTaskId;
       readonly message: string;
     }
+  | {
+      readonly kind: "secret";
+      readonly environmentId: EnvironmentId;
+      readonly triggerId: ScheduledTaskId;
+    }
+  /** Cloud-any destinations of one signed trigger were given different secrets. */
+  | { readonly kind: "secret_mismatch"; readonly triggerId: ScheduledTaskId }
   | { readonly kind: "plan"; readonly issue: BotMutationPlanIssue };
 
-/** Destinations this submission plans: chosen, and not already created by an earlier one. */
+export function newBotCreatedRevision(
+  draft: Pick<NewBotDraft, "created">,
+  environmentId: EnvironmentId,
+): number | undefined {
+  return draft.created.find((entry) => entry.environmentId === environmentId)?.botRevision;
+}
+
+/** Destinations that should get this trigger, saved or not. */
+export function newBotTriggerHosts(
+  draft: Pick<NewBotDraft, "hosts" | "targets">,
+  triggerId: string,
+): readonly EnvironmentId[] {
+  const chosen = draft.hosts.map((host) => host.environmentId);
+  const limit = draft.targets[triggerId];
+  return limit === undefined ? chosen : chosen.filter((id) => limit.includes(id));
+}
+
+/** Triggers this destination still needs, in draft order. */
+export function newBotTriggersFor(
+  draft: NewBotDraft,
+  environmentId: EnvironmentId,
+): readonly BotTriggerDraft[] {
+  return draft.triggers.filter(
+    (trigger) =>
+      newBotTriggerHosts(draft, trigger.id).includes(environmentId) &&
+      draft.saved[trigger.id]?.[environmentId] === undefined,
+  );
+}
+
+/** Destinations this submission plans: no Bot yet, or a Bot still missing a trigger. */
 export function pendingNewBotHosts(draft: NewBotDraft): readonly NewBotHostDraft[] {
-  const created = new Set(draft.created);
-  return draft.hosts.filter((host) => !created.has(host.environmentId));
+  return draft.hosts.filter(
+    (host) =>
+      newBotCreatedRevision(draft, host.environmentId) === undefined ||
+      newBotTriggersFor(draft, host.environmentId).length > 0,
+  );
+}
+
+/** Destinations whose Bot this submission creates; only these take project and model. */
+export function uncreatedNewBotHosts(draft: NewBotDraft): readonly NewBotHostDraft[] {
+  return draft.hosts.filter(
+    (host) => newBotCreatedRevision(draft, host.environmentId) === undefined,
+  );
+}
+
+/** A trigger any destination saved is fixed: every other copy must match it. */
+export function newBotTriggerEditable(draft: NewBotDraft, triggerId: string): boolean {
+  return Object.keys(draft.saved[triggerId] ?? {}).length === 0;
+}
+
+export function newBotTriggerSigned(draft: NewBotDraft, trigger: BotTriggerDraft): boolean {
+  return trigger.mode === "webhook" && draft.signed[trigger.id] === true;
+}
+
+/** The trigger as one destination saves it, with only that destination's secret. */
+export function newBotTriggerForHost(
+  draft: NewBotDraft,
+  trigger: BotTriggerDraft,
+  environmentId: EnvironmentId,
+): BotTriggerDraft {
+  const signed = newBotTriggerSigned(draft, trigger);
+  return normalizeFriendlyBotTrigger({
+    ...trigger,
+    signatureEnabled: signed,
+    savedSignatureEnabled: false,
+    signatureTouched: signed,
+    signatureSecret: signed ? (draft.secrets[trigger.id]?.[environmentId] ?? "") : "",
+    hasStoredSecret: false,
+  });
+}
+
+/** Drops a destination's own copy of a secret; it is never moved to another destination. */
+function withoutSecretsOutside(
+  secrets: ById<ById<string>>,
+  keep: (triggerId: string, environmentId: string) => boolean,
+): ById<ById<string>> {
+  return Object.fromEntries(
+    Object.entries(secrets).map(([triggerId, byHost]) => [
+      triggerId,
+      Object.fromEntries(
+        Object.entries(byHost).filter(([environmentId]) => keep(triggerId, environmentId)),
+      ),
+    ]),
+  );
+}
+
+export function toggleNewBotHost(draft: NewBotDraft, host: NewBotHostDraft): NewBotDraft {
+  const { environmentId } = host;
+  if (newBotCreatedRevision(draft, environmentId) !== undefined) return draft;
+  if (draft.hosts.some((entry) => entry.environmentId === environmentId))
+    return {
+      ...draft,
+      hosts: draft.hosts.filter((entry) => entry.environmentId !== environmentId),
+      secrets: withoutSecretsOutside(draft.secrets, (_, id) => id !== environmentId),
+    };
+  return { ...draft, hosts: [...draft.hosts, host] };
+}
+
+export function setNewBotTriggerSigned(
+  draft: NewBotDraft,
+  triggerId: string,
+  signed: boolean,
+): NewBotDraft {
+  if (!newBotTriggerEditable(draft, triggerId)) return draft;
+  const { [triggerId]: _dropped, ...secrets } = draft.secrets;
+  return {
+    ...draft,
+    signed: { ...draft.signed, [triggerId]: signed },
+    ...(signed ? {} : { secrets }),
+  };
+}
+
+export function setNewBotTriggerSecret(
+  draft: NewBotDraft,
+  triggerId: string,
+  environmentId: EnvironmentId,
+  secret: string,
+): NewBotDraft {
+  return {
+    ...draft,
+    secrets: {
+      ...draft.secrets,
+      [triggerId]: { ...draft.secrets[triggerId], [environmentId]: secret.trim() },
+    },
+  };
+}
+
+/** Removes a trigger from destinations still waiting for it; saved copies stay. */
+export function removeNewBotTrigger(draft: NewBotDraft, triggerId: string): NewBotDraft {
+  const saved = Object.keys(draft.saved[triggerId] ?? {}) as EnvironmentId[];
+  const secrets = withoutSecretsOutside(draft.secrets, (id) => id !== triggerId);
+  if (saved.length === 0)
+    return {
+      ...draft,
+      triggers: draft.triggers.filter((trigger) => trigger.id !== triggerId),
+      secrets,
+    };
+  return { ...draft, targets: { ...draft.targets, [triggerId]: saved }, secrets };
+}
+
+/**
+ * Moves the destinations still waiting for a partly saved trigger into a new, editable copy, so
+ * a refused one can be corrected without touching saved ones. Cloud-any copies must match their
+ * mirror exactly and are never split.
+ */
+export function splitNewBotTrigger(
+  draft: NewBotDraft,
+  triggerId: string,
+  newId: ScheduledTaskId,
+): NewBotDraft | null {
+  const trigger = draft.triggers.find((entry) => entry.id === triggerId);
+  if (trigger === undefined || newBotTriggerEditable(draft, triggerId)) return null;
+  const hosts = newBotTriggerHosts(draft, triggerId);
+  const saved = draft.saved[triggerId] ?? {};
+  const waiting = hosts.filter((id) => saved[id] === undefined);
+  const cloudAny = (id: EnvironmentId) =>
+    draft.hosts.find((host) => host.environmentId === id)?.cloudMode === "any";
+  if (waiting.length === 0 || waiting.some(cloudAny)) return null;
+  const secrets = draft.secrets[triggerId] ?? {};
+  return {
+    ...draft,
+    triggers: [...draft.triggers, { ...trigger, id: newId, persisted: false, dirty: true }],
+    targets: {
+      ...draft.targets,
+      [triggerId]: hosts.filter((id) => saved[id] !== undefined),
+      [newId]: waiting,
+    },
+    signed: { ...draft.signed, [newId]: draft.signed[triggerId] === true },
+    secrets: {
+      ...withoutSecretsOutside(draft.secrets, (id) => id !== triggerId),
+      [newId]: Object.fromEntries(
+        Object.entries(secrets).filter(([id]) => waiting.includes(id as EnvironmentId)),
+      ),
+    },
+  };
 }
 
 /** One title per trigger, the same on every destination so cloud mirrors match exactly. */
@@ -401,9 +710,10 @@ export function newBotIssues(
   options: { readonly nowMs: number; readonly resolve: MessageResolver },
 ): readonly NewBotIssue[] {
   const issues: NewBotIssue[] = [];
-  if (draft.name.trim() === "") issues.push({ kind: "name" });
-  if (draft.instructions.trim() === "") issues.push({ kind: "instructions" });
   const hosts = pendingNewBotHosts(draft);
+  const creates = uncreatedNewBotHosts(draft).length > 0;
+  if (draft.name.trim() === "") issues.push({ kind: "name" });
+  if (creates && draft.instructions.trim() === "") issues.push({ kind: "instructions" });
   if (hosts.length === 0) issues.push({ kind: "hosts" });
   for (const host of hosts) {
     const context = contexts.get(host.environmentId);
@@ -411,14 +721,21 @@ export function newBotIssues(
       issues.push({ kind: "unavailable", environmentId: host.environmentId });
       continue;
     }
-    if (host.projectId === null || !context.projectIds.has(host.projectId))
-      issues.push({ kind: "project", environmentId: host.environmentId });
-    if (host.modelSelection === null)
-      issues.push({ kind: "model", environmentId: host.environmentId });
-    if (host.cloudMode !== "local" && !context.cloud)
-      issues.push({ kind: "cloud", environmentId: host.environmentId });
-    for (const trigger of draft.triggers) {
-      const message = validateBotTriggerDraft(normalizeFriendlyBotTrigger(trigger), {
+    if (newBotCreatedRevision(draft, host.environmentId) === undefined) {
+      if (host.projectId === null || !context.projectIds.has(host.projectId))
+        issues.push({ kind: "project", environmentId: host.environmentId });
+      if (host.modelSelection === null)
+        issues.push({ kind: "model", environmentId: host.environmentId });
+      if (host.cloudMode !== "local" && !context.cloud)
+        issues.push({ kind: "cloud", environmentId: host.environmentId });
+    }
+    for (const trigger of newBotTriggersFor(draft, host.environmentId)) {
+      const forHost = newBotTriggerForHost(draft, trigger, host.environmentId);
+      if (forHost.signatureEnabled && forHost.signatureSecret === "") {
+        issues.push({ kind: "secret", environmentId: host.environmentId, triggerId: trigger.id });
+        continue;
+      }
+      const message = validateBotTriggerDraft(forHost, {
         offersOnce: context.offersOnce,
         webhookDenial: context.webhookDenial,
         nowMs: options.nowMs,
@@ -432,6 +749,19 @@ export function newBotIssues(
           message,
         });
     }
+  }
+  // The cloud refuses mirrors signed with different secrets; each host still types its own.
+  for (const trigger of draft.triggers) {
+    if (!newBotTriggerSigned(draft, trigger)) continue;
+    const entered = hosts
+      .filter(
+        (host) =>
+          host.cloudMode === "any" &&
+          newBotTriggersFor(draft, host.environmentId).some((entry) => entry.id === trigger.id),
+      )
+      .map((host) => draft.secrets[trigger.id]?.[host.environmentId] ?? "")
+      .filter((secret) => secret !== "");
+    if (new Set(entered).size > 1) issues.push({ kind: "secret_mismatch", triggerId: trigger.id });
   }
   return issues;
 }
@@ -449,6 +779,100 @@ export function botTriggerDefinition(
     enabled: normalized.enabled,
     schedule,
   };
+}
+
+/**
+ * A draft trigger that serializes back to `definition`, for a change recovered after a restart.
+ * Signing secrets are not part of a definition here; each destination enters its own again.
+ */
+export function botTriggerDraftFromDefinition(
+  definition: BotTriggerDefinition,
+  id: ScheduledTaskId,
+  nowMs: number,
+): { readonly trigger: BotTriggerDraft; readonly signed: boolean } {
+  const base: BotTriggerDraft = {
+    ...createEmptyBotTriggerDraft(() => id, { nowMs }),
+    name: definition.title,
+    assignment: definition.prompt,
+    enabled: definition.enabled,
+  };
+  const { schedule } = definition;
+  switch (schedule.type) {
+    case "interval": {
+      const interval = intervalFromEveryMs(schedule.everyMs);
+      return {
+        trigger: {
+          ...base,
+          mode: "interval",
+          intervalAmount: interval.amount,
+          intervalUnit: interval.unit,
+          preservedEveryMs: interval.amount === "" ? schedule.everyMs : null,
+        },
+        signed: false,
+      };
+    }
+    case "fixed_time":
+      return {
+        trigger: {
+          ...base,
+          mode: "fixed",
+          timeOfDay: schedule.timeOfDay,
+          weekdays: schedule.weekdays ?? [0, 1, 2, 3, 4, 5, 6],
+        },
+        signed: false,
+      };
+    case "once":
+      return {
+        trigger: {
+          ...base,
+          mode: "once",
+          runAt: toLocalDateTimeInput(new Date(Date.parse(schedule.runAt))),
+          savedRunAt: schedule.runAt,
+        },
+        signed: false,
+      };
+    case "event": {
+      const delay = schedule.delaySeconds ?? 0;
+      const unit = delay % 3600 === 0 ? "hours" : delay % 60 === 0 ? "minutes" : "seconds";
+      return {
+        trigger: {
+          ...base,
+          mode: "event",
+          eventName: schedule.event,
+          eventRef: schedule.ref ?? "",
+          eventCooldownSeconds:
+            schedule.cooldownSeconds === undefined ? "" : String(schedule.cooldownSeconds),
+          eventDelayAmount: delay > 0 ? String(delay / BOT_EVENT_DELAY_UNIT_SECONDS[unit]) : "",
+          eventDelayUnit: delay > 0 ? unit : "minutes",
+        },
+        signed: false,
+      };
+    }
+    case "webhook": {
+      const { signature, dedupe } = schedule;
+      return {
+        trigger: {
+          ...base,
+          mode: "webhook",
+          ...(signature
+            ? {
+                signatureHeader: signature.header,
+                signatureEncoding: signature.encoding,
+                signaturePrefix: signature.prefix,
+              }
+            : {}),
+          maxDeliveryAgeMinutes:
+            schedule.maxDeliveryAgeMinutes == null ? "" : String(schedule.maxDeliveryAgeMinutes),
+          replayKey: dedupe?.replayKey ?? "",
+          coalesceKey: dedupe?.coalesceKey ?? "",
+          coalesceWindowSeconds:
+            dedupe?.coalesceWindowSeconds === undefined ? "" : String(dedupe.coalesceWindowSeconds),
+          filters: webhookFilterDrafts(schedule.filters),
+        },
+        signed: signature != null,
+      };
+    }
+  }
 }
 
 function newBotInstallation(
@@ -474,38 +898,140 @@ function newBotInstallation(
   };
 }
 
+export interface NewBotRequest {
+  readonly request: Omit<BotMutationRequest, "planId">;
+  /** Draft trigger IDs by destination, in the order its trigger steps are planned. */
+  readonly origins: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly keys: readonly string[];
+  }[];
+}
+
 /**
- * The reviewed request: one create per pending destination with its own settings, and every
- * trigger on each. A trigger's draft ID is its cloud-any match key, so mirrors share one ID.
+ * The reviewed request for what is still owed: a create with every trigger for a destination
+ * without the Bot, and only missing triggers, pinned to the creation revision, for one that has
+ * it. A trigger's draft ID is its cloud-any match key; saved mirrors keep their ID.
  */
 export function newBotRequest(
   draft: NewBotDraft,
   titles: ReadonlyMap<ScheduledTaskId, string>,
   contexts: ReadonlyMap<EnvironmentId, NewBotHostContext>,
-): Omit<BotMutationRequest, "planId"> | null {
-  const hosts: BotMutationRequest["hosts"][number][] = [];
+): NewBotRequest | null {
+  const hosts: BotMutationHostRequest[] = [];
+  const origins: { environmentId: EnvironmentId; keys: string[] }[] = [];
   for (const host of pendingNewBotHosts(draft)) {
     const context = contexts.get(host.environmentId);
-    const bot = context === undefined ? null : newBotInstallation(draft, host, context);
-    if (bot === null) return null;
+    if (context === undefined) return null;
+    const owed = newBotTriggersFor(draft, host.environmentId);
     const triggers: { trigger: BotTriggerDefinition; match: string }[] = [];
-    for (const trigger of draft.triggers) {
-      const definition = botTriggerDefinition(trigger, titles.get(trigger.id) ?? "");
+    for (const trigger of owed) {
+      const definition = botTriggerDefinition(
+        newBotTriggerForHost(draft, trigger, host.environmentId),
+        titles.get(trigger.id) ?? "",
+      );
       if (definition === null) return null;
       triggers.push({ trigger: definition, match: trigger.id });
     }
-    hosts.push({ kind: "create", environmentId: host.environmentId, bot, triggers });
+    const botRevision = newBotCreatedRevision(draft, host.environmentId);
+    if (botRevision === undefined) {
+      const bot = newBotInstallation(draft, host, context);
+      if (bot === null) return null;
+      hosts.push({ kind: "create", environmentId: host.environmentId, bot, triggers });
+    } else
+      hosts.push({
+        kind: "triggers",
+        environmentId: host.environmentId,
+        botId: draft.logicalBotId,
+        expectedBotRevision: botRevision,
+        ...(host.cloudMode === "local" ? {} : { cloudMode: host.cloudMode }),
+        changes: triggers.map(({ trigger, match }) => ({ type: "create", trigger, match })),
+      });
+    origins.push({ environmentId: host.environmentId, keys: owed.map((trigger) => trigger.id) });
   }
-  return { logicalBotId: draft.logicalBotId, hosts };
+  return {
+    request: {
+      logicalBotId: draft.logicalBotId,
+      hosts,
+      savedMirrorIds: new Map(
+        Object.entries(draft.mirrors).filter(([key]) =>
+          draft.triggers.some((trigger) => trigger.id === key),
+        ),
+      ),
+    },
+    origins,
+  };
+}
+
+/** Draft trigger IDs by operation, so answers map back to the draft even after a restart. */
+export function newBotStepKeys(
+  plan: BotMutationPlan,
+  origins: NewBotRequest["origins"],
+): Readonly<Record<string, string>> | null {
+  const keys: Record<string, string> = {};
+  for (const origin of origins) {
+    const host = plan.hosts.find((entry) => entry.environmentId === origin.environmentId);
+    const steps = host?.steps.filter((planned) => planned.step.type === "upsertTrigger") ?? [];
+    if (steps.length !== origin.keys.length) return null;
+    steps.forEach((planned, index) => {
+      keys[planned.operationId] = origin.keys[index]!;
+    });
+  }
+  return keys;
+}
+
+const answeredApplied = (progress: BotMutationProgress, operationId: string) => {
+  const record = progress.records.get(operationId);
+  return record?.status === "answered" && record.result.status === "applied" ? record.result : null;
+};
+
+/**
+ * Records what a change applied: each created Bot with its revision, each saved trigger per
+ * destination (its title fixed, so later copies match) and every planned cloud-any mirror ID.
+ * Applying the same progress twice changes nothing.
+ */
+export function applyNewBotProgress(
+  draft: NewBotDraft,
+  change: Pick<BotChange, "progress" | "triggerKeys">,
+): NewBotDraft {
+  const { progress } = change;
+  if (progress.plan.logicalBotId !== draft.logicalBotId) return draft;
+  const created = new Map(draft.created.map((entry) => [entry.environmentId, entry.botRevision]));
+  const saved: Record<string, Record<string, ScheduledTaskId>> = Object.fromEntries(
+    Object.entries(draft.saved).map(([key, byHost]) => [key, { ...byHost }]),
+  );
+  const mirrors: Record<string, ScheduledTaskId> = { ...draft.mirrors };
+  const titles = new Map<string, string>();
+  for (const host of progress.plan.hosts)
+    for (const planned of host.steps) {
+      const applied = answeredApplied(progress, planned.operationId);
+      const { step } = planned;
+      if (step.type === "createBot" && applied?.botRevision !== undefined)
+        created.set(host.environmentId, applied.botRevision);
+      if (step.type !== "upsertTrigger") continue;
+      const key = change.triggerKeys?.[planned.operationId] ?? planned.match;
+      if (key === undefined) continue;
+      if (planned.match !== undefined) mirrors[key] = step.triggerId;
+      if (applied === null) continue;
+      saved[key] = { ...saved[key], [host.environmentId]: step.triggerId };
+      titles.set(key, step.trigger.title);
+    }
+  return {
+    ...draft,
+    created: [...created].map(([environmentId, botRevision]) => ({ environmentId, botRevision })),
+    saved,
+    mirrors,
+    triggers: draft.triggers.map((trigger) => {
+      const title = titles.get(trigger.id);
+      return title === undefined || trigger.name === title ? trigger : { ...trigger, name: title };
+    }),
+  };
 }
 
 /** Destinations whose Bot this change created. */
 export function createdHosts(progress: BotMutationProgress): readonly EnvironmentId[] {
   return progress.plan.hosts.flatMap((host) => {
     const first = host.steps[0];
-    if (first?.step.type !== "createBot") return [];
-    const record = progress.records.get(first.operationId);
-    return record?.status === "answered" && record.result.status === "applied"
+    return first?.step.type === "createBot" && answeredApplied(progress, first.operationId)
       ? [host.environmentId]
       : [];
   });
@@ -523,39 +1049,114 @@ export function refusedCreateHosts(progress: BotMutationProgress): readonly Envi
   });
 }
 
-/** A fresh draft for refused destinations when the original draft did not survive a restart. */
-export function newBotDraftFromRefused(
-  progress: BotMutationProgress,
-  key: string,
+/** Steps of a New Bot change only: creates, and trigger creates pinned to a creation revision. */
+export function isNewBotPlan(plan: BotMutationPlan): boolean {
+  return plan.hosts.every((host) =>
+    host.steps.every(
+      ({ step }, index) =>
+        (step.type === "createBot" && index === 0) ||
+        (step.type === "upsertTrigger" &&
+          step.expectedTriggerRevision === null &&
+          (host.steps[0]?.step.type === "createBot" || step.expectedBotRevision !== undefined)),
+    ),
+  );
+}
+
+/**
+ * The draft that corrects a settled New Bot change, rebuilt from the change alone when the
+ * original draft did not survive a restart. Saved Bots and triggers are recorded so they are
+ * never sent again; refused creates keep their settings and every trigger they would have made,
+ * and refused triggers on created Bots stay owed there. Secrets are entered again.
+ */
+export function newBotDraftFromChange(
+  change: Pick<BotChange, "label" | "progress" | "triggerKeys">,
+  options: { readonly key: string; readonly nowMs: number; readonly newId: () => string },
 ): NewBotDraft | null {
-  const refused = new Set(refusedCreateHosts(progress));
-  const hosts: NewBotHostDraft[] = [];
+  const { progress } = change;
+  const { plan } = progress;
+  if (!isNewBotPlan(plan)) return null;
+  const view = botMutationView(progress, []);
+  if (view.hosts.some((host) => host.steps.some((step) => !isSettledStep(step.state)))) return null;
+  const draft = emptyNewBotDraft(options.key, plan.logicalBotId);
+  const mirrors: Record<string, ScheduledTaskId> = {};
+  const saved: Record<string, ById<ScheduledTaskId>> = {};
   let shared: UltraBot | undefined;
-  for (const host of progress.plan.hosts) {
-    const first = host.steps[0];
-    if (!refused.has(host.environmentId) || first?.step.type !== "createBot") continue;
-    const { bot } = first.step;
-    shared ??= bot;
-    hosts.push({
-      environmentId: host.environmentId,
-      projectId: bot.projectId,
-      modelSelection: bot.modelSelection,
-      runtimeMode: bot.runtimeMode,
-      cloudMode: bot.cloudMode ?? "local",
-    });
+  const hosts: NewBotHostDraft[] = [];
+  const triggers = new Map<string, BotTriggerDraft>();
+  const targets: Record<string, EnvironmentId[]> = {};
+  const signed: Record<string, boolean> = {};
+  const created: NewBotCreated[] = [];
+  const byDefinition = new Map<string, string>();
+  for (const host of plan.hosts) {
+    const first = host.steps[0]?.step;
+    let cloudMode: NewBotCloudMode = host.cloudAny ? "any" : "local";
+    let settings: Pick<NewBotHostDraft, "projectId" | "modelSelection" | "runtimeMode"> = {
+      projectId: null,
+      modelSelection: null,
+      runtimeMode: "approval-required",
+    };
+    if (first?.type === "createBot") {
+      shared ??= first.bot;
+      cloudMode = first.bot.cloudMode ?? "local";
+      settings = {
+        projectId: first.bot.projectId,
+        modelSelection: first.bot.modelSelection,
+        runtimeMode: first.bot.runtimeMode,
+      };
+      const applied = answeredApplied(progress, host.steps[0]!.operationId);
+      if (applied?.botRevision !== undefined)
+        created.push({ environmentId: host.environmentId, botRevision: applied.botRevision });
+    } else if (first?.type === "upsertTrigger" && first.expectedBotRevision !== undefined)
+      created.push({ environmentId: host.environmentId, botRevision: first.expectedBotRevision });
+    let owesWork = !created.some((entry) => entry.environmentId === host.environmentId);
+    for (const planned of host.steps) {
+      const { step } = planned;
+      if (step.type !== "upsertTrigger") continue;
+      const fingerprint = canonicalJson(step.trigger);
+      const key =
+        change.triggerKeys?.[planned.operationId] ??
+        planned.match ??
+        byDefinition.get(fingerprint) ??
+        options.newId();
+      byDefinition.set(fingerprint, key);
+      if (!triggers.has(key)) {
+        const restored = botTriggerDraftFromDefinition(
+          step.trigger,
+          ScheduledTaskId.make(key),
+          options.nowMs,
+        );
+        triggers.set(key, restored.trigger);
+        if (restored.signed) signed[key] = true;
+      }
+      if (planned.match !== undefined) mirrors[key] = step.triggerId;
+      if (answeredApplied(progress, planned.operationId))
+        saved[key] = { ...saved[key], [host.environmentId]: step.triggerId };
+      else {
+        targets[key] = [...(targets[key] ?? []), host.environmentId];
+        owesWork = true;
+      }
+    }
+    if (owesWork) hosts.push({ environmentId: host.environmentId, cloudMode, ...settings });
   }
-  if (shared === undefined) return null;
+  // Only triggers some destination still owes are listed; saved ones stay recorded above.
+  const owed = [...triggers].filter(([key]) => targets[key] !== undefined);
   return {
-    key,
-    logicalBotId: progress.plan.logicalBotId,
-    name: shared.name,
-    instructions: shared.instructions,
-    enabled: shared.enabled,
+    ...draft,
+    name: shared?.name ?? change.label,
+    instructions: shared?.instructions ?? "",
+    enabled: shared?.enabled ?? false,
     hosts,
-    triggers: [],
-    created: createdHosts(progress),
+    created,
+    saved,
+    mirrors,
+    triggers: owed.map(([, trigger]) => trigger),
+    targets: Object.fromEntries(owed.map(([key]) => [key, targets[key]!])),
+    signed: Object.fromEntries(owed.flatMap(([key]) => (signed[key] ? [[key, true]] : []))),
   };
 }
+
+const isSettledStep = (state: BotMutationStepState) =>
+  state.kind !== "pending" && state.kind !== "uncertain";
 
 // ── Removal ─────────────────────────────────────────────────────────────────
 

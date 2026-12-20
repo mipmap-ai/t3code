@@ -11,7 +11,7 @@ import { Icon } from "../../../ui/Icon.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
 import { confirmBotRemoval } from "./BotChangeScreen.tsx";
-import { botInstallationRevision } from "./botChanges.logic.ts";
+import { botInstallationRevision, botInstallationRunning } from "./botChanges.logic.ts";
 import { useBotChangeHosts } from "./botChanges.ts";
 import { BotInstallationActions } from "../ScheduledTasksScreen.tsx";
 import {
@@ -98,7 +98,16 @@ export function BotOverviewScreen() {
       ? null
       : { environmentId: installation.environmentId, botId: installation.botId, revision };
   });
-  const removable = refs.every((ref) => ref !== null) ? refs.filter((ref) => ref !== null) : null;
+  const runningOn = (installation: (typeof installations)[number]) =>
+    botInstallationRunning(
+      installation.runs,
+      changeHosts
+        .find((entry) => entry.destination.environmentId === installation.environmentId)
+        ?.catalog?.tasks.filter((task) => task.botId === installation.botId) ?? [],
+    );
+  const anyRunning = installations.some(runningOn);
+  const removable =
+    !anyRunning && refs.every((ref) => ref !== null) ? refs.filter((ref) => ref !== null) : null;
 
   return (
     <SettingsPage>
@@ -243,6 +252,7 @@ export function BotOverviewScreen() {
                 now={now}
                 logicalBotId={logicalBotId}
                 environmentLabel={label}
+                running={runningOn(installation)}
                 otherLabels={installations
                   .filter((other) => other.environmentId !== installation.environmentId)
                   .map((other) => labelOf(other.environmentId))}
@@ -254,13 +264,15 @@ export function BotOverviewScreen() {
       {installations.length > 1 ? (
         <GroupedSection
           footer={
-            removable === null
-              ? m(
-                  msg(
-                    "To remove it everywhere, every environment here must be online, up to date and let you change Bots.",
-                  ),
-                )
-              : m(msg("Only the environments listed here are changed."))
+            anyRunning
+              ? m(msg("Wait for its runs to finish before removing it everywhere."))
+              : removable === null
+                ? m(
+                    msg(
+                      "To remove it everywhere, every environment here must be online, up to date and let you change Bots.",
+                    ),
+                  )
+                : m(msg("Only the environments listed here are changed."))
           }
         >
           <ActionRow
@@ -277,7 +289,6 @@ export function BotOverviewScreen() {
                 installations: removable,
                 labels: removable.map((entry) => labelOf(entry.environmentId)),
                 keeping: [],
-                destinations: changeHosts.map((host) => host.destination),
               });
             }}
           />
