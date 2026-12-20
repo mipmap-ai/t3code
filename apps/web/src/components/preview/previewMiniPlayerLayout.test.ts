@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   clampPreviewMiniPlayerPosition,
   PREVIEW_MINI_PLAYER_EDGE_GAP,
+  PREVIEW_MINI_PLAYER_TOP_GAP,
   type PreviewMiniPlayerObstacles,
   resizePreviewMiniPlayer,
   resolvePreviewMiniPlayerFrame,
@@ -11,6 +12,7 @@ import {
 const container = { width: 1_000, height: 700 };
 const source = { width: 1_600, height: 1_000 };
 const gap = PREVIEW_MINI_PLAYER_EDGE_GAP;
+const top = PREVIEW_MINI_PLAYER_TOP_GAP;
 const composer = { left: 100, right: 900, height: 150 };
 const obstacles: PreviewMiniPlayerObstacles = { composer, detailsCard: null };
 const tallComposer: PreviewMiniPlayerObstacles = {
@@ -30,7 +32,7 @@ describe("resolvePreviewMiniPlayerFrame", () => {
     ).toMatchObject({ width: 148, height: 320 });
   });
 
-  it("shrinks to the space above the composer without losing the stored width", () => {
+  it("shrinks to the space between the grip strip and the composer without losing the stored width", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 800,
       position: { x: 100, y: 80 },
@@ -38,7 +40,7 @@ describe("resolvePreviewMiniPlayerFrame", () => {
       container,
       obstacles: tallComposer,
     });
-    expect(frame).toEqual({ x: 100, y: PREVIEW_MINI_PLAYER_EDGE_GAP, width: 602, height: 376 });
+    expect(frame).toEqual({ x: 100, y: top, width: 563, height: 352 });
   });
 
   it("fits a default-size player between the find bar and the composer", () => {
@@ -53,8 +55,8 @@ describe("resolvePreviewMiniPlayerFrame", () => {
           detailsCard: { left: 100, right: 988, bottom: findBarBottom },
         },
       });
-    expect(frame({ x: 600, y: 300 })).toEqual({ x: 600, y: 100 + gap, width: 128, height: 276 });
-    expect(frame(null)).toEqual({ x: 860, y: 100 + gap, width: 128, height: 276 });
+    expect(frame({ x: 600, y: 300 })).toEqual({ x: 600, y: 100 + top, width: 116, height: 252 });
+    expect(frame(null)).toEqual({ x: 872, y: 100 + top, width: 116, height: 252 });
     expect(frame({ x: 600, y: 300 }, 300)).toMatchObject({ width: 148, height: 320 });
   });
 });
@@ -77,13 +79,13 @@ describe("resizePreviewMiniPlayer", () => {
   it("stops at the container edge in the drag direction", () => {
     expect(
       resizePreviewMiniPlayer({
-        start: { x: 600, y: 12, width: 320, height: 200 },
+        start: { x: 600, y: top, width: 320, height: 200 },
         direction: "east",
         delta: { x: 500, y: 0 },
         source,
         container,
       }),
-    ).toEqual({ x: 600, y: 12, width: 388, height: 243 });
+    ).toEqual({ x: 600, y: top, width: 388, height: 243 });
   });
 });
 

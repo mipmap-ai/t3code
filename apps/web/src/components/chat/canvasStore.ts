@@ -12,6 +12,7 @@ interface CanvasEdges {
 }
 
 export interface ChatCanvasMeasurements {
+  readonly viewport?: { x: number; y: number; width: number; height: number };
   readonly width: number;
   readonly narrowestWidth?: number;
   readonly height: number;
@@ -60,6 +61,10 @@ const sameEdges = (a: CanvasEdges | null, b: CanvasEdges | null) =>
   (a !== null && b !== null && a.left === b.left && a.right === b.right && a.bottom === b.bottom);
 
 const sameMeasurements = (a: ChatCanvasMeasurements, b: ChatCanvasMeasurements) =>
+  a.viewport?.x === b.viewport?.x &&
+  a.viewport?.y === b.viewport?.y &&
+  a.viewport?.width === b.viewport?.width &&
+  a.viewport?.height === b.viewport?.height &&
   a.width === b.width &&
   a.narrowestWidth === b.narrowestWidth &&
   a.height === b.height &&
@@ -162,6 +167,7 @@ export function resolveChatCanvasModel({
     resolveChatCanvasLayout({
       container,
       preview,
+      viewport: measurements.viewport,
       padding: measurements.padding,
       maxChatWidth: measurements.maxChatWidth,
       maxHtmlPreviewWidth: measurements.maxHtmlPreviewWidth,
