@@ -36,3 +36,7 @@ schemes:
         UltraDesktop: all
     archive:
       config: Release
+      postActions:
+        - name: Retain the verified Ultra host alongside the archive
+          settingsTarget: UltraDesktop
+          script: '"$SRCROOT/archive-host.sh"'

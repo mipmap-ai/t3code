@@ -86,5 +86,23 @@
    <ArchiveAction
       buildConfiguration = "Release"
       revealArchiveInOrganizer = "YES">
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Retain the verified Ultra host alongside the archive"
+               scriptText = "&quot;$SRCROOT/archive-host.sh&quot;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "933CB0B59898F2D7E4A93D0B"
+                     BuildableName = "Ultra Code.app"
+                     BlueprintName = "UltraDesktop"
+                     ReferencedContainer = "container:UltraDesktop.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
    </ArchiveAction>
 </Scheme>
