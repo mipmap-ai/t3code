@@ -148,7 +148,7 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete])(
+  it.effect.each([WS_METHODS.scheduledTasksDelete, WS_METHODS.botsPatchConfig])(
     "uses the target grant for both availability and execution of %s",
     (method) =>
       Effect.gen(function* () {
@@ -163,6 +163,29 @@ describe("command permissions", () => {
         const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
         expect(denied._tag).toBe("EnvironmentAuthorizationError");
       }),
+  );
+  it.effect("patching a Bot's configuration takes more than the read that shows the Fleet", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const patch = createCommandPermissions(runtime, WS_METHODS.botsPatchConfig);
+      const fleet = createCommandPermissions(runtime, WS_METHODS.botsFleet);
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [AuthOrchestrationReadScope],
+          permissions: [AuthOrchestrationReadScope],
+        }),
+      );
+      // The host enforces the Fleet read itself; the client never withholds it.
+      expect(fleet.requiredScopes()).toEqual([]);
+      expect(registry.get(patch.permissionAtom(env))).toBe(false);
+      const denied = yield* patch.authorize(registry, env).pipe(Effect.flip);
+      expect(denied).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredScope: AuthOrchestrationOperateScope,
+      });
+    }),
   );
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {

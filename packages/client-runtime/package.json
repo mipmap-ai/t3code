@@ -149,6 +149,18 @@
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"
     },
+    "./bot-configuration": {
+      "types": "./src/botConfiguration.ts",
+      "default": "./src/botConfiguration.ts"
+    },
+    "./bot-fleet": {
+      "types": "./src/botFleet.ts",
+      "default": "./src/botFleet.ts"
+    },
+    "./bot-fleet-health": {
+      "types": "./src/botFleetHealth.ts",
+      "default": "./src/botFleetHealth.ts"
+    },
     "./bot-editor": {
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"

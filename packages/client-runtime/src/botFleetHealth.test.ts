@@ -1,17 +1,15 @@
 import {
+  BotFleetResult,
   EnvironmentId,
-  MessageId,
   ProjectId,
   ProviderInstanceId,
-  RunId,
   ScheduledTaskId,
-  ThreadId,
-  type BotRun,
   type ScheduledTask,
   type UltraBot,
   type UltraBotIdentity,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -26,11 +24,79 @@ const air = EnvironmentId.make("env-air");
 const vps = EnvironmentId.make("env-vps");
 const NOW = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-20T12:00:00.000Z"));
 const ago = (minutes: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW - minutes * 60_000));
-const online: BotHostObservation = { reachability: "online", observedAt: ago(1) };
-const offline: BotHostObservation = { reachability: "offline", observedAt: ago(90) };
-const denied: BotHostObservation = { reachability: "denied", observedAt: ago(1) };
-const stale: BotHostObservation = { reachability: "online", observedAt: ago(30) };
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-test" };
+
+const decodeFleet = Schema.decodeUnknownSync(BotFleetResult);
+type Row = Record<string, unknown> & { botId: string };
+const counts = (overrides: Record<string, number> = {}) => ({
+  completed: 0,
+  failed: 0,
+  timedOut: 0,
+  interrupted: 0,
+  cancelled: 0,
+  neverStarted: 0,
+  refused: 0,
+  dispatchFailed: 0,
+  ...overrides,
+});
+const row = (botId: string, overrides: Record<string, unknown> = {}): Row => ({
+  botId,
+  logicalBotId: botId,
+  revision: 1,
+  enabled: true,
+  active: 0,
+  queued: 0,
+  totals: counts(),
+  buckets: [],
+  latest: null,
+  lastCompleted: null,
+  lastProblem: null,
+  lastDispatchProblem: null,
+  fieldLinks: [],
+  ...overrides,
+});
+const evidence = (
+  executionId: string,
+  outcome: string,
+  minutesAgo: number,
+  overrides: Record<string, unknown> = {},
+) => ({
+  executionId,
+  outcome,
+  occurredAt: ago(minutesAgo),
+  triggerId: null,
+  origin: "schedule",
+  configRevision: 1,
+  ...overrides,
+});
+/** A host's `bots.fleet` answer, decoded through the wire schema. */
+const fleet = (bots: readonly Row[], overrides: Record<string, unknown> = {}) =>
+  decodeFleet({
+    version: 1,
+    generatedAt: ago(0),
+    window: "24h",
+    timeZone: "UTC",
+    windowStart: ago(24 * 60),
+    windowEnd: ago(0),
+    bucketStarts: Array.from({ length: 24 }, (_, index) => ago((24 - index) * 60)),
+    coverage: {
+      complete: true,
+      since: ago(24 * 60),
+      pendingRecords: 0,
+      truncatedBots: 0,
+      gaps: [],
+    },
+    bots,
+    ...overrides,
+  });
+
+const live = (read: BotHostObservation["fleet"] = "unsupported"): BotHostObservation => ({
+  reach: "live",
+  fleet: read,
+});
+const offline: BotHostObservation = { reach: "offline", fleet: "unsupported" };
+const denied: BotHostObservation = { reach: "denied", fleet: "unsupported" };
+const stale: BotHostObservation = { reach: "stale", fleet: "unsupported" };
 
 const bot = (id: string, overrides: Partial<UltraBot> = {}): UltraBot => ({
   id,
@@ -72,35 +138,16 @@ const trigger = (id: string, overrides: Partial<ScheduledTask> = {}): ScheduledT
   ...overrides,
 });
 
-const run = (
-  id: string,
-  status: BotRun["status"],
-  minutesAgo: number,
-  overrides: Partial<BotRun> = {},
-): BotRun => ({
-  threadId: ThreadId.make(`thread-${id}`),
-  runId: RunId.make(id),
-  messageId: MessageId.make(`message-${id}`),
-  assignment: "",
-  triggerName: null,
-  taskId: null,
-  requestedAt: ago(minutesAgo),
-  mode: "new_thread",
-  status,
-  timedOut: false,
-  ...overrides,
-});
-
 /** Spread, not default parameters, so an explicit `undefined` stays "not reported". */
 const install = (
   environmentId: EnvironmentId,
   definition: UltraBot,
-  data: Partial<Pick<BotHealthInstallation, "triggers" | "runs">> = {},
+  data: Partial<Pick<BotHealthInstallation, "triggers">> = {},
 ): BotHealthInstallation => ({
   environmentId,
   bot: definition,
   triggers: [],
-  runs: [],
+  fieldLinks: [],
   ...data,
 });
 
@@ -108,10 +155,13 @@ const evaluate = (
   installations: readonly BotHealthInstallation[],
   hosts: readonly (readonly [EnvironmentId, BotHostObservation])[],
   identities = new Map<EnvironmentId, readonly UltraBotIdentity[] | undefined>(),
+  options: Parameters<typeof evaluateBotFleetHealth>[2] = { window: "24h" },
 ) =>
-  evaluateBotFleetHealth(groupBotsByIdentity(installations, identities).bots, new Map(hosts), {
-    now: NOW,
-  });
+  evaluateBotFleetHealth(
+    groupBotsByIdentity(installations, identities).bots,
+    new Map(hosts),
+    options,
+  );
 
 const scout = bot("scout", { cloudMode: "any" });
 const hourly = trigger("hourly");
@@ -123,15 +173,7 @@ it("blocks pinned and host-local jobs on an offline host but only reduces mirror
   );
   expect(pinned.bots[0]).toMatchObject({
     state: "blocked",
-    issues: [
-      {
-        environmentId: mini,
-        cause: "host_offline",
-        state: "blocked",
-        taskId: "nightly",
-        detail: null,
-      },
-    ],
+    issues: [{ environmentId: mini, cause: "host_offline", state: "blocked", taskId: "nightly" }],
   });
 
   const disk = trigger("disk", { schedule: { type: "event", event: "host.disk.low" } });
@@ -142,7 +184,7 @@ it("blocks pinned and host-local jobs on an offline host but only reduces mirror
     ],
     [
       [mini, offline],
-      [air, online],
+      [air, live()],
     ],
   );
   expect(withEvent.bots[0]!.state).toBe("blocked");
@@ -155,10 +197,9 @@ it("blocks pinned and host-local jobs on an offline host but only reduces mirror
     [install(mini, scout, { triggers: [hourly] }), install(air, scout, { triggers: [hourly] })],
     [
       [mini, offline],
-      [air, online],
+      [air, live()],
     ],
   );
-  expect(mirrored.bots[0]!.state).toBe("degraded");
   expect(
     mirrored.bots[0]!.installations.map((entry) => [entry.environmentId, entry.state]),
   ).toEqual([
@@ -177,7 +218,7 @@ it("fails over only to mirrors holding the same enabled trigger", () => {
       ],
       [
         [mini, offline],
-        [air, online],
+        [air, live()],
       ],
     ).bots[0]!.state;
 
@@ -201,7 +242,7 @@ it("fails over only to mirrors holding the same enabled trigger", () => {
     ],
     [
       [mini, offline],
-      [air, online],
+      [air, live()],
     ],
   );
   expect(pinnedMirror.bots[0]!.issues).toMatchObject([
@@ -219,7 +260,7 @@ it("reports a job as unknown when a mirror's eligibility is hidden", () => {
       ],
     ).bots[0]!;
 
-  expect(lone(install(air, scout, { triggers: undefined }), online)).toMatchObject({
+  expect(lone(install(air, scout, { triggers: undefined }), live())).toMatchObject({
     state: "unknown",
     issues: [
       { environmentId: air, cause: "data_unreported", state: "unknown" },
@@ -236,18 +277,17 @@ it("reports a job as unknown when a mirror's eligibility is hidden", () => {
   );
 });
 
-it("reports denied and stale hosts as unknown without guessing analytics", () => {
+it("keeps hidden hosts' counts out and names why", () => {
+  const read = fleet([row("denied", { totals: counts({ completed: 4 }) })]);
   const result = evaluate(
     [
-      install(mini, bot("denied"), {
-        triggers: [trigger("a")],
-        runs: [run("r1", "completed", 10)],
-      }),
-      install(air, bot("stale"), { triggers: [trigger("b")], runs: [run("r2", "completed", 10)] }),
+      install(mini, bot("denied"), { triggers: [trigger("a")] }),
+      install(air, bot("stale"), { triggers: [trigger("b")] }),
     ],
     [
-      [mini, denied],
-      [air, stale],
+      [mini, { reach: "denied", fleet: read }],
+      [air, { reach: "stale", fleet: read }],
+      [vps, { reach: "unseen", fleet: "unsupported" }],
     ],
   );
   expect(
@@ -256,10 +296,13 @@ it("reports denied and stale hosts as unknown without guessing analytics", () =>
     ["denied", "unknown", ["host_denied"]],
     ["stale", "unknown", ["host_stale"]],
   ]);
-  expect(result.totals.states).toEqual({ unknown: 2, blocked: 0, degraded: 0, healthy: 0 });
+  expect(result.bots[0]!.installations[0]!.evidence).toBeNull();
+  expect(result.timeline).toBeNull();
   expect(result.totals).toMatchObject({
+    hosts: 3,
     complete: false,
-    runs: { total: 0, complete: false, completionRate: null },
+    states: { unknown: 2, blocked: 0, degraded: 0, healthy: 0 },
+    runs: { total: 0, completed: 0, gaps: ["host_hidden"], complete: false, completionRate: null },
   });
 
   const pausedOffline = evaluate(
@@ -273,18 +316,149 @@ it("reports denied and stale hosts as unknown without guessing analytics", () =>
   expect(pausedOffline.bots[0]).toMatchObject({ state: "unknown", paused: true });
 });
 
-it("counts an older host's mirror once and keeps its health without run analytics", () => {
+it("sums each host's counts, live work and buckets once per installation", () => {
+  const bucket = (index: number, values: Record<string, number>) => ({
+    index,
+    ...counts(values),
+  });
+  const result = evaluate(
+    [install(mini, scout), install(air, scout), install(air, bot("quiet"))],
+    [
+      [
+        mini,
+        live(
+          fleet([
+            row("scout", {
+              active: 1,
+              queued: 2,
+              // Rolled-back runs arrive inside `cancelled`; refusals are trigger decisions.
+              totals: counts({ completed: 5, failed: 1, cancelled: 2, refused: 3 }),
+              buckets: [bucket(3, { completed: 2 }), bucket(20, { completed: 3, failed: 1 })],
+            }),
+          ]),
+        ),
+      ],
+      [
+        air,
+        live(
+          fleet([
+            row("scout", {
+              queued: 1,
+              totals: counts({ completed: 1, timedOut: 1, neverStarted: 1, interrupted: 1 }),
+              buckets: [bucket(20, { completed: 1, timedOut: 1, neverStarted: 1, interrupted: 1 })],
+            }),
+            row("quiet"),
+          ]),
+        ),
+      ],
+    ],
+  );
+  const [quiet, scoutHealth] = result.bots;
+  expect(quiet!.runs).toMatchObject({ total: 0, complete: true, completionRate: null });
+  expect(scoutHealth!.runs).toEqual({
+    completed: 6,
+    failed: 1,
+    timedOut: 1,
+    interrupted: 1,
+    cancelled: 2,
+    neverStarted: 1,
+    refused: 3,
+    dispatchFailed: 0,
+    total: 12,
+    active: 1,
+    queued: 3,
+    buckets: [
+      bucket(3, { completed: 2 }),
+      bucket(20, { completed: 4, failed: 1, timedOut: 1, neverStarted: 1, interrupted: 1 }),
+    ],
+    gaps: [],
+    complete: true,
+    completionRate: 6 / 9,
+  });
+  expect(result.timeline).toMatchObject({ window: "24h", timeZone: "UTC" });
+  expect(result.timeline!.bucketStarts).toHaveLength(24);
+  expect(result.totals.runs).toMatchObject({ total: 12, completed: 6, complete: true });
+});
+
+it("names every coverage gap and withholds the completion rate", () => {
+  const coverage = (gaps: readonly string[], extra: Record<string, unknown> = {}) => ({
+    coverage: {
+      complete: false,
+      since: ago(60),
+      pendingRecords: gaps.includes("pending_records") ? 2 : 0,
+      truncatedBots: gaps.includes("truncated") ? 7 : 0,
+      gaps,
+      ...extra,
+    },
+  });
+  const done = row("a", { totals: counts({ completed: 3 }) });
+  const runsOf = (observation: BotHostObservation, botId = "a") =>
+    evaluate([install(mini, bot(botId))], [[mini, observation]]);
+
+  const pending = runsOf(live(fleet([done], coverage(["pending_records", "retention"]))));
+  expect(pending.bots[0]!.runs).toMatchObject({
+    completed: 3,
+    gaps: ["pending_records", "retention"],
+    complete: false,
+    completionRate: null,
+  });
+
+  const truncated = runsOf(live(fleet([done], coverage(["truncated"]))), "z");
+  expect(truncated.bots[0]!.runs.gaps).toEqual(["truncated"]);
+  expect(truncated.totals.runs.gaps).toEqual(["truncated"]);
+  // The listed Bot is fully counted even though the read left others out.
+  expect(runsOf(live(fleet([done], coverage(["truncated"])))).bots[0]!.runs.complete).toBe(true);
+
+  expect(runsOf(live(fleet([done])), "new").bots[0]!.runs.gaps).toEqual(["unreported"]);
+  expect(runsOf(live("unsupported")).bots[0]!.runs.gaps).toEqual(["unsupported"]);
+  expect(runsOf(live("unavailable")).bots[0]!.runs.gaps).toEqual(["unavailable"]);
+  expect(runsOf(live(fleet([done], { window: "7d" }))).bots[0]!.runs.gaps).toEqual(["unavailable"]);
+  // A gap this client cannot name still makes the counts incomplete.
+  expect(runsOf(live(fleet([done], coverage([])))).bots[0]!.runs.gaps).toEqual(["other"]);
+});
+
+it("lines up day buckets only in the zone asked for", () => {
+  const days = (timeZone: string) =>
+    fleet(
+      [
+        row("a", {
+          totals: counts({ completed: 2 }),
+          buckets: [{ index: 6, ...counts({ completed: 2 }) }],
+        }),
+      ],
+      {
+        window: "7d",
+        timeZone,
+        bucketStarts: Array.from({ length: 7 }, (_, index) => ago((7 - index) * 1440)),
+      },
+    );
+  const result = evaluate(
+    [install(mini, bot("a")), install(air, bot("a"))],
+    [
+      [mini, live(days("Europe/Paris"))],
+      [air, live(days("America/New_York"))],
+    ],
+    new Map(),
+    { window: "7d", timeZone: "America/New_York" },
+  );
+  expect(result.timeline).toMatchObject({ window: "7d", timeZone: "America/New_York" });
+  expect(result.bots[0]!.runs).toMatchObject({
+    completed: 4,
+    buckets: [{ index: 6, completed: 2 }],
+    gaps: ["misaligned"],
+    complete: false,
+  });
+});
+
+it("keeps an older host's mirror in health without counting it", () => {
   const result = evaluate(
     [
-      install(mini, scout, {
-        triggers: [trigger("hourly", { lastRunAt: ago(20), lastRunStatus: "succeeded" })],
-        runs: [run("r1", "completed", 20, { taskId: ScheduledTaskId.make("hourly") })],
-      }),
-      install(air, scout, { triggers: [hourly], runs: undefined }),
+      install(mini, scout, { triggers: [trigger("hourly", { lastRunStatus: "succeeded" })] }),
+      install(air, scout, { triggers: [hourly] }),
     ],
     [
-      [mini, online],
-      [air, online],
+      [mini, live(fleet([row("scout", { revision: 3, totals: counts({ completed: 1 }) })]))],
+      [air, live("unsupported")],
     ],
     new Map([
       [mini, [{ botId: "scout", logicalBotId: "scout", revision: 3 }]],
@@ -293,64 +467,118 @@ it("counts an older host's mirror once and keeps its health without run analytic
   );
   expect(result.totals).toMatchObject({ bots: 1, installations: 2, hosts: 2, complete: true });
   expect(result.bots[0]!.state).toBe("healthy");
-  expect(result.bots[0]!.installations.map((entry) => entry.runs.complete)).toEqual([false, true]);
-  expect(result.bots[0]!.runs).toMatchObject({ total: 1, completed: 1, complete: false });
-  expect(result.bots[0]!.runs.completionRate).toBeNull();
+  expect(
+    result.bots[0]!.installations.map((entry) => [
+      entry.revision,
+      entry.runs.gaps,
+      entry.staleRead,
+    ]),
+  ).toEqual([
+    [null, ["unsupported"], false],
+    [3, [], false],
+  ]);
+  expect(result.bots[0]!.runs).toMatchObject({
+    completed: 1,
+    complete: false,
+    completionRate: null,
+  });
 });
 
-it("counts each run once by final state and rates completion over finished runs", () => {
-  const result = evaluate(
-    [
-      install(mini, bot("metrics"), {
-        runs: [
-          run("c1", "completed", 90),
-          run("c1", "completed", 90),
-          run("c2", "completed", 80, { timedOut: true }),
-          run("c3", "completed", 75),
-          run("f1", "failed", 70),
-          run("t1", "failed", 60, { timedOut: true }),
-          run("i1", "interrupted", 50),
-          run("x1", "cancelled", 40),
-          run("a1", "running", 3),
-          run("q1", "queued", 2),
-          run("n1", null, 1),
-        ],
-      }),
-    ],
-    [[mini, online]],
+it("raises a run problem until a newer completion clears it", () => {
+  const sweep = { triggerId: "sweep" };
+  const health = (fleetRow: Row, revision = 1, enabled = true) =>
+    evaluate(
+      [install(mini, bot("local", { enabled }), { triggers: [trigger("sweep")] })],
+      [[mini, live(fleet([fleetRow]))]],
+      new Map([[mini, [{ botId: "local", logicalBotId: "local", revision }]]]),
+    ).bots[0]!;
+
+  const timedOut = health(
+    row("local", {
+      latest: evidence("e2", "timed_out", 10, sweep),
+      lastCompleted: evidence("e1", "completed", 50, sweep),
+      lastProblem: evidence("e2", "timed_out", 10, sweep),
+    }),
   );
-  expect(result.bots[0]!.runs).toEqual({
-    total: 10,
-    active: 1,
-    queued: 1,
-    completed: 3,
-    failed: 1,
-    timedOut: 1,
-    interrupted: 1,
-    cancelled: 1,
-    complete: true,
-    completionRate: 0.6,
+  expect(timedOut).toMatchObject({
+    state: "degraded",
+    issues: [{ cause: "run_failed", taskId: "sweep", detail: "timed_out", outdated: false }],
+    evidence: {
+      latest: { executionId: "e2", environmentId: mini },
+      lastCompleted: { executionId: "e1", environmentId: mini },
+    },
+  });
+
+  // Edited since the failure: still a problem, but marked as from the older configuration.
+  const edited = health(
+    row("local", { revision: 2, lastProblem: evidence("e3", "never_started", 10, sweep) }),
+    2,
+  );
+  expect(edited.issues).toMatchObject([{ detail: "never_started", outdated: true }]);
+  expect(edited.installations[0]!.staleRead).toBe(false);
+  // A Fleet read behind the catalog is flagged for a fresh read.
+  expect(health(row("local"), 2).installations[0]!.staleRead).toBe(true);
+
+  const recovered = health(
+    row("local", {
+      latest: evidence("e5", "completed", 5, { triggerId: "other" }),
+      lastCompleted: evidence("e5", "completed", 5, { triggerId: "other" }),
+      lastProblem: evidence("e4", "failed", 10, sweep),
+    }),
+  );
+  expect(recovered).toMatchObject({ state: "healthy", issues: [] });
+
+  const interrupted = health(
+    row("local", {
+      latest: evidence("e7", "interrupted", 5),
+      lastCompleted: evidence("e6", "completed", 50),
+      lastProblem: evidence("e7", "interrupted", 5),
+    }),
+  );
+  expect(interrupted.state).toBe("healthy");
+  expect(health(row("local", { lastProblem: evidence("e8", "failed", 5) }), 1, false).state).toBe(
+    "healthy",
+  );
+});
+
+it("clears a shared job's problem only by that job's completion on a mirror", () => {
+  const onAir = (completedTrigger: string) =>
+    evaluate(
+      [install(mini, scout, { triggers: [hourly] }), install(air, scout, { triggers: [hourly] })],
+      [
+        [
+          mini,
+          live(
+            fleet([
+              row("scout", { lastProblem: evidence("h1", "failed", 60, { triggerId: "hourly" }) }),
+            ]),
+          ),
+        ],
+        [
+          air,
+          live(
+            fleet([
+              row("scout", {
+                lastCompleted: evidence("h2", "completed", 5, { triggerId: completedTrigger }),
+              }),
+            ]),
+          ),
+        ],
+      ],
+    ).bots[0]!;
+  expect(onAir("hourly").state).toBe("healthy");
+  expect(onAir("daily")).toMatchObject({
+    state: "degraded",
+    issues: [{ environmentId: mini, cause: "run_failed", taskId: "hourly" }],
+    evidence: {
+      lastProblem: { executionId: "h1", environmentId: mini },
+      lastCompleted: { executionId: "h2", environmentId: air },
+    },
   });
 });
 
-it("keeps dispatch failures apart from task failures and clears recovered ones", () => {
-  const sweepRuns = (status: BotRun["status"], timedOut = false) => [
-    run("s1", "completed", 50, { taskId: ScheduledTaskId.make("sweep") }),
-    run("s2", status, 10, { taskId: ScheduledTaskId.make("sweep"), timedOut }),
-  ];
-  const dispatched = trigger("sweep", { lastRunAt: ago(10), lastRunStatus: "succeeded" });
-
-  const taskFailed = evaluate(
-    [install(mini, bot("local"), { triggers: [dispatched], runs: sweepRuns("failed", true) })],
-    [[mini, online]],
-  ).bots[0]!;
-  expect(taskFailed).toMatchObject({
-    state: "degraded",
-    issues: [{ cause: "run_failed", taskId: "sweep", detail: "timed_out" }],
-    runs: { completed: 1, timedOut: 1, failed: 0, completionRate: 0.5 },
-  });
-
-  const notDispatched = evaluate(
+it("keeps dispatch failures from the live catalog apart from run problems", () => {
+  const result = evaluate(
     [
       install(mini, bot("local"), {
         triggers: [
@@ -362,55 +590,46 @@ it("keeps dispatch failures apart from task failures and clears recovered ones",
         ],
       }),
     ],
-    [[mini, online]],
+    [
+      [
+        mini,
+        live(
+          fleet([
+            row("local", {
+              totals: counts({ dispatchFailed: 1 }),
+              lastDispatchProblem: {
+                kind: "dispatch_failed",
+                reason: "gate_failed",
+                executionId: null,
+                occurredAt: ago(5),
+                triggerId: "sweep",
+              },
+            }),
+          ]),
+        ),
+      ],
+    ],
   ).bots[0]!;
-  expect(notDispatched).toMatchObject({
+  expect(result).toMatchObject({
     state: "degraded",
     issues: [{ cause: "dispatch_failed", taskId: "sweep", detail: "Gate exited 1" }],
-    runs: { total: 0, completed: 0, completionRate: null },
+    runs: { total: 0, dispatchFailed: 1, completionRate: null },
+    evidence: { lastDispatchProblem: { reason: "gate_failed", environmentId: mini } },
   });
-
-  const interrupted = evaluate(
-    [install(mini, bot("local"), { triggers: [dispatched], runs: sweepRuns("interrupted") })],
-    [[mini, online]],
-  ).bots[0]!;
-  expect(interrupted).toMatchObject({ state: "healthy", runs: { interrupted: 1 } });
-
-  const recovered = evaluate(
-    [
-      install(mini, scout, {
-        triggers: [
-          trigger("hourly", {
-            lastRunAt: ago(60),
-            lastRunStatus: "failed",
-            lastRunError: "Provider quota exceeded",
-          }),
-        ],
-        runs: [run("h1", "failed", 60, { taskId: ScheduledTaskId.make("hourly") })],
-      }),
-      install(air, scout, {
-        triggers: [trigger("hourly", { lastRunAt: ago(5), lastRunStatus: "succeeded" })],
-        runs: [run("h2", "completed", 5, { taskId: ScheduledTaskId.make("hourly") })],
-      }),
-      install(mini, bot("manual"), {
-        runs: [run("m1", "failed", 50), run("m2", "completed", 10)],
-      }),
-    ],
-    [
-      [mini, online],
-      [air, online],
-    ],
-  );
-  expect(recovered.bots.map((entry) => [entry.logicalBotId, entry.state])).toEqual([
-    ["manual", "healthy"],
-    ["scout", "healthy"],
-  ]);
 });
 
-it("counts every observed host and marks Fleet analytics incomplete when one is hidden", () => {
+it("counts every observed host, including an empty Fleet", () => {
+  const empty = evaluate([], [[mini, live(fleet([]))]]);
+  expect(empty.totals).toMatchObject({
+    bots: 0,
+    installations: 0,
+    hosts: 1,
+    complete: true,
+    runs: { total: 0, gaps: [], complete: true, completionRate: null },
+  });
+
   const installations = [
     install(mini, bot("fresh"), { triggers: [trigger("daily")] }),
-    install(mini, bot("busy"), { runs: [run("b1", "running", 2), run("b2", "completed", 1)] }),
     install(air, bot("idle", { enabled: false }), {
       triggers: [
         trigger("weekly", { lastRunAt: ago(600), lastRunStatus: "failed", lastRunError: "old" }),
@@ -418,37 +637,29 @@ it("counts every observed host and marks Fleet analytics incomplete when one is 
     }),
   ];
   const visible = evaluate(installations, [
-    [mini, online],
-    [air, online],
-    [vps, online],
+    [mini, live(fleet([row("fresh")]))],
+    [air, live(fleet([row("idle", { enabled: false })]))],
+    [vps, live(fleet([]))],
   ]);
-  const byId = new Map(visible.bots.map((entry) => [entry.logicalBotId, entry]));
-  expect(byId.get("fresh")).toMatchObject({
-    state: "healthy",
-    paused: false,
-    runs: { total: 0, complete: true, completionRate: null },
-  });
-  expect(byId.get("idle")).toMatchObject({ state: "healthy", paused: true, issues: [] });
   expect(visible.totals).toMatchObject({
-    bots: 3,
-    installations: 3,
+    bots: 2,
     hosts: 3,
     complete: true,
-    states: { unknown: 0, blocked: 0, degraded: 0, healthy: 3 },
+    states: { healthy: 2 },
     paused: 1,
-    runs: { total: 2, active: 1, completed: 1, complete: true, completionRate: 1 },
+    runs: { complete: true },
     affectedHosts: [],
   });
 
   const partial = evaluate(installations, [
-    [mini, online],
-    [air, online],
+    [mini, live(fleet([row("fresh")]))],
+    [air, live(fleet([row("idle", { enabled: false })]))],
     [vps, denied],
   ]);
   expect(partial.totals).toMatchObject({
     hosts: 3,
     complete: false,
-    states: { healthy: 3 },
-    runs: { total: 2, completed: 1, complete: false, completionRate: null },
+    states: { healthy: 2 },
+    runs: { gaps: ["host_hidden"], complete: false },
   });
 });

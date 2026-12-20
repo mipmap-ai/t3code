@@ -1,0 +1,277 @@
+import {
+  AuthOrchestrationReadScope,
+  BotFleetResult,
+  EnvironmentAuthorizationError,
+  EnvironmentId,
+  ScheduledTaskListResult,
+  type BotFleetInput,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { expect, it } from "vite-plus/test";
+
+import {
+  botFleetKey,
+  botFleetReadInput,
+  botFleetRefreshKey,
+  buildBotFleet,
+  createBotFleetAtoms,
+  type BotFleetSource,
+} from "./botFleet.ts";
+import type { LogicalBotHealth } from "./botFleetHealth.ts";
+
+const mini = EnvironmentId.make("env-mini");
+const air = EnvironmentId.make("env-air");
+const old = EnvironmentId.make("env-old");
+const AT = "2026-12-20T12:00:00.000Z";
+const decodeCatalog = Schema.decodeUnknownSync(ScheduledTaskListResult);
+const decodeFleet = Schema.decodeUnknownSync(BotFleetResult);
+
+const definition = (id: string) => ({
+  id,
+  name: "Scout",
+  description: "",
+  instructions: "Look around",
+  enabled: true,
+  projectId: "project",
+  modelSelection: { instanceId: "codex", model: "gpt-test" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  threadMode: "new_thread",
+  scheduling: "disabled",
+  limitMinutes: null,
+  cloudMode: "any",
+});
+
+/** A `scheduledTasks.subscribe` value as a host sends it, decoded through the wire schema. */
+const catalog = (
+  bots: readonly { id: string; logicalBotId?: string; revision?: number }[],
+  features?: { fleetVersion?: number; configPatchVersion?: number },
+) =>
+  decodeCatalog({
+    bots: bots.map((bot) => definition(bot.id)),
+    ...(features === undefined
+      ? {}
+      : {
+          botIdentities: bots.map((bot) => ({
+            botId: bot.id,
+            logicalBotId: bot.logicalBotId ?? bot.id,
+            revision: bot.revision ?? 1,
+            fieldLinks: [{ field: "instructions", linkGroupId: "scout-instructions" }],
+          })),
+          botFeatures: { skills: true, cloud: true, ...features },
+        }),
+    tasks: [],
+  });
+
+const fleetRead = (botIds: readonly string[], completed: number, version = 1) =>
+  decodeFleet({
+    version,
+    generatedAt: AT,
+    window: "24h",
+    timeZone: "UTC",
+    windowStart: "2026-12-19T12:00:00.000Z",
+    windowEnd: AT,
+    bucketStarts: Array.from(
+      { length: 24 },
+      (_, hour) => `2026-12-19T${String((12 + hour) % 24).padStart(2, "0")}:00:00.000Z`,
+    ),
+    coverage: { complete: true, since: AT, pendingRecords: 0, truncatedBots: 0, gaps: [] },
+    bots: botIds.map((botId) => ({
+      botId,
+      logicalBotId: "scout",
+      revision: 1,
+      enabled: true,
+      active: 0,
+      queued: 0,
+      totals: {
+        completed,
+        failed: 0,
+        timedOut: 0,
+        interrupted: 0,
+        cancelled: 0,
+        neverStarted: 0,
+        refused: 0,
+        dispatchFailed: 0,
+      },
+      buckets: [],
+      latest: null,
+      lastCompleted: null,
+      lastProblem: null,
+      lastDispatchProblem: null,
+      fieldLinks: [],
+    })),
+  });
+
+const source = (overrides: Partial<BotFleetSource> & Pick<BotFleetSource, "environmentId">) =>
+  ({
+    connected: true,
+    catalog: AsyncResult.initial(),
+    fleet: null,
+    canPatch: true,
+    ...overrides,
+  }) satisfies BotFleetSource;
+const query = { window: "24h", timeZone: "UTC" } as const;
+
+it("joins mirrors by stable identity and keeps older hosts out of the counts", () => {
+  const view = buildBotFleet(
+    [
+      source({
+        environmentId: mini,
+        catalog: AsyncResult.success(
+          catalog([{ id: "scout-mini", logicalBotId: "scout", revision: 4 }], {
+            fleetVersion: 1,
+            configPatchVersion: 1,
+          }),
+        ),
+        fleet: AsyncResult.success(fleetRead(["scout-mini"], 3)),
+      }),
+      source({
+        environmentId: air,
+        catalog: AsyncResult.success(
+          catalog([{ id: "scout-air", logicalBotId: "scout", revision: 2 }], { fleetVersion: 1 }),
+        ),
+        fleet: AsyncResult.success(fleetRead(["scout-air"], 2)),
+      }),
+      // Same name, no shared identity, and from before Fleet reads.
+      source({ environmentId: old, catalog: AsyncResult.success(catalog([{ id: "scout-old" }])) }),
+    ],
+    query,
+  );
+
+  expect(view.bots.map((bot) => bot.logicalBotId)).toEqual(["scout", "scout-old"]);
+  const [linked, legacy] = view.bots as [LogicalBotHealth, LogicalBotHealth];
+  expect(linked.runs).toMatchObject({ completed: 5, complete: true, completionRate: 1 });
+  expect(
+    linked.installations.map((entry) => [entry.environmentId, entry.botId, entry.revision]),
+  ).toEqual([
+    [air, "scout-air", 2],
+    [mini, "scout-mini", 4],
+  ]);
+  expect(linked.installations[0]!.fieldLinks).toEqual([
+    { field: "instructions", linkGroupId: "scout-instructions" },
+  ]);
+  // Stale against the catalog's revision 4, so the next catalog change re-reads.
+  expect(linked.installations[1]!.staleRead).toBe(true);
+  expect(legacy.runs.gaps).toEqual(["unsupported"]);
+  expect(view.totals.runs).toMatchObject({ completed: 5, gaps: ["unsupported"], complete: false });
+  expect(view.hosts).toEqual([
+    { environmentId: mini, reach: "live", fleetVersion: 1, configPatchVersion: 1, canPatch: true },
+    {
+      environmentId: air,
+      reach: "live",
+      fleetVersion: 1,
+      configPatchVersion: null,
+      canPatch: false,
+    },
+    {
+      environmentId: old,
+      reach: "live",
+      fleetVersion: null,
+      configPatchVersion: null,
+      canPatch: false,
+    },
+  ]);
+  expect(view.nameMatches).toEqual([["scout", "scout-old"]]);
+});
+
+it("treats lost, refused and unseen hosts as unknown, and unusable reads as gaps", () => {
+  const withFleet = catalog([{ id: "scout" }], { fleetVersion: 1 });
+  const denial = new EnvironmentAuthorizationError({
+    message: "denied",
+    requiredScope: AuthOrchestrationReadScope,
+  });
+  const view = buildBotFleet(
+    [
+      // This client lost the link; the host may still be running.
+      source({
+        environmentId: mini,
+        connected: false,
+        catalog: AsyncResult.success(withFleet),
+        fleet: AsyncResult.success(fleetRead(["scout"], 1)),
+      }),
+      source({
+        environmentId: air,
+        catalog: AsyncResult.failure(Cause.fail(denial), {
+          previousSuccess: Option.some(AsyncResult.success(withFleet)),
+        }),
+      }),
+      source({ environmentId: old }),
+    ],
+    query,
+  );
+  expect(view.hosts.map((host) => host.reach)).toEqual(["stale", "denied", "unseen"]);
+  expect(view.bots[0]).toMatchObject({
+    state: "unknown",
+    issues: [
+      { environmentId: air, cause: "host_denied" },
+      { environmentId: mini, cause: "host_stale" },
+    ],
+    runs: { completed: 0, gaps: ["host_hidden"] },
+  });
+  expect(view.totals).toMatchObject({ hosts: 3, complete: false });
+
+  // A host answering a version this client did not ask for is not counted.
+  const mismatch = buildBotFleet(
+    [
+      source({
+        environmentId: mini,
+        catalog: AsyncResult.success(withFleet),
+        fleet: AsyncResult.success(fleetRead(["scout"], 1, 2)),
+      }),
+    ],
+    query,
+  );
+  expect(mismatch.bots[0]!.runs.gaps).toEqual(["unavailable"]);
+});
+
+it("asks each host for one bounded Fleet read, only when it serves one", () => {
+  const catalogs = new Map([
+    [mini, catalog([{ id: "scout" }], { fleetVersion: 3, configPatchVersion: 1 })],
+    [old, catalog([{ id: "scout" }])],
+  ]);
+  const asked: [EnvironmentId, BotFleetInput][] = [];
+  const reads = Atom.family((key: string) => {
+    const [environmentId, input] = JSON.parse(key) as [EnvironmentId, BotFleetInput];
+    asked.push([environmentId, input]);
+    return Atom.make(AsyncResult.success(fleetRead(["scout"], 2)));
+  });
+  const atoms = createBotFleetAtoms({
+    scheduledTasksLive: ({ environmentId }) =>
+      Atom.make(AsyncResult.success(catalogs.get(environmentId)!)),
+    botsFleet: ({ environmentId, input }) => reads(JSON.stringify([environmentId, input])),
+    patchBotConfig: { permissionAtom: (environmentId) => Atom.make(environmentId === mini) },
+  });
+  const registry = AtomRegistry.make();
+  const key = botFleetKey({
+    environments: [
+      { environmentId: old, connected: true },
+      { environmentId: mini, connected: true },
+    ],
+    window: "24h",
+    timeZone: "UTC",
+  });
+  const view = registry.get(atoms(key));
+  registry.get(atoms(key));
+
+  expect(asked).toEqual([[mini, { version: 1, window: "24h", timeZone: "UTC" }]]);
+  expect(view.bots[0]!.runs).toMatchObject({ completed: 2, gaps: ["unsupported"] });
+  expect(view.hosts.map((host) => [host.environmentId, host.canPatch])).toEqual([
+    [mini, true],
+    [old, false],
+  ]);
+  registry.dispose();
+});
+
+it("re-reads a host's Fleet only when its Bots or revisions change", () => {
+  const key = (bots: Parameters<typeof catalog>[0]) =>
+    botFleetRefreshKey(AsyncResult.success(catalog(bots, { fleetVersion: 1 })));
+  expect(key([{ id: "a" }, { id: "b", revision: 2 }])).toBe(
+    key([{ id: "b", revision: 2 }, { id: "a" }]),
+  );
+  expect(key([{ id: "a" }])).not.toBe(key([{ id: "a", revision: 2 }]));
+  expect(key([{ id: "a" }])).not.toBe(key([{ id: "a" }, { id: "b" }]));
+  expect(botFleetReadInput(catalog([]), query)).toBeNull();
+});
