@@ -61,6 +61,10 @@ export function BotAvatarPicker({
   const group = useId();
   const update = async (option?: number) => {
     if (busy) return;
+    const change =
+      option === undefined
+        ? { action: "discard" as const }
+        : { action: "apply" as const, option, expectedOptionId: draft.options[option - 1]! };
     setBusy(true);
     try {
       const result = await command({
@@ -68,10 +72,7 @@ export function BotAvatarPicker({
         input: {
           type: "avatar",
           id: bot.id,
-          change:
-            option === undefined
-              ? { action: "discard" }
-              : { action: "apply", option, expectedOptionId: draft.options[option - 1]! },
+          change,
         },
       });
       if (result._tag !== "Success")
@@ -82,9 +83,8 @@ export function BotAvatarPicker({
         });
     } catch (error) {
       toastManager.add({ type: "error", title: gt`Bots`, description: String(error) });
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   return (
     <section data-bot-avatar-picker="" aria-label={gt`Avatar options for ${{ name: bot.name }}`}>
