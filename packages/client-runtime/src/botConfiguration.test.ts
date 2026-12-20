@@ -1054,6 +1054,110 @@ describe("saving", () => {
     expect(progress.results.size).toBe(0);
   });
 
+  it("keeps other hosts' answers when send throws before returning a promise", async () => {
+    const hosts = [host(envA), host(envB)];
+    const review = editAll(hosts);
+    const server = fakeHosts(hosts);
+    const send = (patch: BotConfigurationPatch) => {
+      if (patch.environmentId === envB) throw new Error("socket closed");
+      return server.send(patch);
+    };
+
+    const progress = await saveBotConfiguration(review, hosts, send, repairIds());
+    expect(progress).toMatchObject({ complete: false, applied: [key(envA)], needsReview: [] });
+    expect(progress.retry).toEqual([review.patches[1]]);
+  });
+
+  describe("progress from another review", () => {
+    const linked = (status: BotConfigurationHost["status"] = "ready") => [
+      host(envA, { links: { name: "g1" } }),
+      host(envC, { links: { name: "g1" }, status }),
+    ];
+    const prefixed = (prefix: string) => {
+      let operation = 0;
+      return {
+        newGroupId: () => `${prefix}-group`,
+        newOperationId: () => `${prefix}-${++operation}`,
+      };
+    };
+    const repairEdit = (hosts: readonly BotConfigurationHost[], prefix: string) =>
+      reviewBotConfiguration(
+        editBotField(createBotConfigurationDraft(hosts, [key(envA)]), "name", "Only here", "once"),
+        hosts,
+        prefixed(prefix),
+      );
+
+    it("does not count another review's applied host as this review's repair", async () => {
+      const ready = [host(envA), host(envC)];
+      const earlier = editAll(ready);
+      const earlierProgress = await saveBotConfiguration(
+        earlier,
+        ready,
+        fakeHosts(ready).send,
+        repairIds(),
+      );
+      expect(earlierProgress.applied).toEqual([key(envA), key(envC)]);
+
+      const review = repairEdit(linked("offline"), "b");
+      expect(review.deferred).toHaveLength(1);
+      const server = fakeHosts(linked());
+      const progress = await saveBotConfiguration(
+        review,
+        linked(),
+        server.send,
+        prefixed("b-repair"),
+        earlierProgress,
+      );
+      expect(server.sent.map(({ input }) => input.operationId)).toEqual(["b-1", "b-repair-1"]);
+      expect(progress).toMatchObject({ complete: true, applied: [key(envA), key(envC)] });
+      expect(progress.review).toBe(review);
+      expect(server.live().map(({ links }) => links.name)).toEqual([undefined, undefined]);
+
+      await saveBotConfiguration(review, server.live(), server.send, repairIds(), {
+        ...progress,
+      });
+      expect(server.send).toHaveBeenCalledTimes(2);
+    });
+
+    it("never resends another review's pending repair", async () => {
+      const earlier = repairEdit(linked("offline"), "a");
+      const earlierServer = fakeHosts(linked());
+      const earlierIds = prefixed("a-repair");
+      const first = await saveBotConfiguration(
+        earlier,
+        linked("offline"),
+        earlierServer.send,
+        earlierIds,
+      );
+      earlierServer.lose(envC);
+      const pending = await saveBotConfiguration(
+        earlier,
+        linked(),
+        earlierServer.send,
+        earlierIds,
+        first,
+      );
+      expect(pending.retry.map(({ input }) => input.operationId)).toEqual(["a-repair-1"]);
+
+      const review = repairEdit(linked("offline"), "b");
+      const server = fakeHosts(linked());
+      const ids = prefixed("b-repair");
+      server.lose(envC);
+      const lost = await saveBotConfiguration(review, linked(), server.send, ids, pending);
+      expect(lost.retry.map(({ input }) => input.operationId)).toEqual(["b-repair-1"]);
+
+      // Before the client sees C's new revision, a retry resends the same repair for its receipt.
+      const retried = await saveBotConfiguration(review, linked(), server.send, ids, lost);
+      expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+        "b-1",
+        "b-repair-1",
+        "b-repair-1",
+      ]);
+      expect(retried).toMatchObject({ complete: true, applied: [key(envA), key(envC)] });
+      expect(retried.results.get(key(envC))).toMatchObject({ replayed: true });
+    });
+  });
+
   it("sends nothing for a blocked review and refuses a second save of one review at once", async () => {
     const offline = [host(envA, { status: "offline" })];
     const server = fakeHosts(offline);

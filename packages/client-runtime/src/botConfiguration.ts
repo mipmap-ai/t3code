@@ -615,6 +615,8 @@ export interface BotConfigurationProgress {
   /** Hosts whose patch or link repair is done. */
   readonly applied: readonly string[];
   readonly complete: boolean;
+  /** The review this progress belongs to; a save ignores progress from any other review. */
+  readonly review?: BotConfigurationReview;
 }
 
 const saving = new WeakSet<BotConfigurationReview>();
@@ -680,8 +682,9 @@ function repairPatchFor(repair: BotLinkRepair, patch: BotConfigurationPatch | un
 
 /**
  * Sends a ready review's patches, then its link repairs once all applied. Retry with the same review
- * and previous progress: applied steps are never resent, unanswered ones resend unchanged, and hosts
- * no longer reachable or permitted are skipped. A conflict, rejection or link drift stops all sends.
+ * and the progress it returned (another review's progress is ignored): applied steps are never
+ * resent, unanswered ones resend unchanged, and hosts no longer reachable or permitted are skipped.
+ * A conflict, rejection or link drift stops all sends.
  */
 export async function saveBotConfiguration(
   review: BotConfigurationReview,
@@ -704,8 +707,10 @@ async function saveOnce(
   hosts: readonly BotConfigurationHost[],
   send: (patch: BotConfigurationPatch) => Promise<BotConfigPatchResult>,
   ids: BotConfigurationIds,
-  previous: BotConfigurationProgress | undefined,
+  previousProgress: BotConfigurationProgress | undefined,
 ): Promise<BotConfigurationProgress> {
+  // Another review's receipts and repairs share host keys but not operations, so they prove nothing.
+  const previous = previousProgress?.review === review ? previousProgress : undefined;
   const live = new Map(hosts.map((host) => [botHostKey(host), host]));
   const inScope = new Set(review.hosts.map(({ key }) => key));
   const results = new Map(previous?.results ?? []);
@@ -737,8 +742,13 @@ async function saveOnce(
   const sendAll = (patches: readonly BotConfigurationPatch[]) =>
     Promise.all(
       patches.filter(sendable).map(async (patch) => {
-        const result = await send(patch).catch(() => undefined);
-        if (result !== undefined && answered(patch, result))
+        let result: BotConfigPatchResult;
+        try {
+          result = await send(patch);
+        } catch {
+          return;
+        }
+        if (answered(patch, result))
           results.set(installationKey(patch.environmentId, patch.input.botId), result);
       }),
     );
@@ -782,6 +792,7 @@ async function saveOnce(
         needsReview.length === 0 &&
         deferred.length === 0 &&
         settled.applied.length === review.patches.length,
+      review,
     };
   };
 
