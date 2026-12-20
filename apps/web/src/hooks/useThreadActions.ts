@@ -980,6 +980,8 @@ export function useThreadActions() {
     const resolved = resolveThreadTarget(target);
     const nowIso = new Date().toISOString();
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
+    // The server holds this settle until the active run ends.
+    const settlesWhenDone = resolved?.thread.runtime?.activeRunId != null;
     const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
     // An older unpin/snooze Undo would re-pin or re-snooze, and the server
     // treats either as a promotion that un-settles; settling supersedes them.
@@ -998,9 +1000,9 @@ export function useThreadActions() {
       markThreadVisited(scopedThreadKey(target), wokeAt);
     }
     showThreadUndoNotice({
-      action: "Settled",
+      action: settlesWhenDone ? "SettleQueued" : "Settled",
       claim: action,
-      undo: () => runUndoPlan(target, undoPlan),
+      undo: settlesWhenDone ? () => unsettleThread(target) : () => runUndoPlan(target, undoPlan),
       failureTitle: m(msg("Failed to undo settle")),
     });
     return result;

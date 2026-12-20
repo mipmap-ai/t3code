@@ -257,3 +257,31 @@ it.effect("a queued /logout edit without provider management must keep an attach
     expect(captured[2]).not.toHaveProperty("attachments");
   }).pipe(Effect.provide(layerIntakeTest)),
 );
+
+it.effect("holds a user's settle of a running thread until its run ends", () =>
+  Effect.gen(function* () {
+    const captured: OrchestrationV2ServerCommand[] = [];
+    const settle = (threadId: string) =>
+      dispatchCommand({
+        type: "thread.settle",
+        commandId: CommandId.make(`settle-${threadId}`),
+        threadId: ThreadId.make(threadId),
+      }).pipe(
+        Effect.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            dispatch: (command) => {
+              captured.push(command);
+              return Effect.succeed({ sequence: 9, storedEvents: [] });
+            },
+            hasReceipt: () => Effect.succeed(false),
+            settleWhenRunEnds: (id) => Effect.succeed(id === "running" ? 7 : null),
+          }),
+        ),
+      );
+
+    expect(yield* settle("running")).toEqual({ sequence: 7, storedEvents: [] });
+    expect(captured).toEqual([]);
+    expect(yield* settle("idle")).toMatchObject({ sequence: 9 });
+    expect(captured).toMatchObject([{ type: "thread.settle", threadId: "idle" }]);
+  }).pipe(Effect.provide(layerIntakeTest)),
+);

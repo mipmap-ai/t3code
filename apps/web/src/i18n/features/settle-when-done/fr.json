@@ -1,0 +1,32 @@
+{
+  "34d9eb71af3f80e2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Clos à la fin,",
+        "other": [["count"], " clos à la fin,"]
+      }
+    ]
+  ],
+  "82d389a9ede43bcd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil sera clos à la fin"],
+        "other": [["count"], " fils seront clos à la fin"]
+      }
+    ]
+  ],
+  "f6f658c6021efa0e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil reste actif"],
+        "other": [["count"], " fils restent actifs"]
+      }
+    ]
+  ]
+}

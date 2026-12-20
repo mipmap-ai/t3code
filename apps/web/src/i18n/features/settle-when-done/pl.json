@@ -1,0 +1,40 @@
+{
+  "34d9eb71af3f80e2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Dokończy się po zakończeniu,",
+        "few": [["count"], " po zakończeniu,"],
+        "many": [["count"], " po zakończeniu,"],
+        "other": [["count"], " po zakończeniu,"]
+      }
+    ]
+  ],
+  "82d389a9ede43bcd": [
+    "Dokończenie po zakończeniu: ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wątek"],
+        "few": [["count"], " wątki"],
+        "many": [["count"], " wątków"],
+        "other": [["count"], " wątków"]
+      }
+    ]
+  ],
+  "f6f658c6021efa0e": [
+    "Pozostawiono aktywne: ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wątek"],
+        "few": [["count"], " wątki"],
+        "many": [["count"], " wątków"],
+        "other": [["count"], " wątków"]
+      }
+    ]
+  ]
+}

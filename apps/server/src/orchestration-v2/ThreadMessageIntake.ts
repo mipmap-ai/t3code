@@ -223,6 +223,17 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
         ),
       );
   }
+  // A user's settle of a running thread waits for the run to hand control back.
+  if (
+    command.type === "thread.settle" &&
+    command.expectedLatestRunId === undefined &&
+    !(yield* threads.hasReceipt(command.commandId))
+  ) {
+    const sequence = yield* threads.settleWhenRunEnds(command.threadId);
+    if (sequence !== null) {
+      return { sequence, storedEvents: [] } satisfies Orchestrator.OrchestratorV2DispatchResult;
+    }
+  }
   if (
     command.type !== "message.dispatch" &&
     (command.type !== "queued-run.edit" || command.attachments === undefined)

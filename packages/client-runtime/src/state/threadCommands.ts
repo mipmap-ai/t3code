@@ -98,9 +98,9 @@ function applySettle(
   now: DateTime.Utc,
   accepted: boolean,
 ): OrchestrationV2ThreadShell {
-  return !accepted &&
-    (thread.pendingRuntimeRequest !== null ||
-      ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status))
+  // The server holds a running thread's settle until its run ends.
+  return ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
+    (!accepted && thread.pendingRuntimeRequest !== null)
     ? thread
     : {
         ...thread,

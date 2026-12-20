@@ -16,7 +16,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 
 type UndoOptions = {
-  action: "Settled" | "Snoozed" | "Unpinned" | "Archived" | "Discarded";
+  action: "Settled" | "SettleQueued" | "Snoozed" | "Unpinned" | "Archived" | "Discarded";
   undo: () => Promise<AtomCommandResult<unknown, unknown>>;
   failureTitle: string;
   claim: ReturnType<typeof ThreadUndo.begin>;
@@ -40,6 +40,14 @@ const SUMMARY = {
         other: part`${{ count }} threads`,
       },
     )}`,
+  SettleQueued: ({ count }: { count: number }) =>
+    msg`Will settle ${plural(
+      { count },
+      {
+        one: part`${{ count }} thread`,
+        other: part`${{ count }} threads`,
+      },
+    )} when done`,
   Snoozed: ({ count }: { count: number }) =>
     msg`Snoozed ${plural(
       { count },
@@ -83,6 +91,14 @@ const UNDONE = {
         other: part`${{ count }} threads`,
       },
     )}`,
+  SettleQueued: ({ count }: { count: number }) =>
+    msg`Kept ${plural(
+      { count },
+      {
+        one: part`${{ count }} thread`,
+        other: part`${{ count }} threads`,
+      },
+    )} active`,
   Snoozed: ({ count }: { count: number }) =>
     msg`Undid snooze of ${plural(
       { count },

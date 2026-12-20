@@ -22,6 +22,14 @@ const SHORT_SUMMARY = {
         other: part`Settled ${{ count }},`,
       },
     )}`,
+  SettleQueued: ({ count }: { count: number }) =>
+    msg`${plural(
+      { count },
+      {
+        "=1": "Settles when done,",
+        other: part`${{ count }} settle when done,`,
+      },
+    )}`,
   Snoozed: ({ count }: { count: number }) =>
     msg`${plural(
       { count },
