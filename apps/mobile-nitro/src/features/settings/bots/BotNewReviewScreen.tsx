@@ -278,7 +278,9 @@ export function BotNewReviewScreen() {
                   </Text>
                   {copy.slots.length > 0 ? (
                     <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-                      {[preview.timeZone?.id, ...copy.slots].filter(Boolean).join(" · ")}
+                      {[preview.timeZone?.id ?? context?.timeZone, ...copy.slots]
+                        .filter(Boolean)
+                        .join(" · ")}
                     </Text>
                   ) : null}
                   <Text fontSize={13} color={theme.muted} numberOfLines={0}>
