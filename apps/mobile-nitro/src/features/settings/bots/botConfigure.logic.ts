@@ -426,6 +426,25 @@ export function botSavePause(progress: BotConfigurationProgress | null): BotSave
   return "waiting";
 }
 
+/**
+ * How Review explains the reviewed installations `missingBotReviewHosts` reports out of view.
+ * Retry waits for each one; a saved one keeps its changes but must be shown again so its links can
+ * be checked before the rest is sent. After a conflict only a fresh review continues, never Retry.
+ */
+export function botUnseenNotice(
+  progress: BotConfigurationProgress | null,
+  unseen: readonly string[],
+) {
+  if (unseen.length === 0) return null;
+  if (progress === null) return { kind: "unsent", hosts: unseen } as const;
+  if (botSavePause(progress) === "review") return { kind: "review", hosts: unseen } as const;
+  return {
+    kind: "retry",
+    owed: unseen.filter((key) => !progress.applied.includes(key)),
+    saved: unseen.filter((key) => progress.applied.includes(key)),
+  } as const;
+}
+
 /** Where each reviewed installation stands after a save attempt. */
 export function botSaveStates(
   review: BotConfigurationReview,

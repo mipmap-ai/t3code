@@ -326,6 +326,9 @@ export function BotConfigureReviewScreen(
                 (repair) => installationKey(repair.environmentId, repair.botId) === key,
               ),
           );
+    // A saved installation in a touched link group must be shown again so its links can be checked.
+    const hiddenSaved = waitingFor.filter((key) => progress?.applied.includes(key));
+    const hiddenOwed = waitingFor.filter((key) => !hiddenSaved.includes(key));
     const done =
       progress?.complete === true ||
       (review.ready && review.hosts.length === 0 && review.deferred.length === 0);
@@ -361,9 +364,14 @@ export function BotConfigureReviewScreen(
         {waitingFor.length > 0 ? (
           <SettingsSection title={gt`Waiting for environments`}>
             <View className="gap-2 px-4 py-3">
-              {waitingFor.map((key) => (
+              {hiddenOwed.map((key) => (
                 <Text key={key} textRole="footnote" className="text-foreground">
                   {gt`${{ host: hostLabel(key) }} no longer shows this Bot here, or the environment filter hides it.`}
+                </Text>
+              ))}
+              {hiddenSaved.map((key) => (
+                <Text key={key} textRole="footnote" className="text-foreground">
+                  {gt`${{ host: hostLabel(key) }} stays saved, but it must be back in this view so its links can be checked before anything else is sent.`}
                 </Text>
               ))}
               <Text textRole="footnote" className="text-foreground-muted">

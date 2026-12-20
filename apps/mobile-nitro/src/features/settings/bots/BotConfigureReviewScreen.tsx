@@ -27,6 +27,7 @@ import {
   botSaveStates,
   botSaveStateText,
   botScopeIssueText,
+  botUnseenNotice,
   deferredBotHostKeys,
   isBotReviewOutdated,
 } from "./botConfigure.logic.ts";
@@ -94,6 +95,7 @@ export function BotConfigureReviewScreen() {
   const hidden = scopeIssues(draft);
   // The Settings scope narrowed or the Bot went away after review; its writes wait until it is back.
   const unseen = missingBotReviewHosts(review, progress, hosts);
+  const notice = botUnseenNotice(progress, unseen);
   const states = progress === null ? null : botSaveStates(review, progress);
   const pause = botSavePause(progress);
   const needsReview = pause === "review";
@@ -161,19 +163,36 @@ export function BotConfigureReviewScreen() {
           {botScopeIssueText(issue, labelOfEnvironment, m)}
         </Note>
       ))}
-      {unseen.length === 0 ? null : progress === null ? (
+      {notice === null ? null : notice.kind === "unsent" ? (
         <Note tone="danger">
           {m(
-            msg`${{ hosts: list(unseen.map(labelOf)) }} is not in this view, so nothing is sent. Show it in Settings to save, or review again and remove it from this edit.`,
+            msg`${{ hosts: list(notice.hosts.map(labelOf)) }} is not in this view, so nothing is sent. Show it in Settings to save, or review again and remove it from this edit.`,
+          )}
+        </Note>
+      ) : notice.kind === "review" ? (
+        <Note tone="danger">
+          {m(
+            msg`${{ hosts: list(notice.hosts.map(labelOf)) }} is not in this view. Show it in Settings before you review again, or discard the remaining changes.`,
           )}
         </Note>
       ) : (
         // A fresh review here would drop the requests already sent, so only Retry or Discard remain.
-        <Note tone="danger">
-          {m(
-            msg`Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing more is sent until ${{ hosts: list(unseen.map(labelOf)) }} is back in this view: show it in Settings, then tap Retry to resend the same requests, or discard the remaining changes.`,
+        <>
+          {notice.saved.length === 0 ? null : (
+            <Note tone="danger">
+              {m(
+                msg`${{ hosts: list(notice.saved.map(labelOf)) }} stays saved, but it must be back in this view so its links can be checked before anything else is sent. Show it in Settings, then tap Retry, or discard the remaining changes.`,
+              )}
+            </Note>
           )}
-        </Note>
+          {notice.owed.length === 0 ? null : (
+            <Note tone="danger">
+              {m(
+                msg`Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing more is sent until ${{ hosts: list(notice.owed.map(labelOf)) }} is back in this view: show it in Settings, then tap Retry to resend the same requests, or discard the remaining changes.`,
+              )}
+            </Note>
+          )}
+        </>
       )}
       {outdated ? (
         <Note tone="danger">

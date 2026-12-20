@@ -44,6 +44,7 @@ import {
   initialBotSelection,
   isBotReviewOutdated,
   botTextInput,
+  botUnseenNotice,
   rebaseBotConfigurationDraft,
   toggleBotSelection,
   unavailableBotSelection,
@@ -484,6 +485,7 @@ const scopedConfiguration = (
   presentations: Parameters<typeof enabledBotEnvironments>[0],
   inScope: readonly EnvironmentId[],
   project: BotFleetProjectScope | null = null,
+  disconnected: readonly EnvironmentId[] = [],
 ) => {
   const enabled = enabledBotEnvironments(presentations);
   const environments = scopeBotFleetEnvironments(
@@ -500,7 +502,7 @@ const scopedConfiguration = (
   const view = buildBotFleet(
     environments.map(({ environmentId, projectIds }) => ({
       environmentId,
-      connected: true,
+      connected: !disconnected.includes(environmentId),
       projectIds,
       catalog: live(environmentId),
       fleet: null,
@@ -717,6 +719,68 @@ describe("Settings scope", () => {
     expect(retried).toEqual([]);
     expect(await runBotConfigureSave(id, wide, record, counter(), String, false)).toBe("complete");
     expect(retried).toEqual([first.find(({ environmentId }) => environmentId === envB)]);
+  });
+
+  it("holds a deferred repair's Retry while a saved link member is hidden, then sends only the repair", async () => {
+    const catalogs = new Map([
+      [envA, catalogOf({ links: linkedAC })],
+      [envB, catalogOf()],
+      [envC, catalogOf({ links: linkedAC })],
+    ]);
+    const first = scopedConfiguration(catalogs, presentations, [envA, envB, envC], null, [envC]);
+    expect(first.hosts.find((h) => h.environmentId === envC)?.status).toBe("stale");
+    const draft = editBotField(
+      createBotConfigurationDraft(first.hosts, [key(envA), key(envB)]),
+      "instructions",
+      "Triage",
+      "once",
+    );
+    expect(botConfigurationScopeIssues(draft, first.hosts, first.scopeCatalogs)).toEqual([]);
+    const id = "logical-hidden-saved-member";
+    const frozen = freezeBotReview(draft, first.hosts, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    const sent: BotConfigurationPatch[] = [];
+    const record = async (patch: BotConfigurationPatch) => {
+      sent.push(patch);
+      return applied(patch);
+    };
+    await runBotConfigureSave(id, first.hosts, record, counter(), String, false);
+    expect(sent.map(({ environmentId }) => environmentId)).toEqual([envA, envB]);
+    const waiting = readBotConfigureSession(id)!;
+    expect(waiting.progress!.applied).toEqual([key(envA), key(envB)]);
+    expect(deferredBotHostKeys(frozen.review, waiting.progress)).toEqual(new Set([key(envC)]));
+
+    // A, saved and unlinked, leaves the view just as C reconnects still on g1.
+    const saved = (): ScheduledTaskListResult => {
+      const catalog = catalogOf();
+      return {
+        ...catalog,
+        bots: [bot({ instructions: "Triage" })],
+        botIdentities: [{ ...catalog.botIdentities![0]!, revision: 4 }],
+      };
+    };
+    const after = new Map([...catalogs, [envA, saved()], [envB, saved()]]);
+    const narrow = scopedConfiguration(after, presentations, [envB, envC]).hosts;
+    expect(missingBotReviewHosts(frozen.review, waiting.progress, narrow)).toEqual([key(envA)]);
+    expect(botConfigureReviewAction({ ...waiting, frozen }, false)).toBe("retry");
+    expect(botUnseenNotice(waiting.progress, [key(envA)])).toEqual({
+      kind: "retry",
+      owed: [],
+      saved: [key(envA)],
+    });
+    expect(reviewBotConfigureAgain(id, narrow, counter(), true)).toBe(false);
+    expect(stageBotConfigureDraft(id, draft, null)).toBe(false);
+    sent.length = 0;
+    expect(await runBotConfigureSave(id, narrow, record, counter(), String, false)).toBe("skipped");
+    expect(sent).toEqual([]);
+    expect(readBotConfigureSession(id)).toBe(waiting);
+
+    const back = scopedConfiguration(after, presentations, [envA, envB, envC]).hosts;
+    expect(missingBotReviewHosts(frozen.review, waiting.progress, back)).toEqual([]);
+    expect(await runBotConfigureSave(id, back, record, counter(), String, false)).toBe("complete");
+    expect(sent.map(({ environmentId, input }) => [environmentId, input.links])).toEqual([
+      [envC, [{ field: "instructions", linkGroupId: null }]],
+    ]);
   });
 
   it("never revives or overwrites a session discarded while its save was running", async () => {
@@ -974,6 +1038,47 @@ describe("missing installation after a partial save", () => {
     const fresh = readBotConfigureSession(id)!;
     expect(fresh.progress).toBeNull();
     expect(fresh.frozen).not.toBe(frozen);
+    setBotConfigureSession(id, null);
+  });
+
+  it("explains a hidden unanswered host without offering Retry once another needs review", async () => {
+    const id = "logical-missing-and-conflict";
+    const hosts = [host(envA), host(envB), host(envC)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, hosts.map(botHostKey)),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, hosts, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    await runBotConfigureSave(
+      id,
+      hosts,
+      async (patch) => {
+        if (patch.environmentId === envB) throw new Error("timeout");
+        return patch.environmentId === envA
+          ? ({
+              status: "conflict",
+              version: 1,
+              operationId: patch.input.operationId,
+              botId: patch.input.botId,
+              expectedRevision: 3,
+              currentRevision: 4,
+            } satisfies BotConfigPatchResult)
+          : applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    const progress = readBotConfigureSession(id)!.progress!;
+    expect(progress.needsReview).toEqual([key(envA)]);
+    const narrow = [hosts[0]!, hosts[2]!];
+    const unseen = missingBotReviewHosts(frozen.review, progress, narrow);
+    expect(unseen).toEqual([key(envB)]);
+    expect(botConfigureReviewAction(reviewing(id), false)).toBe("review-again");
+    expect(botUnseenNotice(progress, unseen)).toEqual({ kind: "review", hosts: [key(envB)] });
     setBotConfigureSession(id, null);
   });
 

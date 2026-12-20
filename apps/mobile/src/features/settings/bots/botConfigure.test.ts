@@ -791,6 +791,57 @@ describe("stopping Retry while an installation stays out of view", () => {
     expect(botStrandedHosts(session, linked.slice(0, 2))).toEqual([key(envC)]);
   });
 
+  it("holds C's link repair while saved A is hidden, then sends only C once A is shown", async () => {
+    // A and C share g1; A and B save, offline C's unlink is deferred, then A leaves the view.
+    const linked = [
+      host(envA, { links: { instructions: "g1" } }),
+      host(envB),
+      host(envC, { links: { instructions: "g1" }, status: "offline" }),
+    ];
+    const draft = editBotField(
+      createBotConfigurationDraft(linked, [key(envA), key(envB)]),
+      "instructions",
+      "Triage",
+      "once",
+    );
+    const review = reviewBotConfiguration(draft, linked, ids);
+    const sent: BotConfigurationPatch[] = [];
+    const record = async (patch: BotConfigurationPatch) => {
+      sent.push(patch);
+      return applied(patch);
+    };
+    const progress = await saveBotConfiguration(review, linked, record, ids);
+    expect(sent.map(({ environmentId }) => environmentId)).toEqual([envA, envB]);
+    expect(progress.applied).toEqual([key(envA), key(envB)]);
+    expect(progress.deferred.map((repair) => repair.environmentId)).toEqual([envC]);
+    const session: BotConfigureSession = {
+      logicalBotId: "scout",
+      draft,
+      review,
+      progress,
+      saving: false,
+    };
+
+    const saved = (environmentId: EnvironmentId) =>
+      host(environmentId, { revision: 4, bot: { instructions: "Triage" } });
+    const narrow = [saved(envB), host(envC, { links: { instructions: "g1" } })];
+    expect(beginBotConfigureSave(session, narrow, 0)).toBeNull();
+    expect(botHostSaveState(key(envA), progress, [key(envA)])).toBe("saved");
+    expect(reviewBotConfigureAgain(session, narrow, ids)).toBe(session);
+    expect(botStrandedHosts(session, narrow)).toEqual([key(envA)]);
+    expect(canStopBotConfigureRetry(session, session, narrow)).toBe(true);
+
+    const back = [saved(envA), ...narrow];
+    const started = beginBotConfigureSave(session, back, 0);
+    expect(started?.review).toBe(review);
+    sent.length = 0;
+    const next = await saveBotConfiguration(review, back, record, ids, progress);
+    expect(sent.map(({ environmentId, input }) => [environmentId, input.links])).toEqual([
+      [envC, [{ field: "instructions", linkGroupId: null }]],
+    ]);
+    expect(next.complete).toBe(true);
+  });
+
   it("refuses a confirmation that outlived its session, its progress or the missing host", async () => {
     const session = await partial(envB);
     expect(canStopBotConfigureRetry(session, session, [savedA])).toBe(true);
