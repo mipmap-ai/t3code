@@ -213,6 +213,43 @@ describe("planBotMutation", () => {
     expect(new Set(operations).size).toBe(operations.length);
   });
 
+  it("retains the reviewed Bot revision for trigger creates, edits and removals after restart", async () => {
+    const reviewed = plan({
+      hosts: [
+        {
+          kind: "triggers",
+          environmentId: envA,
+          botId: "scout",
+          expectedBotRevision: 8,
+          changes: [
+            { type: "create", trigger: interval },
+            {
+              type: "update",
+              triggerId: ScheduledTaskId.make("existing"),
+              expectedRevision: 2,
+              trigger: interval,
+            },
+            { type: "delete", triggerId: ScheduledTaskId.make("obsolete"), expectedRevision: 4 },
+          ],
+        },
+      ],
+    });
+    const restored = decodeBotMutationProgress(
+      encodeBotMutationProgress(startBotMutationProgress(reviewed.plan)),
+    )!;
+    const hosts = fakeHosts(() => "apply");
+    await runBotMutationPlan(restored, {
+      send: hosts.send,
+      destinations: ready(envA),
+      persist: async () => undefined,
+    });
+    expect(hosts.calls.map(({ input }) => input.step)).toMatchObject([
+      { type: "upsertTrigger", expectedBotRevision: 8, expectedTriggerRevision: null },
+      { type: "upsertTrigger", expectedBotRevision: 8, expectedTriggerRevision: 2 },
+      { type: "deleteTrigger", expectedBotRevision: 8, expectedTriggerRevision: 4 },
+    ]);
+  });
+
   it("adds a host to a cloud-any mirror under the existing trigger id", () => {
     const { plan: added } = plan({
       hosts: [

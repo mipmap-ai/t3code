@@ -105,6 +105,8 @@ export type BotMutationHostRequest =
       readonly environmentId: EnvironmentId;
       readonly botId: string;
       readonly cloudMode?: UltraBot["cloudMode"];
+      /** Pin edits to the reviewed installation, including new triggers with no prior revision. */
+      readonly expectedBotRevision?: number;
       readonly changes: readonly BotTriggerChange[];
     }
   | {
@@ -249,6 +251,10 @@ export function planBotMutation(
     }
     seenHosts.add(environmentId);
     const steps: DraftStep[] = [];
+    const parentRevision =
+      host.kind === "triggers" && host.expectedBotRevision !== undefined
+        ? { expectedBotRevision: host.expectedBotRevision }
+        : {};
     let botId: string;
     let cloudAny: boolean;
     const createTrigger = (
@@ -263,7 +269,14 @@ export function planBotMutation(
       return {
         environmentId,
         cloudAny,
-        step: { type: "upsertTrigger", botId, triggerId, expectedTriggerRevision: null, trigger },
+        step: {
+          type: "upsertTrigger",
+          botId,
+          triggerId,
+          ...parentRevision,
+          expectedTriggerRevision: null,
+          trigger,
+        },
         ...(cloudAny && match !== undefined ? { match } : {}),
       };
     };
@@ -304,6 +317,7 @@ export function planBotMutation(
               type: "upsertTrigger",
               botId,
               triggerId: change.triggerId,
+              ...parentRevision,
               expectedTriggerRevision: change.expectedRevision,
               trigger: change.trigger,
             },
@@ -317,6 +331,7 @@ export function planBotMutation(
               type: "deleteTrigger",
               botId,
               triggerId: change.triggerId,
+              ...parentRevision,
               expectedTriggerRevision: change.expectedRevision,
             },
           });
