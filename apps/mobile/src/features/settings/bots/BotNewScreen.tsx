@@ -66,6 +66,7 @@ import {
   type NewBotIssue,
   type NewBotTrigger,
 } from "./botNewBot";
+import { newBotDestinations } from "./botNewDestinations";
 
 export type NewBotRoutes = {
   SettingsBotNew: undefined;
@@ -284,8 +285,7 @@ export function BotNewScreen() {
   const { draft } = session;
   const locked = session.planId !== null;
   const update = (change: (current: NewBotDraft) => NewBotDraft) => updateNewBotDraft(change);
-  const candidates = fleet.view.hosts.map((host) => host.environmentId);
-  const selected = new Set(draft.hosts.map((host) => host.environmentId));
+  const candidates = newBotDestinations(contexts, draft.hosts);
   const cloudCapable =
     draft.hosts.length > 0 && draft.hosts.every((host) => contexts.get(host.environmentId)?.cloud);
   const issues = newBotIssues(draft, contexts, nowMs, m);
@@ -435,10 +435,9 @@ export function BotNewScreen() {
               {gt`Connect an environment to create Bots.`}
             </Text>
           ) : (
-            candidates.map((environmentId, index) => {
-              const context = contexts.get(environmentId);
-              const host = draft.hosts.find((entry) => entry.environmentId === environmentId);
-              const reason = unavailableText(context?.unavailable ?? "offline");
+            candidates.map(({ environmentId, host, unavailable, disabled }, index) => {
+              const reason =
+                unavailable === undefined ? gt`Not in this view` : unavailableText(unavailable);
               return (
                 <View
                   key={environmentId}
@@ -447,8 +446,8 @@ export function BotNewScreen() {
                   <ListToggleRow
                     label={fleet.hostLabel(environmentId)}
                     description={host?.created ? gt`Created` : reason}
-                    disabled={locked || host?.created === true || (!host && reason !== undefined)}
-                    value={selected.has(environmentId)}
+                    disabled={locked || disabled}
+                    value={host !== undefined}
                     onValueChange={() =>
                       update((current) => toggleNewBotHost(current, environmentId))
                     }
@@ -707,9 +706,10 @@ export function BotNewScreen() {
                         />
                       ) : null}
                       {editable ||
-                      trigger.hosts.some(
-                        (environmentId) => trigger.saved[environmentId] === undefined,
-                      ) ? (
+                      (draft.cloudMode !== "any" &&
+                        trigger.hosts.some(
+                          (environmentId) => trigger.saved[environmentId] === undefined,
+                        )) ? (
                         <Button
                           tone="secondary"
                           size="compact"
