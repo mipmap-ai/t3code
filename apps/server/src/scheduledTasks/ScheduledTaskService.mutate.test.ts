@@ -482,6 +482,67 @@ it.effect("leaves trigger revisions alone on a Bot-only save and removes one ins
   ),
 );
 
+it.effect("refuses to remove a running installation until its run stops", () =>
+  withHost(({ service, mutate, sql }) =>
+    Effect.gen(function* () {
+      expectApplied(yield* mutate("p", { type: "createBot", bot: makeBot("a") }));
+      expectApplied(
+        yield* mutate("t", {
+          type: "upsertTrigger",
+          botId: "a",
+          triggerId: TRIGGER,
+          expectedTriggerRevision: null,
+          trigger: interval(),
+        }),
+      );
+      const seedRun = (key: string, status: string, deletedAt: string | null = null) =>
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,runtime_mode,interaction_mode,created_at,updated_at,deleted_at,payload_json)
+            VALUES(${`thread:${key}`},'project-a','t','codex','approval-required','default',${NOW},${NOW},${deletedAt},'{}')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+            VALUES(${`run:${key}`},${`thread:${key}`},1,'codex',${status},${NOW},'{}')`;
+          yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,requested_at,mode)
+            VALUES(${`message:${key}`},'a',${`thread:${key}`},${`run:${key}`},'',${NOW},'new_thread')`;
+        });
+      // Finished runs and a run left active in a deleted thread never block removal.
+      yield* seedRun("finished", "completed");
+      yield* seedRun("abandoned", "running", NOW);
+      yield* seedRun("live", "running");
+
+      const remove = { type: "deleteBot", botId: "a", expectedRevision: 1 } as const;
+      assert.deepInclude(yield* mutate("d-1", remove), {
+        status: "rejected",
+        reason: "refused",
+        target: "bot",
+      });
+      const refused = yield* Effect.flip(service.botCommand({ type: "delete", id: "a" }));
+      assert.include(refused.message, "Stop its active runs");
+      const kept = yield* service.list();
+      assert.deepEqual(
+        kept.tasks.map((task) => task.id),
+        [TRIGGER],
+      );
+      assert.deepEqual(
+        kept.bots?.map((bot) => bot.id),
+        ["a"],
+      );
+
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='interrupted' WHERE run_id='run:live'`;
+      const deleted = expectApplied(yield* mutate("d-1", remove));
+      assert.isFalse(deleted.replayed);
+      const after = yield* service.list();
+      assert.equal(after.tasks.length, 0);
+      assert.isUndefined(after.bots);
+
+      // A replay answers from its receipt before looking at runs.
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='run:live'`;
+      const replay = expectApplied(yield* mutate("d-1", remove));
+      assert.isTrue(replay.replayed);
+      assert.equal(replay.appliedAt, deleted.appliedAt);
+    }),
+  ),
+);
+
 it.effect("replays receipts after a restart on the same database", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse(NOW));

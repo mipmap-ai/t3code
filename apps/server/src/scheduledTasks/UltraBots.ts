@@ -36,7 +36,10 @@ import * as RcMap from "effect/RcMap";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  ACTIVE_RUN_STATUSES,
+  ThreadManagementService,
+} from "../orchestration-v2/ThreadManagementService.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
 import { formatBotWakeText, isBotRunRequest } from "../bots/BotConversation.ts";
 import {
@@ -1189,6 +1192,16 @@ export const makeBots = Effect.gen(function* () {
       const { bot } = yield* load(id);
       yield* assertGrant(bot, grant);
     }
+    // Startup recovery ends runs a restart left active, and a deleted thread's run never
+    // finishes, so neither keeps blocking removal.
+    const running = yield* sql`
+      SELECT 1 FROM ultra_bot_runs b
+      LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
+      JOIN orchestration_v2_projection_runs r ON r.run_id=COALESCE(NULLIF(b.run_id,''),m.run_id) AND r.thread_id=b.thread_id
+      JOIN orchestration_v2_projection_threads t ON t.thread_id=b.thread_id AND t.deleted_at IS NULL
+      WHERE b.bot_id=${id} AND r.status IN ${sql.in(ACTIVE_RUN_STATUSES)} LIMIT 1`;
+    if (running.length > 0)
+      return yield* error("This Bot is running here. Stop its active runs before removing it.");
     yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id=${id})`;
     yield* sql`DELETE FROM scheduled_tasks WHERE bot_id=${id}`;
     const deleted = yield* sql`DELETE FROM ultra_bots WHERE id=${id} RETURNING id`;
