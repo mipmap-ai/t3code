@@ -8,10 +8,13 @@ import {
 import {
   BOT_MUTATION_VERSION,
   EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
   ScheduledTaskId,
   type BotMutationInput,
   type BotMutationResult,
   type BotTriggerDefinition,
+  type ScheduledTask,
   type ScheduledTaskListResult,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -21,7 +24,9 @@ import {
   editorTriggerOutcomes,
   openedTriggerRevisions,
   planEditorTriggers,
+  planTriggerRowAction,
   settleEditorTriggers,
+  triggerRowWritePath,
   triggerWritePath,
 } from "./botEditorTriggers.logic";
 
@@ -531,5 +536,131 @@ describe("editor trigger runs", () => {
         message: "",
       },
     ]);
+  });
+});
+
+describe("trigger row actions", () => {
+  const task = (schedule: ScheduledTask["schedule"], extra?: Partial<ScheduledTask>) =>
+    ({
+      id: id("t"),
+      botId: bot.id,
+      title: "Nightly",
+      prompt: "Check",
+      enabled: true,
+      schedule,
+      projectId: ProjectId.make("project-a"),
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "m" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "web",
+      createdAt: AT,
+      updatedAt: AT,
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      revision: 4,
+      ...extra,
+    }) satisfies ScheduledTask;
+  const plan = (
+    target: ScheduledTask,
+    action: "toggle" | "delete",
+    to: BotMutationDestination | undefined = destination,
+  ) =>
+    planTriggerRowAction({
+      planId: "row-plan",
+      destination: to,
+      bot,
+      task: target,
+      action,
+      newOperationId: opIds(),
+    });
+  const hourlyTask = task({ type: "interval", everyMs: 3_600_000 });
+
+  it("uses the unchecked commands only on a host proven to predate reviewed changes", () => {
+    const legacy = { ...destination, legacy: true as const, mutationVersion: null };
+    expect(triggerRowWritePath(undefined)).toBe("waiting");
+    expect(triggerRowWritePath({ ...destination, connected: false })).toBe("waiting");
+    // Connected but its catalog has not loaded yet.
+    expect(triggerRowWritePath({ ...destination, mutationVersion: null })).toBe("waiting");
+    expect(triggerRowWritePath(legacy)).toBe("legacy");
+    expect(triggerRowWritePath({ ...legacy, canMutate: false })).toBe("legacy");
+    expect(triggerRowWritePath(destination)).toBe("guarded");
+    expect(triggerRowWritePath({ ...destination, canMutate: false })).toBe("denied");
+
+    expect(plan(hourlyTask, "delete", legacy)).toEqual({ kind: "legacy" });
+    expect(plan(hourlyTask, "toggle", { ...destination, canMutate: false })).toEqual({
+      kind: "refused",
+      reason: "denied",
+    });
+    expect(plan(hourlyTask, "delete", { ...destination, mutationVersion: null })).toEqual({
+      kind: "refused",
+      reason: "waiting",
+    });
+    const { revision: _revision, ...unrevised } = hourlyTask;
+    expect(plan(unrevised, "delete")).toEqual({
+      kind: "refused",
+      reason: "stale",
+    });
+  });
+
+  it("deletes against the row's revision, so an edit elsewhere conflicts instead of being lost", async () => {
+    const planned = plan(hourlyTask, "delete");
+    expect(planned.kind).toBe("planned");
+    if (planned.kind !== "planned") return;
+    expect(planned.plan.hosts[0]!.steps.map(({ step }) => step)).toEqual([
+      { type: "deleteTrigger", botId: bot.id, triggerId: id("t"), expectedTriggerRevision: 4 },
+    ]);
+    const host = scriptedHost((input) => conflict(input, "trigger"));
+    const progress = await run(startBotMutationProgress(planned.plan), host.send);
+    expect(editorTriggerOutcomes(progress, [destination])).toMatchObject([
+      { kind: "failed", action: "delete", failure: "trigger_changed" },
+    ]);
+  });
+
+  it("pauses through the stored trigger, keeping its schedule and webhook signing", () => {
+    const toggled = (target: ScheduledTask) => {
+      const planned = plan(target, "toggle");
+      if (planned.kind !== "planned") return planned;
+      const [step] = planned.plan.hosts[0]!.steps;
+      expect(step!.credential).toBeFalsy();
+      return step!.step;
+    };
+    expect(toggled(hourlyTask)).toEqual({
+      type: "upsertTrigger",
+      botId: bot.id,
+      triggerId: id("t"),
+      expectedTriggerRevision: 4,
+      trigger: { title: "Nightly", prompt: "Check", enabled: false, schedule: hourlyTask.schedule },
+    });
+    const signed = task(
+      {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      },
+      { enabled: false, webhook: { path: "/hooks/t", url: null, hasSecret: true } },
+    );
+    // An omitted signature keeps the stored one and its secret.
+    expect(toggled(signed)).toMatchObject({
+      trigger: { enabled: true, schedule: { type: "webhook" } },
+    });
+    const step = toggled(signed);
+    expect(
+      "trigger" in step && step.trigger.schedule.type === "webhook"
+        ? Object.keys(step.trigger.schedule)
+        : null,
+    ).toEqual(["type"]);
+    // A schedule that would be rewritten flips only the enable flag; delete stays checked.
+    const everyDay = task({
+      type: "fixed_time",
+      timeOfDay: "07:00",
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    expect(plan(everyDay, "toggle")).toEqual({ kind: "legacy" });
+    expect(plan(everyDay, "delete").kind).toBe("planned");
   });
 });

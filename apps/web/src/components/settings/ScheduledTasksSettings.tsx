@@ -30,6 +30,10 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  startBotMutationProgress,
+  type BotMutationDestination,
+} from "@t3tools/client-runtime/bot-mutations";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -154,6 +158,9 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { browserBotMutationStore } from "../../state/botMutationStore";
+import { editorTriggerOutcomes, planTriggerRowAction } from "./botEditorTriggers.logic";
+import { useBotMutationRunner } from "./bots/useBotMutations";
 import { useSearchableSetting } from "./settingsSearch";
 import {
   SettingsPageContainer,
@@ -846,12 +853,20 @@ export function ScheduledTaskRow({
   task,
   timeZone,
   ownerPaused = false,
+  bot,
   onEdit,
 }: {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
   readonly timeZone: string | undefined;
   readonly ownerPaused?: boolean | undefined;
+  /** A Bot trigger's owner on this host and the host's live destination for reviewed changes. */
+  readonly bot?:
+    | {
+        readonly owner: Pick<UltraBot, "id" | "cloudMode">;
+        readonly destination: BotMutationDestination | undefined;
+      }
+    | undefined;
   readonly onEdit: () => void;
 }) {
   const messages = useMessages();
@@ -873,6 +888,75 @@ export function ScheduledTaskRow({
   const remove = useAtomCommand(serverEnvironment.deleteScheduledTask, {
     label: "scheduled task delete",
   });
+  const runMutation = useBotMutationRunner();
+  const hostLabel = useEnvironment(environmentId)?.label ?? "";
+  const failureTitle = gt`Could not update scheduled task`;
+  const showError = (description: string) =>
+    toastManager.add(stackedThreadToast({ type: "error", title: failureTitle, description }));
+  /** A Bot trigger's reviewed write; false when the host needs the older commands instead. */
+  const actGuarded = async (action: "toggle" | "delete"): Promise<boolean> => {
+    if (!task.botId) return false;
+    const planned = bot
+      ? planTriggerRowAction({
+          planId: randomUUID(),
+          destination: bot.destination,
+          bot: bot.owner,
+          task,
+          action,
+          newOperationId: randomUUID,
+        })
+      : ({ kind: "refused", reason: "waiting" } as const);
+    if (planned.kind === "legacy") return false;
+    if (planned.kind === "refused") {
+      showError(
+        planned.reason === "denied"
+          ? gt`You can't change this Bot's triggers on ${{ host: hostLabel }}.`
+          : planned.reason === "waiting"
+            ? gt`Still loading this Bot's triggers. Try again in a moment.`
+            : planned.reason === "stale"
+              ? gt`This trigger changed since you opened it. Close and reopen it to see the latest.`
+              : gt`This change can't be sent as entered.`,
+      );
+      return true;
+    }
+    const store = browserBotMutationStore();
+    const { planId } = planned.plan;
+    try {
+      await store.begin(startBotMutationProgress(planned.plan), planned.credentials);
+    } catch {
+      showError(gt`Progress could not be saved on this device, so nothing was sent.`);
+      return true;
+    }
+    const destinations = bot?.destination ? [bot.destination] : [];
+    const progress = await runMutation(planId, destinations);
+    const outcome =
+      progress === null ? undefined : editorTriggerOutcomes(progress, destinations)[0];
+    if (outcome !== undefined && outcome.kind !== "failed") return true;
+    if (outcome?.kind === "failed" && outcome.failure !== "unconfirmed") {
+      // Nothing was written; the row already shows the host's current trigger.
+      await store.discard(planId);
+      showError(
+        outcome.failure === "trigger_changed"
+          ? gt`It changed on ${{ host: hostLabel }} since you opened it. Close and reopen to see the latest.`
+          : outcome.failure === "trigger_missing"
+            ? gt`It was removed on ${{ host: hostLabel }} or moved to another Bot, so it was not recreated.`
+            : outcome.failure === "bot_changed"
+              ? gt`This Bot changed on ${{ host: hostLabel }} since you opened it. Close and reopen to see the latest.`
+              : outcome.failure === "bot_missing"
+                ? gt`This Bot no longer exists on ${{ host: hostLabel }}.`
+                : outcome.message || gt`${{ host: hostLabel }} refused the change.`,
+      );
+      return true;
+    }
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: gt`Change not confirmed yet`,
+        description: gt`It is kept on this device. Retry it from Settings › Bots.`,
+      }),
+    );
+    return true;
+  };
   const act = async (action: "toggle" | "run" | "delete") => {
     if (busy || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
     if (action === "delete") {
@@ -883,6 +967,10 @@ export function ScheduledTaskRow({
       if (!confirmed) return;
     }
     setBusy(true);
+    if (action !== "run" && (await actGuarded(action))) {
+      setBusy(false);
+      return;
+    }
     const result =
       action === "toggle"
         ? await toggle({ environmentId, input: { id: task.id, enabled: !task.enabled } })

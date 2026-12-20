@@ -1021,6 +1021,12 @@ export function BotsSettings(target: {
                           timeZone={timeZone}
                           environmentId={entryEnvironmentId}
                           ownerPaused={!owner.enabled}
+                          bot={{
+                            owner,
+                            destination: destinations.find(
+                              (entry) => entry.environmentId === entryEnvironmentId,
+                            ),
+                          }}
                           onEdit={() => editTrigger(entryEnvironmentId, owner, task)}
                         />
                       )}

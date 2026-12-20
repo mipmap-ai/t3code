@@ -8,12 +8,18 @@ import {
   type BotMutationProgress,
   type BotTriggerChange,
 } from "@t3tools/client-runtime/bot-mutations";
-import type {
-  BotTriggerDefinition,
-  EnvironmentId,
-  ScheduledTaskId,
-  ScheduledTaskListResult,
-  UltraBot,
+import {
+  botTriggerScheduleFromDraft,
+  taskToBotTriggerDraft,
+} from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  BOT_MUTATION_VERSION,
+  type BotTriggerDefinition,
+  type EnvironmentId,
+  type ScheduledTask,
+  type ScheduledTaskId,
+  type ScheduledTaskListResult,
+  type UltraBot,
 } from "@t3tools/contracts";
 
 import { supportsBotMutations } from "./bots/botMutations.logic";
@@ -32,6 +38,96 @@ export function triggerWritePath(input: {
   if (input.catalog === null || input.catalog === undefined) return "waiting";
   if (!supportsBotMutations(input.catalog)) return "legacy";
   return input.canMutate ? "guarded" : "denied";
+}
+
+/** The same gate for a trigger row, read from the host's live destination. */
+export function triggerRowWritePath(
+  destination: BotMutationDestination | undefined,
+): TriggerWritePath {
+  if (destination === undefined || !destination.connected) return "waiting";
+  if (destination.legacy === true) return "legacy";
+  if ((destination.mutationVersion ?? 0) < BOT_MUTATION_VERSION) return "waiting";
+  return destination.canMutate ? "guarded" : "denied";
+}
+
+/**
+ * The stored trigger with only `enabled` flipped, for a revision-checked pause or resume. Untouched
+ * webhook settings, including its signing secret, are kept by omission. Null when the stored
+ * schedule does not round-trip exactly.
+ */
+export function botTriggerToggleDefinition(task: ScheduledTask): BotTriggerDefinition | null {
+  const schedule = botTriggerScheduleFromDraft(
+    { ...taskToBotTriggerDraft(task), enabled: !task.enabled },
+    { liveTask: task },
+  );
+  if (schedule === null || task.title.trim() === "") return null;
+  if (schedule.type !== "webhook" && canonicalJson(schedule) !== canonicalJson(task.schedule))
+    return null;
+  return { title: task.title, prompt: task.prompt, enabled: !task.enabled, schedule };
+}
+
+const canonicalJson = (value: unknown) =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    inner !== null && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([left], [right]) => (left < right ? -1 : 1)))
+      : inner,
+  );
+
+export type TriggerRowAction =
+  /** A host that predates reviewed changes, or a pause whose schedule can't be resent as is. */
+  | { readonly kind: "legacy" }
+  | { readonly kind: "refused"; readonly reason: "waiting" | "denied" | "stale" | "invalid" }
+  | {
+      readonly kind: "planned";
+      readonly plan: BotMutationPlan;
+      readonly credentials: BotMutationCredentials;
+    };
+
+/**
+ * Plans a trigger row's Pause/Resume or Delete as one revision-checked step on its exact host. A
+ * current host never falls back to the unchecked commands for a missing grant, catalog or
+ * revision; only flipping the enable flag of a schedule that does not round-trip does.
+ */
+export function planTriggerRowAction(input: {
+  readonly planId: string;
+  readonly destination: BotMutationDestination | undefined;
+  readonly bot: Pick<UltraBot, "id" | "cloudMode">;
+  readonly task: ScheduledTask;
+  readonly action: "toggle" | "delete";
+  readonly newOperationId: () => string;
+}): TriggerRowAction {
+  const { destination, task } = input;
+  const path = triggerRowWritePath(destination);
+  if (path === "legacy") return { kind: "legacy" };
+  if (path !== "guarded" || destination === undefined)
+    return { kind: "refused", reason: path === "denied" ? "denied" : "waiting" };
+  if (task.revision === undefined) return { kind: "refused", reason: "stale" };
+  const change = { triggerId: task.id, title: task.title };
+  let saves: EditorTriggerSave[] = [];
+  if (input.action === "toggle") {
+    const trigger = botTriggerToggleDefinition(task);
+    if (trigger === null) return { kind: "legacy" };
+    saves = [{ ...change, persisted: true, trigger }];
+  }
+  const planned = planEditorTriggers({
+    planId: input.planId,
+    environmentId: destination.environmentId,
+    bot: input.bot,
+    expectedBotRevision: undefined,
+    revisions: openedTriggerRevisions([task]),
+    saves,
+    removals: input.action === "delete" ? [change] : [],
+    newOperationId: input.newOperationId,
+  });
+  switch (planned.kind) {
+    case "planned":
+      return planned;
+    case "stale":
+      return { kind: "refused", reason: "stale" };
+    case "empty":
+    case "invalid":
+      return { kind: "refused", reason: "invalid" };
+  }
 }
 
 /** The Bot revision a catalog reports, read when an editor opens. */
