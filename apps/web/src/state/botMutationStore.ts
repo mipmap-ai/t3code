@@ -69,6 +69,8 @@ export function withoutEnvironment(
 export function createBotMutationStore(storage: BotMutationStorage) {
   let entries: ReadonlyMap<string, BotMutationEntry> = new Map();
   let loaded: Promise<void> | null = null;
+  // A connection can be removed while another host is still saving this plan.
+  const runningDrops = new Map<string, Set<EnvironmentId>>();
   const listeners = new Set<() => void>();
 
   const set = (next: ReadonlyMap<string, BotMutationEntry>) => {
@@ -117,6 +119,7 @@ export function createBotMutationStore(storage: BotMutationStorage) {
     credentials: BotMutationCredentials,
     context?: unknown,
   ) => {
+    await load();
     await storage.write(progress.plan.planId, encodeBotMutationProgress(progress));
     set(
       new Map(entries).set(progress.plan.planId, {
@@ -140,23 +143,47 @@ export function createBotMutationStore(storage: BotMutationStorage) {
   ): Promise<BotMutationProgress | null> => {
     const entry = entries.get(planId);
     if (!entry || entry.running) return null;
+    const dropped = new Set<EnvironmentId>();
+    runningDrops.set(planId, dropped);
+    const retained = (next: BotMutationProgress) => {
+      let current: BotMutationProgress | null = next;
+      for (const id of dropped) {
+        current = withoutEnvironment(current, id);
+        if (!current) return null;
+      }
+      return current;
+    };
     update(planId, (value) => ({ ...value, running: true, saveFailed: false }));
     let progress = entry.progress;
     let saveFailed = false;
     try {
       const result = await runBotMutationPlan(entry.progress, {
         ...input,
+        send: async (id, request) => {
+          if (dropped.has(id)) throw new Error("Environment removed");
+          return input.send(id, request);
+        },
         credentials: entry.credentials,
         persist: async (next) => {
-          await storage.write(planId, encodeBotMutationProgress(next));
-          update(planId, (value) => ({ ...value, progress: next }));
+          const kept = retained(next);
+          if (!kept) return;
+          await storage.write(planId, encodeBotMutationProgress(kept));
+          update(planId, (value) => {
+            const current = retained(next);
+            return current ? { ...value, progress: current } : null;
+          });
         },
       });
       progress = result.progress;
       saveFailed = !result.saved;
     } catch {
       progress = entries.get(planId)?.progress ?? progress;
+    } finally {
+      runningDrops.delete(planId);
     }
+    const kept = retained(progress);
+    if (!kept) return null;
+    progress = kept;
     if (!saveFailed && botMutationView(progress, []).complete) {
       await storage.remove(planId).catch(() => undefined);
       update(planId, () => null);
@@ -187,19 +214,38 @@ export function createBotMutationStore(storage: BotMutationStorage) {
 
   /** A removed environment takes its steps with it; other hosts' steps stay recoverable. */
   const dropEnvironment = async (environmentId: EnvironmentId) => {
-    for (const planId of await storage.list()) {
-      const text = await storage.read(planId);
-      const decoded = text === null ? null : decodeBotMutationProgress(text);
-      if (decoded === null) continue;
-      const next = withoutEnvironment(decoded, environmentId);
-      if (next === null) await storage.remove(planId);
-      else if (next.plan.hosts.length !== decoded.plan.hosts.length)
-        await storage.write(planId, encodeBotMutationProgress(next));
-    }
-    for (const [planId, entry] of entries) {
-      if (entry.running) continue;
+    for (const dropped of runningDrops.values()) dropped.add(environmentId);
+    await load();
+    for (const planId of entries.keys()) {
+      const entry = entries.get(planId);
+      if (!entry || !entry.progress.plan.hosts.some((host) => host.environmentId === environmentId))
+        continue;
       const next = withoutEnvironment(entry.progress, environmentId);
-      update(planId, (value) => (next === null ? null : { ...value, progress: next }));
+      if (!next || (!entry.running && botMutationView(next, []).complete)) {
+        update(planId, () => null);
+        await storage.remove(planId);
+        continue;
+      }
+      const operations = new Set(
+        next.plan.hosts.flatMap((host) => host.steps.map((step) => step.operationId)),
+      );
+      update(planId, (value) => ({
+        ...value,
+        progress: next,
+        credentials: new Map([...value.credentials].filter(([id]) => operations.has(id))),
+        context: undefined,
+      }));
+      await storage.write(planId, encodeBotMutationProgress(next));
+    }
+    // Other tabs can add plans after this store has loaded.
+    for (const planId of await storage.list()) {
+      if (entries.has(planId)) continue;
+      const text = await storage.read(planId);
+      const progress = text === null ? null : decodeBotMutationProgress(text);
+      if (!progress?.plan.hosts.some((host) => host.environmentId === environmentId)) continue;
+      const next = withoutEnvironment(progress, environmentId);
+      if (!next || botMutationView(next, []).complete) await storage.remove(planId);
+      else await storage.write(planId, encodeBotMutationProgress(next));
     }
   };
 

@@ -635,6 +635,39 @@ describe("runBotMutationPlan", () => {
     expect(states(back, ready(envC))[envC]!.every(([, kind]) => kind === "applied")).toBe(true);
   });
 
+  it("settles an already absent Bot without hiding a refusal on another host", async () => {
+    const check = async (includeRefusal: boolean) => {
+      const removal = plan({
+        hosts: (includeRefusal ? [envA, envB] : [envA]).map((environmentId) => ({
+          kind: "remove",
+          environmentId,
+          botId: "scout",
+          expectedRevision: 1,
+        })),
+      });
+      const { progress } = await runBotMutationPlan(startBotMutationProgress(removal.plan), {
+        destinations: ready(envA, envB),
+        persist: async () => undefined,
+        send: async (id, input) =>
+          id === envA
+            ? {
+                version: 1,
+                operationId: input.operationId,
+                step: "deleteBot",
+                botId: "scout",
+                status: "rejected",
+                reason: "not_found",
+                target: "bot",
+                message: "Gone",
+              }
+            : rejected(input),
+      });
+      return botMutationView(progress, ready(envA, envB));
+    };
+    expect(await check(false)).toMatchObject({ complete: true, needsReview: false });
+    expect(await check(true)).toMatchObject({ complete: false, needsReview: true });
+  });
+
   it("removes only the chosen installation with its expected revision", async () => {
     const { plan: removal } = plan({
       hosts: [{ kind: "remove", environmentId: envB, botId: "scout", expectedRevision: 7 }],

@@ -33,9 +33,19 @@ import { useBotMutationRunner } from "./useBotMutations";
 const ALL = "all";
 
 /** Removal scope is always chosen explicitly: one exact installation, or every one you can edit. */
-export function removalChoices(row: BotRow) {
-  const writable = row.installations.filter((entry) => entry.writable);
-  const kept = row.installations.filter((entry) => !entry.writable);
+export function removalChoices(row: BotRow, destinations: readonly BotMutationDestination[]) {
+  const writable = row.installations.filter((entry) => {
+    const host = destinations.find((item) => item.environmentId === entry.health.environmentId);
+    return (
+      entry.writable &&
+      host?.connected &&
+      (host.legacy ||
+        (host.canMutate &&
+          (host.mutationVersion ?? 0) >= BOT_MUTATION_VERSION &&
+          entry.health.revision !== null))
+    );
+  });
+  const kept = row.installations.filter((entry) => !writable.includes(entry));
   return { writable, kept };
 }
 
@@ -57,7 +67,7 @@ export function BotRemoveDialog({
     label: "bot delete",
     reportFailure: false,
   });
-  const { writable, kept } = removalChoices(row);
+  const { writable, kept } = removalChoices(row, destinations);
   const [choice, setChoice] = useState<string | null>(
     writable.length === 1 ? writable[0]!.health.environmentId : null,
   );

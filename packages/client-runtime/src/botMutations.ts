@@ -433,7 +433,8 @@ export interface BotMutationDestination {
   readonly connected: boolean;
   /** This client holds the grant for `bots.mutate` (the command's `permissionAtom`). */
   readonly canMutate: boolean;
-  /** `botFeatures.mutationVersion` from the host's catalog; null when it predates mutations. */
+  /** Only a successful catalog read can establish that legacy writes are needed. */
+  readonly legacy?: true;
   readonly mutationVersion: number | null;
 }
 
@@ -448,6 +449,9 @@ export function botMutationDestination(input: {
     connected: input.connected,
     canMutate: input.canMutate,
     mutationVersion: input.catalog?.botFeatures?.mutationVersion ?? null,
+    ...(input.connected && input.catalog && input.catalog.botFeatures?.mutationVersion === undefined
+      ? { legacy: true as const }
+      : {}),
   };
 }
 
@@ -557,7 +561,7 @@ export interface BotMutationView {
     readonly botId: string;
     readonly steps: readonly BotMutationStepView[];
   }[];
-  /** Every step applied. */
+  /** Every step applied or the requested Bot removal was already satisfied. */
   readonly complete: boolean;
   /** A step conflicted, was rejected or was blocked by its Bot; this plan cannot finish it. */
   readonly needsReview: boolean;
@@ -591,7 +595,14 @@ export function botMutationView(
       };
     }),
   }));
-  const states = hosts.flatMap((host) => host.steps.map(({ state }) => state));
+  // Another client may already have removed this exact installation. Keep its real receipt.
+  const states = hosts.flatMap((host) =>
+    host.steps.flatMap(({ type, state }) =>
+      type === "deleteBot" && state.kind === "rejected" && state.result.reason === "not_found"
+        ? []
+        : [state],
+    ),
+  );
   return {
     hosts,
     complete: states.every(({ kind }) => kind === "applied"),
