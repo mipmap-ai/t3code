@@ -6,12 +6,16 @@ import {
   type BotConfigPatchSet,
   type EnvironmentId,
   type ProviderOptionSelection,
+  type ServerProvider,
+  type ServerProviderModel,
   type UltraBot,
   type UltraBotClearableField,
   type UltraBotFieldLink,
   type UltraBotLinkableField,
 } from "@t3tools/contracts";
 
+import type { BotFleetHost } from "./botFleet.ts";
+import type { LogicalBotHealth } from "./botFleetHealth.ts";
 import { installationKey } from "./botIdentity.ts";
 
 /**
@@ -161,6 +165,8 @@ export interface BotConfigurationReview {
   readonly patches: readonly BotConfigurationPatch[];
   /** Link-only repairs for unreachable hosts outside the edit; the edit is incomplete until sent. */
   readonly deferred: readonly BotLinkRepair[];
+  /** Every host's links when reviewed, so a save can refuse membership that moved since. */
+  readonly baseLinks: ReadonlyMap<string, BotFieldLinks>;
 }
 
 export interface BotConfigurationIds {
@@ -432,6 +438,7 @@ export function reviewBotConfiguration(
     hosts: reviews,
     patches: ready ? patches : [],
     deferred: ready ? deferred : [],
+    baseLinks: new Map([...byKey].map(([key, host]) => [key, host.links])),
   };
 }
 
@@ -537,4 +544,271 @@ export function settleBotConfiguration(
     retry,
     deferred: review.deferred,
   };
+}
+
+function modelOptions(model: ServerProviderModel): NonNullable<BotModelCatalogEntry["options"]> {
+  // A profile id the client has not expanded names no options, so none can be verified.
+  return (model.capabilities?.optionDescriptors ?? []).map((descriptor) => ({
+    id: descriptor.id,
+    values: descriptor.type === "select" ? descriptor.options.map(({ id }) => id) : [true, false],
+  }));
+}
+
+/** The models the Bot's own provider instance offers there; undefined until the host reports any. */
+function modelCatalog(
+  bot: UltraBot,
+  providers: readonly ServerProvider[] | undefined,
+): readonly BotModelCatalogEntry[] | undefined {
+  if (providers === undefined) return undefined;
+  const provider = providers.find(({ instanceId }) => instanceId === bot.modelSelection.instanceId);
+  if (provider === undefined || !provider.enabled) return [];
+  return provider.models.map((model) => ({ model: model.slug, options: modelOptions(model) }));
+}
+
+function hostStatus(host: BotFleetHost | undefined): BotConfigurationHost["status"] {
+  switch (host?.reach) {
+    case undefined:
+    case "unseen":
+    case "stale":
+      return "stale";
+    case "offline":
+    case "denied":
+      return host.reach;
+    case "live":
+      // A host that takes patches but refuses this client's grant is denied, not ready.
+      return host.configPatchVersion !== null && !host.canPatch ? "denied" : "ready";
+  }
+}
+
+/**
+ * One configuration host per installation of a logical Bot, from the Fleet view and each host's
+ * live providers. Every installation keeps its own provider instance, project and local settings.
+ */
+export function botConfigurationHosts(
+  bot: LogicalBotHealth,
+  hosts: readonly BotFleetHost[],
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+): readonly BotConfigurationHost[] {
+  return bot.installations.map((installation) => {
+    const host = hosts.find(({ environmentId }) => environmentId === installation.environmentId);
+    return {
+      environmentId: installation.environmentId,
+      bot: installation.bot,
+      revision: installation.revision ?? undefined,
+      configPatchVersion: host?.configPatchVersion ?? undefined,
+      links: botFieldLinks(installation.fieldLinks),
+      status: hostStatus(host),
+      models: modelCatalog(installation.bot, providers.get(installation.environmentId)),
+    };
+  });
+}
+
+export interface BotConfigurationProgress {
+  /** Answers to this save's patches and link repairs, keyed by `botHostKey`. */
+  readonly results: ReadonlyMap<string, BotConfigPatchResult>;
+  /** Link repairs not yet done. */
+  readonly deferred: readonly BotLinkRepair[];
+  /** Patches not answered yet; a later save resends each unchanged. */
+  readonly retry: readonly BotConfigurationPatch[];
+  /** Hosts that conflicted, were rejected or moved link membership; nothing more is sent. */
+  readonly needsReview: readonly string[];
+  /** Hosts whose patch or link repair is done. */
+  readonly applied: readonly string[];
+  readonly complete: boolean;
+}
+
+const saving = new WeakSet<BotConfigurationReview>();
+
+const changedFields = (review: BotHostReview) =>
+  new Set([...review.values, ...review.links].map(({ field }) => field));
+
+/**
+ * Hosts whose link membership moved since the review in a way its patches did not make: a reviewed
+ * host on neither its old nor its new group, or another host that joined, left or vanished from a
+ * group the review touches. A repair-only host is left to `resolveLinkRepair`.
+ */
+function membershipDrift(
+  review: BotConfigurationReview,
+  hosts: ReadonlyMap<string, BotConfigurationHost>,
+): string[] {
+  const repairs = new Set(
+    review.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
+  );
+  const reviewed = new Map(review.hosts.map((host) => [host.key, host]));
+  const fields = new Set(review.hosts.flatMap((host) => [...changedFields(host)]));
+  const drift = new Set<string>();
+  for (const field of fields) {
+    const before = (key: string) => review.baseLinks.get(key)?.[field];
+    const after = (key: string) => {
+      const change = reviewed.get(key)?.links.find((link) => link.field === field);
+      return change === undefined ? before(key) : (change.to ?? undefined);
+    };
+    const touched = new Set<string>();
+    for (const host of review.hosts) {
+      if (!changedFields(host).has(field)) continue;
+      for (const group of [before(host.key), after(host.key)]) if (group) touched.add(group);
+    }
+    for (const [key, host] of hosts) {
+      if (repairs.has(key)) continue;
+      const now = host.links[field];
+      if (reviewed.get(key) && changedFields(reviewed.get(key)!).has(field)) {
+        if (now !== before(key) && now !== after(key)) drift.add(key);
+      } else if ((touched.has(now ?? "") || touched.has(before(key) ?? "")) && now !== before(key))
+        drift.add(key);
+    }
+    for (const [key, links] of review.baseLinks)
+      if (!hosts.has(key) && !repairs.has(key) && touched.has(links[field] ?? "")) drift.add(key);
+  }
+  return [...drift];
+}
+
+/** A stored repair patch only when it unlinks exactly what its repair names on that installation. */
+function repairPatchFor(repair: BotLinkRepair, patch: BotConfigurationPatch | undefined) {
+  if (
+    patch === undefined ||
+    patch.input.set !== undefined ||
+    patch.input.clear !== undefined ||
+    !patch.input.links?.length ||
+    !patch.input.links.every(
+      ({ field, linkGroupId }) =>
+        linkGroupId === null && repair.links.some((link) => link.field === field),
+    )
+  )
+    return undefined;
+  return patch;
+}
+
+/**
+ * Sends a ready review's patches, then its link repairs once all applied. Retry with the same review
+ * and previous progress: applied steps are never resent, unanswered ones resend unchanged, and hosts
+ * no longer reachable or permitted are skipped. A conflict, rejection or link drift stops all sends.
+ */
+export async function saveBotConfiguration(
+  review: BotConfigurationReview,
+  hosts: readonly BotConfigurationHost[],
+  send: (patch: BotConfigurationPatch) => Promise<BotConfigPatchResult>,
+  ids: BotConfigurationIds,
+  previous?: BotConfigurationProgress,
+): Promise<BotConfigurationProgress> {
+  if (saving.has(review)) throw new Error("This Bot configuration is already being saved.");
+  saving.add(review);
+  try {
+    return await saveOnce(review, hosts, send, ids, previous);
+  } finally {
+    saving.delete(review);
+  }
+}
+
+async function saveOnce(
+  review: BotConfigurationReview,
+  hosts: readonly BotConfigurationHost[],
+  send: (patch: BotConfigurationPatch) => Promise<BotConfigPatchResult>,
+  ids: BotConfigurationIds,
+  previous: BotConfigurationProgress | undefined,
+): Promise<BotConfigurationProgress> {
+  const live = new Map(hosts.map((host) => [botHostKey(host), host]));
+  const inScope = new Set(review.hosts.map(({ key }) => key));
+  const results = new Map(previous?.results ?? []);
+  const done = new Set(previous?.applied ?? []);
+  const repairKey = (repair: BotLinkRepair) => installationKey(repair.environmentId, repair.botId);
+  const pendingRepairs = new Map<string, BotConfigurationPatch>();
+  for (const repair of review.deferred) {
+    const key = repairKey(repair);
+    const stored = previous?.retry.find(
+      (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
+    );
+    const patch = repairPatchFor(repair, stored);
+    if (patch) pendingRepairs.set(key, patch);
+  }
+
+  const answered = (patch: BotConfigurationPatch, result: BotConfigPatchResult) =>
+    result.operationId === patch.input.operationId && result.botId === patch.input.botId;
+  const sendable = (patch: BotConfigurationPatch) => {
+    const key = installationKey(patch.environmentId, patch.input.botId);
+    const host = live.get(key);
+    return (
+      inScope.has(key) &&
+      host !== undefined &&
+      host.environmentId === patch.environmentId &&
+      host.bot.id === patch.input.botId &&
+      hostBlock(host) === undefined
+    );
+  };
+  const sendAll = (patches: readonly BotConfigurationPatch[]) =>
+    Promise.all(
+      patches.filter(sendable).map(async (patch) => {
+        const result = await send(patch).catch(() => undefined);
+        if (result !== undefined && answered(patch, result))
+          results.set(installationKey(patch.environmentId, patch.input.botId), result);
+      }),
+    );
+  const repairResult = (key: string) => {
+    const result = results.get(key);
+    const patch = pendingRepairs.get(key);
+    return result !== undefined && (patch === undefined || answered(patch, result))
+      ? result
+      : undefined;
+  };
+
+  const progress = (drift: readonly string[]): BotConfigurationProgress => {
+    const settled = settleBotConfiguration(review, results);
+    const applied = [...settled.applied];
+    const needsReview = [...settled.needsReview];
+    const retry = [...settled.retry];
+    const deferred: BotLinkRepair[] = [];
+    for (const repair of review.deferred) {
+      const key = repairKey(repair);
+      const result = repairResult(key);
+      if (done.has(key) || result?.status === "applied") {
+        applied.push(key);
+        continue;
+      }
+      deferred.push(repair);
+      if (result !== undefined) needsReview.push(key);
+      else {
+        const pending = pendingRepairs.get(key);
+        if (pending) retry.push(pending);
+      }
+    }
+    for (const key of drift) if (!needsReview.includes(key)) needsReview.push(key);
+    return {
+      results: new Map(results),
+      deferred,
+      retry,
+      needsReview,
+      applied,
+      complete:
+        review.ready &&
+        needsReview.length === 0 &&
+        deferred.length === 0 &&
+        settled.applied.length === review.patches.length,
+    };
+  };
+
+  if (!review.ready) return progress([]);
+  const drift = membershipDrift(review, live);
+  if (drift.length > 0 || progress([]).needsReview.length > 0) return progress(drift);
+
+  await sendAll(settleBotConfiguration(review, results).retry);
+  const afterPatches = settleBotConfiguration(review, results);
+  if (afterPatches.needsReview.length > 0 || afterPatches.applied.length < review.patches.length)
+    return progress([]);
+
+  const repairs: BotConfigurationPatch[] = [];
+  for (const repair of review.deferred) {
+    const key = repairKey(repair);
+    if (done.has(key) || repairResult(key) !== undefined) continue;
+    const host = live.get(key);
+    if (host === undefined) continue;
+    const resolved = resolveLinkRepair(repair, host, ids.newOperationId);
+    if (resolved.status === "done") done.add(key);
+    else if (resolved.status === "send") {
+      // A repair already sent keeps its operation, so a lost reply comes back as its receipt.
+      const patch = pendingRepairs.get(key) ?? resolved.patch;
+      pendingRepairs.set(key, patch);
+      repairs.push(patch);
+    }
+  }
+  await sendAll(repairs);
+  return progress([]);
 }

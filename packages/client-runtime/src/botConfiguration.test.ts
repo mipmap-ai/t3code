@@ -4,12 +4,17 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  ScheduledTaskListResult,
+  ServerProvider,
   type UltraBot,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { describe, expect, it } from "vite-plus/test";
+import { AsyncResult } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import { buildBotFleet } from "./botFleet.ts";
 import {
+  botConfigurationHosts,
   botFieldLinks,
   botHostKey,
   compareBotField,
@@ -17,11 +22,16 @@ import {
   editBotField,
   resolveLinkRepair,
   reviewBotConfiguration,
+  saveBotConfiguration,
   settleBotConfiguration,
   type BotConfigurationHost,
+  type BotConfigurationPatch,
   type BotConfigurationReview,
   type BotFieldLinks,
 } from "./botConfiguration.ts";
+
+const decodeCatalog = Schema.decodeSync(ScheduledTaskListResult);
+const decodeProvider = Schema.decodeSync(ServerProvider);
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
@@ -666,5 +676,552 @@ describe("settling results", () => {
     expect(resolveLinkRepair(repair!, host(envC), next.newOperationId)).toEqual({
       status: "done",
     });
+  });
+});
+
+/**
+ * Hosts that apply patches the way the server does: a repeated operation returns its stored
+ * receipt, a stale revision conflicts, and `lose` drops the reply after writing.
+ */
+function fakeHosts(initial: readonly BotConfigurationHost[]) {
+  const state = new Map(initial.map((entry) => [botHostKey(entry), entry]));
+  const receipts = new Map<string, BotConfigPatchResult>();
+  const lose = new Set<string>();
+  const sent: BotConfigurationPatch[] = [];
+  const send = vi.fn(async (patch: BotConfigurationPatch): Promise<BotConfigPatchResult> => {
+    sent.push(patch);
+    const { input } = patch;
+    const k = botHostKey({ environmentId: patch.environmentId, bot: bot({ id: input.botId }) });
+    const stored = receipts.get(input.operationId);
+    if (stored?.status === "applied") return { ...stored, replayed: true };
+    const current = state.get(k)!;
+    if (current.revision !== input.expectedRevision)
+      return {
+        status: "conflict",
+        version: 1,
+        operationId: input.operationId,
+        botId: input.botId,
+        expectedRevision: input.expectedRevision,
+        currentRevision: current.revision!,
+      };
+    const links: Record<string, string | undefined> = { ...current.links };
+    for (const { field, linkGroupId } of input.links ?? []) links[field] = linkGroupId ?? undefined;
+    const revision = current.revision! + 1;
+    state.set(k, {
+      ...current,
+      revision,
+      bot: { ...current.bot, ...(input.set as Partial<UltraBot>) },
+      links: Object.fromEntries(Object.entries(links).filter(([, group]) => group !== undefined)),
+    });
+    const receipt: BotConfigPatchResult = {
+      status: "applied",
+      version: 1,
+      operationId: input.operationId,
+      botId: input.botId,
+      revision,
+      changedFields: Object.keys(input.set ?? {}),
+      linkChangedFields: (input.links ?? []).map(({ field }) => field),
+      appliedAt: "2026-12-20T00:00:00.000Z",
+      replayed: false,
+    };
+    receipts.set(input.operationId, receipt);
+    if (lose.has(k)) {
+      lose.delete(k);
+      throw new Error("connection lost");
+    }
+    return receipt;
+  });
+  return {
+    send,
+    sent,
+    lose: (environmentId: EnvironmentId) => lose.add(key(environmentId)),
+    live: () => [...state.values()],
+  };
+}
+
+const repairIds = () => {
+  let operation = 0;
+  return { newGroupId: () => "unused", newOperationId: () => `repair-${++operation}` };
+};
+
+describe("saving", () => {
+  const editAll = (hosts: readonly BotConfigurationHost[], scope: "once" | "linked" = "once") =>
+    reviewBotConfiguration(
+      editBotField(
+        createBotConfigurationDraft(hosts, hosts.map(botHostKey)),
+        "scheduling",
+        "self",
+        scope,
+      ),
+      hosts,
+      ids(),
+    );
+
+  it("resends a lost reply unchanged and never resends an applied patch", async () => {
+    const hosts = [host(envA), host(envB)];
+    const server = fakeHosts(hosts);
+    const review = editAll(hosts);
+    server.lose(envB);
+
+    const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+    expect(first).toMatchObject({ complete: false, applied: [key(envA)], needsReview: [] });
+    expect(first.retry).toEqual([review.patches[1]]);
+
+    // The client has not seen B's new revision yet; the replay still answers with its receipt.
+    const second = await saveBotConfiguration(review, hosts, server.send, repairIds(), first);
+    expect(server.sent.map(({ input }) => input.operationId)).toEqual(["op-1", "op-2", "op-2"]);
+    expect(second).toMatchObject({ complete: true, applied: [key(envA), key(envB)], retry: [] });
+    expect(second.results.get(key(envB))).toMatchObject({ status: "applied", replayed: true });
+
+    const third = await saveBotConfiguration(
+      review,
+      server.live(),
+      server.send,
+      repairIds(),
+      second,
+    );
+    expect(server.send).toHaveBeenCalledTimes(3);
+    expect(third.complete).toBe(true);
+  });
+
+  it("sends nothing more after a conflict until the edit is reviewed again", async () => {
+    const hosts = [host(envA), host(envB), host(envC)];
+    const server = fakeHosts([host(envA, { revision: 4 }), host(envB), host(envC)]);
+    server.lose(envC);
+    const review = editAll(hosts);
+
+    const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+    expect(first).toMatchObject({
+      complete: false,
+      applied: [key(envB)],
+      needsReview: [key(envA)],
+      retry: [review.patches[2]],
+    });
+
+    const second = await saveBotConfiguration(review, hosts, server.send, repairIds(), first);
+    expect(server.send).toHaveBeenCalledTimes(3);
+    expect(second).toMatchObject({ complete: false, needsReview: [key(envA)] });
+  });
+
+  it("skips destinations no longer reachable, permitted or the reviewed installation", async () => {
+    const hosts = [host(envA), host(envB), host(envC), host(envD)];
+    const review = editAll(hosts);
+    const server = fakeHosts(hosts);
+    const live = [
+      host(envA, { status: "denied" }),
+      host(envB, { configPatchVersion: 0 }),
+      host(envC, { bot: { id: "replacement" } }),
+      host(envD, { status: "offline" }),
+    ];
+
+    const progress = await saveBotConfiguration(review, live, server.send, repairIds());
+    expect(server.send).not.toHaveBeenCalled();
+    expect(progress).toMatchObject({ complete: false, applied: [], needsReview: [] });
+    expect(progress.retry).toEqual(review.patches);
+
+    const back = await saveBotConfiguration(review, hosts, server.send, repairIds(), progress);
+    expect(back.complete).toBe(true);
+    expect(server.sent).toEqual(review.patches);
+  });
+
+  it("never sends a patch the review did not cover", async () => {
+    const hosts = [host(envA), host(envB)];
+    const server = fakeHosts(hosts);
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA)]),
+      "scheduling",
+      "self",
+      "once",
+    );
+    const reviewed = reviewBotConfiguration(draft, hosts, ids());
+    const stray: BotConfigurationPatch = {
+      environmentId: envB,
+      input: { ...reviewed.patches[0]!.input, operationId: "op-stray" },
+    };
+    const tampered = { ...reviewed, patches: [...reviewed.patches, stray] };
+
+    const progress = await saveBotConfiguration(tampered, hosts, server.send, repairIds());
+    expect(server.sent).toEqual(reviewed.patches);
+    expect(progress).toMatchObject({ complete: false, applied: [key(envA)], retry: [stray] });
+  });
+
+  it("refuses to send once a touched link group gained or lost a member", async () => {
+    const hosts = [
+      host(envA, { links: { scheduling: "g1" } }),
+      host(envB, { links: { scheduling: "g1" } }),
+      host(envC, { links: { scheduling: "g1" } }),
+    ];
+    const review = reviewBotConfiguration(
+      editBotField(
+        createBotConfigurationDraft(hosts, [key(envA)]),
+        "scheduling",
+        "self",
+        "withLinked",
+      ),
+      hosts,
+      ids(),
+    );
+    expect(review.patches).toHaveLength(3);
+    const server = fakeHosts(hosts);
+
+    const joined = [...hosts, host(envD, { links: { scheduling: "g1" } })];
+    expect(await saveBotConfiguration(review, joined, server.send, repairIds())).toMatchObject({
+      complete: false,
+      needsReview: [key(envD)],
+    });
+    const left = [hosts[0]!, hosts[1]!, host(envC)];
+    expect(await saveBotConfiguration(review, left, server.send, repairIds())).toMatchObject({
+      needsReview: [key(envC)],
+    });
+    expect(
+      await saveBotConfiguration(review, hosts.slice(0, 2), server.send, repairIds()),
+    ).toMatchObject({ needsReview: [key(envC)] });
+    expect(server.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses a link-only change once the third host moved to another group", async () => {
+    const hosts = [
+      host(envA, { links: { instructions: "g1" } }),
+      host(envB),
+      host(envC, { links: { instructions: "g1" } }),
+    ];
+    const review = reviewBotConfiguration(
+      editBotField(
+        createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+        "instructions",
+        "Watch the queue twice",
+        "linked",
+      ),
+      hosts,
+      ids(),
+    );
+    const server = fakeHosts(hosts);
+    const moved = [hosts[0]!, hosts[1]!, host(envC, { links: { instructions: "g7" } })];
+
+    const progress = await saveBotConfiguration(review, moved, server.send, repairIds());
+    expect(server.send).not.toHaveBeenCalled();
+    expect(progress.needsReview).toEqual([key(envC)]);
+  });
+
+  it("continues a partial link edit from live state that shows its own applied patches", async () => {
+    const hosts = [host(envA), host(envB)];
+    const review = editAll(hosts, "linked");
+    const server = fakeHosts(hosts);
+    server.lose(envB);
+
+    const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+    expect(first.retry).toEqual([review.patches[1]]);
+
+    const second = await saveBotConfiguration(
+      review,
+      server.live(),
+      server.send,
+      repairIds(),
+      first,
+    );
+    expect(second).toMatchObject({ complete: true, needsReview: [], retry: [] });
+    expect(server.sent.map(({ input }) => input.operationId)).toEqual(["op-1", "op-2", "op-2"]);
+    expect(server.live().map(({ links }) => links.scheduling)).toEqual(["group-1", "group-1"]);
+  });
+
+  describe("deferred link repairs", () => {
+    const setup = () => {
+      const hosts = [
+        host(envA, { links: { name: "g1" } }),
+        host(envC, { links: { name: "g1" }, status: "offline" }),
+      ];
+      const review = reviewBotConfiguration(
+        editBotField(createBotConfigurationDraft(hosts, [key(envA)]), "name", "Only here", "once"),
+        hosts,
+        ids(),
+      );
+      return { hosts, review, server: fakeHosts(hosts) };
+    };
+    const online = (revision = 3) => host(envC, { links: { name: "g1" }, revision });
+
+    it("repairs once the host is back and resends the same repair after a lost reply", async () => {
+      const { hosts, review, server } = setup();
+      const repair = repairIds();
+
+      const first = await saveBotConfiguration(review, hosts, server.send, repair);
+      expect(first).toMatchObject({ complete: false, applied: [key(envA)], retry: [] });
+      expect(first.deferred).toEqual(review.deferred);
+
+      server.lose(envC);
+      const back = [server.live()[0]!, online()];
+      const second = await saveBotConfiguration(review, back, server.send, repair, first);
+      expect(second).toMatchObject({ complete: false, applied: [key(envA)], needsReview: [] });
+      expect(second.retry).toEqual([
+        {
+          environmentId: envC,
+          input: {
+            version: 1,
+            operationId: "repair-1",
+            botId: "scout",
+            expectedRevision: 3,
+            links: [{ field: "name", linkGroupId: null }],
+          },
+        },
+      ]);
+
+      const third = await saveBotConfiguration(review, back, server.send, repair, second);
+      expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+        "op-1",
+        "repair-1",
+        "repair-1",
+      ]);
+      expect(third).toMatchObject({
+        complete: true,
+        applied: [key(envA), key(envC)],
+        deferred: [],
+        retry: [],
+      });
+      expect(third.results.get(key(envC))).toMatchObject({ status: "applied", replayed: true });
+
+      await saveBotConfiguration(review, server.live(), server.send, repair, third);
+      expect(server.send).toHaveBeenCalledTimes(3);
+    });
+
+    it("counts a repair done without sending when the host already left the group", async () => {
+      const { hosts, review, server } = setup();
+      const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+      const back = [server.live()[0]!, host(envC, { links: { name: "g4" } })];
+
+      const second = await saveBotConfiguration(review, back, server.send, repairIds(), first);
+      expect(server.send).toHaveBeenCalledTimes(1);
+      expect(second).toMatchObject({ complete: true, applied: [key(envA), key(envC)] });
+    });
+
+    it("holds repairs until every patch applied", async () => {
+      const { hosts, review } = setup();
+      const server = fakeHosts([host(envA, { links: { name: "g1" }, revision: 9 }), hosts[1]!]);
+
+      const progress = await saveBotConfiguration(
+        review,
+        [hosts[0]!, online()],
+        server.send,
+        repairIds(),
+      );
+      expect(server.sent.map(({ environmentId }) => environmentId)).toEqual([envA]);
+      expect(progress).toMatchObject({
+        complete: false,
+        needsReview: [key(envA)],
+        deferred: review.deferred,
+      });
+    });
+
+    it("stops at a conflicting repair", async () => {
+      const { hosts, review } = setup();
+      const server = fakeHosts([hosts[0]!, online(8)]);
+      const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+
+      const second = await saveBotConfiguration(
+        review,
+        [server.live()[0]!, online(3)],
+        server.send,
+        repairIds(),
+        first,
+      );
+      expect(second).toMatchObject({ complete: false, needsReview: [key(envC)] });
+      await saveBotConfiguration(
+        review,
+        [server.live()[0]!, online(8)],
+        server.send,
+        repairIds(),
+        second,
+      );
+      expect(server.send).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("ignores receipts for another operation and keeps the patch for retry", async () => {
+    const hosts = [host(envA)];
+    const review = editAll(hosts);
+    const send = vi.fn(async (patch: BotConfigurationPatch): Promise<BotConfigPatchResult> => ({
+      status: "applied",
+      version: 1,
+      operationId: "someone-else",
+      botId: patch.input.botId,
+      revision: 4,
+      changedFields: [],
+      linkChangedFields: [],
+      appliedAt: "2026-12-20T00:00:00.000Z",
+      replayed: false,
+    }));
+
+    const progress = await saveBotConfiguration(review, hosts, send, repairIds());
+    expect(progress).toMatchObject({ complete: false, applied: [], retry: review.patches });
+    expect(progress.results.size).toBe(0);
+  });
+
+  it("sends nothing for a blocked review and refuses a second save of one review at once", async () => {
+    const offline = [host(envA, { status: "offline" })];
+    const server = fakeHosts(offline);
+    expect(
+      await saveBotConfiguration(editAll(offline), offline, server.send, repairIds()),
+    ).toMatchObject({ complete: false, retry: [] });
+    expect(server.send).not.toHaveBeenCalled();
+
+    const hosts = [host(envA)];
+    const review = editAll(hosts);
+    const pending = saveBotConfiguration(review, hosts, server.send, repairIds());
+    await expect(saveBotConfiguration(review, hosts, server.send, repairIds())).rejects.toThrow();
+    expect((await pending).complete).toBe(true);
+    expect(server.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("configuration hosts", () => {
+  const catalog = (revision: number, model: string) =>
+    decodeCatalog({
+      bots: [
+        {
+          ...bot(),
+          modelSelection: { instanceId: "codex-work", model },
+          skills: ["local-skill"],
+        },
+      ],
+      botIdentities: [
+        {
+          botId: "scout",
+          logicalBotId: "scout",
+          revision,
+          fieldLinks: [{ field: "instructions", linkGroupId: "g1" }],
+        },
+      ],
+      botFeatures: { skills: true, cloud: true, fleetVersion: 1, configPatchVersion: 1 },
+      tasks: [],
+    });
+  const provider = (instanceId: string, enabled = true) =>
+    decodeProvider({
+      instanceId,
+      driver: "codex",
+      enabled,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-20T00:00:00.000Z",
+      models: [
+        {
+          slug: "gpt-next",
+          name: "GPT Next",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "effort",
+                label: "Effort",
+                type: "select",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "high", label: "High" },
+                ],
+              },
+              { id: "fast", label: "Fast", type: "boolean" },
+            ],
+          },
+        },
+        { slug: "gpt-test", name: "GPT Test", isCustom: false, capabilities: null },
+      ],
+    });
+
+  it("derives each installation's revision, links, status and own provider's models", () => {
+    const source = (environmentId: EnvironmentId, revision: number, canPatch = true) => ({
+      environmentId,
+      connected: true,
+      catalog: AsyncResult.success(catalog(revision, "gpt-test")),
+      fleet: null,
+      canPatch,
+    });
+    const fleet = buildBotFleet(
+      [
+        source(envA, 4),
+        source(envB, 2, false),
+        { ...source(envC, 6), connected: false },
+        source(envD, 1),
+      ],
+      { window: "24h" },
+    );
+    const providers = new Map([
+      [envA, [provider("codex"), provider("codex-work")]],
+      [envB, [provider("codex-work", false)]],
+      [envC, [provider("codex")]],
+    ]);
+
+    const hosts = botConfigurationHosts(fleet.bots[0]!, fleet.hosts, providers);
+
+    expect(
+      hosts.map(({ environmentId, revision, configPatchVersion, links, status }) => ({
+        environmentId,
+        revision,
+        configPatchVersion,
+        links,
+        status,
+      })),
+    ).toEqual([
+      {
+        environmentId: envA,
+        revision: 4,
+        configPatchVersion: 1,
+        links: { instructions: "g1" },
+        status: "ready",
+      },
+      {
+        environmentId: envB,
+        revision: 2,
+        configPatchVersion: 1,
+        links: { instructions: "g1" },
+        status: "denied",
+      },
+      {
+        environmentId: envC,
+        revision: 6,
+        configPatchVersion: 1,
+        links: { instructions: "g1" },
+        status: "stale",
+      },
+      {
+        environmentId: envD,
+        revision: 1,
+        configPatchVersion: 1,
+        links: { instructions: "g1" },
+        status: "ready",
+      },
+    ]);
+    expect(hosts[0]!.models).toEqual([
+      {
+        model: "gpt-next",
+        options: [
+          { id: "effort", values: ["low", "high"] },
+          { id: "fast", values: [true, false] },
+        ],
+      },
+      { model: "gpt-test", options: [] },
+    ]);
+    expect(hosts.slice(1).map(({ models }) => models)).toEqual([[], [], undefined]);
+    expect(hosts[0]!.bot.skills).toEqual(["local-skill"]);
+
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA)]),
+      "modelSelection",
+      { model: "gpt-next", options: [{ id: "effort", value: "high" }] },
+      "once",
+    );
+    expect(reviewBotConfiguration(draft, hosts, ids()).patches).toMatchObject([
+      {
+        environmentId: envA,
+        input: {
+          expectedRevision: 4,
+          set: {
+            modelSelection: {
+              instanceId: "codex-work",
+              model: "gpt-next",
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+        },
+      },
+    ]);
   });
 });
