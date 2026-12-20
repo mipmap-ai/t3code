@@ -555,6 +555,11 @@ export const ScheduledTask = Schema.Struct({
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
   /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
   blockedByPolicy: Schema.optionalKey(Schema.String),
+  /**
+   * Rises with every change to what the trigger owns, including its webhook token and secret, and
+   * never repeats for a recreated id. Runs leave it alone. Absent from older hosts.
+   */
+  revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
 
@@ -620,6 +625,8 @@ export const ScheduledTaskListResult = Schema.Struct({
       fleetVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
       /** Newest `bots.patchConfig` version served, with field links. Absent from older hosts. */
       configPatchVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+      /** Newest `bots.mutate` version served, with trigger revisions. Absent from older hosts. */
+      mutationVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
     }),
   ),
   tasks: ForwardCompatibleArray(ScheduledTask),

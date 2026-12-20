@@ -54,6 +54,8 @@ describe("RPC authorization scopes", () => {
     expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.botsPatchConfig]).toBe(
       AuthOrchestrationOperateScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsMutate)).toBe(AuthOrchestrationOperateScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.botsMutate]).toBe(AuthOrchestrationOperateScope);
   });
   it("shows the Bot Fleet to the same audience as the Bot list", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.botsFleet)).toBe(

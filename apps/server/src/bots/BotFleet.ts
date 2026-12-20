@@ -1,6 +1,7 @@
 import {
   BOT_CONFIG_PATCH_VERSION,
   BOT_FLEET_VERSION,
+  BOT_MUTATION_VERSION,
   type BotConfigPatchInput,
   type BotConfigPatchModelSelection,
   type BotConfigPatchResult,
@@ -12,6 +13,9 @@ import {
   type BotFleetResult,
   type BotFleetRunEvidence,
   type BotFleetRunOutcome,
+  type BotMutationInput,
+  type BotMutationResult,
+  type BotMutationStep,
   type ModelSelection,
   type ProviderOptionSelection,
   type ServerProvider,
@@ -580,5 +584,58 @@ export const makeBotFleet = Effect.gen(function* () {
     );
   });
 
-  return { read, patch };
+  /**
+   * Applies one versioned Bot or trigger step. Retrying an operation id with the identical step
+   * replays its receipt; secret values never enter the digest that identifies the request.
+   */
+  const mutate = Effect.fn("BotFleet.mutate")(function* (
+    input: BotMutationInput,
+    options?: { readonly grant?: BotCallerGrant },
+  ) {
+    if (input.version > BOT_MUTATION_VERSION)
+      return {
+        status: "rejected",
+        version: BOT_MUTATION_VERSION,
+        operationId: input.operationId,
+        step: input.step.type,
+        botId: input.step.type === "createBot" ? input.step.bot.id : input.step.botId,
+        ...("triggerId" in input.step ? { triggerId: input.step.triggerId } : {}),
+        reason: "unsupported_version",
+        message: "This host does not support that change format.",
+        supportedVersion: BOT_MUTATION_VERSION,
+      } satisfies BotMutationResult;
+    return yield* scheduledTasks.mutate({
+      operationId: input.operationId,
+      requestDigest: canonicalJsonDigest({
+        version: input.version,
+        step: withoutSecretValues(input.step),
+      }),
+      step: input.step,
+      ...(options?.grant === undefined ? {} : { grant: options.grant }),
+    });
+  });
+
+  return { read, patch, mutate };
 });
+
+/** Keeps whether a secret was supplied, never its value, so no receipt can reveal one. */
+function withoutSecretValues(step: BotMutationStep): unknown {
+  if (step.type !== "upsertTrigger" || step.trigger.schedule.type !== "webhook") return step;
+  const signature = step.trigger.schedule.signature;
+  if (signature == null) return step;
+  const { secret, secretRef, ...rest } = signature;
+  return {
+    ...step,
+    trigger: {
+      ...step.trigger,
+      schedule: {
+        ...step.trigger.schedule,
+        signature: {
+          ...rest,
+          ...(secret === undefined ? {} : { secret: true }),
+          ...(secretRef === undefined ? {} : { secretRef: true }),
+        },
+      },
+    },
+  };
+}

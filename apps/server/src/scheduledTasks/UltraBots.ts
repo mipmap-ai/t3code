@@ -4,6 +4,8 @@ import {
   BotConfigPatchRejection,
   type BotConfigLinkChange,
   type BotConfigPatchResult,
+  type BotMutationResult,
+  type BotMutationStep,
   CommandId,
   ForwardCompatibleArray,
   MessageId,
@@ -51,6 +53,15 @@ import {
   releasedAvatarAssets,
   withoutAvatarFields,
 } from "../bots/BotAvatars.ts";
+import {
+  type BotMutationRequest,
+  BotMutationStop,
+  findMutationReceipt,
+  isBotMutationStop,
+  readBotRevision,
+  recordMutationReceipt,
+  stepBotId,
+} from "./botMutations.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
@@ -1172,6 +1183,120 @@ export const makeBots = Effect.gen(function* () {
     );
   });
 
+  /** Removes one Bot and its triggers inside the caller's lock and transaction. */
+  const deleteLocked = Effect.fnUntraced(function* (id: string, grant: BotCallerGrant | undefined) {
+    if (grant) {
+      const { bot } = yield* load(id);
+      yield* assertGrant(bot, grant);
+    }
+    yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id=${id})`;
+    yield* sql`DELETE FROM scheduled_tasks WHERE bot_id=${id}`;
+    const deleted = yield* sql`DELETE FROM ultra_bots WHERE id=${id} RETURNING id`;
+    if (deleted.length > 0) yield* telemetry.configDeleted(id);
+  }, Effect.mapError(wrap));
+
+  /** Creates a normalized Bot inside the caller's lock and transaction. Refusals carry no cause. */
+  const createLocked = Effect.fnUntraced(function* (
+    bot: UltraBot,
+    grant: BotCallerGrant | undefined,
+  ) {
+    if (grant) yield* assertGrant(bot, grant, { checkTriggers: false });
+    const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
+    if (denial) return yield* error(denial);
+    if (bot.cloudMode !== undefined) {
+      if (!cloudConfigured) return yield* error("Cloud Bots are not configured on this host.");
+      const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+        botId: bot.id,
+        name: bot.name,
+        cloudMode: bot.cloudMode,
+      });
+      if (cloudBotError !== null) return yield* error(cloudBotError);
+    }
+    if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id=${bot.id} LIMIT 1`).length)
+      return yield* error("Bot already exists.");
+    if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
+      return yield* error("Bot ID already used.");
+    const definition = yield* encodeBot(bot);
+    yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
+    yield* telemetry.configChanged(undefined, bot);
+  }, Effect.mapError(wrap));
+
+  /** A refusal (no cause) ends the step as rejected; anything else stays a failure. */
+  const refusedAsRejection = <A>(
+    request: BotMutationRequest,
+    effect: Effect.Effect<A, ScheduledTaskError>,
+  ): Effect.Effect<A, ScheduledTaskError | BotMutationStop> =>
+    effect.pipe(
+      Effect.mapError((refusal) =>
+        refusal.cause === undefined
+          ? BotMutationStop.rejected(request, "refused", refusal.message, "bot")
+          : refusal,
+      ),
+    );
+
+  /**
+   * Creates or removes one installation as a versioned step. The receipt commits with the write,
+   * so a retried operation id replays its result instead of writing again.
+   */
+  const mutateBot = Effect.fn("UltraBots.mutateBot")(function* (
+    request: BotMutationRequest<Extract<BotMutationStep, { type: "createBot" | "deleteBot" }>>,
+  ): Effect.fn.Return<BotMutationResult, ScheduledTaskError> {
+    const { step } = request;
+    const botId = stepBotId(step);
+    const refused = <A>(effect: Effect.Effect<A, ScheduledTaskError>) =>
+      refusedAsRejection(request, effect);
+    const applied = sql.withTransaction(
+      Effect.gen(function* () {
+        const receipt = yield* findMutationReceipt(request);
+        if (receipt !== undefined) return receipt;
+        if (step.type === "createBot") {
+          if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id=${botId} LIMIT 1`).length)
+            return yield* BotMutationStop.rejected(
+              request,
+              "already_exists",
+              "A Bot with this id already exists.",
+              "bot",
+            );
+          if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${botId} LIMIT 1`).length)
+            return yield* BotMutationStop.rejected(
+              request,
+              "already_exists",
+              "This Bot id was used by a deleted Bot.",
+              "bot",
+            );
+          yield* refused(createLocked(normalizeBot(withoutAvatarFields(step.bot)), request.grant));
+          return yield* recordMutationReceipt(request, {
+            botRevision: (yield* readBotRevision(botId)) ?? 1,
+          });
+        }
+        const currentRevision = yield* readBotRevision(botId);
+        if (currentRevision === undefined)
+          return yield* BotMutationStop.rejected(
+            request,
+            "not_found",
+            "Bot no longer exists.",
+            "bot",
+          );
+        if (currentRevision !== step.expectedRevision)
+          return yield* BotMutationStop.conflict(
+            request,
+            "bot",
+            step.expectedRevision,
+            currentRevision,
+          );
+        yield* refused(deleteLocked(botId, request.grant));
+        return yield* recordMutationReceipt(request, {});
+      }),
+    );
+    return yield* serialized(
+      botId,
+      applied.pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+    ).pipe(
+      Effect.catchIf(isBotMutationStop, (stop) => Effect.succeed(stop.result)),
+      Effect.mapError(wrap),
+    );
+  });
+
   const command = Effect.fn("UltraBots.command")(function* <E>(
     input: BotCommand,
     resume: (bot: UltraBot) => Effect.Effect<void, E>,
@@ -1243,17 +1368,7 @@ export const makeBots = Effect.gen(function* () {
       input.type === "save" ? input.bot.id : input.id,
       sql.withTransaction(
         Effect.gen(function* () {
-          if (input.type === "delete") {
-            if (options?.grant) {
-              const { bot } = yield* load(input.id);
-              yield* assertGrant(bot, options.grant);
-            }
-            yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id=${input.id})`;
-            yield* sql`DELETE FROM scheduled_tasks WHERE bot_id=${input.id}`;
-            const deleted = yield* sql`DELETE FROM ultra_bots WHERE id=${input.id} RETURNING id`;
-            if (deleted.length > 0) yield* telemetry.configDeleted(input.id);
-            return;
-          }
+          if (input.type === "delete") return yield* deleteLocked(input.id, options?.grant);
           if (input.type === "setEnabled") {
             const { bot } = yield* load(input.id);
             if (options?.grant) yield* assertGrant(bot, options.grant);
@@ -1273,26 +1388,7 @@ export const makeBots = Effect.gen(function* () {
           // Avatar files are adopted only through the `avatar` command.
           const bot = normalizeBot(withoutAvatarFields(input.bot));
           if (input.create) {
-            if (options?.grant) yield* assertGrant(bot, options.grant, { checkTriggers: false });
-            const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
-            if (denial) return yield* error(denial);
-            if (bot.cloudMode !== undefined) {
-              if (!cloudConfigured)
-                return yield* error("Cloud Bots are not configured on this host.");
-              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
-                botId: bot.id,
-                name: bot.name,
-                cloudMode: bot.cloudMode,
-              });
-              if (cloudBotError !== null) return yield* error(cloudBotError);
-            }
-            if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id=${bot.id} LIMIT 1`).length)
-              return yield* error("Bot already exists.");
-            if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
-              return yield* error("Bot ID already used.");
-            const definition = yield* encodeBot(bot);
-            yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
-            yield* telemetry.configChanged(undefined, bot);
+            yield* createLocked(bot, options?.grant);
           } else {
             const old = yield* load(bot.id);
             const effectiveBot = yield* saveExisting(
@@ -1312,6 +1408,7 @@ export const makeBots = Effect.gen(function* () {
   return {
     command,
     patch,
+    mutateBot,
     load,
     list,
     authority,

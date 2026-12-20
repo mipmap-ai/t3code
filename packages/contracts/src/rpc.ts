@@ -523,6 +523,8 @@ import {
   BotConfigPatchResult,
   BotFleetInput,
   BotFleetResult,
+  BotMutationInput,
+  BotMutationResult,
 } from "./botFleet.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
@@ -748,6 +750,7 @@ export const WS_METHODS = {
   botCommand: "bots.command",
   botsFleet: "bots.fleet",
   botsPatchConfig: "bots.patchConfig",
+  botsMutate: "bots.mutate",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2768,6 +2771,11 @@ const WsBotsPatchConfigRpc = Rpc.make(WS_METHODS.botsPatchConfig, {
   success: BotConfigPatchResult,
   error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
 });
+const WsBotsMutateRpc = Rpc.make(WS_METHODS.botsMutate, {
+  payload: BotMutationInput,
+  success: BotMutationResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -2996,6 +3004,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotCommandRpc,
   WsBotsFleetRpc,
   WsBotsPatchConfigRpc,
+  WsBotsMutateRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

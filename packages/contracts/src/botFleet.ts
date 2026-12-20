@@ -5,6 +5,7 @@ import {
   ForwardCompatibleNullable,
   IsoDateTime,
   ProjectId,
+  ScheduledTaskId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderOptionSelections } from "./model.ts";
@@ -12,6 +13,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
 import {
   ScheduledTaskThreadMode,
+  ScheduledTaskUpsertSchedule,
   UltraBot,
   UltraBotFieldLink,
   UltraBotLinkableField,
@@ -283,3 +285,138 @@ export const BotConfigPatchResult = Schema.Union([
   BotConfigPatchRejected,
 ]);
 export type BotConfigPatchResult = typeof BotConfigPatchResult.Type;
+
+// ── Bot and trigger mutations ───────────────────────────────────────────────
+
+export const BOT_MUTATION_VERSION = 1;
+
+const OperationId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+/**
+ * The fields a Bot trigger owns. Project, model and modes always follow the Bot. For a webhook,
+ * an omitted `signature`, `maxDeliveryAgeMinutes`, `dedupe` or `filters` keeps the stored value,
+ * and a signature without `secret` or `secretRef` keeps the stored secret.
+ */
+export const BotTriggerDefinition = Schema.Struct({
+  title: TrimmedNonEmptyString,
+  prompt: Schema.String,
+  enabled: Schema.Boolean,
+  schedule: ScheduledTaskUpsertSchedule,
+});
+export type BotTriggerDefinition = typeof BotTriggerDefinition.Type;
+
+/**
+ * One step of a reviewed change on one host. Ids are planned by the client before sending, so a
+ * retry names the same Bot and trigger. Trigger steps name the trigger revision the client saw;
+ * `null` creates and requires that no trigger has the id.
+ */
+export const BotMutationStep = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("createBot"), bot: UltraBot }),
+  Schema.Struct({
+    type: Schema.Literal("deleteBot"),
+    botId: TrimmedNonEmptyString,
+    expectedRevision: Revision,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("upsertTrigger"),
+    botId: TrimmedNonEmptyString,
+    triggerId: ScheduledTaskId,
+    expectedTriggerRevision: Schema.NullOr(Revision),
+    /** Refuses the step if the Bot changed or was replaced since this revision. */
+    expectedBotRevision: Schema.optionalKey(Revision),
+    trigger: BotTriggerDefinition,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("deleteTrigger"),
+    botId: TrimmedNonEmptyString,
+    triggerId: ScheduledTaskId,
+    expectedTriggerRevision: Revision,
+    expectedBotRevision: Schema.optionalKey(Revision),
+  }),
+]);
+export type BotMutationStep = typeof BotMutationStep.Type;
+export type BotMutationStepType = BotMutationStep["type"];
+
+/**
+ * Retrying with the same `operationId` and step returns the stored receipt and never writes
+ * again, including after a restart. Secret values are never part of a receipt.
+ */
+export const BotMutationInput = Schema.Struct({
+  version: Version,
+  operationId: OperationId,
+  step: BotMutationStep,
+});
+export type BotMutationInput = typeof BotMutationInput.Type;
+
+const BotMutationStepLiteral = Schema.Literals([
+  "createBot",
+  "deleteBot",
+  "upsertTrigger",
+  "deleteTrigger",
+]);
+
+const BotMutationBase = {
+  version: Version,
+  operationId: TrimmedNonEmptyString,
+  step: BotMutationStepLiteral,
+  botId: TrimmedNonEmptyString,
+  triggerId: Schema.optionalKey(ScheduledTaskId),
+};
+
+export const BotMutationTarget = Schema.Literals(["bot", "trigger"]);
+export type BotMutationTarget = typeof BotMutationTarget.Type;
+
+export const BotMutationApplied = Schema.Struct({
+  status: Schema.Literal("applied"),
+  ...BotMutationBase,
+  /** The Bot's revision after the step; absent once the Bot is deleted. */
+  botRevision: Schema.optionalKey(Revision),
+  /** The trigger's revision after an `upsertTrigger`. */
+  triggerRevision: Schema.optionalKey(Revision),
+  appliedAt: IsoDateTime,
+  /** True when this is the stored receipt of an earlier identical request. */
+  replayed: Schema.Boolean,
+});
+export type BotMutationApplied = typeof BotMutationApplied.Type;
+
+/** The target is at another revision, or a trigger to create already exists. Nothing written. */
+export const BotMutationConflict = Schema.Struct({
+  status: Schema.Literal("conflict"),
+  ...BotMutationBase,
+  target: BotMutationTarget,
+  expectedRevision: Schema.NullOr(Revision),
+  currentRevision: Revision,
+});
+export type BotMutationConflict = typeof BotMutationConflict.Type;
+
+export const BotMutationRejection = Schema.Literals([
+  "unsupported_version",
+  /** The Bot or trigger no longer exists. */
+  "not_found",
+  /** The trigger belongs to another Bot or is a standalone task. */
+  "foreign",
+  /** A Bot with this id exists, or the id was used by a deleted Bot's runs. */
+  "already_exists",
+  /** Refused by this host: validation, managed policy, caller limits or cloud configuration. */
+  "refused",
+  /** The operation id was already applied with a different request. */
+  "operation_reused",
+]);
+export type BotMutationRejection = typeof BotMutationRejection.Type;
+
+export const BotMutationRejected = Schema.Struct({
+  status: Schema.Literal("rejected"),
+  ...BotMutationBase,
+  reason: BotMutationRejection,
+  message: Schema.String,
+  target: Schema.optionalKey(BotMutationTarget),
+  supportedVersion: Schema.optionalKey(Version),
+});
+export type BotMutationRejected = typeof BotMutationRejected.Type;
+
+export const BotMutationResult = Schema.Union([
+  BotMutationApplied,
+  BotMutationConflict,
+  BotMutationRejected,
+]);
+export type BotMutationResult = typeof BotMutationResult.Type;

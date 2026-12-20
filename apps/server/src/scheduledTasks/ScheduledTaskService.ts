@@ -1,8 +1,12 @@
 import {
   BOT_CONFIG_PATCH_VERSION,
   BOT_FLEET_VERSION,
+  BOT_MUTATION_VERSION,
   type BotCommand,
   type BotConfigPatchResult,
+  type BotMutationApplied,
+  type BotMutationResult,
+  type BotMutationStep,
   type UltraBot,
   CommandId,
   MessageId,
@@ -47,6 +51,15 @@ import {
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
+import {
+  type BotMutationRequest,
+  BotMutationStop,
+  findMutationReceipt,
+  isBotMutationStop,
+  mutationBase,
+  readBotRevision,
+  recordMutationReceipt,
+} from "./botMutations.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 import {
   appendEventDetailsToPrompt,
@@ -77,6 +90,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -130,6 +144,13 @@ export interface ScheduledTaskUpsertOptions extends UltraBotUpsertOptions {
 export type { BotCallerGrant, BotCommandOptions, BotRunGrant, ScheduledTaskDeleteOptions };
 
 /** The task a create carrying this idempotency key writes, and rewrites when the key is replayed. */
+/** Checks and receipt that run inside a trigger write's transaction, under the caller's Bot lock. */
+interface TriggerWriteGuard {
+  readonly beforeWrite: Effect.Effect<void, TriggerWriteGuardError>;
+  readonly afterWrite: Effect.Effect<void, TriggerWriteGuardError>;
+}
+type TriggerWriteGuardError = BotMutationStop | SqlError.SqlError | Schema.SchemaError;
+
 export const scheduledTaskIdForCommand = (commandId: CommandId) =>
   ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime, trigger: string) =>
@@ -336,6 +357,8 @@ interface ScheduledTaskRow {
   readonly gate_script: string | null;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
+  /** Selected by list and lookup reads only. */
+  readonly revision?: number | null;
 }
 
 interface WebhookDeliveryRow {
@@ -368,6 +391,10 @@ export class ScheduledTaskService extends Context.Service<
       request: BotConfigPatchRequest,
       resolve: BotPatchResolver,
     ) => Effect.Effect<BotConfigPatchResult, ScheduledTaskError>;
+    /** One versioned Bot or trigger step with a durable receipt; see `BotMutationInput`. */
+    readonly mutate: (
+      request: BotMutationRequest,
+    ) => Effect.Effect<BotMutationResult, ScheduledTaskError>;
     readonly botAuthority: (
       threadId: ThreadId,
       task?: ScheduledTask,
@@ -584,6 +611,7 @@ const decodeRow = Effect.fnUntraced(
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
       ...(webhook === undefined ? {} : { webhook }),
+      ...(row.revision == null ? {} : { revision: row.revision }),
     });
   },
   (effect, row, _origin?, _cloudBotIds?, _cloudOrigin?) =>
@@ -766,7 +794,8 @@ export const layer = Layer.effect(
         run_count,
         bot_id,creator_bot_id,gate_script,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        (SELECT revision FROM scheduled_task_revisions r WHERE r.task_id = scheduled_tasks.task_id) AS revision
       FROM scheduled_tasks
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
@@ -862,7 +891,8 @@ export const layer = Layer.effect(
         run_count,
         bot_id,creator_bot_id,gate_script,
         webhook_token,
-        webhook_secret
+        webhook_secret,
+        (SELECT revision FROM scheduled_task_revisions r WHERE r.task_id = scheduled_tasks.task_id) AS revision
       FROM scheduled_tasks
       WHERE task_id = ${id}
     `;
@@ -2176,6 +2206,7 @@ export const layer = Layer.effect(
             cloud: cloud !== null,
             fleetVersion: BOT_FLEET_VERSION,
             configPatchVersion: BOT_CONFIG_PATCH_VERSION,
+            mutationVersion: BOT_MUTATION_VERSION,
           },
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
@@ -2218,9 +2249,12 @@ export const layer = Layer.effect(
       },
     );
 
-    const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
-      "ScheduledTaskService.upsert",
-    )(function* (input, creatorBotId, options) {
+    const upsertWith = Effect.fn("ScheduledTaskService.upsert")(function* (
+      input: ScheduledTaskUpsertInput,
+      creatorBotId: string | undefined,
+      options: ScheduledTaskUpsertOptions | undefined,
+      guard?: TriggerWriteGuard,
+    ) {
       const uuid =
         input.commandId === undefined
           ? yield* random
@@ -2368,6 +2402,7 @@ export const layer = Layer.effect(
         const commitResult = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              if (guard !== undefined) yield* guard.beforeWrite;
               const [latestRow] = yield* getRowInTx(id);
               if (options?.requireAbsent === true && latestRow !== undefined) {
                 return yield* taskError("Schedule task already exists.", { taskId: id });
@@ -2652,6 +2687,7 @@ export const layer = Layer.effect(
               }
               const scheduleChanged =
                 latestTask !== null && !isSameSchedule(latestTask.schedule, schedule);
+              if (guard !== undefined) yield* guard.afterWrite;
               return {
                 task,
                 isCloudBot: bot?.cloudMode !== undefined,
@@ -2679,10 +2715,13 @@ export const layer = Layer.effect(
         return { task: (yield* findTask(id)) ?? commitResult.task };
       });
 
-      return options !== undefined && lockBotId !== undefined
+      // A guarded write runs inside the caller's hold of the Bot lock.
+      return guard === undefined && options !== undefined && lockBotId !== undefined
         ? yield* bots.withBotLock(lockBotId, executeUpsert)
         : yield* executeUpsert;
     });
+    const upsert: ScheduledTaskService["Service"]["upsert"] = (input, creatorBotId, options) =>
+      upsertWith(input, creatorBotId, options);
 
     const checkEnable = Effect.fn("ScheduledTaskService.checkEnable")(function* (
       existing: Pick<ScheduledTask, "id" | "schedule" | "runtimeMode" | "threadId">,
@@ -2792,9 +2831,11 @@ export const layer = Layer.effect(
         { discard: true },
       );
 
-    const deleteTask: ScheduledTaskService["Service"]["delete"] = Effect.fn(
-      "ScheduledTaskService.delete",
-    )(function* (input, options) {
+    const deleteWith = Effect.fn("ScheduledTaskService.delete")(function* (
+      input: ScheduledTaskDeleteInput,
+      options: ScheduledTaskDeleteOptions | undefined,
+      guard?: TriggerWriteGuard,
+    ) {
       const initial = yield* findTask(input.id).pipe(Effect.orElseSucceed(() => null));
       const lockBotId = options?.expectedBotId ?? initial?.botId;
 
@@ -2818,6 +2859,7 @@ export const layer = Layer.effect(
         const wasCloudBot = yield* sql
           .withTransaction(
             Effect.gen(function* () {
+              if (guard !== undefined) yield* guard.beforeWrite;
               const [latestRow] = yield* getRowInTx(input.id);
               if (latestRow === undefined) return false;
               const cloudBotIdsInTx =
@@ -2867,6 +2909,7 @@ export const layer = Layer.effect(
               }
               yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${input.id}`;
               yield* sql`DELETE FROM scheduled_tasks WHERE task_id = ${input.id}`;
+              if (guard !== undefined) yield* guard.afterWrite;
               return ownerBot?.cloudMode !== undefined;
             }),
           )
@@ -2885,10 +2928,12 @@ export const layer = Layer.effect(
         return { id: input.id };
       });
 
-      return options !== undefined && lockBotId !== undefined
+      return guard === undefined && options !== undefined && lockBotId !== undefined
         ? yield* bots.withBotLock(lockBotId, executeDelete)
         : yield* executeDelete;
     });
+    const deleteTask: ScheduledTaskService["Service"]["delete"] = (input, options) =>
+      deleteWith(input, options);
 
     const deleteForThread = Effect.fn("ScheduledTaskService.deleteForThread")(function* (
       threadId: ThreadId,
@@ -5886,6 +5931,168 @@ export const layer = Layer.effect(
       return result;
     });
 
+    type TriggerStep = Extract<BotMutationStep, { type: "upsertTrigger" | "deleteTrigger" }>;
+
+    /**
+     * One trigger step under the Bot's lock. The target is checked before any secret is spent and
+     * again inside the write, where the receipt commits with it.
+     */
+    const mutateTrigger = Effect.fn("ScheduledTaskService.mutateTrigger")(function* (
+      request: BotMutationRequest<TriggerStep>,
+    ) {
+      const { step } = request;
+      const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+        Effect.provideService(effect, SqlClient.SqlClient, sql);
+      const checkTarget = withSql(
+        Effect.gen(function* () {
+          const botRevision = yield* readBotRevision(step.botId);
+          if (botRevision === undefined)
+            return yield* BotMutationStop.rejected(
+              request,
+              "not_found",
+              "Bot no longer exists.",
+              "bot",
+            );
+          if (step.expectedBotRevision !== undefined && botRevision !== step.expectedBotRevision)
+            return yield* BotMutationStop.conflict(
+              request,
+              "bot",
+              step.expectedBotRevision,
+              botRevision,
+            );
+          const [task] = yield* sql<{ bot_id: string | null; revision: number | null }>`
+            SELECT t.bot_id, r.revision FROM scheduled_tasks t
+            LEFT JOIN scheduled_task_revisions r ON r.task_id = t.task_id
+            WHERE t.task_id = ${step.triggerId}`;
+          const expected = step.expectedTriggerRevision;
+          if (task === undefined) {
+            if (expected === null) return;
+            return yield* BotMutationStop.rejected(
+              request,
+              "not_found",
+              "Trigger no longer exists.",
+              "trigger",
+            );
+          }
+          if (task.bot_id !== step.botId)
+            return yield* BotMutationStop.rejected(
+              request,
+              "foreign",
+              "That trigger belongs to something else.",
+              "trigger",
+            );
+          const current = task.revision ?? 1;
+          if (expected !== current)
+            return yield* BotMutationStop.conflict(request, "trigger", expected, current);
+        }),
+      );
+      let applied: BotMutationApplied | undefined;
+      const guard: TriggerWriteGuard = {
+        beforeWrite: checkTarget,
+        afterWrite: withSql(
+          Effect.gen(function* () {
+            const botRevision = yield* readBotRevision(step.botId);
+            const [task] = yield* sql<{ revision: number }>`
+              SELECT revision FROM scheduled_task_revisions WHERE task_id = ${step.triggerId}`;
+            applied = yield* recordMutationReceipt(request, {
+              ...(botRevision === undefined ? {} : { botRevision }),
+              ...(step.type === "upsertTrigger" && task !== undefined
+                ? { triggerRevision: task.revision }
+                : {}),
+            });
+          }),
+        ),
+      };
+
+      const run = Effect.gen(function* () {
+        const receipt = yield* sql.withTransaction(withSql(findMutationReceipt(request)));
+        if (receipt !== undefined) {
+          // The first attempt may have committed without announcing it.
+          const owner = yield* bots.load(step.botId).pipe(Effect.orElseSucceed(() => null));
+          if (owner?.bot.cloudMode !== undefined) yield* wakeCloudSync();
+          yield* notifyChanged;
+          return receipt;
+        }
+        yield* checkTarget;
+        const options = {
+          expectedBotId: step.botId,
+          ...(request.grant === undefined ? {} : { grant: request.grant }),
+        };
+        if (step.type === "deleteTrigger") {
+          yield* deleteWith({ id: step.triggerId }, options, guard);
+        } else {
+          const { bot } = yield* bots.load(step.botId);
+          yield* upsertWith(
+            {
+              botId: step.botId,
+              id: step.triggerId,
+              requireExisting: step.expectedTriggerRevision !== null,
+              ...step.trigger,
+              projectId: bot.projectId,
+              workspaceStrategy: { type: "root" },
+              modelSelection: bot.modelSelection,
+              runtimeMode: bot.runtimeMode,
+              interactionMode: bot.interactionMode,
+            },
+            undefined,
+            { ...options, requireAbsent: step.expectedTriggerRevision === null },
+            guard,
+          );
+        }
+        if (applied === undefined)
+          return yield* taskError("The trigger change committed without a receipt.", {
+            taskId: step.triggerId,
+          });
+        return applied;
+      });
+
+      return yield* bots.withBotLock(step.botId, run).pipe(
+        Effect.catch((failure): Effect.Effect<BotMutationResult, ScheduledTaskError> => {
+          if (isBotMutationStop(failure)) return Effect.succeed(failure.result);
+          if (!isScheduledTaskError(failure))
+            return Effect.fail(
+              taskError("Could not apply the trigger change.", {
+                taskId: step.triggerId,
+                cause: failure,
+              }),
+            );
+          if (isBotMutationStop(failure.cause)) return Effect.succeed(failure.cause.result);
+          // Refusals carry no cause; anything else leaves the outcome unknown to the caller.
+          if (failure.cause !== undefined) return Effect.fail(failure);
+          return Effect.succeed({
+            status: "rejected" as const,
+            ...mutationBase(request),
+            reason: "refused" as const,
+            message: failure.message,
+            target: "trigger" as const,
+          });
+        }),
+      );
+    });
+
+    const mutate: ScheduledTaskService["Service"]["mutate"] = Effect.fn(
+      "ScheduledTaskService.mutate",
+    )(function* (request) {
+      const { step } = request;
+      if (step.type === "upsertTrigger" || step.type === "deleteTrigger")
+        return yield* mutateTrigger({ ...request, step });
+      const previous =
+        step.type === "deleteBot"
+          ? yield* bots.load(step.botId).pipe(Effect.orElseSucceed(() => null))
+          : null;
+      const result = yield* bots.mutateBot({ ...request, step });
+      if (result.status !== "applied") return result;
+      if (step.type === "deleteBot" && !result.replayed)
+        yield* cancelPendingEventTriggersForBot(step.botId, true);
+      const cloudRelevant =
+        step.type === "createBot"
+          ? step.bot.cloudMode !== undefined
+          : previous?.bot.cloudMode !== undefined;
+      if (cloudRelevant) yield* wakeCloudSync();
+      yield* notifyChanged;
+      return result;
+    });
+
     const triggerEvent: ScheduledTaskService["Service"]["triggerEvent"] = Effect.fn(
       "ScheduledTaskService.triggerEvent",
     )(function* (dispatch) {
@@ -5997,6 +6204,7 @@ export const layer = Layer.effect(
     return ScheduledTaskService.of({
       botCommand,
       patchBot,
+      mutate,
       botAuthority: bots.authority,
       list,
       find: findTask,

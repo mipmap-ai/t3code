@@ -3296,6 +3296,10 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "bot.id": input.botId }).pipe(
             Effect.andThen(botFleet.patch(input)),
           ),
+        [WS_METHODS.botsMutate]: (input) =>
+          Effect.annotateCurrentSpan({ "bot.mutation.step": input.step.type }).pipe(
+            Effect.andThen(botFleet.mutate(input)),
+          ),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
         [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
