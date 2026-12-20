@@ -69,14 +69,6 @@ export interface BotRunStats extends BotFleetCounts {
   readonly completionRate: number | null;
 }
 
-/**
- * Hosts that send `latestByTrigger` report the newest decisive execution of each trigger, with a
- * null trigger for direct runs; older hosts send only the per-Bot slots.
- */
-type FleetRow = BotFleetBot & {
-  readonly latestByTrigger?: readonly BotFleetRunEvidence[] | undefined;
-};
-
 type EvidenceSlots = Pick<
   BotFleetBot,
   "latest" | "lastCompleted" | "lastProblem" | "lastDispatchProblem"
@@ -203,7 +195,7 @@ interface HostCounts {
   /** Applies to the host as a whole. */
   readonly fleetGaps: readonly BotCoverageGap[];
   readonly aligned: boolean;
-  readonly rows: ReadonlyMap<string, FleetRow>;
+  readonly rows: ReadonlyMap<string, BotFleetBot>;
 }
 
 function hostCounts(
@@ -235,7 +227,7 @@ function hostCounts(
     gaps,
     fleetGaps: read.coverage.truncatedBots > 0 ? [...gaps, "truncated"] : gaps,
     aligned,
-    rows: new Map(read.bots.map((row: FleetRow) => [row.botId, row])),
+    rows: new Map(read.bots.map((row) => [row.botId, row])),
   };
 }
 
@@ -313,7 +305,7 @@ interface Evaluated {
   readonly installation: BotHealthInstallation;
   readonly hidden: Visibility | null;
   readonly counts: HostCounts;
-  readonly row: FleetRow | undefined;
+  readonly row: BotFleetBot | undefined;
   readonly revision: number | null;
 }
 interface Copy {

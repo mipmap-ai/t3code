@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import {
   type BotConfigPatchInput,
   type BotConfigPatchResult,
+  BotFleetResult,
   ProjectId,
   ProviderInstanceId,
   type ServerProvider,
@@ -12,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 
@@ -24,7 +26,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { UltraBotCloud } from "../scheduledTasks/UltraBotCloud.ts";
 import { makeBots } from "../scheduledTasks/UltraBots.ts";
-import { fleetBuckets, makeBotFleet } from "./BotFleet.ts";
+import { MAX_TRIGGER_EVIDENCE, fleetBuckets, makeBotFleet } from "./BotFleet.ts";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 const PROJECT_A = ProjectId.make("project-a");
@@ -95,6 +97,8 @@ const layer = Layer.mergeAll(
     getProviders: Effect.succeed(PROVIDERS),
   } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
 );
+
+const decodeFleetResult = Schema.decodeEffect(BotFleetResult);
 
 const setup = Effect.gen(function* () {
   yield* TestClock.setTime(Date.parse(NOW));
@@ -472,11 +476,12 @@ const terminal = (
   occurredAt: string,
   payload: Record<string, string | null>,
   kind = "bot.run.terminal",
+  triggerId: string | null = kind === "bot.run.terminal" ? "trigger-1" : null,
 ) =>
   sql`INSERT INTO ultra_bot_telemetry_events (event_id, schema_version, kind, occurred_at,
       recorded_at, bot_id, logical_bot_id, config_revision, trigger_id, execution_id, payload_json)
     VALUES (${eventId}, 1, ${kind}, ${occurredAt}, ${occurredAt}, ${botId}, ${botId}, 1,
-      ${kind === "bot.run.terminal" ? "trigger-1" : null}, ${eventId}, ${JSON.stringify(payload)})`;
+      ${triggerId}, ${eventId}, ${JSON.stringify(payload)})`;
 
 it.layer(layer)("BotFleet read", (it) => {
   it.effect("counts each execution once per bucket and keeps zero-run Bots", () =>
@@ -559,6 +564,7 @@ it.layer(layer)("BotFleet read", (it) => {
         latest: null,
         lastCompleted: null,
         lastProblem: null,
+        latestByTrigger: [],
         lastDispatchProblem: null,
         fieldLinks: [],
       });
@@ -567,6 +573,80 @@ it.layer(layer)("BotFleet read", (it) => {
       const month = yield* fleet.read({ version: 1, window: "30d", timeZone: "UTC" });
       expect(month.bucketStarts).toHaveLength(30);
       expect(month.bots[0]?.totals).toMatchObject({ completed: 1, failed: 1, timedOut: 1 });
+    }),
+  );
+
+  it.effect("reports each trigger's newest decisive run, with direct runs apart", () =>
+    Effect.gen(function* () {
+      const { fleet, save } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      yield* save(makeBot("multi"));
+      const run = (eventId: string, at: string, outcome: string, triggerId: string | null) =>
+        terminal(
+          sql,
+          eventId,
+          "multi",
+          `2026-12-20T${at}:00.000Z`,
+          { outcome, origin: triggerId === null ? "manual" : "trigger" },
+          "bot.run.terminal",
+          triggerId,
+        );
+      // Two triggers stay failed although a sibling completed after both.
+      yield* run("a1", "09:00", "completed", "a");
+      yield* run("a2", "10:00", "failed", "a");
+      yield* run("b1", "10:30", "timed_out", "b");
+      yield* run("c1", "11:00", "completed", "c");
+      // A recovered trigger: its completion is newer than its failure.
+      yield* run("d1", "08:00", "failed", "d");
+      yield* run("d2", "08:30", "completed", "d");
+      // Later interruptions and cancellations neither replace nor clear the decisive run.
+      yield* run("b2", "11:10", "interrupted", "b");
+      yield* run("c2", "11:20", "cancelled", "c");
+      yield* run("z1", "11:40", "interrupted", "z");
+      // Direct runs share the null trigger; never started decides.
+      yield* run("x1", "07:00", "completed", null);
+      yield* run("x2", "07:30", "never_started", null);
+      yield* run("x3", "11:50", "rolled_back", null);
+
+      const result = yield* fleet.read({ version: 1, window: "24h" });
+      expect(yield* decodeFleetResult(result)).toEqual(result);
+      const multi = result.bots.find((bot) => bot.botId === "multi");
+      expect(
+        multi?.latestByTrigger?.map((entry) => [entry.triggerId, entry.executionId, entry.outcome]),
+      ).toEqual([
+        [null, "x2", "never_started"],
+        ["a", "a2", "failed"],
+        ["b", "b1", "timed_out"],
+        ["c", "c1", "completed"],
+        ["d", "d2", "completed"],
+      ]);
+      // The per-Bot slots are unchanged for clients that predate per-trigger evidence.
+      expect(multi).toMatchObject({
+        latest: { executionId: "x3" },
+        lastCompleted: { executionId: "c1" },
+        lastProblem: { executionId: "z1", outcome: "interrupted" },
+      });
+
+      // Past the cap the list is omitted, not cut short, so clients fall back to the slots.
+      yield* save(makeBot("crowded"));
+      yield* Effect.forEach(
+        Array.from({ length: MAX_TRIGGER_EVIDENCE + 1 }, (_, index) => index),
+        (index) =>
+          terminal(
+            sql,
+            `crowded-${index}`,
+            "crowded",
+            "2026-12-20T10:00:00.000Z",
+            { outcome: "failed", origin: "trigger" },
+            "bot.run.terminal",
+            `trigger-${String(index).padStart(3, "0")}`,
+          ),
+      );
+      const crowded = (yield* fleet.read({ version: 1, window: "24h" })).bots.find(
+        (bot) => bot.botId === "crowded",
+      );
+      expect(crowded).not.toHaveProperty("latestByTrigger");
+      expect(crowded?.lastProblem).toMatchObject({ outcome: "failed" });
     }),
   );
 

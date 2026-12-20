@@ -66,7 +66,12 @@ const catalog = (
     tasks: [],
   });
 
-const fleetRead = (botIds: readonly string[], completed: number, version = 1) =>
+const fleetRead = (
+  botIds: readonly string[],
+  completed: number,
+  version = 1,
+  row: Record<string, unknown> = {},
+) =>
   decodeFleet({
     version,
     generatedAt: AT,
@@ -102,6 +107,7 @@ const fleetRead = (botIds: readonly string[], completed: number, version = 1) =>
       lastProblem: null,
       lastDispatchProblem: null,
       fieldLinks: [],
+      ...row,
     })),
   });
 
@@ -175,6 +181,47 @@ it("joins mirrors by stable identity and keeps older hosts out of the counts", (
     },
   ]);
   expect(view.nameMatches).toEqual([["scout", "scout-old"]]);
+});
+
+it("decodes per-trigger evidence, and falls back to the per-Bot slots without it", () => {
+  const run = (executionId: string, outcome: string, occurredAt: string) => ({
+    executionId,
+    outcome,
+    occurredAt,
+    triggerId: "hourly",
+    origin: "schedule",
+    configRevision: 1,
+  });
+  const failed = run("h1", "failed", "2026-12-20T11:00:00.000Z");
+  const slots = { latest: failed, lastProblem: failed };
+  const current = fleetRead(["scout"], 1, 1, {
+    ...slots,
+    latestByTrigger: [
+      run("h2", "completed", "2026-12-20T11:30:00.000Z"),
+      // An outcome from a newer host is skipped rather than failing the read.
+      run("h3", "paused", "2026-12-20T11:45:00.000Z"),
+    ],
+  });
+  expect(current.bots[0]!.latestByTrigger?.map((entry) => entry.executionId)).toEqual(["h2"]);
+  const older = fleetRead(["scout"], 1, 1, slots);
+  expect(older.bots[0]).not.toHaveProperty("latestByTrigger");
+
+  const health = (read: ReturnType<typeof fleetRead>) =>
+    buildBotFleet(
+      [
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(catalog([{ id: "scout" }], { fleetVersion: 1 })),
+          fleet: AsyncResult.success(read),
+        }),
+      ],
+      query,
+    ).bots[0]!;
+  expect(health(current)).toMatchObject({ state: "healthy", issues: [] });
+  expect(health(older)).toMatchObject({
+    state: "degraded",
+    issues: [{ cause: "run_failed", taskId: "hourly", detail: "failed" }],
+  });
 });
 
 it("treats lost, refused and unseen hosts as unknown, and unusable reads as gaps", () => {

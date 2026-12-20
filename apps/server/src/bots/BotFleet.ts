@@ -42,6 +42,10 @@ const MAX_FLEET_BOTS = 500;
 const RUN_FACT = "bot.run.terminal";
 const DISPATCH_FACTS = ["bot.run.refused", "bot.run.dispatch_failed"] as const;
 const PROBLEM_OUTCOMES = ["failed", "timed_out", "interrupted", "never_started"];
+/** Interrupted and cancelled runs were stopped, not decided; they neither raise nor clear. */
+const DECISIVE_OUTCOMES = ["completed", "failed", "timed_out", "never_started"];
+/** A Bot with more triggers than this omits `latestByTrigger` rather than send a partial list. */
+export const MAX_TRIGGER_EVIDENCE = 64;
 const QUEUED_STATUSES = new Set(["preparing", "queued"]);
 const ACTIVE_STATUSES = new Set(["starting", "running", "waiting"]);
 /** Matches the telemetry sweep, which records a request with no run as never started. */
@@ -130,7 +134,9 @@ const isRunOutcome = Schema.is(
   ]),
 );
 
-function runEvidence(row: EvidenceRow): BotFleetRunEvidence | null {
+type RunRow = Omit<EvidenceRow, "slot" | "kind" | "reason">;
+
+function runEvidence(row: RunRow): BotFleetRunEvidence | null {
   if (row.executionId === null || !isRunOutcome(row.outcome)) return null;
   return {
     executionId: row.executionId,
@@ -206,7 +212,7 @@ export const makeBotFleet = Effect.gen(function* () {
       );
       const neverStartedBefore = DateTime.toEpochMillis(now) - NEVER_STARTED_AFTER_MS;
 
-      const { bots, total, buckets, evidence, live } = yield* sql.withTransaction(
+      const { bots, total, buckets, evidence, triggers, live } = yield* sql.withTransaction(
         Effect.gen(function* () {
           const [{ total } = { total: 0 }] = yield* sql<{ total: number }>`
           SELECT COUNT(*) AS total FROM ultra_bots`;
@@ -272,6 +278,29 @@ export const makeBotFleet = Effect.gen(function* () {
             )),
             ...(yield* latestOf("dispatch", sql`x.kind IN ${sql.in(DISPATCH_FACTS)}`)),
           ];
+          // Newest decisive run per (Bot, trigger) in one pass over (bot_id, kind, occurred_at).
+          // One row past the cap marks a Bot whose list would be partial.
+          const triggers = yield* sql<RunRow>`
+          SELECT botId, executionId, occurredAt, triggerId, configRevision, outcome, origin
+          FROM (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY botId ORDER BY triggerId) AS position
+            FROM (
+              SELECT e.bot_id AS botId, e.execution_id AS executionId,
+                e.occurred_at AS occurredAt, e.trigger_id AS triggerId,
+                e.config_revision AS configRevision,
+                json_extract(e.payload_json, '$.outcome') AS outcome,
+                json_extract(e.payload_json, '$.origin') AS origin,
+                ROW_NUMBER() OVER (
+                  PARTITION BY e.bot_id, e.trigger_id
+                  ORDER BY e.occurred_at DESC, e.event_id DESC) AS newest
+              FROM (SELECT id FROM ultra_bots ORDER BY id LIMIT ${MAX_FLEET_BOTS}) b
+              JOIN ultra_bot_telemetry_events e ON e.bot_id = b.id AND e.kind = ${RUN_FACT}
+              WHERE json_extract(e.payload_json, '$.outcome') IN ${sql.in(DECISIVE_OUTCOMES)}
+            )
+            WHERE newest = 1
+          )
+          WHERE position <= ${MAX_TRIGGER_EVIDENCE + 1}
+          ORDER BY botId, position`;
           // Unrecorded requests only, on the partial index the telemetry sweep uses.
           const live = yield* sql<{ botId: string; status: string | null; requestedAt: string }>`
           SELECT b.bot_id AS botId, r.status, b.requested_at AS requestedAt
@@ -281,7 +310,7 @@ export const makeBotFleet = Effect.gen(function* () {
           LEFT JOIN orchestration_v2_projection_runs r
             ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
           WHERE b.terminal_recorded_at IS NULL`;
-          return { bots, total, buckets, evidence, live };
+          return { bots, total, buckets, evidence, triggers, live };
         }),
       );
 
@@ -332,6 +361,13 @@ export const makeBotFleet = Effect.gen(function* () {
         evidenceByBot.set(row.botId, slots);
       }
 
+      const triggersByBot = new Map<string, RunRow[]>();
+      for (const row of triggers) {
+        const rows = triggersByBot.get(row.botId) ?? [];
+        rows.push(row);
+        triggersByBot.set(row.botId, rows);
+      }
+
       const fleetBots: BotFleetBot[] = [];
       for (const bot of bots) {
         const slots = evidenceByBot.get(bot.botId);
@@ -340,6 +376,7 @@ export const makeBotFleet = Effect.gen(function* () {
           return row === undefined ? null : runEvidence(row);
         };
         const dispatchRow = slots?.get("dispatch");
+        const triggerRows = triggersByBot.get(bot.botId) ?? [];
         const liveCounts = liveByBot.get(bot.botId);
         fleetBots.push({
           botId: bot.botId,
@@ -355,6 +392,9 @@ export const makeBotFleet = Effect.gen(function* () {
           latest: slot("latest"),
           lastCompleted: slot("completed"),
           lastProblem: slot("problem"),
+          ...(triggerRows.length > MAX_TRIGGER_EVIDENCE
+            ? {}
+            : { latestByTrigger: triggerRows.flatMap((row) => runEvidence(row) ?? []) }),
           lastDispatchProblem: dispatchRow === undefined ? null : dispatchEvidence(dispatchRow),
           fieldLinks: yield* decodeFieldLinks(bot.fieldLinks),
         });

@@ -594,10 +594,6 @@ it("clears a shared job's problem only by that job's completion on a mirror", ()
 });
 
 it("reads each trigger's own latest outcome when the host reports it", () => {
-  const byTrigger = (read: BotFleetResult, entries: readonly ReturnType<typeof evidence>[]) => ({
-    ...read,
-    bots: read.bots.map((entry) => ({ ...entry, latestByTrigger: entries })),
-  });
   const local = bot("local");
   const triggers = [trigger("a"), trigger("b"), trigger("c")];
   const health = (
@@ -606,7 +602,7 @@ it("reads each trigger's own latest outcome when the host reports it", () => {
   ) =>
     evaluate(
       [install(mini, local, { triggers })],
-      [[mini, live(byTrigger(fleet([row("local", slots)]), entries))]],
+      [[mini, live(fleet([row("local", { ...slots, latestByTrigger: entries })]))]],
     ).bots[0]!;
 
   // Two failing triggers both stay raised although a sibling completed after them.
@@ -646,7 +642,11 @@ it("reads each trigger's own latest outcome when the host reports it", () => {
       [
         mini,
         live(
-          byTrigger(fleet([row("scout")]), [evidence("h1", "failed", 30, { triggerId: "hourly" })]),
+          fleet([
+            row("scout", {
+              latestByTrigger: [evidence("h1", "failed", 30, { triggerId: "hourly" })],
+            }),
+          ]),
         ),
       ],
       [

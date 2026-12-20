@@ -113,6 +113,12 @@ export const BotFleetBot = Schema.Struct({
   lastCompleted: Schema.NullOr(BotFleetRunEvidence),
   /** Latest failed, timed-out, interrupted or never-started execution. */
   lastProblem: Schema.NullOr(BotFleetRunEvidence),
+  /**
+   * The newest completed, failed, timed-out or never-started execution of each trigger within
+   * retention, with a null trigger for direct runs. Absent from older hosts, and when a Bot has
+   * more triggers than one read carries; the per-Bot slots apply then.
+   */
+  latestByTrigger: Schema.optionalKey(ForwardCompatibleArray(BotFleetRunEvidence)),
   lastDispatchProblem: Schema.NullOr(BotFleetDispatchEvidence),
   fieldLinks: ForwardCompatibleArray(UltraBotFieldLink),
 });
