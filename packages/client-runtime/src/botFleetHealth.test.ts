@@ -373,11 +373,18 @@ it("sums each host's counts, live work and buckets once per installation", () =>
     ],
     gaps: [],
     complete: true,
-    completionRate: 6 / 9,
+    completionRate: 6 / 8,
   });
   expect(result.timeline).toMatchObject({ window: "24h", timeZone: "UTC" });
   expect(result.timeline!.bucketStarts).toHaveLength(24);
   expect(result.totals.runs).toMatchObject({ total: 12, completed: 6, complete: true });
+
+  // Never-started runs are executions but outside the rate's denominator.
+  const stuck = evaluate(
+    [install(mini, bot("stuck"))],
+    [[mini, live(fleet([row("stuck", { totals: counts({ neverStarted: 2 }) })]))]],
+  );
+  expect(stuck.bots[0]!.runs).toMatchObject({ total: 2, neverStarted: 2, completionRate: null });
 });
 
 it("names every coverage gap and withholds the completion rate", () => {
@@ -519,14 +526,23 @@ it("raises a run problem until a newer completion clears it", () => {
   // A Fleet read behind the catalog is flagged for a fresh read.
   expect(health(row("local"), 2).installations[0]!.staleRead).toBe(true);
 
-  const recovered = health(
-    row("local", {
-      latest: evidence("e5", "completed", 5, { triggerId: "other" }),
-      lastCompleted: evidence("e5", "completed", 5, { triggerId: "other" }),
-      lastProblem: evidence("e4", "failed", 10, sweep),
-    }),
-  );
-  expect(recovered).toMatchObject({ state: "healthy", issues: [] });
+  const afterProblem = (completed: Record<string, unknown>, problem: Record<string, unknown>) =>
+    health(
+      row("local", {
+        latest: evidence("e5", "completed", 5, completed),
+        lastCompleted: evidence("e5", "completed", 5, completed),
+        lastProblem: evidence("e4", "failed", 10, problem),
+      }),
+    );
+  expect(afterProblem(sweep, sweep)).toMatchObject({ state: "healthy", issues: [] });
+  expect(afterProblem({}, {})).toMatchObject({ state: "healthy", issues: [] });
+  // Another trigger's success, or a direct run's, says nothing about this trigger.
+  expect(afterProblem({ triggerId: "other" }, sweep)).toMatchObject({
+    state: "degraded",
+    issues: [{ cause: "run_failed", taskId: "sweep" }],
+  });
+  expect(afterProblem({}, sweep).issues).toMatchObject([{ taskId: "sweep" }]);
+  expect(afterProblem(sweep, {}).issues).toMatchObject([{ cause: "run_failed", taskId: null }]);
 
   const interrupted = health(
     row("local", {
@@ -575,6 +591,77 @@ it("clears a shared job's problem only by that job's completion on a mirror", ()
       lastCompleted: { executionId: "h2", environmentId: air },
     },
   });
+});
+
+it("reads each trigger's own latest outcome when the host reports it", () => {
+  const byTrigger = (read: BotFleetResult, entries: readonly ReturnType<typeof evidence>[]) => ({
+    ...read,
+    bots: read.bots.map((entry) => ({ ...entry, latestByTrigger: entries })),
+  });
+  const local = bot("local");
+  const triggers = [trigger("a"), trigger("b"), trigger("c")];
+  const health = (
+    entries: readonly ReturnType<typeof evidence>[],
+    slots: Record<string, unknown> = {},
+  ) =>
+    evaluate(
+      [install(mini, local, { triggers })],
+      [[mini, live(byTrigger(fleet([row("local", slots)]), entries))]],
+    ).bots[0]!;
+
+  // Two failing triggers both stay raised although a sibling completed after them.
+  const failing = health(
+    [
+      evidence("a1", "failed", 30, { triggerId: "a" }),
+      evidence("b1", "timed_out", 20, { triggerId: "b" }),
+      evidence("c1", "completed", 5, { triggerId: "c" }),
+      evidence("d1", "never_started", 40),
+    ],
+    {
+      latest: evidence("c1", "completed", 5, { triggerId: "c" }),
+      lastCompleted: evidence("c1", "completed", 5, { triggerId: "c" }),
+      lastProblem: evidence("b1", "timed_out", 20, { triggerId: "b" }),
+    },
+  );
+  expect(failing.issues.map((entry) => [entry.taskId, entry.detail])).toEqual([
+    [null, "never_started"],
+    ["a", "failed"],
+    ["b", "timed_out"],
+  ]);
+
+  // A trigger whose latest decisive run completed has recovered, whatever the per-Bot slots say.
+  const recovered = health(
+    [
+      evidence("a2", "completed", 5, { triggerId: "a" }),
+      evidence("b2", "completed", 8, { triggerId: "b" }),
+    ],
+    { lastProblem: evidence("b1", "failed", 20, { triggerId: "b" }) },
+  );
+  expect(recovered).toMatchObject({ state: "healthy", issues: [] });
+
+  // A shared job recovers on a mirror, including one on an older host without per-trigger data.
+  const mirrored = evaluate(
+    [install(mini, scout, { triggers: [hourly] }), install(air, scout, { triggers: [hourly] })],
+    [
+      [
+        mini,
+        live(
+          byTrigger(fleet([row("scout")]), [evidence("h1", "failed", 30, { triggerId: "hourly" })]),
+        ),
+      ],
+      [
+        air,
+        live(
+          fleet([
+            row("scout", {
+              lastCompleted: evidence("h2", "completed", 5, { triggerId: "hourly" }),
+            }),
+          ]),
+        ),
+      ],
+    ],
+  ).bots[0]!;
+  expect(mirrored).toMatchObject({ state: "healthy", issues: [] });
 });
 
 it("keeps dispatch failures from the live catalog apart from run problems", () => {

@@ -4,6 +4,7 @@ import type {
   BotFleetCounts,
   BotFleetCoverageGap,
   BotFleetResult,
+  BotFleetRunEvidence,
   BotFleetWindow,
   EnvironmentId,
   ScheduledTask,
@@ -64,9 +65,17 @@ export interface BotRunStats extends BotFleetCounts {
   /** Sorted; empty exactly when `complete`. */
   readonly gaps: readonly BotCoverageGap[];
   readonly complete: boolean;
-  /** completed / (completed + failed + timedOut + neverStarted); null when incomplete or nothing finished. */
+  /** completed / (completed + failed + timedOut); null when incomplete or none of those happened. */
   readonly completionRate: number | null;
 }
+
+/**
+ * Hosts that send `latestByTrigger` report the newest decisive execution of each trigger, with a
+ * null trigger for direct runs; older hosts send only the per-Bot slots.
+ */
+type FleetRow = BotFleetBot & {
+  readonly latestByTrigger?: readonly BotFleetRunEvidence[] | undefined;
+};
 
 type EvidenceSlots = Pick<
   BotFleetBot,
@@ -194,7 +203,7 @@ interface HostCounts {
   /** Applies to the host as a whole. */
   readonly fleetGaps: readonly BotCoverageGap[];
   readonly aligned: boolean;
-  readonly rows: ReadonlyMap<string, BotFleetBot>;
+  readonly rows: ReadonlyMap<string, FleetRow>;
 }
 
 function hostCounts(
@@ -226,7 +235,7 @@ function hostCounts(
     gaps,
     fleetGaps: read.coverage.truncatedBots > 0 ? [...gaps, "truncated"] : gaps,
     aligned,
-    rows: new Map(read.bots.map((row) => [row.botId, row])),
+    rows: new Map(read.bots.map((row: FleetRow) => [row.botId, row])),
   };
 }
 
@@ -285,10 +294,10 @@ function combine(parts: readonly StatsPart[], extraGaps: readonly BotCoverageGap
   }
   const gaps = [...new Set([...parts.flatMap((part) => part.gaps), ...extraGaps])].sort(compare);
   const complete = gaps.length === 0;
-  const finished = totals.completed + totals.failed + totals.timedOut + totals.neverStarted;
+  const decided = totals.completed + totals.failed + totals.timedOut;
   return {
     ...totals,
-    total: finished + totals.interrupted + totals.cancelled,
+    total: decided + totals.neverStarted + totals.interrupted + totals.cancelled,
     active,
     queued,
     buckets: [...buckets.entries()]
@@ -296,7 +305,7 @@ function combine(parts: readonly StatsPart[], extraGaps: readonly BotCoverageGap
       .map(([index, counts]) => ({ index, ...counts })),
     gaps,
     complete,
-    completionRate: complete && finished > 0 ? totals.completed / finished : null,
+    completionRate: complete && decided > 0 ? totals.completed / decided : null,
   } satisfies BotRunStats;
 }
 
@@ -304,7 +313,7 @@ interface Evaluated {
   readonly installation: BotHealthInstallation;
   readonly hidden: Visibility | null;
   readonly counts: HostCounts;
-  readonly row: BotFleetBot | undefined;
+  readonly row: FleetRow | undefined;
   readonly revision: number | null;
 }
 interface Copy {
@@ -415,31 +424,36 @@ function evaluateLogicalBot(
       issue(latest.at, "dispatch_failed", "degraded", job.taskId, latest.task.lastRunError);
   }
 
-  // Evidence is per Bot, not per trigger: a newer completion on the same host, or of the same
-  // shared job on a mirror, clears an older problem. An interrupted run neither raises nor clears.
+  // Recovery is per trigger, with null for direct runs: only a newer completion of the same trigger
+  // on the same host, or of the same shared job on a mirror, clears a problem. An interrupted run
+  // neither raises nor clears one.
   const live = evaluated.filter((at) => at.hidden === null && at.row !== undefined);
   const completions = live.flatMap((at) =>
-    [at.row!.lastCompleted, at.row!.latest].flatMap((entry) =>
+    [at.row!.lastCompleted, at.row!.latest, ...(at.row!.latestByTrigger ?? [])].flatMap((entry) =>
       entry?.outcome === "completed" ? [{ at, entry }] : [],
     ),
   );
   for (const at of live) {
-    const problem = at.row!.lastProblem;
-    if (!at.installation.bot.enabled || problem === null || !FAILED_OUTCOMES.has(problem.outcome))
-      continue;
-    const shared = sharedJob(at, problem.triggerId);
-    const recovered = completions.some(
-      ({ at: where, entry }) =>
-        timeOf(entry.occurredAt) > timeOf(problem.occurredAt) &&
-        (where === at ||
-          (shared && entry.triggerId === problem.triggerId && sharedJob(where, entry.triggerId))),
+    if (!at.installation.bot.enabled) continue;
+    const row = at.row!;
+    const problems = (row.latestByTrigger ?? [row.lastProblem]).filter(
+      (entry): entry is BotFleetRunEvidence => entry !== null && FAILED_OUTCOMES.has(entry.outcome),
     );
-    if (recovered) continue;
-    const outdated =
-      problem.configRevision !== null &&
-      at.revision !== null &&
-      problem.configRevision < at.revision;
-    issue(at, "run_failed", "degraded", problem.triggerId, problem.outcome, outdated);
+    for (const problem of problems) {
+      const shared = sharedJob(at, problem.triggerId);
+      const recovered = completions.some(
+        ({ at: where, entry }) =>
+          entry.triggerId === problem.triggerId &&
+          timeOf(entry.occurredAt) > timeOf(problem.occurredAt) &&
+          (where === at || (shared && sharedJob(where, entry.triggerId))),
+      );
+      if (recovered) continue;
+      const outdated =
+        problem.configRevision !== null &&
+        at.revision !== null &&
+        problem.configRevision < at.revision;
+      issue(at, "run_failed", "degraded", problem.triggerId, problem.outcome, outdated);
+    }
   }
 
   for (const at of evaluated) {
