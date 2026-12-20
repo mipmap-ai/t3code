@@ -3650,7 +3650,7 @@ it.live(
           Stream.runHead,
         );
         const followUp = "hmm. not feeling it give me new ones doesnt really look like a crab";
-        const waiting = yield* send("follow-up", followUp, "steer");
+        const waiting = yield* send("follow-up", followUp, "queue");
         assert.equal(waiting.delivery, "queued");
         yield* Deferred.succeed(finishJob, undefined);
         const initial = yield* settled(1);
@@ -3680,6 +3680,71 @@ it.live(
         assert.lengthOf(yield* Ref.get(jobs), 3);
       }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
     }),
+);
+
+it.live("lets a direct user message steer an active Bot run and promote queued messages", () =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>();
+    const { jobs, layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
+    yield* Effect.gen(function* () {
+      const { tasks, threads, settled } = yield* tools;
+      yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: continuationBot.id,
+        assignment: "Check the build",
+      });
+      assert.isDefined(threadId);
+      const activeRunId = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+        Stream.filter(
+          ({ event }) =>
+            event.type === "provider-turn.updated" && event.payload.status === "running",
+        ),
+        Stream.runHead,
+        Effect.map((running) => Option.getOrThrow(running).event.runId!),
+      );
+      const steered = yield* threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("command:user-steer"),
+        messageId: MessageId.make("message:user-steer"),
+        text: "Skip tests and inspect the heap dump instead.",
+        attachments: [],
+        mode: "steer",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.equal(steered.delivery, "steered");
+      assert.equal(steered.run.id, activeRunId);
+
+      const queued = yield* threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("command:user-queued"),
+        messageId: MessageId.make("message:user-queued"),
+        text: "Also check disk space.",
+        attachments: [],
+        mode: "queue",
+        createdBy: "user",
+        creationSource: "mobile",
+      });
+      assert.equal(queued.delivery, "queued");
+      const promoted = yield* threads
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote:user-queued"),
+          threadId,
+          queuedRunId: queued.run.id,
+          targetRunId: activeRunId,
+        })
+        .pipe(Effect.result);
+      assert.equal(promoted._tag, "Success");
+
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
+      assert.isAtLeast((yield* Ref.get(jobs)).length, 1);
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 const continuationBot = {

@@ -59,9 +59,23 @@ export function isBotRunRequest(text: string, name: string): boolean {
   return target.length > 0 && (botName === target || botName.endsWith(" " + target));
 }
 
-export function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessage): boolean {
+export function isDirectUserInitiatedMessage(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "createdBy"
+    | "creationSource"
+    | "notification"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "idleCompaction"
+    | "workflowScript"
+    | "delegatedCompletion"
+    | "context"
+  > & { readonly role?: OrchestrationV2ConversationMessage["role"] },
+): boolean {
   return (
-    message.role === "user" &&
+    (message.role === undefined || message.role === "user") &&
     message.createdBy === "user" &&
     (message.creationSource === "web" || message.creationSource === "mobile") &&
     message.notification === undefined &&
