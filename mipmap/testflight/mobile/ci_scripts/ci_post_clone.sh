@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eo pipefail
+project="$(cd "$(dirname "$0")/.." && pwd -P)"
+platform=mobile
+tools="$project/.work"
+[[ "${ULTRA_IOS_NOTIFICATION_EXTENSION:-}" =~ ^[01]$ ]] || { echo "Specify the notification extension setting." >&2; exit 1; }
+source "$project/../cloud-tools.sh"
+if ! command -v pod >/dev/null; then
+  brew install cocoapods
+fi
+python3.13 -B -m mipmap.testflight.mobile.prepare
