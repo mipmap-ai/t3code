@@ -68,5 +68,7 @@ export default Effect.gen(function* () {
   // that ran rather than a later edit. Older runs keep NULL: their revision is unknown.
   yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN logical_bot_id TEXT`;
   yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN config_revision INTEGER`;
+  // How the run was requested (manual, composer, mcp, trigger). NULL for older runs.
+  yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN origin TEXT`;
   yield* sql`CREATE INDEX ultra_bot_runs_terminal_pending ON ultra_bot_runs(requested_at) WHERE terminal_recorded_at IS NULL`;
 });

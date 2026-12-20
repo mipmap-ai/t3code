@@ -2144,9 +2144,17 @@ export const layer = Layer.effect(
       ),
     );
 
-    yield* scheduler.register("bot-timeouts", bots.expire());
+    // One source so the sweep never reads a timed-out run as interrupted before expiry marks it.
+    yield* scheduler.register(
+      "bot-timeouts",
+      bots.expire().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not enforce Bot run time limits", { cause }),
+        ),
+        Effect.andThen(bots.sweepTelemetry()),
+      ),
+    );
     yield* scheduler.register("bot-mcp-completions", bots.reconcileMcpCompletions());
-    yield* scheduler.register("bot-telemetry", bots.sweepTelemetry());
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>

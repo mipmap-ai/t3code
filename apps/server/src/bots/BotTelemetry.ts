@@ -36,18 +36,31 @@ const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))
 
 const SCHEDULED_MESSAGE_PREFIX = "scheduled-task-message:";
 
+/** The occurrence id in a trigger run's message id, or `undefined` if it belongs to no such trigger. */
+function triggerOccurrenceId(messageId: string, taskId: string | null) {
+  if (taskId === null) return undefined;
+  const prefix = `${SCHEDULED_MESSAGE_PREFIX}${taskId}:`;
+  return messageId.startsWith(prefix)
+    ? messageId.slice(SCHEDULED_MESSAGE_PREFIX.length)
+    : undefined;
+}
+
 /** The trigger occurrence a run answers, read from the deterministic fire key in its message id. */
 export function botRunOccurrence(
   messageId: string,
   task: Pick<ScheduledTask, "id" | "schedule"> | undefined,
 ) {
-  if (task === undefined || !messageId.startsWith(SCHEDULED_MESSAGE_PREFIX)) return undefined;
-  const occurrenceId = messageId.slice(SCHEDULED_MESSAGE_PREFIX.length);
-  const rest = occurrenceId.slice(task.id.length);
+  if (task === undefined) return undefined;
+  const occurrenceId = triggerOccurrenceId(messageId, task.id);
+  if (occurrenceId === undefined) return undefined;
+  // Fire keys: `<task>:cloud:<dispatch>` for cloud schedules, `<task>:webhook:<delivery>` where
+  // cloud gateway deliveries are `delivery:cloud:<dispatch>`.
+  const rest = occurrenceId.slice(task.id.length + 1);
+  const cloud = rest.startsWith("cloud:") || rest.startsWith("webhook:delivery:cloud:");
   return {
     occurrenceId,
     triggerType: task.schedule.type,
-    dispatch: rest.startsWith(":cloud:") ? ("cloud" as const) : ("local" as const),
+    dispatch: cloud ? ("cloud" as const) : ("local" as const),
   };
 }
 
@@ -127,6 +140,9 @@ export const makeBotTelemetry = Effect.gen(function* () {
     before: UltraBot | undefined,
     after: UltraBot,
   ) {
+    const changedFields = changedBotFields(before, after);
+    // A save or toggle that changes nothing is not a revision, even when no earlier fact exists.
+    if (before !== undefined && changedFields.length === 0) return;
     const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
       SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${after.id}`;
     if (identity === undefined) return;
@@ -137,10 +153,11 @@ export const makeBotTelemetry = Effect.gen(function* () {
       botId: after.id,
       logicalBotId: identity.logical_bot_id,
       configRevision: identity.revision,
-      payload: { changedFields: changedBotFields(before, after), enabled: after.enabled },
+      payload: { changedFields, enabled: after.enabled },
     });
   });
 
+  /** Call only after a delete removed the row; the identity row outlives it. */
   const configDeleted = Effect.fn("BotTelemetry.configDeleted")(function* (botId: string) {
     const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
       SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${botId}`;
@@ -170,6 +187,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       bot_id: string;
       logical_bot_id: string | null;
       config_revision: number | null;
+      origin: BotRunOrigin | null;
       task_id: string | null;
       invoker_thread_id: string | null;
       requested_at: string;
@@ -181,7 +199,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       attempt_id: string | null;
       attempts: number;
     }>`
-      SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
+      SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.origin, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
         r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at,
         r.completed_at, json_extract(r.payload_json, '$.activeAttemptId') AS attempt_id,
         (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a WHERE a.run_id = r.run_id) AS attempts
@@ -210,20 +228,21 @@ export const makeBotTelemetry = Effect.gen(function* () {
             logicalBotId: row.logical_bot_id ?? row.bot_id,
             configRevision: row.config_revision,
             triggerId: row.task_id,
-            occurrenceId: row.message_id.startsWith(SCHEDULED_MESSAGE_PREFIX)
-              ? row.message_id.slice(SCHEDULED_MESSAGE_PREFIX.length)
-              : null,
+            occurrenceId: triggerOccurrenceId(row.message_id, row.task_id) ?? null,
             executionId: row.message_id,
             runId: row.run_id,
             attemptId: row.attempt_id,
             payload: {
               outcome,
+              // Runs from before origins were stored: MCP and trigger runs are still recognizable,
+              // but a manual run and a composer run look the same.
               origin:
-                row.invoker_thread_id !== null
+                row.origin ??
+                (row.invoker_thread_id !== null
                   ? "mcp"
                   : row.task_id !== null
                     ? "trigger"
-                    : "direct",
+                    : "unknown"),
               requestedAt: row.requested_at,
               startedAt: row.started_at,
               completedAt: row.completed_at,

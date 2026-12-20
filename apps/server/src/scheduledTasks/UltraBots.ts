@@ -531,8 +531,8 @@ export const makeBots = Effect.gen(function* () {
               return yield* error(
                 `This thread is already waiting on ${MAX_PENDING_BOT_MCP_RUNS} Bot runs. Wait for one to report back before starting another.`,
               );
-            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,invoker_thread_id,invoker_status,logical_bot_id,config_revision)
-              VALUES(${messageId},${id},${target},'',${assignment},${null},${null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${mcp.invoker.threadId},'pending',${identity.logicalBotId},${identity.configRevision})`;
+            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,invoker_thread_id,invoker_status,logical_bot_id,config_revision,origin)
+              VALUES(${messageId},${id},${target},'',${assignment},${null},${null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${mcp.invoker.threadId},'pending',${identity.logicalBotId},${identity.configRevision},${origin})`;
             yield* telemetry.record({
               ...executionFact("bot.run.requested", identity),
               occurredAt: requestedAt,
@@ -542,8 +542,8 @@ export const makeBots = Effect.gen(function* () {
       } else {
         yield* sql.withTransaction(
           Effect.gen(function* () {
-            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,logical_bot_id,config_revision)
-              VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${identity.logicalBotId},${identity.configRevision})`;
+            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,logical_bot_id,config_revision,origin)
+              VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${identity.logicalBotId},${identity.configRevision},${origin})`;
             yield* telemetry.record({
               ...executionFact("bot.run.requested", identity),
               occurredAt: requestedAt,
@@ -948,8 +948,8 @@ export const makeBots = Effect.gen(function* () {
             }
             yield* sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id=${input.id})`;
             yield* sql`DELETE FROM scheduled_tasks WHERE bot_id=${input.id}`;
-            yield* telemetry.configDeleted(input.id);
-            yield* sql`DELETE FROM ultra_bots WHERE id=${input.id}`;
+            const deleted = yield* sql`DELETE FROM ultra_bots WHERE id=${input.id} RETURNING id`;
+            if (deleted.length > 0) yield* telemetry.configDeleted(input.id);
             return;
           }
           if (input.type === "setEnabled") {

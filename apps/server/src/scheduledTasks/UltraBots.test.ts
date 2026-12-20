@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskError,
   ThreadId,
   normalizeBotMcpToolName,
   type ManagedPolicyDocument,
@@ -19,9 +20,11 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as BotConversation from "../bots/BotConversation.ts";
 import { isBotRunRequest } from "../bots/BotConversation.ts";
+import { botRunOccurrence, makeBotTelemetry } from "../bots/BotTelemetry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -86,7 +89,7 @@ function makeTestLayer(options?: {
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: string;
     readonly messageId: MessageId;
-  }) => Effect.Effect<void>;
+  }) => Effect.Effect<void, ScheduledTaskError>;
 }) {
   const launched: Array<{
     readonly threadId: ThreadId;
@@ -1066,7 +1069,7 @@ it.effect("records versioned execution and configuration facts once, without pro
     });
     expect(JSON.parse(terminal.payload_json)).toMatchObject({
       outcome: "completed",
-      origin: "direct",
+      origin: "manual",
       durationMs: 60_000,
     });
     expect(events.some((event) => /Secret|Private|Paused/.test(event.payload_json))).toBe(false);
@@ -1175,3 +1178,347 @@ it.effect("anchors execution facts to the identity and revision the request capt
     expect(legacy).toEqual({ logical_bot_id: mirror.id, config_revision: null });
   }).pipe(Effect.provide(layer));
 });
+
+it("reads a trigger run's occurrence and dispatch only from its own task's fire key", () => {
+  const task = (type: string) => ({ id: "task-1", schedule: { type } }) as never;
+  const occurrence = (messageId: string, type = "webhook") =>
+    botRunOccurrence(`scheduled-task-message:${messageId}`, task(type));
+  expect(occurrence("task-1:1780358400000:scheduled", "interval")).toEqual({
+    occurrenceId: "task-1:1780358400000:scheduled",
+    triggerType: "interval",
+    dispatch: "local",
+  });
+  expect(occurrence("task-1:cloud:dispatch-1", "interval")?.dispatch).toBe("cloud");
+  expect(occurrence("task-1:webhook:delivery:uuid-1")?.dispatch).toBe("local");
+  expect(occurrence("task-1:webhook:delivery:relay:relay-1")?.dispatch).toBe("local");
+  expect(occurrence("task-1:webhook:delivery:cloud:dispatch-2")).toEqual({
+    occurrenceId: "task-1:webhook:delivery:cloud:dispatch-2",
+    triggerType: "webhook",
+    dispatch: "cloud",
+  });
+  // Another task whose id merely starts with this one's, or no trigger at all, is not an occurrence.
+  expect(occurrence("task-10:cloud:dispatch-1")).toBeUndefined();
+  expect(botRunOccurrence("bot-message:x", task("webhook"))).toBeUndefined();
+  expect(botRunOccurrence("scheduled-task-message:task-1:cloud:d", undefined)).toBeUndefined();
+});
+
+it.effect("records configuration facts only for real changes and real deletes", () => {
+  const { layer } = makeTestLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const configFacts = () =>
+      sql<{ kind: string; config_revision: number }>`
+        SELECT kind, config_revision FROM ultra_bot_telemetry_events ORDER BY recorded_at, kind`;
+    // A Bot from before telemetry has a revision but no recorded fact to dedupe against.
+    const migrated = makeBot("bot-migrated");
+    yield* sql`INSERT INTO ultra_bots(id, definition) VALUES(${migrated.id}, ${JSON.stringify(migrated)})`;
+    yield* bots.command({ type: "save", create: false, bot: migrated }, noopResume);
+    yield* bots.command({ type: "setEnabled", id: migrated.id, enabled: true }, noopResume);
+    expect(yield* configFacts()).toEqual([]);
+
+    // After retention prunes the last fact, an unchanged save still adds none.
+    yield* bots.command({ type: "setEnabled", id: migrated.id, enabled: false }, noopResume);
+    expect((yield* configFacts()).map((fact) => fact.kind)).toEqual(["bot.config.revised"]);
+    yield* sql`DELETE FROM ultra_bot_telemetry_events`;
+    yield* bots.command({ type: "setEnabled", id: migrated.id, enabled: false }, noopResume);
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...migrated, enabled: false } },
+      noopResume,
+    );
+    expect(yield* configFacts()).toEqual([]);
+
+    // Deleting a Bot that is already gone records nothing; a real delete records once.
+    yield* bots.command({ type: "delete", id: "bot-never-existed" }, noopResume);
+    yield* bots.command({ type: "delete", id: migrated.id }, noopResume);
+    yield* bots.command({ type: "delete", id: migrated.id }, noopResume);
+    expect((yield* configFacts()).map((fact) => fact.kind)).toEqual(["bot.config.deleted"]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("records an in-chat run now as a composer job, and its refusals, once each", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const conversation = yield* BotConversation.make;
+    const telemetry = yield* makeBotTelemetry;
+    const bot = makeBot("bot-chat-run");
+    const threadId = ThreadId.make("thread:bot-chat:run");
+    yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${JSON.stringify(bot)})`;
+    yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${threadId},${bot.id},NULL)`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES('run-chat', ${threadId}, 1, 'codex', 'starting', '2026-06-02T00:00:00.000Z', '{}')`;
+    const thread = {
+      id: threadId,
+      projectId: PROJECT_ID,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+    };
+    const resolve = (messageId: string, text: string, overrides: object = {}) =>
+      conversation.resolveBotTurn(
+        { ...thread, ...overrides } as never,
+        {
+          id: RunId.make("run-chat"),
+          modelSelection: MODEL,
+          requestedAt: DateTime.makeUnsafe("2026-06-02T00:00:00.000Z"),
+        } as never,
+        {
+          id: MessageId.make(messageId),
+          threadId,
+          role: "user",
+          createdBy: "user",
+          creationSource: "web",
+          attachments: [],
+          text,
+        } as never,
+      );
+    const facts = () =>
+      sql<{
+        event_id: string;
+        logical_bot_id: string;
+        config_revision: number | null;
+        run_id: string | null;
+        payload_json: string;
+      }>`SELECT event_id, logical_bot_id, config_revision, run_id, payload_json
+        FROM ultra_bot_telemetry_events ORDER BY event_id`;
+
+    expect((yield* resolve("message:question", "What did you do last time?"))?.kind).toBe("chat");
+    expect(yield* facts()).toEqual([]);
+
+    expect((yield* resolve("message:run", "run now"))?.kind).toBe("job");
+    // The provider may resolve the same turn again; the accepted row answers without new facts.
+    expect((yield* resolve("message:run", "run now"))?.kind).toBe("job");
+    const accepted = yield* facts();
+    expect(
+      accepted.map(({ event_id, config_revision, run_id }) => [event_id, config_revision, run_id]),
+    ).toEqual([
+      ["bot.run.dispatched:message:run", 1, "run-chat"],
+      ["bot.run.requested:message:run", 1, null],
+    ]);
+    for (const fact of accepted)
+      expect(JSON.parse(fact.payload_json)).toEqual({
+        origin: "composer",
+        triggerType: null,
+        dispatch: "local",
+        threadMode: "new_thread",
+        limitMinutes: null,
+      });
+
+    yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify({ ...bot, enabled: false })} WHERE id=${bot.id}`;
+    yield* Effect.flip(resolve("message:paused", "run now"));
+    yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify(bot)} WHERE id=${bot.id}`;
+    yield* Effect.flip(resolve("message:permission", "run now", { runtimeMode: "full-access" }));
+    const refusals = (yield* facts()).filter((fact) => fact.event_id.startsWith("bot.run.refused"));
+    expect(
+      refusals.map((fact) => [fact.event_id, fact.config_revision, JSON.parse(fact.payload_json)]),
+    ).toEqual([
+      [
+        "bot.run.refused:message:paused",
+        2,
+        { reason: "paused", origin: "composer", triggerType: null },
+      ],
+      [
+        "bot.run.refused:message:permission",
+        3,
+        { reason: "permission", origin: "composer", triggerType: null },
+      ],
+    ]);
+
+    // The terminal fact keeps the request's origin and revision after later edits.
+    yield* sql`UPDATE orchestration_v2_projection_runs SET status='completed', completed_at='2026-06-02T00:02:00.000Z' WHERE run_id='run-chat'`;
+    yield* telemetry.sweepTerminalRuns();
+    const [terminal] = yield* sql<{ config_revision: number; payload_json: string }>`
+      SELECT config_revision, payload_json FROM ultra_bot_telemetry_events
+      WHERE event_id='bot.run.terminal:message:run'`;
+    expect(terminal?.config_revision).toBe(1);
+    expect(JSON.parse(terminal!.payload_json)).toMatchObject({
+      outcome: "completed",
+      origin: "composer",
+    });
+    expect((yield* facts()).some((fact) => fact.payload_json.includes("run now"))).toBe(false);
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Sqlite.layerMemory,
+        NodeServices.layer,
+        Layer.succeed(TextGeneration, {} as never),
+      ),
+    ),
+  ),
+);
+
+it.effect("classifies terminal outcomes, attempts and timings for each kind of ended run", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const telemetry = yield* makeBotTelemetry;
+    yield* TestClock.setTime(Date.parse("2026-06-03T00:00:00.000Z"));
+    const addRun = (row: {
+      readonly key: string;
+      readonly messageId?: string;
+      readonly requestedAt?: string;
+      readonly origin?: string | null;
+      readonly taskId?: string | null;
+      readonly invoker?: string | null;
+      readonly timedOut?: number;
+      readonly status?: string;
+      readonly payload?: object;
+      readonly completedAt?: string | null;
+    }) =>
+      Effect.gen(function* () {
+        const runId = row.status === undefined ? "" : `run-${row.key}`;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, task_id, requested_at, mode, timed_out, invoker_thread_id, invoker_status, logical_bot_id, config_revision, origin)
+          VALUES(${row.messageId ?? `bot-message:${row.key}`}, 'bot-sweep', ${`thread:${row.key}`}, ${runId}, 'a', ${row.taskId ?? null},
+            ${row.requestedAt ?? "2026-06-02T00:00:00.000Z"}, 'new_thread', ${row.timedOut ?? 0}, ${row.invoker ?? null},
+            ${row.invoker ? "notified" : null}, 'bot-sweep', 4, ${row.origin === undefined ? "manual" : row.origin})`;
+        if (row.status !== undefined)
+          yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+            VALUES(${runId}, ${`thread:${row.key}`}, 1, 'codex', ${row.status}, '2026-06-02T00:00:00.000Z',
+              ${row.completedAt === undefined ? "2026-06-02T00:03:00.000Z" : row.completedAt},
+              ${JSON.stringify(row.payload ?? { startedAt: "2026-06-02T00:01:00.000Z" })})`;
+      });
+    const started = { startedAt: "2026-06-02T00:01:00.000Z" };
+    yield* addRun({
+      key: "retried",
+      messageId: "scheduled-task-message:task-1:cloud:dispatch-1",
+      taskId: "task-1",
+      origin: "trigger",
+      status: "completed",
+      payload: { ...started, activeAttemptId: "attempt-2" },
+    });
+    for (const ordinal of [1, 2])
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts(attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
+        VALUES(${`attempt-${ordinal}`}, 'thread:retried', 'run-retried', ${ordinal}, 'node', 'codex', 'provider-thread', 'completed', '{}')`;
+    yield* addRun({ key: "timeout", timedOut: 1, status: "interrupted" });
+    yield* addRun({ key: "finished-at-limit", timedOut: 1, status: "completed" });
+    yield* addRun({ key: "interrupted", status: "interrupted" });
+    yield* addRun({ key: "no-times", status: "failed", payload: {}, completedAt: null });
+    yield* addRun({ key: "abandoned", requestedAt: "2026-06-01T23:00:00.000Z" });
+    yield* addRun({ key: "recent", requestedAt: "2026-06-02T12:00:00.000Z" });
+    yield* addRun({ key: "running", status: "running", completedAt: null });
+    yield* addRun({ key: "legacy-direct", origin: null, status: "completed" });
+    yield* addRun({
+      key: "legacy-mcp",
+      origin: null,
+      invoker: "thread:caller",
+      status: "completed",
+    });
+
+    yield* telemetry.sweepTerminalRuns();
+    yield* telemetry.sweepTerminalRuns();
+    const rows = yield* sql<{
+      execution_id: string;
+      occurred_at: string;
+      occurrence_id: string | null;
+      attempt_id: string | null;
+      config_revision: number;
+      payload_json: string;
+    }>`SELECT execution_id, occurred_at, occurrence_id, attempt_id, config_revision, payload_json
+      FROM ultra_bot_telemetry_events WHERE kind='bot.run.terminal' ORDER BY execution_id`;
+    const terminal = Object.fromEntries(
+      rows.map((row) => [row.execution_id, { ...row, payload: JSON.parse(row.payload_json) }]),
+    );
+    expect(Object.keys(terminal).sort()).toEqual(
+      [
+        "abandoned",
+        "finished-at-limit",
+        "interrupted",
+        "legacy-direct",
+        "legacy-mcp",
+        "no-times",
+        "timeout",
+      ]
+        .map((key) => `bot-message:${key}`)
+        .concat("scheduled-task-message:task-1:cloud:dispatch-1")
+        .sort(),
+    );
+    expect(terminal["scheduled-task-message:task-1:cloud:dispatch-1"]).toMatchObject({
+      occurrence_id: "task-1:cloud:dispatch-1",
+      attempt_id: "attempt-2",
+      config_revision: 4,
+      payload: {
+        outcome: "completed",
+        origin: "trigger",
+        attempts: 2,
+        queueDelayMs: 60_000,
+        durationMs: 120_000,
+      },
+    });
+    const outcome = (key: string) => terminal[`bot-message:${key}`]!.payload.outcome;
+    expect(outcome("timeout")).toBe("timed_out");
+    expect(outcome("finished-at-limit")).toBe("completed");
+    expect(outcome("interrupted")).toBe("interrupted");
+    expect(outcome("abandoned")).toBe("never_started");
+    expect(terminal["bot-message:abandoned"]).toMatchObject({
+      occurred_at: "2026-06-01T23:00:00.000Z",
+      payload: { attempts: 0, startedAt: null, queueDelayMs: null, durationMs: null },
+    });
+    expect(terminal["bot-message:no-times"]).toMatchObject({
+      occurred_at: "2026-06-02T00:00:00.000Z",
+      payload: {
+        outcome: "failed",
+        startedAt: null,
+        completedAt: null,
+        queueDelayMs: null,
+        durationMs: null,
+      },
+    });
+    expect(terminal["bot-message:interrupted"]!.payload.origin).toBe("manual");
+    expect(terminal["bot-message:legacy-direct"]!.payload.origin).toBe("unknown");
+    expect(terminal["bot-message:legacy-mcp"]!.payload.origin).toBe("mcp");
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect(
+  "keeps one request through a failed dispatch and its retry; an abandoned one never starts",
+  () => {
+    let failNext = false;
+    const { layer } = makeTestLayer({
+      onLaunch: () =>
+        failNext
+          ? Effect.sync(() => (failNext = false)).pipe(
+              Effect.andThen(Effect.fail(new ScheduledTaskError({ message: "launch failed" }))),
+            )
+          : Effect.void,
+    });
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      yield* TestClock.setTime(Date.parse("2026-06-02T00:00:00.000Z"));
+      const bot = makeBot("bot-retry");
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const wake = (key: string) =>
+        bots.wake(bot.id, CommandId.make(`bot:${key}`), MessageId.make(`bot-message:${key}`), "Go");
+
+      failNext = true;
+      yield* Effect.flip(wake("retried"));
+      const threadId = yield* wake("retried");
+      failNext = true;
+      yield* Effect.flip(wake("abandoned"));
+      const runFacts = () =>
+        sql<{ event_id: string }>`SELECT event_id FROM ultra_bot_telemetry_events
+        WHERE kind LIKE 'bot.run.%' ORDER BY event_id`;
+      expect((yield* runFacts()).map((fact) => fact.event_id)).toEqual([
+        "bot.run.dispatch_failed:bot-message:abandoned",
+        "bot.run.dispatch_failed:bot-message:retried",
+        "bot.run.dispatched:bot-message:retried",
+        "bot.run.requested:bot-message:abandoned",
+        "bot.run.requested:bot-message:retried",
+      ]);
+
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+      VALUES('run-1', ${threadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '2026-06-02T00:01:00.000Z', '{}')`;
+      yield* bots.sweepTelemetry();
+      expect(
+        (yield* runFacts()).filter((fact) => fact.event_id.startsWith("bot.run.terminal")),
+      ).toEqual([{ event_id: "bot.run.terminal:bot-message:retried" }]);
+      yield* TestClock.adjust("25 hours");
+      yield* bots.sweepTelemetry();
+      const [abandoned] = yield* sql<{ payload_json: string }>`
+      SELECT payload_json FROM ultra_bot_telemetry_events WHERE event_id='bot.run.terminal:bot-message:abandoned'`;
+      expect(JSON.parse(abandoned!.payload_json)).toMatchObject({
+        outcome: "never_started",
+        origin: "manual",
+      });
+    }).pipe(Effect.provide(layer));
+  },
+);

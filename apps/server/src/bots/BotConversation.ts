@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { type BotRefusalReason, type BotRunOrigin, makeBotTelemetry } from "./BotTelemetry.ts";
 
 const decodeBot = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
 const encodeContext = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
@@ -106,6 +107,7 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const generator = yield* TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const telemetry = yield* makeBotTelemetry;
 
   /** Walks a continuation chain back to the job run it resumes. */
   const restartedJobContext = Effect.fn("BotConversation.restartedJobContext")(function* (
@@ -193,11 +195,27 @@ export const make = Effect.gen(function* () {
       }
       if (message.id.startsWith("bot-message:") || !isBotRunRequest(message.text, bot.name))
         return { kind: "chat", bot, source: chat.source };
+      // A "run now" typed in the Bot's chat is a composer request, like one sent from any thread.
+      const origin: BotRunOrigin = "composer";
+      const requestedAt = DateTime.formatIso(run.requestedAt);
       if (
         !bot.enabled ||
         thread.runtimeMode !== bot.runtimeMode ||
         thread.interactionMode !== bot.interactionMode
       ) {
+        const reason: BotRefusalReason = bot.enabled ? "permission" : "paused";
+        const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
+          SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${bot.id}`;
+        yield* telemetry.recordQuietly({
+          eventId: `bot.run.refused:${message.id}`,
+          kind: "bot.run.refused",
+          occurredAt: requestedAt,
+          botId: bot.id,
+          logicalBotId: identity?.logical_bot_id ?? bot.id,
+          configRevision: identity?.revision ?? null,
+          executionId: message.id,
+          payload: { reason, origin, triggerType: null },
+        });
         return yield* new ScheduledTaskError({
           message:
             "This Bot is paused or its permissions changed. Check its settings before running it.",
@@ -205,21 +223,50 @@ export const make = Effect.gen(function* () {
       }
       const instructions = formatBotWakeText(bot, chat.source ?? "");
       const autoSettle = botAutoSettle(bot) ? 1 : 0;
-      const [accepted] = yield* sql`
-        INSERT INTO ultra_bot_runs(
-          message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context,auto_settle,
-          logical_bot_id,config_revision
-        )
-        SELECT ${message.id}, b.id, c.thread_id, r.run_id, ${message.text},
-               ${DateTime.formatIso(run.requestedAt)}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}, ${autoSettle},
-               COALESCE(i.logical_bot_id, b.id), i.revision
-        FROM ultra_bots b JOIN ultra_bot_chats c ON b.id = c.bot_id
-        LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id
-        JOIN orchestration_v2_projection_runs r ON r.thread_id = c.thread_id
-        WHERE c.thread_id = ${thread.id} AND b.definition = ${chat.definition}
-          AND r.run_id = ${run.id} AND r.status = 'starting'
-        RETURNING message_id
-      `;
+      // The run already exists, so acceptance is both the request and its dispatch.
+      const accepted = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const [row] = yield* sql<{ logical_bot_id: string; config_revision: number | null }>`
+            INSERT INTO ultra_bot_runs(
+              message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context,auto_settle,
+              logical_bot_id,config_revision,origin
+            )
+            SELECT ${message.id}, b.id, c.thread_id, r.run_id, ${message.text},
+                   ${requestedAt}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}, ${autoSettle},
+                   COALESCE(i.logical_bot_id, b.id), i.revision, ${origin}
+            FROM ultra_bots b JOIN ultra_bot_chats c ON b.id = c.bot_id
+            LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id
+            JOIN orchestration_v2_projection_runs r ON r.thread_id = c.thread_id
+            WHERE c.thread_id = ${thread.id} AND b.definition = ${chat.definition}
+              AND r.run_id = ${run.id} AND r.status = 'starting'
+            RETURNING logical_bot_id, config_revision
+          `;
+          if (row === undefined) return false;
+          const dispatchedAt = DateTime.formatIso(yield* DateTime.now);
+          for (const [kind, occurredAt] of [
+            ["bot.run.requested", requestedAt],
+            ["bot.run.dispatched", dispatchedAt],
+          ] as const)
+            yield* telemetry.record({
+              eventId: `${kind}:${message.id}`,
+              kind,
+              occurredAt,
+              botId: bot.id,
+              logicalBotId: row.logical_bot_id,
+              configRevision: row.config_revision,
+              executionId: message.id,
+              runId: kind === "bot.run.dispatched" ? run.id : null,
+              payload: {
+                origin,
+                triggerType: null,
+                dispatch: "local",
+                threadMode: bot.threadMode,
+                limitMinutes: bot.limitMinutes,
+              },
+            });
+          return true;
+        }),
+      );
       if (!accepted)
         return yield* new ScheduledTaskError({
           message: "The Bot or turn changed before execution.",
