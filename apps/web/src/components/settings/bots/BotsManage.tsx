@@ -176,9 +176,11 @@ export function BotsManage({
 
       {matches.length > 0 ? (
         <p className="px-3 text-xs text-muted-foreground sm:px-4">
-          {filtered
-            ? gt`${{ shown: matches.length }} of ${{ total: rows.length }} Bots · Each Bot counts once across environments.`
-            : gt`${{ total: rows.length }} Bots · Each Bot counts once across environments.`}
+          {rows.length === 1
+            ? gt`1 Bot · Each Bot counts once across environments.`
+            : filtered
+              ? gt`${{ shown: matches.length }} of ${{ total: rows.length }} Bots · Each Bot counts once across environments.`
+              : gt`${{ total: rows.length }} Bots · Each Bot counts once across environments.`}
           {nameMatchCount > 0
             ? ` ${gt`Bots that share a name but not an identity are listed separately.`}`
             : ""}

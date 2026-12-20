@@ -220,12 +220,16 @@ export function BotOverview({
     <div className="space-y-3">
       <BotsPane>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <span className="font-medium text-info-foreground">
-            {running.length > 0 ? <T>Running</T> : health.paused ? <T>Paused</T> : <T>Idle</T>}
-          </span>
-          <span aria-hidden className="text-muted-foreground">
-            ·
-          </span>
+          {running.length > 0 || !health.paused || row.status !== "paused" ? (
+            <>
+              <span className="font-medium text-info-foreground">
+                {running.length > 0 ? <T>Running</T> : health.paused ? <T>Paused</T> : <T>Idle</T>}
+              </span>
+              <span aria-hidden className="text-muted-foreground">
+                ·
+              </span>
+            </>
+          ) : null}
           <BotStatusText status={row.status} className="font-medium" />
           {running.length > 0 ? (
             <span className="text-muted-foreground">

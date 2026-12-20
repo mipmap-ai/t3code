@@ -328,7 +328,9 @@ export function BotCreate({
           title: gt`Bot set up`,
           description: correction
             ? gt`The remaining steps saved.`
-            : gt`Created on ${{ count: progress.plan.hosts.length }} environments. It starts paused.`,
+            : progress.plan.hosts.length === 1
+              ? gt`Bot created. It starts paused.`
+              : gt`Created on ${{ count: progress.plan.hosts.length }} environments. It starts paused.`,
         }),
       );
       onFinished(draft.logicalBotId);
@@ -564,7 +566,9 @@ export function BotCreate({
           <Button size="xs" disabled={sending} onClick={() => void send()}>
             {correction
               ? gt`Send remaining steps`
-              : gt`Create on ${{ count: draft.hosts.length }} environments`}
+              : draft.hosts.length === 1
+                ? gt`Create Bot`
+                : gt`Create on ${{ count: draft.hosts.length }} environments`}
           </Button>
         </div>
       </div>
@@ -998,9 +1002,11 @@ export function BotCreate({
         ) : null}
         <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="me-auto text-xs text-muted-foreground">
-            {draft.hosts.length > 0
-              ? gt`${{ count: draft.hosts.length }} environments · starts paused`
-              : gt`No environments chosen`}
+            {draft.hosts.length === 1
+              ? gt`1 environment · starts paused`
+              : draft.hosts.length > 0
+                ? gt`${{ count: draft.hosts.length }} environments · starts paused`
+                : gt`No environments chosen`}
           </span>
           <Button size="xs" variant="ghost" onClick={onCancel}>
             <T>Discard</T>

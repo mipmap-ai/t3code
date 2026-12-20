@@ -244,7 +244,11 @@ export function BotsFleet({
         <p className="mt-3 text-xs text-muted-foreground" role={anyLoading ? "status" : undefined}>
           {anyLoading
             ? gt`Checking ${{ hosts: loadingHosts.map((host) => labelFor(host.environmentId)).join(", ") }}…`
-            : gt`${{ reporting }} of ${{ total: view.hosts.length }} environments reporting`}
+            : view.hosts.length === 1
+              ? reporting === 1
+                ? gt`1 environment reporting`
+                : gt`No environments reporting`
+              : gt`${{ reporting }} of ${{ total: view.hosts.length }} environments reporting`}
         </p>
       </BotsPane>
 
