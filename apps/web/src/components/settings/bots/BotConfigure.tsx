@@ -37,6 +37,15 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { EnvironmentMachineIcon } from "../../EnvironmentMachineIcon";
 import { Alert, AlertDescription } from "../../ui/alert";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../../ui/alert-dialog";
 import { Badge } from "../../ui/badge";
 import { Button, InlineButton } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
@@ -49,17 +58,21 @@ import { SettingsGroup } from "../SettingsGroup";
 import { SettingsRow, SettingsSection } from "../settingsLayout";
 import {
   canRetrySave,
+  canReviewAgain,
   compareReview,
   CONFIGURE_SECTIONS,
   configureFieldState,
   configureSelectionLocked,
   createSaveGuard,
   defaultFieldScope,
+  discardSummary,
   displayFieldValue,
   FIELD_CHOICES,
   FIELD_LABELS,
   findOptionDescriptor,
   hostAvailability,
+  installationKeyLabel,
+  landSaveProgress,
   linkEnvironmentLabel,
   modelChoices,
   modelName,
@@ -150,17 +163,10 @@ export function BotConfigure({
     row.installations.find(
       (entry) => installationKey(entry.health.environmentId, entry.health.botId) === key,
     );
-  const reviewedEnvironment = (key: string) =>
-    current.review?.hosts.find((entry) => entry.key === key)?.environmentId;
-  const labelOf = (key: string) => {
-    const environmentId = reviewedEnvironment(key);
-    return (
-      installationOf(key)?.label ??
-      (environmentId &&
-        linkEnvironmentLabel(environmentId, row.installations, environmentLabels)) ??
-      gt`Unavailable environment`
-    );
-  };
+  const labelOf = (key: string) =>
+    installationOf(key)?.label ??
+    installationKeyLabel(key, row.installations, environmentLabels) ??
+    gt`Unavailable environment`;
   const environmentLabel = (environmentId: EnvironmentId) =>
     linkEnvironmentLabel(environmentId, row.installations, environmentLabels) ??
     gt`another environment`;
@@ -183,7 +189,7 @@ export function BotConfigure({
       if (!review || current.saving || scopeIssues.length > 0) return;
       // Saving now would stop on the missing host and drop operations it may already have applied.
       if (missingBotReviewHosts(review, current.progress, hosts).length > 0) return;
-      update((value) => ({ ...value, saving: true }));
+      updateSession((value) => (value?.review === review ? { ...value, saving: true } : undefined));
       try {
         const progress = await saveBotConfiguration(
           review,
@@ -192,14 +198,10 @@ export function BotConfigure({
           SAVE_IDS,
           current.progress ?? undefined,
         );
-        if (progress.complete) {
-          updateSession(() => null);
-          onSaved(progress.applied);
-        } else {
-          update((value) => ({ ...value, saving: false, progress }));
-        }
+        updateSession((value) => landSaveProgress(value, review, progress));
+        if (progress.complete) onSaved(progress.applied);
       } catch (error) {
-        update((value) => ({ ...value, saving: false }));
+        updateSession((value) => landSaveProgress(value, review, null));
         toastManager.add(
           stackedThreadToast({
             type: "error",
@@ -210,8 +212,11 @@ export function BotConfigure({
       }
     });
 
+  // Each handler re-checks the session it lands on, so a stale click never replans retryable
+  // progress (dropping its frozen operations and deferred repairs) or clears a newer session.
   const reviewAgain = () =>
-    update((value) => {
+    updateSession((value) => {
+      if (value === undefined || !canReviewAgain(value)) return undefined;
       const draft = rebaseConfigureDraft(value.draft, hosts);
       return {
         ...value,
@@ -292,10 +297,14 @@ export function BotConfigure({
         valueOf={valueOf}
         issueText={issueText}
         onEdit={() =>
-          update((value) => ({ ...value, stage: "edit", review: null, progress: null }))
+          updateSession((value) =>
+            value === undefined || !canReviewAgain(value)
+              ? undefined
+              : { ...value, stage: "edit", review: null, progress: null },
+          )
         }
         onDiscard={() => {
-          updateSession(() => null);
+          updateSession((value) => (value === current ? null : undefined));
           onBack();
         }}
         onSave={() => void save()}
@@ -1410,6 +1419,9 @@ function ConfigureOutcome({
         : "text-warning-foreground";
   const needsReview = progress.needsReview.length > 0;
   const missing = missingBotReviewHosts(review, progress, hosts);
+  const leftBehind = discardSummary(review, progress);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const list = (keys: readonly string[]) => keys.map(labelOf).join(", ");
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-3 sm:px-4">
@@ -1456,29 +1468,67 @@ function ConfigureOutcome({
           variant="ghost"
           className="ms-auto"
           disabled={session.saving}
-          onClick={onDiscard}
+          onClick={() => setConfirmingDiscard(true)}
         >
           <T>Discard remaining changes</T>
         </Button>
+        <AlertDialog open={confirmingDiscard} onOpenChange={setConfirmingDiscard}>
+          <AlertDialogPopup>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                <T>Discard remaining changes?</T>
+              </AlertDialogTitle>
+              <AlertDialogDescription render={<div className="space-y-2" />}>
+                {leftBehind.applied.length > 0 ? (
+                  <p>
+                    {gt`Already saved on ${{ hosts: list(leftBehind.applied) }}. Those changes stay.`}
+                  </p>
+                ) : null}
+                {leftBehind.unconfirmed.length > 0 ? (
+                  <p>
+                    {gt`${{ hosts: list(leftBehind.unconfirmed) }} hasn't confirmed the change. If it already received it, it keeps it; otherwise it stays as it was.`}
+                  </p>
+                ) : null}
+                {leftBehind.linksLeft.length > 0 ? (
+                  <p>
+                    {gt`${{ hosts: list(leftBehind.linksLeft) }} stays linked, because its link hasn't ended yet.`}
+                  </p>
+                ) : null}
+                <p>
+                  <T>Nothing more is sent, and Retry won't be available for this save.</T>
+                </p>
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogClose render={<Button variant="outline" />}>
+                <T>Keep for Retry</T>
+              </AlertDialogClose>
+              <Button
+                variant="destructive"
+                disabled={session.saving}
+                onClick={() => {
+                  setConfirmingDiscard(false);
+                  onDiscard();
+                }}
+              >
+                <T>Discard</T>
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogPopup>
+        </AlertDialog>
         {needsReview ? (
           <Button size="xs" disabled={session.saving} onClick={onReviewAgain}>
             <T>Review again</T>
           </Button>
         ) : canRetrySave(progress) ? (
-          <>
-            {missing.length > 0 ? (
-              <Button size="xs" variant="outline" disabled={session.saving} onClick={onReviewAgain}>
-                <T>Review again</T>
-              </Button>
-            ) : null}
-            <Button
-              size="xs"
-              disabled={session.saving || scopeIssues.length > 0 || missing.length > 0}
-              onClick={onRetry}
-            >
-              {session.saving ? <T>Saving…</T> : <T>Retry</T>}
-            </Button>
-          </>
+          // Retry waits for the exact installation that owes an answer; replanning would drop it.
+          <Button
+            size="xs"
+            disabled={session.saving || scopeIssues.length > 0 || missing.length > 0}
+            onClick={onRetry}
+          >
+            {session.saving ? <T>Saving…</T> : <T>Retry</T>}
+          </Button>
         ) : null}
       </div>
     </div>

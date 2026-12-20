@@ -394,6 +394,25 @@ export function linkEnvironmentLabel(
 }
 
 /**
+ * The environment name for an installation key, by its environment, so a selected or reviewed host
+ * that no longer runs the Bot (or was replaced on that environment) is still named.
+ */
+export function installationKeyLabel(
+  key: string,
+  installations: readonly {
+    readonly health: { readonly environmentId: EnvironmentId };
+    readonly label: string;
+  }[],
+  environmentLabels: ReadonlyMap<EnvironmentId, string>,
+): string | undefined {
+  const on = (environmentId: EnvironmentId) => key.startsWith(`${environmentId}\0`);
+  return (
+    installations.find((entry) => on(entry.health.environmentId))?.label ??
+    [...environmentLabels].find(([environmentId]) => on(environmentId))?.[1]
+  );
+}
+
+/**
  * Runs one save at a time. React state updates land after a render, so two quick clicks would
  * both see `saving: false`; this flag flips synchronously.
  */
@@ -709,6 +728,59 @@ export function canRetrySave(progress: BotConfigurationProgress): boolean {
     progress.needsReview.length === 0 &&
     (progress.retry.length > 0 || progress.deferred.length > 0)
   );
+}
+
+/**
+ * Reviewing again replans from live hosts and drops the save's progress. Progress that only waits
+ * on Retry holds frozen operation ids and deferred link repairs a returning host must answer, so it
+ * is never replanned; only a refusal (conflict, rejection, moved links) or an unsent review is.
+ */
+export function canReviewAgain(session: Pick<ConfigureSession, "saving" | "progress">): boolean {
+  return !session.saving && (session.progress === null || session.progress.needsReview.length > 0);
+}
+
+/**
+ * Lands a finished save on the session that started it. A session that was discarded or replanned
+ * since keeps its own state, so a late reply never clears it or overwrites its progress. `null`
+ * progress means the save failed before reporting anything.
+ */
+export function landSaveProgress(
+  session: ConfigureSession | undefined,
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress | null,
+): ConfigureSession | null | undefined {
+  if (session === undefined || session.review !== review) return undefined;
+  if (progress?.complete) return null;
+  return progress === null
+    ? { ...session, saving: false }
+    : { ...session, saving: false, progress };
+}
+
+export interface DiscardSummary {
+  /** Hosts already changed; discarding leaves them changed. */
+  readonly applied: readonly string[];
+  /** Hosts sent or owed a change with no answer yet; one may already have applied it. */
+  readonly unconfirmed: readonly string[];
+  /** Outside hosts whose link was due to end; discarding leaves them linked. */
+  readonly linksLeft: readonly string[];
+}
+
+/** What stays as it is if the rest of a partial save is discarded instead of retried. */
+export function discardSummary(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress,
+): DiscardSummary {
+  const linksLeft = [
+    ...new Set(
+      progress.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
+    ),
+  ];
+  const settled = new Set([...progress.applied, ...progress.needsReview, ...linksLeft]);
+  return {
+    applied: progress.applied,
+    unconfirmed: review.hosts.map((host) => host.key).filter((key) => !settled.has(key)),
+    linksLeft,
+  };
 }
 
 /** A provider option's descriptor as any host offering the model describes it. */

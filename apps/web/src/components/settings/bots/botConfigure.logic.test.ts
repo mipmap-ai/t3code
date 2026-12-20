@@ -23,14 +23,18 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   canRetrySave,
+  canReviewAgain,
   compareReview,
   CONFIGURE_SECTIONS,
   configureFieldState,
   configureSelectionLocked,
   createSaveGuard,
   defaultFieldScope,
+  discardSummary,
   displayFieldValue,
   initialConfigureSelection,
+  installationKeyLabel,
+  landSaveProgress,
   linkEnvironmentLabel,
   modelChoices,
   previewFieldEdit,
@@ -413,6 +417,10 @@ describe("Configure save progress", () => {
       needsReview: [key(second!.environmentId)],
     };
     expect(canRetrySave(conflicted)).toBe(false);
+    // A real refusal is the one partial save that is replanned from live hosts.
+    expect(canReviewAgain({ saving: false, progress: conflicted })).toBe(true);
+    expect(canReviewAgain({ saving: true, progress: conflicted })).toBe(false);
+    expect(canReviewAgain({ saving: false, progress: partial })).toBe(false);
     expect(
       progressRows(review, conflicted, hosts).find((row) => row.key === key(second!.environmentId))
         ?.state,
@@ -446,6 +454,13 @@ describe("Configure save progress", () => {
       expect(stateOfB(live)).toEqual({ kind: "missing" });
     }
     expect(canRetrySave(first)).toBe(true);
+    // Replanning now would drop B's frozen operation, so only Retry or a deliberate discard remain.
+    expect(canReviewAgain({ saving: false, progress: first })).toBe(false);
+    expect(discardSummary(review, first)).toEqual({
+      applied: [key(envA)],
+      unconfirmed: [key(envB)],
+      linksLeft: [],
+    });
 
     expect(missingBotReviewHosts(review, first, hosts)).toEqual([]);
     expect(stateOfB(hosts)).toEqual({ kind: "pending" });
@@ -504,6 +519,95 @@ describe("Configure link repairs", () => {
       kind: "missing",
     });
     expect(canRetrySave(progress)).toBe(true);
+  });
+
+  it("keeps an outside host's deferred link end through its absence and sends it once it's back", async () => {
+    const { hosts, review } = reviewWith("offline");
+    const sent: string[] = [];
+    const send = async (patch: BotConfigurationPatch): Promise<BotConfigPatchResult> => {
+      sent.push(`${patch.environmentId}:${patch.input.operationId}`);
+      return {
+        status: "applied",
+        version: 1,
+        operationId: patch.input.operationId,
+        botId: patch.input.botId,
+        revision: 4,
+        changedFields: [],
+        linkChangedFields: ["limitMinutes"],
+        appliedAt: "2026-12-20T00:00:00.000Z",
+        replayed: false,
+      };
+    };
+    const first = await saveBotConfiguration(review, hosts, send, ids());
+    expect(first).toMatchObject({ applied: [key(envA), key(envB)], needsReview: [] });
+    expect(first.deferred.map((repair) => repair.environmentId)).toEqual([envC]);
+    expect(sent.map((entry) => entry.split(":")[0])).toEqual([envA, envB]);
+
+    // C leaves entirely: Retry waits and Review again is refused, so C's repair isn't lost.
+    const withoutC = hosts.filter((entry) => entry.environmentId !== envC);
+    expect(missingBotReviewHosts(review, first, withoutC)).toEqual([key(envC)]);
+    expect(canRetrySave(first)).toBe(true);
+    expect(canReviewAgain({ saving: false, progress: first })).toBe(false);
+    expect(discardSummary(review, first)).toEqual({
+      applied: [key(envA), key(envB)],
+      unconfirmed: [],
+      linksLeft: [key(envC)],
+    });
+
+    const back = fleet();
+    expect(missingBotReviewHosts(review, first, back)).toEqual([]);
+    const retried = await saveBotConfiguration(review, back, send, ids(), first);
+    expect(sent.map((entry) => entry.split(":")[0])).toEqual([envA, envB, envC]);
+    expect(retried).toMatchObject({ complete: true, deferred: [] });
+  });
+});
+
+describe("Configure session handoffs", () => {
+  const progress = (complete: boolean): BotConfigurationProgress => ({
+    results: new Map(),
+    deferred: [],
+    retry: [],
+    needsReview: [],
+    applied: [key(envA)],
+    complete,
+  });
+
+  it("lands a late save only on the session that started it", () => {
+    const hosts = fleet();
+    const draft = editBotField(startConfigureSession(hosts).draft, "limitMinutes", 60, "once");
+    const review = reviewBotConfiguration(draft, hosts, ids());
+    const saving = { draft, stage: "review" as const, review, progress: null, saving: true };
+
+    expect(landSaveProgress(saving, review, progress(false))).toMatchObject({
+      saving: false,
+      progress: progress(false),
+    });
+    expect(landSaveProgress(saving, review, progress(true))).toBeNull();
+    expect(landSaveProgress(saving, review, null)).toMatchObject({ saving: false, progress: null });
+
+    // Discarded, or replaced by a newer review: a late reply leaves it alone.
+    expect(landSaveProgress(undefined, review, progress(true))).toBeUndefined();
+    const newer = { ...saving, review: reviewBotConfiguration(draft, hosts, ids()) };
+    expect(landSaveProgress(newer, review, progress(true))).toBeUndefined();
+    expect(landSaveProgress(newer, review, null)).toBeUndefined();
+  });
+
+  it("refuses to replan while saving and allows it before anything is sent", () => {
+    expect(canReviewAgain({ saving: false, progress: null })).toBe(true);
+    expect(canReviewAgain({ saving: true, progress: null })).toBe(false);
+  });
+
+  it("names a selected host that left by its environment", () => {
+    const labels = new Map([[envB, "Studio"]]);
+    expect(installationKeyLabel(key(envB), [], labels)).toBe("Studio");
+    expect(
+      installationKeyLabel(
+        key(envA),
+        [{ health: { environmentId: envA }, label: "Laptop" }],
+        labels,
+      ),
+    ).toBe("Laptop");
+    expect(installationKeyLabel(key(envC), [], labels)).toBeUndefined();
   });
 });
 
