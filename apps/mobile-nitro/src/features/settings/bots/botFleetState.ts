@@ -9,8 +9,13 @@ import { useLocale } from "../../../i18n/messages.ts";
 import { environmentPresentations } from "../../../state/environments.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { serverEnvironment } from "../../../state/server.ts";
-import { useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
-import { buildBotFleetRows, type BotFleetEnvironment } from "./botFleetPresentation.logic.ts";
+import { settingsTargetsAtom, useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
+import { newBotTargets } from "./botNavigation.ts";
+import {
+  buildBotFleetRows,
+  scopeBotFleetEnvironments,
+  type BotFleetEnvironment,
+} from "./botFleetPresentation.logic.ts";
 
 const botFleetViews = createBotFleetAtoms(serverEnvironment);
 
@@ -41,40 +46,48 @@ export interface BotFleetEnvironmentInfo extends BotFleetEnvironment {
 }
 
 /**
- * Enabled saved environments in the Settings scope, connected or not, so a host that dropped stays
- * visible as a gap instead of vanishing from the Fleet.
+ * The Fleet for enabled saved environments in the Settings scope, connected or not, so a host that
+ * dropped stays visible as a gap instead of vanishing. A chosen project keeps only its hosts and
+ * their Bots in that project.
  */
-export function useBotFleetEnvironments(): readonly BotFleetEnvironmentInfo[] {
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const { selectedIds } = useSettingsScopeFilter();
-  const locale = useLocale();
-  return useMemo(
-    () =>
-      [...presentations.entries()]
-        .filter(
-          ([environmentId, presentation]) =>
-            presentation.entry.enabled && (selectedIds === null || selectedIds.has(environmentId)),
-        )
-        .map(([environmentId, presentation]) => ({
-          environmentId,
-          label: presentation.entry.target.label,
-          connected: presentation.connection.phase === "connected",
-          presentation,
-        }))
-        .toSorted((left, right) => left.label.localeCompare(right.label, locale)),
-    [presentations, selectedIds, locale],
-  );
-}
-
 export function useBotFleet() {
-  const environments = useBotFleetEnvironments();
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const { selectedIds, selectedTargets, selectedProjectKey, projectGroups } =
+    useSettingsScopeFilter();
+  const allTargets = useAtomValue(settingsTargetsAtom);
   const window = useBotFleetWindow();
   const locale = useLocale();
+  const project =
+    selectedProjectKey === null
+      ? null
+      : projectGroups.find((group) => group.key === selectedProjectKey);
+  const environments = useMemo(
+    (): readonly BotFleetEnvironmentInfo[] =>
+      scopeBotFleetEnvironments(
+        [...presentations.entries()]
+          .filter(
+            ([environmentId, presentation]) =>
+              presentation.entry.enabled &&
+              (selectedIds === null || selectedIds.has(environmentId)),
+          )
+          .map(([environmentId, presentation]) => ({
+            environmentId,
+            label: presentation.entry.target.label,
+            connected: presentation.connection.phase === "connected",
+            presentation,
+          }))
+          .toSorted((left, right) => left.label.localeCompare(right.label, locale)),
+        project,
+      ),
+    [presentations, selectedIds, project, locale],
+  );
+  const hosts = environments.map(({ environmentId, connected, projectIds }) => ({
+    environmentId,
+    connected,
+    ...(projectIds === undefined ? {} : { projectIds }),
+  }));
   const key = botFleetKey({
-    environments: environments.map(({ environmentId, connected }) => ({
-      environmentId,
-      connected,
-    })),
+    environments: hosts,
     window,
     ...(viewerTimeZone === undefined ? {} : { timeZone: viewerTimeZone }),
   });
@@ -83,5 +96,13 @@ export function useBotFleet() {
     () => buildBotFleetRows(view, environments, locale),
     [view, environments, locale],
   );
-  return { environments, window, view, rows };
+  const scopedTargets = selectedTargets.length > 0 ? selectedTargets : allTargets;
+  const creatable = newBotTargets(
+    project === null
+      ? scopedTargets
+      : scopedTargets.filter((target) =>
+          environments.some((entry) => entry.environmentId === target.environmentId),
+        ),
+  );
+  return { environments, window, view, rows, creatable };
 }

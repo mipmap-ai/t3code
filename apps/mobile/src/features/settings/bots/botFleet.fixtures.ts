@@ -21,13 +21,13 @@ const labels: Record<string, string> = {
 };
 export const hostLabel = (id: EnvironmentId) => labels[id] ?? id;
 
-const definition = (id: string, name: string, enabled = true) => ({
+const definition = (id: string, name: string, enabled = true, projectId = "project") => ({
   id,
   name,
   description: "",
   instructions: "Look around",
   enabled,
-  projectId: "project",
+  projectId,
   modelSelection: { instanceId: "codex", model: "gpt-test" },
   runtimeMode: "approval-required",
   interactionMode: "default",
@@ -66,6 +66,7 @@ interface BotSpec {
   readonly name: string;
   readonly logicalBotId?: string;
   readonly enabled?: boolean;
+  readonly projectId?: string;
 }
 
 export const catalog = (
@@ -74,7 +75,7 @@ export const catalog = (
   fleetVersion: number | null = 1,
 ) =>
   decodeCatalog({
-    bots: bots.map((bot) => definition(bot.id, bot.name, bot.enabled ?? true)),
+    bots: bots.map((bot) => definition(bot.id, bot.name, bot.enabled ?? true, bot.projectId)),
     ...(fleetVersion === null
       ? {}
       : {

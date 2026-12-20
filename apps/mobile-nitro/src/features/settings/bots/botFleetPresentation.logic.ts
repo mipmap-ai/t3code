@@ -41,6 +41,33 @@ export interface BotFleetEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly connected: boolean;
+  /** The host's projects in the Settings project filter; omitted when no project is chosen. */
+  readonly projectIds?: readonly string[];
+}
+
+/** The Settings project filter's member projects across hosts. */
+export interface BotFleetProjectScope {
+  readonly members: readonly {
+    readonly project: { readonly environmentId: EnvironmentId; readonly id: string };
+  }[];
+}
+
+/**
+ * Applies the Settings project filter to Fleet hosts: each keeps its own member project ids and a
+ * host with none drops out. `null` is no chosen project; `undefined` is a chosen project whose
+ * group is gone, which matches nothing.
+ */
+export function scopeBotFleetEnvironments<T extends BotFleetEnvironment>(
+  environments: readonly T[],
+  project: BotFleetProjectScope | null | undefined,
+): readonly T[] {
+  if (project === null) return environments;
+  return environments.flatMap((entry) => {
+    const projectIds = (project?.members ?? [])
+      .filter((member) => member.project.environmentId === entry.environmentId)
+      .map((member) => member.project.id);
+    return projectIds.length === 0 ? [] : [{ ...entry, projectIds }];
+  });
 }
 
 /** Hosts whose first or window-switch reads are in flight; their missing-runs gaps are not yet warnings. */

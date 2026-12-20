@@ -20,6 +20,7 @@ import {
   filterBotRows,
   installationRowState,
   loadingBotFleetHosts,
+  scopeBotFleetEnvironments,
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
@@ -35,13 +36,13 @@ const environments: BotFleetEnvironment[] = [
 const decodeCatalog = Schema.decodeUnknownSync(ScheduledTaskListResult);
 const decodeFleet = Schema.decodeUnknownSync(BotFleetResult);
 
-const definition = (id: string, name: string, enabled = true) => ({
+const definition = (id: string, name: string, enabled = true, projectId = "project") => ({
   id,
   name,
   description: "",
   instructions: "Look around",
   enabled,
-  projectId: "project",
+  projectId,
   modelSelection: { instanceId: "codex", model: "gpt-test" },
   runtimeMode: "approval-required",
   interactionMode: "default",
@@ -75,11 +76,17 @@ const trigger = (id: string, botId: string) => ({
   runCount: 0,
 });
 
-type BotSpec = { id: string; name: string; logicalBotId?: string; enabled?: boolean };
+type BotSpec = {
+  id: string;
+  name: string;
+  logicalBotId?: string;
+  enabled?: boolean;
+  projectId?: string;
+};
 
 const catalog = (bots: readonly BotSpec[], fleet: boolean, tasks: unknown[] = []) =>
   decodeCatalog({
-    bots: bots.map((bot) => definition(bot.id, bot.name, bot.enabled)),
+    bots: bots.map((bot) => definition(bot.id, bot.name, bot.enabled, bot.projectId)),
     ...(fleet
       ? {
           botIdentities: bots.map((bot) => ({
@@ -404,5 +411,94 @@ describe("Nitro Bot Fleet presentation", () => {
     expect(names({ ...all, state: "paused" })).toEqual(["Nightly"]);
     expect(names({ ...all, environmentId: air })).toEqual(["Deploy", "Nightly"]);
     expect(names({ ...all, query: "zzz" })).toEqual([]);
+  });
+
+  const member = (environmentId: EnvironmentId, id: string) => ({
+    project: { environmentId, id },
+  });
+
+  it("scopes hosts to the chosen project, with nothing for a missing group and no ids unfiltered", () => {
+    const hosts: BotFleetEnvironment[] = [
+      ...environments.slice(0, 2),
+      { environmentId: old, label: "Archduke", connected: false },
+    ];
+    const project = {
+      members: [member(mini, "app"), member(mini, "fork"), member(old, "app-old")],
+    };
+    expect(scopeBotFleetEnvironments(hosts, project)).toEqual([
+      { environmentId: mini, label: "Mac mini", connected: true, projectIds: ["app", "fork"] },
+      { environmentId: old, label: "Archduke", connected: false, projectIds: ["app-old"] },
+    ]);
+    expect(scopeBotFleetEnvironments(hosts, undefined)).toEqual([]);
+    expect(scopeBotFleetEnvironments(hosts, null)).toBe(hosts);
+  });
+
+  it("counts only the chosen project's Bots across hosts, and every Bot unfiltered", () => {
+    const catalogs = new Map([
+      [
+        air,
+        catalog(
+          [
+            { id: "scout-air", name: "Scout", logicalBotId: "scout", projectId: "app-air" },
+            { id: "janitor", name: "Janitor", projectId: "infra" },
+          ],
+          true,
+        ),
+      ],
+      [
+        mini,
+        catalog(
+          [{ id: "scout-mini", name: "Scout", logicalBotId: "scout", projectId: "app" }],
+          true,
+        ),
+      ],
+      [old, catalog([{ id: "sweeper", name: "Sweeper", projectId: "infra" }], true)],
+    ]);
+    const reads = new Map([
+      [
+        air,
+        fleetRead([
+          { botId: "scout-air", logicalBotId: "scout", totals: counts({ completed: 2 }) },
+          { botId: "janitor", totals: counts({ failed: 3 }), lastProblem: run("failed", AT) },
+        ]),
+      ],
+      [mini, fleetRead([{ botId: "scout-mini", logicalBotId: "scout" }])],
+      [old, fleetRead([{ botId: "sweeper" }])],
+    ]);
+    const fleetFor = (hosts: readonly BotFleetEnvironment[]) => {
+      const view = buildBotFleet(
+        hosts.map(({ environmentId, connected, projectIds }) =>
+          source({
+            environmentId,
+            connected,
+            ...(projectIds === undefined ? {} : { projectIds }),
+            catalog: AsyncResult.success(catalogs.get(environmentId)!),
+            fleet: AsyncResult.success(reads.get(environmentId)!),
+          }),
+        ),
+        query,
+      );
+      return { view, rows: buildBotFleetRows(view, hosts, "en") };
+    };
+
+    const project = { members: [member(air, "app-air"), member(mini, "app")] };
+    const scoped = fleetFor(scopeBotFleetEnvironments(environments, project));
+    expect(scoped.view.hosts.map((host) => host.environmentId)).toEqual([air, mini]);
+    expect(scoped.rows.map((row) => [row.logicalBotId, row.environmentIds])).toEqual([
+      ["scout", [mini, air]],
+    ]);
+    expect(scoped.view.totals.bots).toBe(1);
+    expect(scoped.view.totals.runs.failed).toBe(0);
+    expect(botsNeedingAttention(scoped.rows, null)).toEqual([]);
+    expect(
+      filterBotRows(scoped.rows, { query: "jan", state: null, environmentId: null }, environments),
+    ).toEqual([]);
+
+    const everything = fleetFor(scopeBotFleetEnvironments(environments, null));
+    expect(everything.rows.map((row) => row.logicalBotId)).toEqual(["janitor", "scout", "sweeper"]);
+    expect(everything.view.totals.runs.failed).toBe(3);
+    expect(botsNeedingAttention(everything.rows, null).map((row) => row.logicalBotId)).toEqual([
+      "janitor",
+    ]);
   });
 });

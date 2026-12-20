@@ -20,8 +20,10 @@ import {
   botsNeedingAttention,
   loadingHosts,
   primaryIssue,
+  scopeBotFleetCatalogs,
 } from "./botFleetPresentation";
 import {
+  AT,
   air,
   catalog,
   counts,
@@ -284,12 +286,157 @@ describe("Fleet scope", () => {
       { environmentId: air, enabled: true, connected: false },
       { environmentId: old, enabled: false, connected: true },
     ];
-    expect(botFleetEnvironments(environments, null)).toEqual([
+    expect(botFleetEnvironments(environments, null, null)).toEqual([
       { environmentId: air, connected: false },
       { environmentId: mini, connected: true },
     ]);
-    expect(botFleetEnvironments(environments, new Set([mini]))).toEqual([
+    expect(botFleetEnvironments(environments, new Set([mini]), null)).toEqual([
       { environmentId: mini, connected: true },
     ]);
+  });
+
+  const hosts = [
+    { environmentId: mini, enabled: true, connected: true },
+    { environmentId: air, enabled: true, connected: false },
+    { environmentId: old, enabled: true, connected: true },
+  ];
+  const member = (environmentId: typeof mini, id: string) => ({ project: { environmentId, id } });
+  const standalone = (id: string, projectId: string) => {
+    const { botId: _botId, ...rest } = task(id, "unused", { projectId });
+    return rest as ReturnType<typeof task>;
+  };
+
+  it("keeps only hosts holding the chosen project, each with its own project ids", () => {
+    const project = {
+      members: [member(mini, "app-mini"), member(mini, "app-fork"), member(air, "app-air")],
+    };
+    expect(botFleetEnvironments(hosts, null, project)).toEqual([
+      { environmentId: air, connected: false, projectIds: ["app-air"] },
+      { environmentId: mini, connected: true, projectIds: ["app-mini", "app-fork"] },
+    ]);
+    expect(botFleetEnvironments(hosts, new Set([mini, old]), project)).toEqual([
+      { environmentId: mini, connected: true, projectIds: ["app-mini", "app-fork"] },
+    ]);
+  });
+
+  it("shows nothing for a chosen project whose group is gone, and omits project ids when none is chosen", () => {
+    expect(botFleetEnvironments(hosts, null, undefined)).toEqual([]);
+    const unfiltered = botFleetEnvironments(hosts, null, null);
+    expect(unfiltered.map((entry) => entry.environmentId)).toEqual([air, mini, old]);
+    expect(unfiltered.some((entry) => "projectIds" in entry)).toBe(false);
+  });
+
+  it("narrows health, totals, Manage and Now & next to the chosen project across hosts", () => {
+    const catalogs = new Map([
+      [
+        mini,
+        catalog(
+          [
+            { id: "scout-mini", name: "Scout", logicalBotId: "scout", projectId: "app" },
+            { id: "janitor", name: "Janitor", projectId: "infra" },
+          ],
+          [
+            task("scout-nightly", "scout-mini", { nextRunAt: "2026-12-20T18:00:00.000Z" }),
+            task("janitor-hourly", "janitor", { nextRunAt: "2026-12-20T13:00:00.000Z" }),
+          ],
+        ),
+      ],
+      [
+        air,
+        catalog([{ id: "scout-air", name: "Scout", logicalBotId: "scout", projectId: "app-air" }]),
+      ],
+      [old, catalog([{ id: "sweeper", name: "Sweeper", projectId: "infra" }])],
+    ]);
+    const reads = new Map([
+      [
+        mini,
+        fleetRead("7d", [
+          { botId: "scout-mini", logicalBotId: "scout", totals: counts({ completed: 3 }) },
+          { botId: "janitor", totals: counts({ failed: 2 }), lastProblem: evidence("failed", AT) },
+        ]),
+      ],
+      [air, fleetRead("7d", [{ botId: "scout-air", logicalBotId: "scout" }])],
+      [old, fleetRead("7d", [{ botId: "sweeper" }])],
+    ]);
+    const viewFor = (environments: ReturnType<typeof botFleetEnvironments>) =>
+      buildBotFleet(
+        environments.map((entry) =>
+          source({
+            ...entry,
+            catalog: AsyncResult.success(catalogs.get(entry.environmentId)!),
+            fleet: AsyncResult.success(reads.get(entry.environmentId)!),
+          }),
+        ),
+        { window: "7d", timeZone: "UTC" },
+      );
+    const all = hosts.map((entry) => ({ ...entry, connected: true }));
+    const project = { members: [member(mini, "app"), member(air, "app-air")] };
+
+    const scopedEnvironments = botFleetEnvironments(all, null, project);
+    const scoped = viewFor(scopedEnvironments);
+    expect(scoped.hosts.map((host) => host.environmentId)).toEqual([air, mini]);
+    expect(scoped.bots.map((bot) => bot.logicalBotId)).toEqual(["scout"]);
+    expect(scoped.bots[0]!.installations.map((entry) => entry.botId).toSorted()).toEqual([
+      "scout-air",
+      "scout-mini",
+    ]);
+    expect(scoped.totals.bots).toBe(1);
+    expect(scoped.totals.runs.failed).toBe(0);
+    expect(botsNeedingAttention(scoped)).toEqual([]);
+    expect(
+      botManageRows(scoped, { query: "", status: null, environmentId: null }, hostLabel, "en").map(
+        (bot) => bot.logicalBotId,
+      ),
+    ).toEqual(["scout"]);
+    expect(
+      botFleetSchedule(scoped, scopeBotFleetCatalogs(catalogs, scopedEnvironments)).map((entry) => [
+        entry.logicalBotId,
+        entry.at,
+      ]),
+    ).toEqual([["scout", "2026-12-20T18:00:00.000Z"]]);
+
+    const everything = viewFor(botFleetEnvironments(all, null, null));
+    expect(everything.bots.map((bot) => bot.logicalBotId).toSorted()).toEqual([
+      "janitor",
+      "scout",
+      "sweeper",
+    ]);
+    expect(everything.totals.runs.failed).toBe(2);
+    expect(botsNeedingAttention(everything).map((bot) => bot.logicalBotId)).toEqual(["janitor"]);
+  });
+
+  it("cuts reused catalogs to the project filter so no other Bot or task leaks through", () => {
+    const shared = catalog(
+      [
+        { id: "scout", name: "Scout", projectId: "app" },
+        { id: "janitor", name: "Janitor", projectId: "infra" },
+      ],
+      [
+        task("scout-nightly", "scout", { projectId: "infra" }),
+        task("janitor-nightly", "janitor", { projectId: "app" }),
+        standalone("app-standalone", "app"),
+        standalone("infra-standalone", "infra"),
+      ],
+    );
+    const elsewhere = catalog([{ id: "scout-air", name: "Scout", projectId: "app" }]);
+    const catalogs = new Map([
+      [mini, shared],
+      [air, elsewhere],
+    ]);
+
+    const scoped = scopeBotFleetCatalogs(catalogs, [
+      { environmentId: mini, connected: true, projectIds: ["app"] },
+    ]);
+    expect([...scoped.keys()]).toEqual([mini]);
+    const cut = scoped.get(mini)!;
+    expect(cut.bots?.map((bot) => bot.id)).toEqual(["scout"]);
+    expect(cut.botIdentities?.map((identity) => identity.botId)).toEqual(["scout"]);
+    expect(cut.tasks.map((entry) => entry.id)).toEqual(["scout-nightly", "app-standalone"]);
+
+    const unfiltered = [
+      { environmentId: mini, connected: true },
+      { environmentId: air, connected: false },
+    ];
+    expect(scopeBotFleetCatalogs(catalogs, unfiltered)).toBe(catalogs);
   });
 });

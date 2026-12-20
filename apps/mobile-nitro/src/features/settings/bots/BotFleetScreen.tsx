@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { msg, part, plural } from "gt-i18n";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -12,11 +11,7 @@ import { NavigationBar } from "../../../ui/NavigationBar.tsx";
 import { Pressable } from "../../../ui/Pressable.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, Note, SettingsPage } from "../controls.tsx";
-import {
-  settingsTargetsAtom,
-  useSettingsEnvironmentMenu,
-  useSettingsScopeFilter,
-} from "../EnvironmentPicker.tsx";
+import { useSettingsEnvironmentMenu } from "../EnvironmentPicker.tsx";
 import { BotSettingsTargetCoordinator } from "../ScheduledTasksScreen.tsx";
 import {
   parseBotSettingsTarget,
@@ -49,7 +44,7 @@ import {
   type BotRowState,
 } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
-import { chooseNewBotHost, newBotTargets, type BotsNavigation } from "./botNavigation.ts";
+import { chooseNewBotHost, type BotsNavigation } from "./botNavigation.ts";
 
 /** Settings → Bots: the Fleet across every host in scope, with an in-app target opening on top. */
 export function BotsScreen() {
@@ -73,15 +68,12 @@ function BotFleet(props: { readonly banner: ReactNode }) {
   const theme = useTheme();
   const navigation = useNavigation<BotsNavigation>();
   const environmentMenu = useSettingsEnvironmentMenu();
-  const { selectedTargets } = useSettingsScopeFilter();
-  const allTargets = useAtomValue(settingsTargetsAtom);
-  const { environments, window, view, rows } = useBotFleet();
+  const { environments, window, view, rows, creatable } = useBotFleet();
   const [filter, setFilter] = useState<BotRowState | null>(null);
   const loading = loadingBotFleetHosts(view);
   const labelOf = environmentLabelLookup(environments);
   const counts = countBotRowStates(rows);
   const attention = botsNeedingAttention(rows, filter);
-  const creatable = newBotTargets(selectedTargets.length > 0 ? selectedTargets : allTargets);
   const bars = botChartBars(view.timeline, view.totals.runs.buckets);
   const runs = view.totals.runs;
   const anyLoading = loading.size > 0;

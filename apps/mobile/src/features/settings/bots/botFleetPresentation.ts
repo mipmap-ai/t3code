@@ -54,20 +54,79 @@ export interface BotFleetEnvironmentInput {
   readonly connected: boolean;
 }
 
+/** The Settings project filter's member projects across hosts. */
+export interface BotFleetProjectScope {
+  readonly members: readonly {
+    readonly project: { readonly environmentId: EnvironmentId; readonly id: string };
+  }[];
+}
+
+export interface BotFleetScopedEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly connected: boolean;
+  /** The host's projects in the Settings project filter; omitted when no project is chosen. */
+  readonly projectIds?: readonly string[];
+}
+
 /**
  * The hosts a Fleet view reads: every enabled saved host, or only those the Settings scope names.
  * A saved host this client cannot reach stays in, as stale, so its Bots show with an explicit gap.
+ * A chosen project keeps only hosts holding one of its projects; `undefined` is a chosen project
+ * whose group is gone, which matches nothing.
  */
 export function botFleetEnvironments(
   environments: readonly BotFleetEnvironmentInput[],
   selectedIds: ReadonlySet<EnvironmentId> | null,
-) {
+  project: BotFleetProjectScope | null | undefined,
+): readonly BotFleetScopedEnvironment[] {
   return environments
     .filter(
       (entry) => entry.enabled && (selectedIds === null || selectedIds.has(entry.environmentId)),
     )
-    .map((entry) => ({ environmentId: entry.environmentId, connected: entry.connected }))
+    .flatMap((entry): BotFleetScopedEnvironment[] => {
+      const base = { environmentId: entry.environmentId, connected: entry.connected };
+      if (project === null) return [base];
+      const projectIds = (project?.members ?? [])
+        .filter((member) => member.project.environmentId === entry.environmentId)
+        .map((member) => member.project.id);
+      return projectIds.length === 0 ? [] : [{ ...base, projectIds }];
+    })
     .sort((left, right) => (left.environmentId < right.environmentId ? -1 : 1));
+}
+
+/**
+ * Catalogs cut to the Fleet's project filter, so schedules and triggers read from them never
+ * reach a Bot outside it. A Bot keeps all its triggers; hosts outside the Fleet drop out.
+ */
+export function scopeBotFleetCatalogs(
+  catalogs: ReadonlyMap<EnvironmentId, ScheduledTaskListResult>,
+  environments: readonly BotFleetScopedEnvironment[],
+): ReadonlyMap<EnvironmentId, ScheduledTaskListResult> {
+  if (environments.every((entry) => entry.projectIds === undefined)) return catalogs;
+  const scoped = new Map<EnvironmentId, ScheduledTaskListResult>();
+  for (const { environmentId, projectIds } of environments) {
+    const catalog = catalogs.get(environmentId);
+    if (catalog === undefined) continue;
+    if (projectIds === undefined) {
+      scoped.set(environmentId, catalog);
+      continue;
+    }
+    const bots = catalog.bots?.filter((bot) => projectIds.includes(bot.projectId));
+    const botIds = new Set(bots?.map((bot) => bot.id));
+    scoped.set(environmentId, {
+      ...catalog,
+      ...(bots === undefined ? {} : { bots }),
+      ...(catalog.botIdentities === undefined
+        ? {}
+        : {
+            botIdentities: catalog.botIdentities.filter((identity) => botIds.has(identity.botId)),
+          }),
+      tasks: catalog.tasks.filter((task) =>
+        task.botId ? botIds.has(task.botId) : projectIds.includes(task.projectId),
+      ),
+    });
+  }
+  return scoped;
 }
 
 export function loadingHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {

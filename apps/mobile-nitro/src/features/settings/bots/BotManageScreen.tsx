@@ -1,4 +1,3 @@
-import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, part, plural } from "gt-i18n";
 import { useState } from "react";
@@ -10,7 +9,6 @@ import { GroupedSection } from "../../../ui/Grouped.tsx";
 import { NavigationBar } from "../../../ui/NavigationBar.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, Note, SettingsPage } from "../controls.tsx";
-import { settingsTargetsAtom, useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
 import { BotRowLine, CardBody } from "./BotFleetParts.tsx";
 import {
   BOT_ROW_STATES,
@@ -21,20 +19,17 @@ import {
   type BotRowState,
 } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
-import { chooseNewBotHost, newBotTargets, type BotsNavigation } from "./botNavigation.ts";
+import { chooseNewBotHost, type BotsNavigation } from "./botNavigation.ts";
 
 /** Every logical Bot in scope, one row each, searchable and filterable by health and host. */
 export function BotsManageScreen() {
   const m = useMessages();
   const theme = useTheme();
   const navigation = useNavigation<BotsNavigation>();
-  const { selectedTargets } = useSettingsScopeFilter();
-  const { environments, rows } = useBotFleet();
+  const { environments, rows, creatable } = useBotFleet();
   const [query, setQuery] = useState("");
   const [state, setState] = useState<BotRowState | null>(null);
   const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(null);
-  const allTargets = useAtomValue(settingsTargetsAtom);
-  const creatable = newBotTargets(selectedTargets.length > 0 ? selectedTargets : allTargets);
   const labelOf = environmentLabelLookup(environments);
   const scopedEnvironmentId =
     environmentId !== null && environments.some((entry) => entry.environmentId === environmentId)

@@ -6,7 +6,7 @@ import { useGT } from "gt-react-native";
 import { botFleetAtoms, botFleetCatalogsAtom, botFleetWindowAtom } from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
-import { botFleetEnvironments } from "./botFleetPresentation";
+import { botFleetEnvironments, scopeBotFleetCatalogs } from "./botFleetPresentation";
 
 const viewerTimeZone = () => {
   try {
@@ -17,13 +17,13 @@ const viewerTimeZone = () => {
 };
 
 /**
- * The shared Fleet view for the hosts in the Settings scope and the Bots window. Every Bots page
- * reads the same atom, so Fleet, Manage and Overview agree on identity, health and window.
+ * The shared Fleet view for the hosts and project in the Settings scope and the Bots window. Every
+ * Bots page reads the same atom, so Fleet, Manage and Overview agree on identity, health and window.
  */
 export function useBotFleet() {
   const gt = useGT();
   const { environments } = useEnvironments();
-  const { selectedIds } = useSettingsEnvironmentFilter();
+  const { selectedIds, selectedProjectKey, projectGroups } = useSettingsEnvironmentFilter();
   const window = useAtomValue(botFleetWindowAtom);
   const setWindow = useAtomSet(botFleetWindowAtom);
   const fleetEnvironments = botFleetEnvironments(
@@ -33,13 +33,19 @@ export function useBotFleet() {
       connected: entry.connection.phase === "connected",
     })),
     selectedIds,
+    selectedProjectKey === null
+      ? null
+      : projectGroups.find((group) => group.key === selectedProjectKey),
   );
   const timeZone = viewerTimeZone();
   const view = useAtomValue(
     botFleetAtoms(botFleetKey({ environments: fleetEnvironments, window, timeZone })),
   );
-  const catalogs = useAtomValue(
-    botFleetCatalogsAtom(fleetEnvironments.map((entry) => entry.environmentId).join(",")),
+  const catalogs = scopeBotFleetCatalogs(
+    useAtomValue(
+      botFleetCatalogsAtom(fleetEnvironments.map((entry) => entry.environmentId).join(",")),
+    ),
+    fleetEnvironments,
   );
   const byId = new Map(environments.map((entry) => [entry.environmentId, entry]));
   const unknownHost = gt`Unknown environment`;
