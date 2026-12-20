@@ -215,9 +215,11 @@ function HealthCard(props: {
               {props.name}
             </Text>
             <View className="flex-row flex-wrap items-center gap-x-1.5">
-              <Text textRole="footnote" className="text-foreground-muted">
-                {activity} ·
-              </Text>
+              {running || status !== "paused" ? (
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {activity} ·
+                </Text>
+              ) : null}
               <BotStatusLabel status={status} palette={props.palette} />
             </View>
           </View>
