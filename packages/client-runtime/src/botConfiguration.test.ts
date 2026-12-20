@@ -957,6 +957,157 @@ describe("saving", () => {
       expect(missingBotReviewHosts(other, first, [])).toEqual([key(envA), key(envC)]);
     });
 
+    describe("absent members of a touched link group", () => {
+      // A and C share g1; A+B apply once, so C is left alone in g1 and owes a deferred unlink.
+      const setup = (options: { serverB?: number } = {}) => {
+        const hosts = [
+          host(envA, { links: { instructions: "g1" } }),
+          host(envB),
+          host(envC, { links: { instructions: "g1" }, status: "offline" }),
+          host(envD, { links: { instructions: "g2" } }),
+        ];
+        const review = reviewBotConfiguration(
+          editBotField(
+            createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+            "instructions",
+            "Watch the queue twice",
+            "once",
+          ),
+          hosts,
+          ids(),
+        );
+        expect(review.ready).toBe(true);
+        expect(review.deferred.map(({ environmentId }) => environmentId)).toEqual([envC]);
+        const server = fakeHosts([
+          hosts[0]!,
+          host(envB, { revision: options.serverB ?? 3 }),
+          host(envC, { links: { instructions: "g1" } }),
+          hosts[3]!,
+        ]);
+        const live = (environmentId: EnvironmentId) =>
+          server.live().find((entry) => entry.environmentId === environmentId)!;
+        return { hosts, review, server, live };
+      };
+
+      it("names an applied host hidden by a scope change until it is back, then repairs only C", async () => {
+        const { hosts, review, server, live } = setup();
+        const repair = repairIds();
+        const first = await saveBotConfiguration(review, hosts, server.send, repair);
+        expect(first).toMatchObject({ applied: [key(envA), key(envB)], retry: [] });
+        expect(first.deferred).toEqual(review.deferred);
+
+        const narrowed = [live(envB), live(envC)];
+        expect(missingBotReviewHosts(review, first, narrowed)).toEqual([key(envA)]);
+        // Saving anyway still sends nothing, and keeps the repair for when A returns.
+        const held = await saveBotConfiguration(review, narrowed, server.send, repair, first);
+        expect(held).toMatchObject({ complete: false, needsReview: [key(envA)] });
+        expect(held.deferred).toEqual(review.deferred);
+        expect(missingBotReviewHosts(review, held, narrowed)).toEqual([key(envA)]);
+
+        const restored = [live(envA), live(envB), live(envC), live(envD)];
+        expect(missingBotReviewHosts(review, held, restored)).toEqual([]);
+        const done = await saveBotConfiguration(review, restored, server.send, repair, held);
+        expect(
+          server.sent.map(({ environmentId, input }) => [environmentId, input.operationId]),
+        ).toEqual([
+          [envA, "op-1"],
+          [envB, "op-2"],
+          [envC, "repair-1"],
+        ]);
+        expect(server.sent[2]!.input).toMatchObject({
+          links: [{ field: "instructions", linkGroupId: null }],
+        });
+        expect(done).toMatchObject({ complete: true, needsReview: [], deferred: [] });
+        expect(live(envC).links).toEqual({});
+      });
+
+      it("keeps a lost reply's operation while the hidden host is named", async () => {
+        const { hosts, review, server, live } = setup();
+        const repair = repairIds();
+        server.lose(envB);
+        const first = await saveBotConfiguration(review, hosts, server.send, repair);
+        expect(first.retry).toEqual([review.patches[1]]);
+
+        expect(missingBotReviewHosts(review, first, [hosts[1]!, live(envC)])).toEqual([key(envA)]);
+
+        // The client has not seen B's new revision; the same operation answers with its receipt.
+        const restored = [live(envA), hosts[1]!, live(envC)];
+        expect(missingBotReviewHosts(review, first, restored)).toEqual([]);
+        const second = await saveBotConfiguration(review, restored, server.send, repair, first);
+        expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+          "op-1",
+          "op-2",
+          "op-2",
+          "repair-1",
+        ]);
+        expect(second).toMatchObject({ complete: true, needsReview: [] });
+      });
+
+      it("ignores absent hosts outside touched groups and repairs C without them", async () => {
+        const { hosts, review, server, live } = setup();
+        const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+        // B applied unlinked, D is linked only in a group the edit leaves alone.
+        const narrowed = [live(envA), live(envC)];
+        expect(missingBotReviewHosts(review, first, narrowed)).toEqual([]);
+
+        const done = await saveBotConfiguration(review, narrowed, server.send, repairIds(), first);
+        expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+          "op-1",
+          "op-2",
+          "repair-1",
+        ]);
+        expect(done).toMatchObject({ complete: true, needsReview: [] });
+      });
+
+      it("leaves a conflict or actual link drift to review", async () => {
+        const conflict = setup({ serverB: 9 });
+        const conflicted = await saveBotConfiguration(
+          conflict.review,
+          conflict.hosts,
+          conflict.server.send,
+          repairIds(),
+        );
+        expect(conflicted.needsReview).toEqual([key(envB)]);
+        expect(missingBotReviewHosts(conflict.review, conflicted, [conflict.live(envC)])).toEqual(
+          [],
+        );
+
+        const drift = setup();
+        const first = await saveBotConfiguration(
+          drift.review,
+          drift.hosts,
+          drift.server.send,
+          repairIds(),
+        );
+        const moved = [host(envB, { links: { instructions: "g9" } }), drift.live(envC)];
+        expect(missingBotReviewHosts(drift.review, first, moved)).toEqual([]);
+        const held = await saveBotConfiguration(
+          drift.review,
+          moved,
+          drift.server.send,
+          repairIds(),
+          first,
+        );
+        expect(held.needsReview).toContain(key(envB));
+        expect(drift.server.send).toHaveBeenCalledTimes(2);
+      });
+
+      it("names nothing once the edit is complete", async () => {
+        const { hosts, review, server, live } = setup();
+        const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+        const restored = [live(envA), live(envB), live(envC)];
+        const progress = await saveBotConfiguration(
+          review,
+          restored,
+          server.send,
+          repairIds(),
+          first,
+        );
+        expect(progress.complete).toBe(true);
+        expect(missingBotReviewHosts(review, progress, [live(envB), live(envC)])).toEqual([]);
+      });
+    });
+
     it("ignores a blocked review, which sends nothing", () => {
       const hosts = [host(envA), host(envB, { status: "offline" })];
       const review = editAll(hosts);

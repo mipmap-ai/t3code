@@ -620,10 +620,10 @@ export interface BotConfigurationProgress {
 }
 
 /**
- * Reviewed installations a save still owes a patch or link repair that `hosts` no longer shows
- * exactly, because the scope narrowed, the host went away or its Bot was replaced. Check before
- * saving: a save with one missing stops every send and asks for a fresh review, losing the frozen
- * operations a returning host would answer with its receipt.
+ * Installations a save cannot reach exactly, so would stop on: owed ones out of view or replaced,
+ * and, while work is owed, absent members of a touched link group even if applied. Check before
+ * saving so the client restores scope instead of re-reviewing away frozen operations. Conflicts
+ * and real link drift are left to review.
  */
 export function missingBotReviewHosts(
   review: BotConfigurationReview,
@@ -632,19 +632,68 @@ export function missingBotReviewHosts(
 ): string[] {
   if (!review.ready) return [];
   const own = progress?.review === review ? progress : null;
-  const live = new Set(hosts.map(botHostKey));
+  const live = new Map(hosts.map((host) => [botHostKey(host), host]));
   const settled = new Set([...(own?.applied ?? []), ...(own?.results.keys() ?? [])]);
   const owed = [
     ...review.hosts.map(({ key }) => key),
     ...review.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
   ];
-  return [...new Set(owed)].filter((key) => !settled.has(key) && !live.has(key));
+  const missing = new Set(owed.filter((key) => !settled.has(key) && !live.has(key)));
+  const outstanding =
+    own === null
+      ? review.patches.length + review.deferred.length > 0
+      : own.retry.length + own.deferred.length > 0;
+  const conflicted = [...(own?.results.values() ?? [])].some(({ status }) => status !== "applied");
+  const vanished = vanishedMembers(review, live);
+  const drifted = membershipDrift(review, live).some((key) => !vanished.includes(key));
+  if (outstanding && !conflicted && !drifted) for (const key of vanished) missing.add(key);
+  return [...missing];
 }
 
 const saving = new WeakSet<BotConfigurationReview>();
 
 const changedFields = (review: BotHostReview) =>
   new Set([...review.values, ...review.links].map(({ field }) => field));
+
+const repairKeys = (review: BotConfigurationReview) =>
+  new Set(review.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)));
+
+/** Per field the review changes: each host's group before and after its patches, and every group touched. */
+function touchedLinks(review: BotConfigurationReview) {
+  const reviewed = new Map(review.hosts.map((host) => [host.key, host]));
+  const fields = new Set(review.hosts.flatMap((host) => [...changedFields(host)]));
+  return [...fields].map((field) => {
+    const before = (key: string) => review.baseLinks.get(key)?.[field];
+    const after = (key: string) => {
+      const change = reviewed.get(key)?.links.find((link) => link.field === field);
+      return change === undefined ? before(key) : (change.to ?? undefined);
+    };
+    const changes = (key: string) => {
+      const host = reviewed.get(key);
+      return host !== undefined && changedFields(host).has(field);
+    };
+    const touched = new Set<string>();
+    for (const host of review.hosts) {
+      if (!changes(host.key)) continue;
+      for (const group of [before(host.key), after(host.key)]) if (group) touched.add(group);
+    }
+    return { field, before, after, changes, touched };
+  });
+}
+
+/** Hosts the review saw in a touched group that `hosts` no longer shows, except repair-only ones. */
+function vanishedMembers(
+  review: BotConfigurationReview,
+  hosts: ReadonlyMap<string, BotConfigurationHost>,
+): string[] {
+  const repairs = repairKeys(review);
+  const vanished = new Set<string>();
+  for (const { field, touched } of touchedLinks(review))
+    for (const [key, links] of review.baseLinks)
+      if (!hosts.has(key) && !repairs.has(key) && touched.has(links[field] ?? ""))
+        vanished.add(key);
+  return [...vanished];
+}
 
 /**
  * Hosts whose link membership moved since the review in a way its patches did not make: a reviewed
@@ -655,34 +704,19 @@ function membershipDrift(
   review: BotConfigurationReview,
   hosts: ReadonlyMap<string, BotConfigurationHost>,
 ): string[] {
-  const repairs = new Set(
-    review.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
-  );
-  const reviewed = new Map(review.hosts.map((host) => [host.key, host]));
-  const fields = new Set(review.hosts.flatMap((host) => [...changedFields(host)]));
+  const repairs = repairKeys(review);
   const drift = new Set<string>();
-  for (const field of fields) {
-    const before = (key: string) => review.baseLinks.get(key)?.[field];
-    const after = (key: string) => {
-      const change = reviewed.get(key)?.links.find((link) => link.field === field);
-      return change === undefined ? before(key) : (change.to ?? undefined);
-    };
-    const touched = new Set<string>();
-    for (const host of review.hosts) {
-      if (!changedFields(host).has(field)) continue;
-      for (const group of [before(host.key), after(host.key)]) if (group) touched.add(group);
-    }
+  for (const { field, before, after, changes, touched } of touchedLinks(review)) {
     for (const [key, host] of hosts) {
       if (repairs.has(key)) continue;
       const now = host.links[field];
-      if (reviewed.get(key) && changedFields(reviewed.get(key)!).has(field)) {
+      if (changes(key)) {
         if (now !== before(key) && now !== after(key)) drift.add(key);
       } else if ((touched.has(now ?? "") || touched.has(before(key) ?? "")) && now !== before(key))
         drift.add(key);
     }
-    for (const [key, links] of review.baseLinks)
-      if (!hosts.has(key) && !repairs.has(key) && touched.has(links[field] ?? "")) drift.add(key);
   }
+  for (const key of vanishedMembers(review, hosts)) drift.add(key);
   return [...drift];
 }
 
