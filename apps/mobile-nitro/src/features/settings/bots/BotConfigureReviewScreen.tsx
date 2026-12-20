@@ -1,5 +1,6 @@
 import {
   botHostKey,
+  missingBotReviewHosts,
   type BotConfigurationReview,
   type SharedBotField,
 } from "@t3tools/client-runtime/bot-configuration";
@@ -28,7 +29,6 @@ import {
   botScopeIssueText,
   deferredBotHostKeys,
   isBotReviewOutdated,
-  unseenBotReviewHosts,
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds } from "./BotConfigureParts.tsx";
 import {
@@ -90,7 +90,7 @@ export function BotConfigureReviewScreen() {
   const outdated = progress === null && !saving && isBotReviewOutdated(frozen, draft, hosts);
   const hidden = scopeIssues(draft);
   // The Settings scope narrowed or the Bot went away after review; its writes wait until it is back.
-  const unseen = unseenBotReviewHosts(review, progress, hosts);
+  const unseen = missingBotReviewHosts(review, progress, hosts);
   const states = progress === null ? null : botSaveStates(review, progress);
   const pause = botSavePause(progress);
   const needsReview = pause === "review";

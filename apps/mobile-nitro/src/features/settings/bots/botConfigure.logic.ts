@@ -256,16 +256,17 @@ export const isBotClearableText = (field: SharedBotField): field is keyof typeof
 
 /**
  * What a text box holds as an edit. An empty box over differing values reads as untouched, so it
- * stages nothing; clearing those needs the explicit clear choice.
+ * stages nothing; clearing those needs the explicit clear choice. A blank limit counts as empty.
  */
 export function botTextInput(
   field: SharedBotField,
   text: string,
   differs: boolean,
 ): { readonly value: unknown } | null {
-  if (text === "" && differs) return null;
-  if (field !== "limitMinutes") return { value: text };
-  return { value: text.trim() === "" ? undefined : Number(text.trim()) };
+  if (field !== "limitMinutes") return text === "" && differs ? null : { value: text };
+  const minutes = text.trim();
+  if (minutes === "") return differs ? null : { value: undefined };
+  return { value: Number(minutes) };
 }
 
 /** Models every target offers, with the options each of them accepts; labels from the first. */
@@ -355,20 +356,6 @@ export function isBotReviewOutdated(
   return botReviewSignature(reviewBotConfiguration(draft, hosts, PREVIEW_IDS)) !== frozen.signature;
 }
 
-/**
- * Reviewed installations a save would still write that `hosts` no longer shows, because the
- * Settings scope narrowed or the Bot is gone. Nothing is sent until they are back in view.
- */
-export function unseenBotReviewHosts(
-  review: BotConfigurationReview,
-  progress: BotConfigurationProgress | null,
-  hosts: readonly BotConfigurationHost[],
-): string[] {
-  const visible = new Set(hosts.map(botHostKey));
-  const applied = new Set(progress?.applied ?? []);
-  return review.hosts.map(({ key }) => key).filter((key) => !applied.has(key) && !visible.has(key));
-}
-
 export type BotHostSaveState =
   | { readonly kind: "saved" | "waiting" | "moved" | "link-pending" | "conflict" }
   | {
@@ -395,10 +382,18 @@ export function deferredBotHostKeys(
 
 /**
  * What an owed link repair waits on now: `lost` when its unlink was sent but no reply came, `ready`
- * when the installation can take it again, otherwise why it cannot be written yet. Nothing ends
- * the link on its own; only a Retry that reaches the installation does.
+ * when the installation can take it again, otherwise why it cannot be written yet (`outdated`: it
+ * is reachable but too old to take patches). Nothing ends the link on its own; only a Retry that
+ * reaches the installation does.
  */
-export type BotRepairWait = "lost" | "ready" | "offline" | "reconnecting" | "denied" | "missing";
+export type BotRepairWait =
+  | "lost"
+  | "ready"
+  | "offline"
+  | "reconnecting"
+  | "denied"
+  | "outdated"
+  | "missing";
 
 export function botRepairWait(
   key: string,
@@ -410,8 +405,7 @@ export function botRepairWait(
   if (host.status === "denied") return "denied";
   if (host.status === "offline") return "offline";
   if (host.status === "stale") return "reconnecting";
-  // A host that cannot take patches any more needs someone who can update it.
-  if (!canEditBotHost(host)) return "denied";
+  if (!canEditBotHost(host)) return "outdated";
   const sent = progress?.retry.some(
     (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
   );
@@ -704,6 +698,8 @@ export function botRepairStatusText(wait: BotRepairWait, resolve: MessageResolve
       );
     case "denied":
       return resolve(msg({ context: "Bot link repair status" })`No access · link not ended`);
+    case "outdated":
+      return resolve(msg({ context: "Bot link repair status" })`Needs update · link not ended`);
     case "missing":
       return resolve(msg({ context: "Bot link repair status" })`Not in this view · link not ended`);
     case "lost":
@@ -746,17 +742,41 @@ export function botRepairFooterText(
             ),
           );
     case "denied":
-      return resolve(
-        msg(
-          "You cannot edit this Bot on this environment. Its value stays the same and it stays linked. Tap Retry if your access is restored, or ask someone with access to end the link.",
-        ),
-      );
+      return saved
+        ? resolve(
+            msg(
+              "You cannot edit this Bot on this environment. Its value stays the same and it stays linked. Tap Retry if your access is restored, or ask someone with access to end the link.",
+            ),
+          )
+        : resolve(
+            msg(
+              "You cannot edit this Bot on this environment. Its value stays the same and it stays linked. Ask someone with access to end the link.",
+            ),
+          );
+    case "outdated":
+      return saved
+        ? resolve(
+            msg(
+              "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Tap Retry after it is updated.",
+            ),
+          )
+        : resolve(
+            msg(
+              "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Update it, then refresh the review to end its link in this save.",
+            ),
+          );
     case "missing":
-      return resolve(
-        msg(
-          "Not in this view. Its value stays the same and its link has not ended. Show it in Settings, then tap Retry.",
-        ),
-      );
+      return saved
+        ? resolve(
+            msg(
+              "Not in this view. Its value stays the same and its link has not ended. Show it in Settings, then tap Retry.",
+            ),
+          )
+        : resolve(
+            msg(
+              "Not in this view. Its value stays the same and its link has not ended. Show it in Settings, then refresh the review to end its link in this save.",
+            ),
+          );
     case "lost":
       return resolve(
         msg(

@@ -1,4 +1,5 @@
 import {
+  missingBotReviewHosts,
   saveBotConfiguration,
   type BotConfigurationDraft,
   type BotConfigurationHost,
@@ -14,7 +15,6 @@ import {
   hasBotConfigurationEdits,
   isBotReviewOutdated,
   rebaseBotConfigurationDraft,
-  unseenBotReviewHosts,
   type FrozenBotReview,
 } from "./botConfigure.logic.ts";
 
@@ -122,7 +122,7 @@ export async function runBotConfigureSave(
   if (session?.frozen == null || session.saving || blocked) return "skipped";
   const { frozen, progress, draft } = session;
   if (progress === null && isBotReviewOutdated(frozen, draft, hosts)) return "skipped";
-  if (unseenBotReviewHosts(frozen.review, progress, hosts).length > 0) return "skipped";
+  if (missingBotReviewHosts(frozen.review, progress, hosts).length > 0) return "skipped";
   setBotConfigureSession(logicalBotId, { ...session, saving: true, failure: null });
   const owned = () => {
     const current = sessions.get(logicalBotId);

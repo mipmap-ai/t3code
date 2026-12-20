@@ -3,6 +3,7 @@ import {
   botHostKey,
   createBotConfigurationDraft,
   editBotField,
+  missingBotReviewHosts,
   type BotConfigurationHost,
   type BotConfigurationPatch,
   type BotFieldLinks,
@@ -46,7 +47,6 @@ import {
   rebaseBotConfigurationDraft,
   toggleBotSelection,
   unavailableBotSelection,
-  unseenBotReviewHosts,
 } from "./botConfigure.logic.ts";
 import {
   hasUnsavedBotConfiguration,
@@ -636,7 +636,7 @@ describe("Settings scope", () => {
     };
 
     expect(isBotReviewOutdated(frozen, draft, narrow)).toBe(true);
-    expect(unseenBotReviewHosts(frozen.review, null, narrow)).toEqual([key(envB)]);
+    expect(missingBotReviewHosts(frozen.review, null, narrow)).toEqual([key(envB)]);
     expect(await runBotConfigureSave(id, narrow, record, counter(), String, false)).toBe("skipped");
     expect(sent).toEqual([]);
 
@@ -701,7 +701,7 @@ describe("Settings scope", () => {
       false,
     );
     const progress = readBotConfigureSession(id)!.progress!;
-    expect(unseenBotReviewHosts(frozen.review, progress, narrow)).toEqual([key(envB)]);
+    expect(missingBotReviewHosts(frozen.review, progress, narrow)).toEqual([key(envB)]);
 
     const retried: BotConfigurationPatch[] = [];
     const record = async (patch: BotConfigurationPatch) => {
@@ -842,6 +842,7 @@ describe("clearing text fields", () => {
   it("keeps an empty box over differing values untouched and clears only on request", () => {
     expect(botTextInput("description", "", true)).toBeNull();
     expect(botTextInput("limitMinutes", "", true)).toBeNull();
+    expect(botTextInput("limitMinutes", "  ", true)).toBeNull();
     expect(botTextInput("description", "", false)).toEqual({ value: "" });
     expect(botTextInput("limitMinutes", "", false)).toEqual({ value: undefined });
     expect(botTextInput("limitMinutes", "15", true)).toEqual({ value: 15 });
@@ -884,7 +885,7 @@ describe("pending link repairs", () => {
       counter(),
     ).review;
 
-  it("never calls a view-only or denied installation offline", () => {
+  it("never calls a view-only, denied or outdated installation offline", () => {
     const hosts = linked("denied");
     expect([...deferredBotHostKeys(deferredReview(hosts), null)]).toEqual([key(envC)]);
     expect(botRepairWait(key(envC), hosts, null)).toBe("denied");
@@ -892,12 +893,15 @@ describe("pending link repairs", () => {
       expect(botRepairFooterText("denied", saved, m)).not.toMatch(/offline|reconnect/i);
     expect(botRepairStatusText("denied", m)).not.toMatch(/offline|reconnect/i);
     expect(botRepairFooterText("offline", true, m)).toMatch(/^Offline\./);
-    // Live but unable to take patches reads as no access too.
+    // Live but too old to take patches needs an update, not access.
     const old = [
       ...hosts.slice(0, 2),
       { ...host(envC, { links: { instructions: "g1" } }), configPatchVersion: undefined },
     ];
-    expect(botRepairWait(key(envC), old, null)).toBe("denied");
+    expect(botRepairWait(key(envC), old, null)).toBe("outdated");
+    expect(botRepairStatusText("outdated", m)).not.toBe(botRepairStatusText("denied", m));
+    for (const saved of [false, true])
+      expect(botRepairFooterText("outdated", saved, m)).not.toMatch(/permission|access|offline/i);
   });
 
   it("tells offline, reconnecting, back, lost reply and out of view apart", async () => {
@@ -940,13 +944,26 @@ describe("pending link repairs", () => {
     expect(botRepairWait(key(envC), back, lost)).toBe("lost");
     // Offline again after the lost reply: it needs to reconnect before Retry can resend.
     expect(botRepairWait(key(envC), offline, lost)).toBe("offline");
-    const waits = ["lost", "ready", "offline", "reconnecting", "denied", "missing"] as const;
+    const waits = [
+      "lost",
+      "ready",
+      "offline",
+      "reconnecting",
+      "denied",
+      "outdated",
+      "missing",
+    ] as const;
     const copy = waits.flatMap((wait) => [
       botRepairStatusText(wait, m),
       botRepairFooterText(wait, false, m),
       botRepairFooterText(wait, true, m),
     ]);
     for (const text of copy) expect(text).not.toMatch(/automatic|by itself|when it reconnects/i);
+    // Retry only exists once a save has run.
+    for (const wait of ["denied", "outdated", "missing"] as const) {
+      expect(botRepairFooterText(wait, false, m)).not.toMatch(/retry/i);
+      expect(botRepairFooterText(wait, true, m)).toMatch(/retry/i);
+    }
     setBotConfigureSession(id, null);
   });
 });
