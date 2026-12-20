@@ -9,7 +9,10 @@ import type { SettingsRoutes } from "../../../routes.ts";
 import { GroupedRow, GroupedSection } from "../../../ui/Grouped.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useTheme } from "../../../ui/theme.ts";
-import { Note, SettingsPage, TextBlock } from "../controls.tsx";
+import { ActionRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
+import { confirmBotRemoval } from "./BotChangeScreen.tsx";
+import { botInstallationRevision } from "./botChanges.logic.ts";
+import { useBotChangeHosts } from "./botChanges.ts";
 import { BotInstallationActions } from "../ScheduledTasksScreen.tsx";
 import {
   CardBody,
@@ -53,6 +56,9 @@ export function BotOverviewScreen() {
   const loading = loadingBotFleetHosts(view);
   const labelOf = environmentLabelLookup(environments);
   const row = rows.find((entry) => entry.logicalBotId === logicalBotId);
+  const changeHosts = useBotChangeHosts(
+    (row?.health.installations ?? []).map((installation) => installation.environmentId),
+  );
   if (row === undefined) {
     return (
       <SettingsPage>
@@ -79,6 +85,20 @@ export function BotOverviewScreen() {
   const installations = health.installations.toSorted((left, right) =>
     labelOf(left.environmentId).localeCompare(labelOf(right.environmentId), locale),
   );
+  // Every scoped installation by its live revision, or null when any host cannot take it now.
+  const refs = installations.map((installation) => {
+    const host = changeHosts.find(
+      (entry) => entry.destination.environmentId === installation.environmentId,
+    );
+    const revision =
+      host?.destination.connected === true && host.destination.canMutate
+        ? botInstallationRevision(host.catalog, installation.botId)
+        : null;
+    return revision === null
+      ? null
+      : { environmentId: installation.environmentId, botId: installation.botId, revision };
+  });
+  const removable = refs.every((ref) => ref !== null) ? refs.filter((ref) => ref !== null) : null;
 
   return (
     <SettingsPage>
@@ -221,11 +241,48 @@ export function BotOverviewScreen() {
                 environmentId={installation.environmentId}
                 botId={installation.botId}
                 now={now}
+                logicalBotId={logicalBotId}
+                environmentLabel={label}
+                otherLabels={installations
+                  .filter((other) => other.environmentId !== installation.environmentId)
+                  .map((other) => labelOf(other.environmentId))}
               />
             )}
           </GroupedSection>
         );
       })}
+      {installations.length > 1 ? (
+        <GroupedSection
+          footer={
+            removable === null
+              ? m(
+                  msg(
+                    "To remove it everywhere, every environment here must be online, up to date and let you change Bots.",
+                  ),
+                )
+              : m(msg("Only the environments listed here are changed."))
+          }
+        >
+          <ActionRow
+            icon="trash"
+            title={m(msg`Remove from all ${{ count: installations.length }} environments`)}
+            disabled={removable === null}
+            onPress={() => {
+              if (removable === null) return;
+              void confirmBotRemoval({
+                navigation,
+                resolve: m,
+                logicalBotId,
+                name: row.name,
+                installations: removable,
+                labels: removable.map((entry) => labelOf(entry.environmentId)),
+                keeping: [],
+                destinations: changeHosts.map((host) => host.destination),
+              });
+            }}
+          />
+        </GroupedSection>
+      ) : null}
     </SettingsPage>
   );
 }

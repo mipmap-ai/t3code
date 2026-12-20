@@ -1,0 +1,292 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  botMutationDestination,
+  botMutationView,
+  planBotMutation,
+  runBotMutationPlan,
+  startBotMutationProgress,
+  type BotMutationCredentials,
+  type BotMutationDestination,
+  type BotMutationPlanIssue,
+  type BotMutationRequest,
+  type BotMutationView,
+} from "@t3tools/client-runtime/bot-mutations";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  ScheduledTaskId,
+  type BotMutationInput,
+  type EnvironmentId,
+  type ScheduledTaskListResult,
+} from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
+import { useEffect } from "react";
+
+import { randomUUID, t3Platform } from "../../../platform/native.ts";
+import { environmentPresentations } from "../../../state/environments.ts";
+import { appAtomRegistry } from "../../../state/registry.ts";
+import { serverEnvironment } from "../../../state/server.ts";
+import {
+  BOT_CHANGES_FILE,
+  decodeBotChangesFile,
+  encodeBotChangesFile,
+  type BotChange,
+} from "./botChanges.logic.ts";
+
+/** Unfinished reviewed changes by plan ID, mirrored to one atomic cache file. */
+const changesAtom = Atom.make<ReadonlyMap<string, BotChange>>(new Map()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:bot-changes"),
+);
+/** Changes that finished this session; kept in memory only, so their screen can show the result. */
+const finishedAtom = Atom.make<ReadonlyMap<string, BotChange>>(new Map()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:bot-changes-finished"),
+);
+const runningAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:bot-changes-running"),
+);
+/** Signing credentials stay in memory for the session that planned them; never written. */
+const credentialsByPlan = new Map<string, BotMutationCredentials>();
+
+let loaded: Promise<void> | undefined;
+
+/** Reads saved changes once. Nothing is sent: a recovered change waits for an explicit retry. */
+export function loadBotChanges(): Promise<void> {
+  loaded ??= t3Platform()
+    .readCacheFile(BOT_CHANGES_FILE)
+    .catch(() => undefined)
+    .then((raw) => {
+      const restored = decodeBotChangesFile(raw);
+      if (restored.length === 0) return;
+      const next = new Map(appAtomRegistry.get(changesAtom));
+      for (const change of restored) if (!next.has(change.planId)) next.set(change.planId, change);
+      appAtomRegistry.set(changesAtom, next);
+    });
+  return loaded;
+}
+
+let writes: Promise<void> = Promise.resolve();
+
+/** Serialized, and each write takes the newest state, so the file never moves backwards. */
+function writeChanges(): Promise<void> {
+  const write = writes
+    .catch(() => undefined)
+    .then(() =>
+      t3Platform().writeCacheFile(
+        BOT_CHANGES_FILE,
+        encodeBotChangesFile(appAtomRegistry.get(changesAtom).values()),
+      ),
+    );
+  writes = write;
+  return write;
+}
+
+function setChange(change: BotChange): void {
+  const next = new Map(appAtomRegistry.get(changesAtom));
+  next.set(change.planId, change);
+  appAtomRegistry.set(changesAtom, next);
+}
+
+async function putChange(change: BotChange): Promise<void> {
+  await loadBotChanges();
+  setChange(change);
+  await writeChanges();
+}
+
+async function dropChange(planId: string, finished?: BotChange): Promise<void> {
+  await loadBotChanges();
+  const next = new Map(appAtomRegistry.get(changesAtom));
+  next.delete(planId);
+  appAtomRegistry.set(changesAtom, next);
+  credentialsByPlan.delete(planId);
+  if (finished !== undefined) {
+    const done = new Map(appAtomRegistry.get(finishedAtom));
+    done.set(planId, finished);
+    appAtomRegistry.set(finishedAtom, done);
+  }
+  await writeChanges();
+}
+
+function setRunning(planId: string, running: boolean): void {
+  const next = new Set(appAtomRegistry.get(runningAtom));
+  if (running) next.add(planId);
+  else next.delete(planId);
+  appAtomRegistry.set(runningAtom, next);
+}
+
+async function send(environmentId: EnvironmentId, input: BotMutationInput) {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    serverEnvironment.mutateBot,
+    { environmentId, input },
+    { reportFailure: false },
+  );
+  // Unknown outcome: the runner keeps the step sent and resends the same operation next time.
+  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  return result.value;
+}
+
+export type BotChangeRun =
+  | { readonly kind: "ran"; readonly change: BotChange; readonly view: BotMutationView }
+  | { readonly kind: "busy" }
+  /** Progress could not be written, so nothing more was sent. */
+  | { readonly kind: "storage"; readonly change: BotChange | null }
+  | { readonly kind: "issues"; readonly issues: readonly BotMutationPlanIssue[] };
+
+async function run(
+  change: BotChange,
+  destinations: readonly BotMutationDestination[],
+): Promise<BotChangeRun> {
+  if (appAtomRegistry.get(runningAtom).has(change.planId)) return { kind: "busy" };
+  setRunning(change.planId, true);
+  try {
+    const { progress, saved } = await runBotMutationPlan(change.progress, {
+      send,
+      destinations,
+      credentials: credentialsByPlan.get(change.planId) ?? new Map(),
+      persist: (next) => putChange({ ...change, progress: next }),
+    });
+    const next = { ...change, progress };
+    if (!saved) {
+      setChange(next);
+      return { kind: "storage", change: next };
+    }
+    const view = botMutationView(progress, destinations, credentialsByPlan.get(change.planId));
+    if (view.complete) await dropChange(change.planId, next).catch(() => undefined);
+    else setChange(next);
+    return { kind: "ran", change: next, view };
+  } finally {
+    setRunning(change.planId, false);
+  }
+}
+
+/**
+ * Plans a reviewed request with fresh IDs, writes it before anything is sent, then sends what the
+ * destinations allow. `newTriggerId` lets an editor keep its own draft IDs for created triggers.
+ */
+export async function submitBotChange(input: {
+  readonly request: Omit<BotMutationRequest, "planId">;
+  readonly label: string;
+  readonly destinations: readonly BotMutationDestination[];
+  readonly newTriggerId?: () => ScheduledTaskId;
+}): Promise<BotChangeRun> {
+  const planId = randomUUID();
+  const planned = planBotMutation(
+    { ...input.request, planId },
+    {
+      newOperationId: () => randomUUID(),
+      newTriggerId: input.newTriggerId ?? (() => ScheduledTaskId.make(randomUUID())),
+    },
+  );
+  if (!planned.ok) return { kind: "issues", issues: planned.issues };
+  if (planned.credentials.size > 0) credentialsByPlan.set(planId, planned.credentials);
+  const change: BotChange = {
+    planId,
+    label: input.label,
+    createdAt: Date.now(),
+    progress: startBotMutationProgress(planned.plan),
+  };
+  try {
+    await putChange(change);
+  } catch {
+    await dropChange(planId).catch(() => undefined);
+    return { kind: "storage", change: null };
+  }
+  return run(change, input.destinations);
+}
+
+/** Resends only unresolved steps, with their own operations, against the destinations known now. */
+export async function retryBotChange(
+  planId: string,
+  destinations: readonly BotMutationDestination[],
+): Promise<BotChangeRun> {
+  await loadBotChanges();
+  const change = appAtomRegistry.get(changesAtom).get(planId);
+  if (change === undefined) return { kind: "storage", change: null };
+  return run(change, destinations);
+}
+
+/** The change a run left behind and how it stands, when it was planned at all. */
+export function botChangeRunState(
+  outcome: BotChangeRun,
+  destinations: readonly BotMutationDestination[],
+): { readonly change: BotChange; readonly view: BotMutationView } | null {
+  if (outcome.kind === "ran") return { change: outcome.change, view: outcome.view };
+  if (outcome.kind !== "storage" || outcome.change === null) return null;
+  const { change } = outcome;
+  return {
+    change,
+    view: botMutationView(change.progress, destinations, credentialsByPlan.get(change.planId)),
+  };
+}
+
+/** Forgets a change on this device. Whatever a host already applied stays applied. */
+export function discardBotChange(planId: string): Promise<void> {
+  const done = new Map(appAtomRegistry.get(finishedAtom));
+  if (done.delete(planId)) appAtomRegistry.set(finishedAtom, done);
+  return dropChange(planId);
+}
+
+export function readBotChange(planId: string): BotChange | null {
+  return appAtomRegistry.get(changesAtom).get(planId) ?? null;
+}
+
+export function useBotChanges(): ReadonlyMap<string, BotChange> {
+  useEffect(() => {
+    void loadBotChanges();
+  }, []);
+  return useAtomValue(changesAtom);
+}
+
+export function useBotChange(planId: string): {
+  readonly change: BotChange | null;
+  readonly finished: boolean;
+  readonly running: boolean;
+} {
+  const changes = useBotChanges();
+  const finished = useAtomValue(finishedAtom);
+  const running = useAtomValue(runningAtom);
+  const open = changes.get(planId);
+  const done = finished.get(planId);
+  return {
+    change: open ?? done ?? null,
+    finished: open === undefined && done !== undefined,
+    running: running.has(planId),
+  };
+}
+
+export interface BotChangeHost {
+  readonly destination: BotMutationDestination;
+  /** The host's live catalog, or null until it loads. */
+  readonly catalog: ScheduledTaskListResult | null;
+}
+
+const changeHosts = Atom.family((key: string) =>
+  Atom.make((get): readonly BotChangeHost[] =>
+    (key === "" ? [] : (key.split("\n") as EnvironmentId[])).map((environmentId) => {
+      const result = get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+      const catalog = result._tag === "Success" ? result.value : null;
+      return {
+        destination: botMutationDestination({
+          environmentId,
+          connected:
+            get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected",
+          canMutate: get(serverEnvironment.mutateBot.permissionAtom(environmentId)),
+          catalog: catalog ?? undefined,
+        }),
+        catalog,
+      };
+    }),
+  ).pipe(Atom.withLabel(`nitro:bot-change-hosts:${key}`)),
+);
+
+/**
+ * Live connection, grant, feature version and catalog for the given hosts. Pass only hosts in the
+ * current Settings scope: anything left out is held as unavailable and never sent.
+ */
+export function useBotChangeHosts(
+  environmentIds: readonly EnvironmentId[],
+): readonly BotChangeHost[] {
+  return useAtomValue(changeHosts([...new Set(environmentIds)].toSorted().join("\n")));
+}

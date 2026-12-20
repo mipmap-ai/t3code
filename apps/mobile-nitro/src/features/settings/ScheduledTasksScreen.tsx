@@ -30,6 +30,11 @@ import {
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  botMutationDestination,
+  type BotMutationDestination,
+  type BotTriggerChange,
+} from "@t3tools/client-runtime/bot-mutations";
 import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import type { UltraBot, BotCommand, BotRun } from "@t3tools/contracts";
 import { randomUUID } from "../../platform/native.ts";
@@ -63,6 +68,7 @@ import {
   normalizeBotMcpToolName,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
+  ScheduledTaskId,
   trimAsciiWhitespace,
   type EnvironmentId,
   type ScheduledTask,
@@ -135,6 +141,24 @@ import {
   type ParsedBotSettingsTarget,
 } from "./botSettingsNavigation.ts";
 import { BotTriggerForm, WebhookScheduleDetails } from "./BotTriggerScreen.tsx";
+import { botChangeRunNotice, confirmBotRemoval } from "./bots/BotChangeScreen.tsx";
+import {
+  botChangeRunState,
+  discardBotChange,
+  retryBotChange,
+  submitBotChange,
+  type BotChangeRun,
+} from "./bots/botChanges.ts";
+import {
+  applyBotTriggerChangeResult,
+  botChangeRefusal,
+  botChangeSettled,
+  botInstallationRevision,
+  botMutationsSupported,
+  guardedTriggerChanges,
+  queuedTriggerIds,
+  type BotTriggerSubmission,
+} from "./bots/botChanges.logic.ts";
 import { ActionRow, Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
@@ -355,12 +379,15 @@ function MobileBot({
   allowed,
   onEdit,
   onTrigger,
+  onRemove,
 }: {
   environmentId: EnvironmentId;
   bot: UltraBot;
   allowed: boolean;
   onEdit: () => void;
   onTrigger: () => void;
+  /** Removes this installation by revision on hosts that take reviewed changes; confirms itself. */
+  onRemove?: (() => void) | undefined;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -477,9 +504,15 @@ function MobileBot({
             icon="bolt"
             title={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
             disabled={!allowed || busy}
-            onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
+            onPress={() =>
+              onRemove !== undefined
+                ? onRemove()
+                : confirm
+                  ? void act({ type: "delete", id: bot.id })
+                  : setConfirm(true)
+            }
           />
-          {confirm ? (
+          {confirm && onRemove === undefined ? (
             <ActionRow
               icon="bolt"
               title={m(msg("Cancel"))}
@@ -546,12 +579,15 @@ function TaskRow(props: {
   readonly ownerPaused?: boolean;
   readonly canOperate: boolean;
   readonly onEdit: () => void;
+  /** Deletes through a reviewed step by revision instead of the older unconditional delete. */
+  readonly onDelete?: (() => Promise<void>) | undefined;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
   const { environmentId, task, canOperate } = props;
   const act = async (action: "run" | "toggle" | "delete") => {
+    if (action === "delete" && props.onDelete) return props.onDelete();
     const input = { id: task.id };
     const outcome =
       action === "run"
@@ -646,12 +682,17 @@ export function BotInstallationActions(props: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
   readonly now: number;
+  readonly logicalBotId: string;
+  readonly environmentLabel: string;
+  /** Labels of this Bot's other installations in scope, which a removal here keeps. */
+  readonly otherLabels: readonly string[];
 }) {
   const m = useMessages();
   const navigation = useNavigation<Navigation>();
   const { environmentId } = props;
   const result = useAtomValue(tasksAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canMutate = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
   // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
   const data = result._tag === "Success" ? result.value : null;
   if (data === null) {
@@ -677,12 +718,68 @@ export function BotInstallationActions(props: {
     );
   }
   const triggers = data.tasks.filter((task) => task.botId === bot.id);
+  const revision = botInstallationRevision(data, bot.id);
+  const guardedDelete = (task: ScheduledTask) => {
+    const expectedRevision = task.revision;
+    if (!canMutate || !botMutationsSupported(data) || expectedRevision === undefined)
+      return undefined;
+    return async () => {
+      const destinations = [
+        botMutationDestination({ environmentId, connected: true, canMutate, catalog: data }),
+      ];
+      const outcome = await submitBotChange({
+        request: {
+          logicalBotId: props.logicalBotId,
+          hosts: [
+            {
+              kind: "triggers",
+              environmentId,
+              botId: bot.id,
+              ...(bot.cloudMode === undefined ? {} : { cloudMode: bot.cloudMode }),
+              changes: [{ type: "delete", triggerId: task.id, expectedRevision }],
+            },
+          ],
+        },
+        label: bot.name,
+        destinations,
+      });
+      const state = botChangeRunState(outcome, destinations);
+      if (state?.view.complete) return;
+      const refusal = state === null ? null : botChangeRefusal(state.view, m);
+      // A refusal is final for this plan; an unanswered delete stays listed for retry.
+      if (state !== null && refusal !== null && botChangeSettled(state.view))
+        await discardBotChange(state.change.planId).catch(() => undefined);
+      void showAlert(m(msg("Could not delete task")), refusal ?? botChangeRunNotice(outcome, m));
+    };
+  };
+  const guardedRemove =
+    revision === null || !canMutate
+      ? undefined
+      : () =>
+          void confirmBotRemoval({
+            navigation,
+            resolve: m,
+            logicalBotId: props.logicalBotId,
+            name: bot.name,
+            installations: [{ environmentId, botId: bot.id, revision }],
+            labels: [props.environmentLabel],
+            keeping: props.otherLabels,
+            destinations: [
+              botMutationDestination({
+                environmentId,
+                connected: true,
+                canMutate,
+                catalog: data,
+              }),
+            ],
+          });
   return (
     <View>
       <MobileBot
         bot={bot}
         environmentId={environmentId}
         allowed={canOperate}
+        onRemove={guardedRemove}
         onEdit={() =>
           navigation.push("ScheduledTask", {
             environmentId,
@@ -710,6 +807,7 @@ export function BotInstallationActions(props: {
             now={props.now}
             ownerPaused={!bot.enabled}
             canOperate={canOperate}
+            onDelete={guardedDelete(task)}
             onEdit={() =>
               navigation.push("ScheduledTask", { environmentId, taskId: task.id, botId: bot.id })
             }
@@ -820,11 +918,19 @@ export function ScheduledTaskScreen() {
             const botTriggerBaselines = Object.fromEntries(
               loadedTriggers.map((entry) => [entry.id, entry]),
             );
+            const botTriggerRevisions = Object.fromEntries(
+              data.tasks.flatMap((entry) =>
+                entry.botId === bot.id && entry.revision !== undefined
+                  ? [[entry.id, entry.revision] as const]
+                  : [],
+              ),
+            );
             return {
               botDraftId: bot.id,
               botBaseline: bot,
               botTriggers: loadedTriggers,
               botTriggerBaselines,
+              botTriggerRevisions,
               removedBotTriggerIds: [],
               botSaveFailure: null,
               botTriggerErrors: undefined,
@@ -1096,6 +1202,14 @@ function ScheduledTaskEditor(props: {
   const botBlocked =
     (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
+  const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  // Exact-host trigger edits go through reviewed steps when the host can take them.
+  const guardedTriggerHost = botMutationsSupported(tasksData) && canMutateBots;
+  const standalonePendingRef = useRef<{
+    readonly planId: string;
+    readonly signature: string;
+  } | null>(null);
+  const standaloneRevisionRef = useRef<number | null>(null);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const [customSkillInput, setCustomSkillInput] = useState("");
   const [skillInputRevision, setSkillInputRevision] = useState(0);
@@ -1220,6 +1334,144 @@ function ScheduledTaskEditor(props: {
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
 
+  const guardedDestinations = (envId: EnvironmentId): readonly BotMutationDestination[] => [
+    botMutationDestination({
+      environmentId: envId,
+      connected: !environmentUnavailable,
+      canMutate: canMutateBots,
+      catalog: tasksData ?? undefined,
+    }),
+  ];
+
+  /**
+   * Applies a reviewed run to the editor draft. Refusals are shown on their triggers and the plan
+   * is forgotten; unanswered steps keep the plan so the next save resends only those.
+   */
+  const settleGuardedTriggerRun = async (
+    outcome: BotChangeRun,
+    destinations: readonly BotMutationDestination[],
+    submissions: Readonly<Record<string, BotTriggerSubmission>>,
+  ): Promise<boolean> => {
+    const state = botChangeRunState(outcome, destinations);
+    const host = state?.change.progress.plan.hosts[0];
+    if (state === null || host === undefined) {
+      void showAlert(m(msg("Trigger")), botChangeRunNotice(outcome, m));
+      return false;
+    }
+    const steps =
+      state.view.hosts.find((entry) => entry.environmentId === host.environmentId)?.steps ?? [];
+    const applied = applyBotTriggerChangeResult(
+      readScheduledTaskEditorSession(sessionKey)?.draft ?? draft,
+      state.change.planId,
+      host,
+      steps,
+      submissions,
+      m,
+    );
+    updateDraft(() => applied.draft);
+    if (applied.unresolved === 0 && botChangeSettled(state.view) && !state.view.complete)
+      await discardBotChange(state.change.planId).catch(() => undefined);
+    if (outcome.kind === "storage") {
+      void showAlert(m(msg("Partial save")), botChangeRunNotice(outcome, m));
+      return false;
+    }
+    if (applied.refused > 0 || applied.unresolved > 0) {
+      void showAlert(
+        m(msg("Partial save")),
+        applied.draft.botSaveFailure ?? botChangeRunNotice(outcome, m),
+      );
+      return false;
+    }
+    return true;
+  };
+
+  /**
+   * One trigger through a reviewed step, by the revision this editor opened on. An unanswered
+   * step is resent before anything newer, so a save never lands twice.
+   */
+  const saveStandaloneGuarded = async (input: {
+    readonly bot: UltraBot;
+    readonly trigger: BotTriggerDraft;
+    readonly title: string;
+    readonly schedule: ScheduledTaskUpsertInput["schedule"];
+  }) => {
+    const destinations = guardedDestinations(environmentId);
+    const signature = botTriggerDraftSignature(input.trigger);
+    let revision = standaloneRevisionRef.current ?? draft.task?.revision ?? null;
+    const stop = (message: string) => {
+      submissionPending.current = false;
+      setSaving(false);
+      void showAlert(m(msg("Trigger")), message);
+    };
+    const close = () => {
+      setSaving(false);
+      finishSaveAndClose();
+    };
+    submissionPending.current = true;
+    setSaving(true);
+    const pending = standalonePendingRef.current;
+    if (pending !== null) {
+      const retried = await retryBotChange(pending.planId, destinations);
+      const state = botChangeRunState(retried, destinations);
+      const step = state?.view.hosts[0]?.steps[0]?.state;
+      if (state === null || step === undefined || retried.kind === "storage")
+        return stop(botChangeRunNotice(retried, m));
+      if (step.kind === "pending" || step.kind === "uncertain")
+        return stop(botChangeRunNotice(retried, m));
+      standalonePendingRef.current = null;
+      if (step.kind !== "applied") {
+        await discardBotChange(pending.planId).catch(() => undefined);
+        return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(retried, m));
+      }
+      revision = step.result.triggerRevision ?? revision;
+      standaloneRevisionRef.current = revision;
+      if (pending.signature === signature) return close();
+    }
+    const definition = {
+      title: input.title,
+      prompt: input.trigger.assignment.trim(),
+      enabled: input.trigger.enabled,
+      schedule: input.schedule,
+    };
+    const change: BotTriggerChange =
+      revision === null
+        ? { type: "create", trigger: definition, match: input.trigger.id }
+        : {
+            type: "update",
+            triggerId: input.trigger.id,
+            expectedRevision: revision,
+            trigger: definition,
+          };
+    const outcome = await submitBotChange({
+      request: {
+        logicalBotId: input.bot.id,
+        hosts: [
+          {
+            kind: "triggers",
+            environmentId,
+            botId: input.bot.id,
+            ...(input.bot.cloudMode === undefined ? {} : { cloudMode: input.bot.cloudMode }),
+            changes: [change],
+          },
+        ],
+      },
+      label: input.bot.name,
+      destinations,
+      newTriggerId: queuedTriggerIds([input.trigger.id], () => ScheduledTaskId.make(randomUUID())),
+    });
+    const state = botChangeRunState(outcome, destinations);
+    const step = state?.view.hosts[0]?.steps[0]?.state;
+    if (state === null || step === undefined) return stop(botChangeRunNotice(outcome, m));
+    if (step.kind === "applied" && outcome.kind === "ran") return close();
+    if (step.kind === "pending" || step.kind === "uncertain" || outcome.kind === "storage") {
+      standalonePendingRef.current = { planId: state.change.planId, signature };
+      return stop(botChangeRunNotice(outcome, m));
+    }
+    if (step.kind === "applied") return close();
+    await discardBotChange(state.change.planId).catch(() => undefined);
+    return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(outcome, m));
+  };
+
   const saveStandaloneTrigger = async (triggerDraft: BotTriggerDraft) => {
     if (
       !triggerBotId ||
@@ -1311,6 +1563,19 @@ function ScheduledTaskEditor(props: {
     });
     if (!triggerInput) {
       void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    if (
+      guardedTriggerHost &&
+      ownerBot !== undefined &&
+      (draft.task === null || draft.task.revision !== undefined)
+    ) {
+      await saveStandaloneGuarded({
+        bot: ownerBot,
+        trigger: triggerToBuild,
+        title: resolvedTitle,
+        schedule: triggerInput.schedule,
+      });
       return;
     }
     submissionPending.current = true;
@@ -1466,6 +1731,90 @@ function ScheduledTaskEditor(props: {
           title: resolvedTitle,
           input: triggerInput,
         });
+      }
+      const guarded =
+        currentDraft.bot !== null && guardedTriggerHost
+          ? guardedTriggerChanges({
+              triggers: preparedTriggers.map((prepared) => ({
+                trigger: prepared.draft,
+                title: prepared.title,
+                schedule: prepared.input.schedule,
+              })),
+              removed: currentDraft.removedBotTriggerIds ?? [],
+              revisions: currentDraft.botTriggerRevisions ?? {},
+            })
+          : null;
+      if (guarded !== null) {
+        submissionPending.current = true;
+        setSaving(true);
+        const finish = (closed: boolean) => {
+          submissionPending.current = false;
+          setSaving(false);
+          if (closed) finishSaveAndClose();
+        };
+        const destinations = guardedDestinations(currentEnvId);
+        const pendingChange = currentDraft.botPendingChange;
+        if (pendingChange) {
+          // Resend only what is still unanswered; a fully answered plan lets this save continue.
+          const retried = await retryBotChange(pendingChange.planId, destinations);
+          const settled = await settleGuardedTriggerRun(
+            retried,
+            destinations,
+            pendingChange.submissions,
+          );
+          finish(false);
+          if (settled) await save();
+          return;
+        }
+        if (isBotFieldsDirty(currentDraft.botBaseline, request.bot)) {
+          const saved = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+            environmentId: currentEnvId,
+            input: { type: "save", create: false, bot: request.bot },
+          });
+          if (saved._tag === "Failure") {
+            finish(false);
+            void showAlert(
+              m(msg("Bots")),
+              isAtomCommandInterrupted(saved)
+                ? m(msg("Save was interrupted."))
+                : String(squashAtomCommandFailure(saved)),
+            );
+            return;
+          }
+          updateDraft((prev) => ({
+            ...prev,
+            bot: request.bot,
+            botBaseline: request.bot,
+            botDraftId: request.bot.id,
+          }));
+        }
+        if (guarded.changes.length === 0) {
+          finish(true);
+          return;
+        }
+        const outcome = await submitBotChange({
+          request: {
+            logicalBotId: request.bot.id,
+            hosts: [
+              {
+                kind: "triggers",
+                environmentId: currentEnvId,
+                botId: request.bot.id,
+                ...(request.bot.cloudMode === undefined
+                  ? {}
+                  : { cloudMode: request.bot.cloudMode }),
+                changes: guarded.changes,
+              },
+            ],
+          },
+          label: request.bot.name,
+          destinations,
+          newTriggerId: queuedTriggerIds(guarded.createIds, () =>
+            ScheduledTaskId.make(randomUUID()),
+          ),
+        });
+        finish(await settleGuardedTriggerRun(outcome, destinations, guarded.submissions));
+        return;
       }
       submissionPending.current = true;
       setSaving(true);

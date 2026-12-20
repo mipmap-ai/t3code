@@ -46,6 +46,9 @@ import { BotConfigureReviewScreen } from "./bots/BotConfigureReviewScreen.tsx";
 import { BotConfigureScreen } from "./bots/BotConfigureScreen.tsx";
 import { botFieldLabel } from "./bots/botConfigure.logic.ts";
 import { BotOverviewScreen } from "./bots/BotOverviewScreen.tsx";
+import { BotChangeScreen } from "./bots/BotChangeScreen.tsx";
+import { BotNewReviewScreen } from "./bots/BotNewReviewScreen.tsx";
+import { BotNewScreen, BotNewTriggerScreen } from "./bots/BotNewScreen.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
@@ -96,6 +99,10 @@ const StandardBotOverviewScreen = standardSettings(BotOverviewScreen);
 const StandardBotConfigureScreen = standardSettings(BotConfigureScreen);
 const StandardBotConfigureFieldScreen = standardSettings(BotConfigureFieldScreen);
 const StandardBotConfigureReviewScreen = standardSettings(BotConfigureReviewScreen);
+const StandardBotNewScreen = standardSettings(BotNewScreen);
+const StandardBotNewTriggerScreen = standardSettings(BotNewTriggerScreen);
+const StandardBotNewReviewScreen = standardSettings(BotNewReviewScreen);
+const StandardBotChangeScreen = standardSettings(BotChangeScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
@@ -288,6 +295,31 @@ export function SettingsTab() {
         options={{ title: m(msg("Review changes")) }}
       />
       <SettingsStack.Screen
+        name="BotNew"
+        component={StandardBotNewScreen}
+        getId={({ params }) => `new-bot:${params.draftKey}`}
+        options={{ title: m(msg("New Bot")) }}
+      />
+      <SettingsStack.Screen
+        name="BotNewTrigger"
+        component={StandardBotNewTriggerScreen}
+        options={({ route }) => ({
+          title: route.params.triggerId === null ? m(msg("New trigger")) : m(msg("Edit trigger")),
+        })}
+      />
+      <SettingsStack.Screen
+        name="BotNewReview"
+        component={StandardBotNewReviewScreen}
+        getId={({ params }) => `new-bot-review:${params.draftKey}`}
+        options={{ title: m(msg("Review")) }}
+      />
+      <SettingsStack.Screen
+        name="BotChange"
+        component={StandardBotChangeScreen}
+        getId={({ params }) => `bot-change:${params.planId}`}
+        options={{ title: m(msg({ context: "progress of a saved Bot change" })`Bot changes`) }}
+      />
+      <SettingsStack.Screen
         name="ScheduledTasks"
         component={StandardScheduledTasksScreen}
         getId={() => "ScheduledTasks"}
@@ -325,7 +357,7 @@ export function SettingsTab() {
         name="ScheduledTaskTrigger"
         component={StandardScheduledTaskTriggerScreen}
         options={({ route }) => ({
-          title: route.params.index < 0 ? m(msg("New trigger")) : m(msg("Edit trigger")),
+          title: route.params.triggerId === null ? m(msg("New trigger")) : m(msg("Edit trigger")),
         })}
       />
       <SettingsStack.Screen

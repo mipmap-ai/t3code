@@ -150,6 +150,10 @@ export function selectedSettingsRowId(
     case "BotConfigure":
     case "BotConfigureField":
     case "BotConfigureReview":
+    case "BotNew":
+    case "BotNewTrigger":
+    case "BotNewReview":
+    case "BotChange":
       return "bots";
     case "ScheduledTasks":
       return "scheduled-tasks";

@@ -21,7 +21,7 @@ import {
   type BotRowState,
 } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
-import { chooseNewBotHost, type BotsNavigation } from "./botNavigation.ts";
+import { openNewBotDraft, type BotsNavigation } from "./botNavigation.ts";
 
 /** Every logical Bot in scope, one row each, searchable and filterable by health and host. */
 export function BotsManageScreen() {
@@ -104,7 +104,7 @@ export function BotsManageScreen() {
           : {
               actions: {
                 items: [{ id: "new", title: m(msg("New Bot")), systemImage: "plus" }],
-                onSelect: () => chooseNewBotHost(navigation, creatable, m),
+                onSelect: () => openNewBotDraft(navigation),
               },
             })}
       />
@@ -166,7 +166,7 @@ export function BotsManageScreen() {
               <ActionRow
                 icon="plus"
                 title={m(msg("New Bot"))}
-                onPress={() => chooseNewBotHost(navigation, creatable, m)}
+                onPress={() => openNewBotDraft(navigation)}
               />
             ) : null}
           </GroupedSection>

@@ -118,6 +118,7 @@ export function planNitroBotSettingsNavigation(input: {
       (route) =>
         route.name === "BotOverview" ||
         route.name === "BotsManage" ||
+        route.name === "BotChange" ||
         ((route.name === "BotConfigure" || route.name === "BotConfigureReview") &&
           input.hasUnsavedBotConfiguration !== true) ||
         (route.name === "ScheduledTask" &&

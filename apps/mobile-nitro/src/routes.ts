@@ -361,6 +361,13 @@ export type SettingsRoutes = {
   };
   BotConfigureField: { readonly logicalBotId: string; readonly field: UltraBotLinkableField };
   BotConfigureReview: { readonly logicalBotId: string };
+  /** A New Bot draft across environments, held in memory by `draftKey` until saved or discarded. */
+  BotNew: { readonly draftKey: string };
+  /** One trigger of a New Bot draft by stable ID, or null to add one. */
+  BotNewTrigger: { readonly draftKey: string; readonly triggerId: string | null };
+  BotNewReview: { readonly draftKey: string };
+  /** One reviewed change's per-environment, per-step progress, by plan ID. */
+  BotChange: { readonly planId: string };
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;

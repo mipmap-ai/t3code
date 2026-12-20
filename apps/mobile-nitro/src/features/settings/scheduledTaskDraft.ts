@@ -15,6 +15,7 @@ import {
   type UltraBot,
 } from "@t3tools/contracts";
 import { botTriggerDraftSignature, type RemovedBotTrigger } from "./botFormHelpers.ts";
+import type { BotPendingTriggerChange } from "./bots/botChanges.logic.ts";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import {
   resolveProjectSettings,
@@ -54,6 +55,10 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
   readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
   readonly botSaveFailure?: string | null | undefined;
   readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;
+  /** Each loaded trigger's host revision, so a guarded save names the version this editor opened. */
+  readonly botTriggerRevisions?: Readonly<Record<string, number>> | undefined;
+  /** A reviewed trigger change still waiting for answers; Save retries it before planning more. */
+  readonly botPendingChange?: BotPendingTriggerChange | null | undefined;
 };
 
 export type ScheduledTaskEditorSession = {

@@ -43,8 +43,9 @@ import {
   loadingBotFleetHosts,
   type BotRowState,
 } from "./botFleetPresentation.logic.ts";
+import { BotChangesSection } from "./BotChangeScreen.tsx";
 import { useBotFleet } from "./botFleetState.ts";
-import { chooseNewBotHost, type BotsNavigation } from "./botNavigation.ts";
+import { openNewBotDraft, type BotsNavigation } from "./botNavigation.ts";
 
 /** Settings → Bots: the Fleet across every host in scope, with an in-app target opening on top. */
 export function BotsScreen() {
@@ -121,6 +122,7 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
         {navBar}
         <SettingsPage>
           {props.banner}
+          <BotChangesSection />
           <Note>{m(msg("Connect an environment to view and create Bots."))}</Note>
         </SettingsPage>
       </View>
@@ -133,6 +135,7 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
         {navBar}
         <SettingsPage>
           {props.banner}
+          <BotChangesSection />
           <GroupedSection>
             <CardBody gap={6}>
               <Text fontSize={20} fontWeight="semibold" color={theme.foreground}>
@@ -152,7 +155,7 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
                 title={m(msg("New Bot"))}
                 onPress={() => {
                   props.onUserOpenEditor();
-                  chooseNewBotHost(navigation, creatable, m);
+                  openNewBotDraft(navigation);
                 }}
               />
             ) : null}
@@ -184,6 +187,7 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
       {navBar}
       <SettingsPage>
         {props.banner}
+        <BotChangesSection />
         <FleetWindowPicker window={window} />
 
         <GroupedSection title={m(msg("Run activity"))}>
