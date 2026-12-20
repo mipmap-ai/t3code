@@ -2,6 +2,7 @@ import {
   botHostKey,
   editBotField,
   missingBotReviewHosts,
+  revertBotField,
   reviewBotConfiguration,
   saveBotConfiguration,
   sharedBotValues,
@@ -32,6 +33,7 @@ import {
   defaultFieldScope,
   discardSummary,
   displayFieldValue,
+  hasKeptConfigureSession,
   heldRetryHosts,
   initialConfigureSelection,
   installationKeyLabel,
@@ -691,6 +693,37 @@ describe("Configure session handoffs", () => {
   it("refuses to replan while saving and allows it before anything is sent", () => {
     expect(canReviewAgain({ saving: false, progress: null })).toBe(true);
     expect(canReviewAgain({ saving: true, progress: null })).toBe(false);
+  });
+
+  it("keeps only staged, reviewed or saving work past a narrowed scope", () => {
+    const hosts = fleet();
+    const start = startConfigureSession(hosts);
+    const staged = editBotField(start.draft, "limitMinutes", 60, "once");
+    const review = reviewBotConfiguration(staged, hosts, ids());
+
+    // Clean Compare, a selection change, a reverted last edit and a released selection hold nothing.
+    expect(hasKeptConfigureSession(undefined)).toBe(false);
+    expect(hasKeptConfigureSession(start)).toBe(false);
+    expect(hasKeptConfigureSession({ ...start, stage: "compare" })).toBe(false);
+    expect(
+      hasKeptConfigureSession({
+        ...start,
+        draft: toggleConfigureHost(start.draft, hosts, key(envB)),
+      }),
+    ).toBe(false);
+    expect(
+      hasKeptConfigureSession({ ...start, draft: revertBotField(staged, "limitMinutes") }),
+    ).toBe(false);
+    expect(
+      hasKeptConfigureSession({ ...start, draft: releaseConfigureSelection(staged, hosts) }),
+    ).toBe(false);
+
+    expect(hasKeptConfigureSession({ ...start, draft: staged })).toBe(true);
+    expect(hasKeptConfigureSession({ ...start, draft: staged, stage: "compare" })).toBe(true);
+    const frozen = { ...start, draft: staged, stage: "review" as const, review };
+    expect(hasKeptConfigureSession(frozen)).toBe(true);
+    expect(hasKeptConfigureSession({ ...frozen, saving: true })).toBe(true);
+    expect(hasKeptConfigureSession({ ...frozen, progress: progress(false) })).toBe(true);
   });
 
   it("names a selected host that left by its environment", () => {

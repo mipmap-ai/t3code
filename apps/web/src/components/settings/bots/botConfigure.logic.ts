@@ -134,6 +134,20 @@ export function startConfigureSession(hosts: readonly BotConfigurationHost[]): C
   };
 }
 
+/**
+ * A session holding work that must outlive a narrowed scope: staged edits, a frozen review, or a
+ * save in flight or partly done. A clean Compare or selection holds nothing and can be dropped.
+ */
+export function hasKeptConfigureSession(session: ConfigureSession | undefined): boolean {
+  return (
+    session !== undefined &&
+    (session.saving ||
+      session.progress !== null ||
+      session.review !== null ||
+      Object.keys(session.draft.edits).length > 0)
+  );
+}
+
 /** A fresh base from live hosts that keeps the edits and selection, after an explicit refresh. */
 export function rebaseConfigureDraft(
   draft: BotConfigurationDraft,

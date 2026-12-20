@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { hasKeptConfigureSession, startConfigureSession } from "./bots/botConfigure.logic";
 import { configureDestinations, configureEntry } from "./botsSettings.logic";
 
 const laptop = EnvironmentId.make("laptop");
@@ -39,6 +40,17 @@ describe("Configure entry", () => {
     ).toEqual({ kind: "configure" });
     expect(configureEntry([installation(readOnly, false)], false)).toBeNull();
     expect(configureEntry([], false)).toBeNull();
+  });
+
+  it("treats a clean multi-host session like no session once the scope narrows", () => {
+    const clean = { ...startConfigureSession([]), stage: "compare" as const };
+    const kept = hasKeptConfigureSession(clean);
+    expect(configureEntry(laptopOnly, kept)).toEqual({
+      kind: "edit",
+      installation: installation(laptop, true),
+    });
+    expect(configureEntry([installation(readOnly, false)], kept)).toBeNull();
+    expect(configureEntry([], kept)).toBeNull();
   });
 
   it("reopens a kept multi-host save after the scope narrows to one host or loses edit access", () => {

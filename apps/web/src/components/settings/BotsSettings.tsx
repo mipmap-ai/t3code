@@ -28,7 +28,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import { BotConfigure, ConfigureOutOfView } from "./bots/BotConfigure";
-import type { ConfigureSession } from "./bots/botConfigure.logic";
+import { hasKeptConfigureSession, type ConfigureSession } from "./bots/botConfigure.logic";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
 import {
@@ -553,7 +553,10 @@ export function BotsSettings(target: {
     });
   // A Bot on several environments configures them together; one installation edits in place.
   const entryOf = (row: BotRow) =>
-    configureEntry(row.installations, configureSessions.has(row.logicalBotId));
+    configureEntry(
+      row.installations,
+      hasKeptConfigureSession(configureSessions.get(row.logicalBotId)),
+    );
   const configure = (row: BotRow) => {
     const entry = entryOf(row);
     if (entry?.kind === "configure")
@@ -687,7 +690,7 @@ export function BotsSettings(target: {
         <div className="space-y-4">
           <BotsHeader crumbs={crumbs} actions={headerActions} />
           {pageView.kind === "configure" &&
-          configureSessions.has(pageView.logicalBotId) &&
+          hasKeptConfigureSession(configureSessions.get(pageView.logicalBotId)) &&
           (!overviewRow || scope.kind === "unavailable" || environments.length === 0) ? (
             // An empty scope must still let the user leave a partial save without revealing values.
             <ConfigureOutOfView

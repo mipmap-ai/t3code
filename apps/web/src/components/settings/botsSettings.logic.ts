@@ -405,8 +405,9 @@ export type ConfigureEntry<Installation> =
   | null;
 
 /**
- * Where Configure leads. A kept multi-host session always reopens, even when the scope now shows
- * one installation or none the client can edit: its frozen save is only retried or discarded there.
+ * Where Configure leads. A kept multi-host session (staged, reviewed or saving) always reopens, even
+ * when the scope now shows one installation or none the client can edit: its frozen save is only
+ * retried or discarded there.
  */
 export function configureEntry<Installation extends ConfigurableInstallation>(
   installations: readonly Installation[],
