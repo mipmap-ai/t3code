@@ -1597,10 +1597,9 @@ it("retains unanswered draft rationales across reopening a batch, increments ret
   const videos = [...videoScreen.container.querySelectorAll("video")];
   const follower = videos[1];
   if (follower === undefined) throw new Error("expected follower video");
-  let seekCount = 0;
-  follower.addEventListener("seeking", () => {
-    seekCount += 1;
-  });
+  // Chromium also fires "seeking" at each native loop of these one-second clips.
+  // Count every correction the picker issues, even if the browser coalesces events.
+  using followerSeeks = vi.spyOn(follower, "currentTime", "set");
   const baselineRenders = MixedVideoMedia.mock.calls.length;
   // The readout counts frames only after it learns their length, which takes longer under load.
   await vi.waitFor(
@@ -1610,10 +1609,8 @@ it("retains unanswered draft rationales across reopening a batch, increments ret
       ),
     { timeout: 8_000 },
   );
-  expect([seekCount <= 1, MixedVideoMedia.mock.calls.length === baselineRenders]).toEqual([
-    true,
-    true,
-  ]);
+  expect(followerSeeks.mock.calls.length).toBeLessThanOrEqual(1);
+  expect(MixedVideoMedia).toHaveBeenCalledTimes(baselineRenders);
 });
 
 it("aligns paused clips across a frame boundary, keeps 4-option narrow Blink loupes in bounds across horizontal scroll, and submits restored rationales on Send picks", async () => {
