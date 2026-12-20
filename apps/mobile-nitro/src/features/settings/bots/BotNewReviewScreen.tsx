@@ -232,12 +232,13 @@ export function BotNewReviewScreen() {
               }
             />
             {owed.map((trigger) => {
+              const timed = trigger.mode !== "event" && trigger.mode !== "webhook";
               const preview = computeBotTriggerDraftPreview(
                 newBotTriggerForHost(draft, trigger, host.environmentId),
                 {
                   nowMs,
                   bot: {
-                    enabled: draft.enabled,
+                    enabled: draft.enabled || timed,
                     ...(host.cloudMode === "local" ? {} : { cloudMode: host.cloudMode }),
                   },
                   hostTimeZone: context?.timeZone,
@@ -271,11 +272,13 @@ export function BotNewReviewScreen() {
                     color={botChangeToneColor(theme, copy.tone)}
                     numberOfLines={0}
                   >
-                    {copy.state}
+                    {!draft.enabled && copy.slots.length > 0
+                      ? m(msg("Paused · estimated times if enabled now"))
+                      : copy.state}
                   </Text>
                   {copy.slots.length > 0 ? (
                     <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-                      {copy.slots.join(" · ")}
+                      {[preview.timeZone?.id, ...copy.slots].filter(Boolean).join(" · ")}
                     </Text>
                   ) : null}
                   <Text fontSize={13} color={theme.muted} numberOfLines={0}>
