@@ -49,12 +49,14 @@ import {
   pendingNewBotHosts,
   refusedCreateHosts,
   restoreSupersededBotChanges,
+  saveDraftOnce,
   setNewBotTriggerSecret,
   setNewBotTriggerSigned,
   splitNewBotTrigger,
   supersedeBotChanges,
   type BotChange,
   type BotPendingTriggerChange,
+  type DraftSaveHolds,
   type NewBotDraft,
   type NewBotHostContext,
 } from "./botChanges.logic.ts";
@@ -625,6 +627,75 @@ describe("Nitro New Bot corrections", () => {
     const restored = restoreSupersededBotChanges(supersede({})!, second.planId, [first]);
     expect([...restored]).toEqual([[first.planId, first]]);
     expect(restored.get(first.planId)).toBe(first);
+  });
+
+  it("holds a draft's Create until its plan is linked, so a reopened Review cannot plan again", async () => {
+    const { change: first } = await abc();
+    const corrected = newBotDraftFromChange(first, restoreOptions())!;
+    const held = new Set<string>();
+    const holds: DraftSaveHolds = {
+      claim: (key) => !held.has(key) && held.add(key) !== undefined,
+      release: (key) => void held.delete(key),
+    };
+    let open: ReadonlyMap<string, BotChange> = new Map([[first.planId, first]]);
+    const links = new Map([[first.planId, "draft"]]);
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    // Review's Create: read the draft's open plans, retire them in the first write, then send.
+    const create = (planId: string) =>
+      saveDraftOnce(
+        holds,
+        "draft",
+        async () => {
+          const earlier = [...links].flatMap(([id]) => open.get(id) ?? []);
+          const planned = submitted(corrected, planId, [envB, envC]);
+          open = supersedeBotChanges({
+            current: open,
+            change: asChange(planned.progress, planned.triggerKeys),
+            superseded: earlier,
+            running: new Set(),
+            destinations: ready(envA, envB, envC),
+          })!;
+          await answered;
+          return planId;
+        },
+        (linked) => {
+          expect(held.has("draft")).toBe(true);
+          links.set(linked, "draft");
+        },
+      );
+
+    const sending = create("plan-2");
+    // plan-1 is retired and plan-2 not yet linked: exactly when a second Create used to plan anew.
+    expect([...open.keys()]).toEqual(["plan-2"]);
+    await expect(create("plan-3")).resolves.toBeNull();
+    expect([...open.keys()]).toEqual(["plan-2"]);
+    // Only this draft is held.
+    await expect(
+      saveDraftOnce(
+        holds,
+        "other",
+        async () => "other",
+        () => {},
+      ),
+    ).resolves.toBe("other");
+
+    answer();
+    await expect(sending).resolves.toBe("plan-2");
+    expect(held.size).toBe(0);
+    expect(links.get("plan-2")).toBe("draft");
+
+    await expect(
+      saveDraftOnce(
+        holds,
+        "draft",
+        () => Promise.reject(new Error("lost")),
+        () => {
+          throw new Error("applied");
+        },
+      ),
+    ).rejects.toThrow("lost");
+    expect(held.size).toBe(0);
   });
 
   it("does not rebuild a change that is still sending or is not a New Bot", async () => {

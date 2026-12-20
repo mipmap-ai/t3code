@@ -14,6 +14,7 @@ import { scheduledTaskDefaultModel } from "../scheduledTaskDraft.ts";
 import {
   emptyNewBotDraft,
   newBotHostStatus,
+  type DraftSaveHolds,
   type NewBotHostStatus,
   type NewBotDraft,
   type NewBotHostContext,
@@ -29,6 +30,32 @@ const draftsAtom = Atom.make<ReadonlyMap<string, NewBotDraft>>(new Map()).pipe(
 );
 /** The draft each submitted plan came from, so a refused destination is corrected in place. */
 const draftByPlan = new Map<string, string>();
+/** Drafts with a Create in flight; outlives the Review screen so a reopened one cannot plan again. */
+const savingDraftsAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("nitro:new-bot-drafts-saving"),
+);
+
+export const newBotDraftSaves: DraftSaveHolds = {
+  claim: (key) => {
+    const current = appAtomRegistry.get(savingDraftsAtom);
+    if (current.has(key)) return false;
+    appAtomRegistry.set(savingDraftsAtom, new Set(current).add(key));
+    return true;
+  },
+  release: (key) => {
+    const next = new Set(appAtomRegistry.get(savingDraftsAtom));
+    if (next.delete(key)) appAtomRegistry.set(savingDraftsAtom, next);
+  },
+};
+
+export function isNewBotDraftSaving(key: string): boolean {
+  return appAtomRegistry.get(savingDraftsAtom).has(key);
+}
+
+export function useNewBotDraftSaving(key: string): boolean {
+  return useAtomValue(savingDraftsAtom, (saving) => saving.has(key));
+}
 
 export function createNewBotDraft(seed?: Omit<NewBotDraft, "key">): string {
   const key = randomUUID();

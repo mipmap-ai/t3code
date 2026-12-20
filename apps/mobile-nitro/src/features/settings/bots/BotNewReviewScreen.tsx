@@ -4,7 +4,7 @@ import { minuteTick } from "@t3tools/client-runtime/clock";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, part, plural } from "gt-i18n";
-import { useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -29,6 +29,7 @@ import {
   newBotTriggersFor,
   newBotTriggerTitles,
   pendingNewBotHosts,
+  saveDraftOnce,
   sharedTimeZone,
 } from "./botChanges.logic.ts";
 import { readBotChange, submitBotChange } from "./botChanges.ts";
@@ -36,9 +37,12 @@ import { newBotIssueText } from "./BotNewScreen.tsx";
 import {
   dropNewBotDraft,
   linkPlanToDraft,
+  newBotDraftSaves,
   plansForDraft,
+  readNewBotDraft,
   updateNewBotDraft,
   useNewBotDraft,
+  useNewBotDraftSaving,
   useNewBotHosts,
 } from "./botNewState.ts";
 import type { BotsNavigation } from "./botNavigation.ts";
@@ -58,7 +62,7 @@ export function BotNewReviewScreen() {
   const nowMs = Date.parse(
     `${useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot)}:00.000Z`,
   );
-  const [saving, setSaving] = useState(false);
+  const saving = useNewBotDraftSaving(draftKey);
 
   if (draft === null) {
     return (
@@ -78,31 +82,50 @@ export function BotNewReviewScreen() {
     pending.length > 1 && zone === undefined && draft.triggers.some((t) => t.mode === "fixed");
 
   const create = async () => {
-    const built = newBotRequest(draft, titles, contexts);
-    if (built === null || saving) return;
-    const earlier = plansForDraft(draftKey).flatMap((planId) => {
-      const older = readBotChange(planId);
-      return older === null ? [] : [older];
-    });
     const unsentEarlier = () =>
       void showAlert(
         m(msg("Review")),
         m(msg("An earlier save still has steps waiting. Retry or finish those first.")),
       );
-    // An earlier attempt still sending could make the same Bot or trigger twice.
-    if (earlier.some((older) => !botChangeSettled(botMutationView(older.progress, destinations)))) {
-      unsentEarlier();
-      return;
-    }
-    setSaving(true);
-    const run = await submitBotChange({
-      request: built.request,
-      origins: built.origins,
-      label: draft.name.trim(),
-      destinations,
-      supersedes: earlier,
-    });
-    setSaving(false);
+    // Held per draft from the tap until the plan is linked, so a second tap or a reopened Review
+    // reads this plan instead of planning fresh trigger IDs.
+    const run = await saveDraftOnce(
+      newBotDraftSaves,
+      draftKey,
+      async () => {
+        // Send only the draft this screen shows; a save that moved it on renders first.
+        if (readNewBotDraft(draftKey) !== draft) return null;
+        const built = newBotRequest(draft, titles, contexts);
+        if (built === null) return null;
+        const earlier = plansForDraft(draftKey).flatMap((planId) => {
+          const older = readBotChange(planId);
+          return older === null ? [] : [older];
+        });
+        // An earlier attempt still sending could make the same Bot or trigger twice.
+        if (
+          earlier.some((older) => !botChangeSettled(botMutationView(older.progress, destinations)))
+        )
+          return { kind: "busy" } as const;
+        return submitBotChange({
+          request: built.request,
+          origins: built.origins,
+          label: draft.name.trim(),
+          destinations,
+          supersedes: earlier,
+        });
+      },
+      (outcome) => {
+        if (outcome === null || (outcome.kind !== "ran" && outcome.kind !== "storage")) return;
+        const { change } = outcome;
+        if (change === null) return;
+        if (outcome.kind === "ran" && outcome.view.complete) dropNewBotDraft(draftKey);
+        else {
+          linkPlanToDraft(change.planId, draftKey);
+          updateNewBotDraft(draftKey, (current) => applyNewBotProgress(current, change));
+        }
+      },
+    );
+    if (run === null) return;
     if (run.kind === "issues") {
       void showAlert(
         m(msg("Review")),
@@ -119,12 +142,8 @@ export function BotNewReviewScreen() {
       return;
     }
     const { change } = run;
-    if (change === null) return;
-    if (run.kind === "ran" && run.view.complete) dropNewBotDraft(draftKey);
-    else {
-      linkPlanToDraft(change.planId, draftKey);
-      updateNewBotDraft(draftKey, (current) => applyNewBotProgress(current, change));
-    }
+    // The user may have left, or reopened Review on top, by the time the save answers.
+    if (change === null || !navigation.isFocused()) return;
     navigation.pop(2);
     navigation.push("BotChange", { planId: change.planId });
   };

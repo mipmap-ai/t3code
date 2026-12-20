@@ -58,6 +58,7 @@ import {
   defaultNewBotHost,
   dropNewBotDraft,
   isNewBotDraftEmpty,
+  isNewBotDraftSaving,
   isNewBotDraftSubmitted,
   readNewBotDraft,
   updateNewBotDraft,
@@ -285,8 +286,14 @@ export function BotNewScreen() {
     () =>
       navigation.addListener("beforeRemove", (event) => {
         const current = readNewBotDraft(draftKey);
-        // A submitted draft stays for corrections until its change finishes or is discarded.
-        if (leavingRef.current || current === null || isNewBotDraftSubmitted(draftKey)) return;
+        // A submitted or saving draft stays for corrections until its change finishes or is discarded.
+        if (
+          leavingRef.current ||
+          current === null ||
+          isNewBotDraftSubmitted(draftKey) ||
+          isNewBotDraftSaving(draftKey)
+        )
+          return;
         if (isNewBotDraftEmpty(current)) {
           dropNewBotDraft(draftKey);
           return;

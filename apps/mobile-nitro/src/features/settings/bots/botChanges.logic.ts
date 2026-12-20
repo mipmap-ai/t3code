@@ -174,6 +174,33 @@ export function restoreSupersededBotChanges(
   return next;
 }
 
+/** Which drafts have a save in flight. `claim` is synchronous and fails while the key is held. */
+export interface DraftSaveHolds {
+  readonly claim: (key: string) => boolean;
+  readonly release: (key: string) => void;
+}
+
+/**
+ * One save per draft at a time, across repeated taps and a reopened review. The draft is held from
+ * before the first await until `apply` has recorded what the save left, so the next attempt reads
+ * the plan this one made. Returns null, without saving, while another save holds the draft.
+ */
+export async function saveDraftOnce<T>(
+  holds: DraftSaveHolds,
+  key: string,
+  save: () => Promise<T>,
+  apply: (result: T) => void,
+): Promise<T | null> {
+  if (!holds.claim(key)) return null;
+  try {
+    const result = await save();
+    apply(result);
+    return result;
+  } finally {
+    holds.release(key);
+  }
+}
+
 // ── Feature detection ───────────────────────────────────────────────────────
 
 export function botMutationsSupported(catalog: ScheduledTaskListResult | null | undefined) {
