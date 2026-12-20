@@ -3806,7 +3806,7 @@ const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
         id: string,
         sender: Pick<
           OrchestrationV2ConversationMessage,
-          "createdBy" | "creationSource" | "senderThreadId"
+          "createdBy" | "creationSource" | "senderThreadId" | "linkedSender"
         >,
         dispatchMode:
           | { readonly type: "queue_after_active" }
@@ -3857,9 +3857,22 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
         ["provider", { createdBy: "agent", creationSource: "provider" }, null],
         ["server", { createdBy: "agent", creationSource: "server" }, null],
         [
-          "mcp",
+          "mcp-local",
           { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
-          "Bot chat accepts direct text messages only.",
+          null,
+        ],
+        [
+          "mcp-linked",
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("env:linked"),
+              threadId: ThreadId.make("thread:remote-x"),
+              title: "Linked agent",
+            },
+          },
+          null,
         ],
         [
           "system",
@@ -3905,6 +3918,17 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
       assert.deepEqual(chatContinuation.errors, [
         ["Bot unavailable", "Bot chat accepts direct text messages only."],
       ]);
+      // Pre-job Bot chats still refuse MCP sends so agents cannot spoof a human run trigger.
+      yield* continueBot(chat, "chat-mcp", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread:x"),
+      });
+      const chatMcp = yield* settled(chat, 3);
+      assert.equal(chatMcp.run?.status, "failed");
+      assert.deepEqual(chatMcp.errors, [
+        ["Bot unavailable", "Bot chat accepts direct text messages only."],
+      ]);
       assert.lengthOf(yield* Ref.get(jobs), beforeChat);
 
       yield* tasks.botCommand({ type: "delete", id: continuationBot.id });
@@ -3912,12 +3936,22 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
       const deleted = yield* settled(threadId, ++ordinal);
       assert.equal(deleted.run?.status, "failed");
       assert.deepEqual(deleted.errors, [["Bot unavailable", "This Bot is no longer available."]]);
+      yield* continueBot(threadId, "deleted-mcp", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread:x"),
+      });
+      const deletedMcp = yield* settled(threadId, ++ordinal);
+      assert.equal(deletedMcp.run?.status, "failed");
+      assert.deepEqual(deletedMcp.errors, [
+        ["Bot unavailable", "This Bot is no longer available."],
+      ]);
       assert.lengthOf(yield* Ref.get(jobs), beforeChat);
     }).pipe(Effect.provide(layer));
   }),
 );
 
-it.live("queues an outside agent's steer into a running Bot job for the Bot to refuse", () =>
+it.live("queues an outside steer into a running Bot job before resolveTurn decides it", () =>
   Effect.gen(function* () {
     const release = yield* Deferred.make<void>();
     const { jobs, layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
@@ -3940,26 +3974,42 @@ it.live("queues an outside agent's steer into a running Bot job for the Bot to r
       );
       yield* continueBot(
         threadId,
-        "steer",
+        "steer-mcp",
         { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
         { type: "steer_active", targetRunId: job },
       );
-      const queued = yield* threads.getThreadProjection(threadId);
-      const message = queued.messages.find(
-        (candidate) => candidate.id === MessageId.make("continuation-message:steer"),
+      yield* continueBot(
+        threadId,
+        "steer-unauthorized",
+        { createdBy: "system", creationSource: "server" },
+        { type: "steer_active", targetRunId: job },
       );
-      assert.isDefined(message);
-      assert.notEqual(message.runId, job);
-      assert.equal(queued.runs.find((run) => run.id === message.runId)?.status, "queued");
+      const queued = yield* threads.getThreadProjection(threadId);
+      const mcpFollowUp = queued.messages.find(
+        (candidate) => candidate.id === MessageId.make("continuation-message:steer-mcp"),
+      );
+      const unauthorized = queued.messages.find(
+        (candidate) => candidate.id === MessageId.make("continuation-message:steer-unauthorized"),
+      );
+      assert.isDefined(mcpFollowUp);
+      assert.isDefined(unauthorized);
+      assert.notEqual(mcpFollowUp.runId, job);
+      assert.notEqual(unauthorized.runId, job);
+      assert.equal(queued.runs.find((run) => run.id === mcpFollowUp.runId)?.status, "queued");
+      assert.equal(queued.runs.find((run) => run.id === unauthorized.runId)?.status, "queued");
       yield* Deferred.succeed(release, undefined);
       assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
-      const refused = yield* settled(threadId, 2);
-      assert.equal(refused.run?.id, message.runId);
+      const allowed = yield* settled(threadId, 2);
+      assert.equal(allowed.run?.id, mcpFollowUp.runId);
+      assert.equal(allowed.run?.status, "completed");
+      assert.deepEqual(allowed.errors, []);
+      const refused = yield* settled(threadId, 3);
+      assert.equal(refused.run?.id, unauthorized.runId);
       assert.equal(refused.run?.status, "failed");
       assert.deepEqual(refused.errors, [
         ["Bot unavailable", "Bot chat accepts direct text messages only."],
       ]);
-      assert.lengthOf(yield* Ref.get(jobs), 1);
+      assert.lengthOf(yield* Ref.get(jobs), 2);
     }).pipe(Effect.provide(layer));
   }),
 );

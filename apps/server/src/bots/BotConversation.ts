@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   ScheduledTaskError,
+  type ThreadId,
   UltraBot,
   botAutoSettle,
 } from "@t3tools/contracts";
@@ -100,6 +101,46 @@ export function isBotJobContinuation(
   );
 }
 
+// Authorized t3_thread_send / t3_thread_send_attachments follow-ups from local or
+// full-access linked environments (already vetted by McpToolAccess.writesThreads).
+function isBotJobMcpFollowUp(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "id"
+    | "role"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "workflowScript"
+    | "context"
+  >,
+): boolean {
+  return (
+    !message.id.startsWith("bot-message:") &&
+    message.role === "user" &&
+    message.createdBy === "agent" &&
+    message.creationSource === "mcp" &&
+    message.scheduledTaskId === undefined &&
+    message.workflowScript !== true &&
+    message.context?.guest === undefined
+  );
+}
+
+export const botChatMcpSendRejection = Effect.fn("BotConversation.mcpSendRejection")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [chat] = yield* sql<{ definition: string | null }>`
+    SELECT b.definition FROM ultra_bot_chats c
+    LEFT JOIN ultra_bots b ON b.id = c.bot_id WHERE c.thread_id = ${threadId}
+  `;
+  if (!chat && !threadId.startsWith("thread:bot-chat:")) return undefined;
+  if (!chat?.definition) return "This Bot is no longer available.";
+  const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${threadId} LIMIT 1`;
+  if (job) return undefined;
+  return `Thread "${threadId}" is a Bot chat thread with no active Bot job. Use t3_bots_manage with action "run" to start a Bot job instead of t3_thread_send.`;
+});
+
 type BotTurn =
   | { readonly kind: "job"; readonly instructions: string }
   | { readonly kind: "chat"; readonly bot: UltraBot; readonly source: string | null };
@@ -171,7 +212,7 @@ export const make = Effect.gen(function* () {
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)
         return yield* new ScheduledTaskError({ message: "This Bot is no longer available." });
-      if (isBotJobContinuation(message)) {
+      if (isBotJobContinuation(message) || isBotJobMcpFollowUp(message)) {
         const [job] =
           yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
         if (job) return undefined;
