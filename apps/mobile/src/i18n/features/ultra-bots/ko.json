@@ -17,6 +17,7 @@
   "0236251b09c83891": "Keep reviewing",
   "02617c860417b66b": ["Remove from all ", ["count"], " environments"],
   "028a3be6ee868331": "선택",
+  "02b012d037069382": "Without a signature, the webhook URL alone authorizes a run.",
   "02ffb066a24637e3": "Failed",
   "03027d58fe8e299a": "봇",
   "0307d0a0e6951bb6": "Different links",
@@ -52,6 +53,7 @@
   "09c5c89d7fea4750": ["Blocked by policy on ", ["host"]],
   "09c9ca75ef59fb87": "Include linked environments",
   "0a74c04c39be45f0": "Its time has passed, so it will not run",
+  "0a95bbff242e3372": "Saved steps are not sent again. Signing secrets are entered again for each environment.",
   "0bd38e43e166ff96": [["label"], "의 봇을 편집할 권한이 없습니다."],
   "0c49b747ac216a2d": ["Last run timed out on ", ["host"]],
   "0cf8904ea9612f58": ["Retry ", ["count"], " remaining"],
@@ -95,6 +97,7 @@
   "13bb9a5fab1b8c52": "Every environment of a cloud-any trigger needs the same signing secret.",
   "13d16cb46c73352f": [["day"], " ", ["time"], " ", ["zone"]],
   "1471c1a627424816": "시간 초과",
+  "14ba9931b82b3860": "Environments that share a cloud trigger need the same signing secret. Enter it again on each.",
   "14c08305146a7f96": "Default",
   "14cd0bafc8eaf401": "Not removed",
   "14d344257d8abbff": "Bot에게 메시지를 보내려면 첨부 파일을 삭제하세요",
@@ -295,6 +298,7 @@
   "3ee0db60b43d059d": "트리거 추가",
   "3ef10a2347088c94": "Failures & questions",
   "3f601ae4204bb0a8": ["New value for ", ["hosts"]],
+  "400fc632abc686e1": "Choose all available",
   "40432d1185e1e39e": "외부 서비스가 이 웹훅 URL을 호출할 때마다 실행됩니다.",
   "408085709e1bda9e": "MCP 도구로 공개",
   "40c927b726ff4a09": "Its links changed elsewhere since you reviewed",
@@ -316,6 +320,16 @@
   "44b35526644a4fe0": "Replace",
   "44b7692e1db00ab1": ["Remove from ", ["hosts"]],
   "44c7dacc1dd37222": "이 봇이 깨어날 때마다 무엇을 해야 하나요?",
+  "4528bcb420151715": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Add triggers on ", ["count"], " environment"],
+        "other": ["Add triggers on ", ["count"], " environments"]
+      }
+    ]
+  ],
   "45a0ed2a609ee4de": [
     [
       "count",
@@ -357,6 +371,7 @@
   "4ffeeca2d8bcd16e": "이 호스트에서만 로컬로 실행됩니다.",
   "5042f6bdf471006d": "실행 주기",
   "50acf4ce052eb6a5": "봇 저장",
+  "50dd11a4ec80a10e": ["Still to add on ", ["hosts"], "."],
   "51611434591fd3e1": "Continue save",
   "517b3560a59966a9": "Each environment runs its own timers while its server is running.",
   "51b7a4502718bb66": "Unlimited",
@@ -407,6 +422,7 @@
   "5958a97273eeaae5": "1회 실행",
   "59ba6cfb6e7b8afd": "Recent results",
   "5a3d71811971cc24": "The selected environments have not reported their models yet.",
+  "5aa05b5255a995c7": "An earlier save still has steps waiting. Retry or finish those first.",
   "5aa07fc3cbbcfdff": "Bot changes",
   "5ab124e3781c7eef": [
     ["hosts"],
@@ -540,6 +556,7 @@
   "72d9c221f9444a80": "Discard this new Bot?",
   "734b9ece40a93306": "봇을 보고 만들려면 환경을 연결하세요.",
   "7375013355472e7e": [["completed"], " of ", ["decided"], " runs completed"],
+  "73c4aa22828b935d": "Wait for its runs to finish before removing it.",
   "73f6f8af21efbe71": ["Latest · ", ["outcome"], " on ", ["host"], " · ", ["time"]],
   "741613a0d2eb1547": "This trigger no longer exists here.",
   "745b9753b4448ed8": [
@@ -560,8 +577,9 @@
   "76791d1fc323273e": "Problems",
   "772396cec8cfcdc2": ["Enter the signing secret for ", ["trigger"], " on ", ["host"], "."],
   "77311304a6511d8f": "Remove a trigger",
-  "773b364422dd8182": ["Edit and create on ", ["host"]],
   "774cb52e494e53ba": ["Edit on ", ["host"]],
+  "7774ab1c6eee659c": "Saved copies are not changed from here, so every environment keeps the same trigger.",
+  "77c76147158f3382": "Already created · only missing triggers are added",
   "783ecdecd59e91df": "What should this Bot do?",
   "78419fdca2d5ea8e": "상시 지침은 실행할 때마다 적용됩니다.",
   "78ab04884842f8c6": "Schedule permissions",
@@ -571,6 +589,8 @@
   "79c9709e46a90a89": "간격 단위",
   "79dd8f268231b9d5": "This environment does not accept this kind of change. Update it first.",
   "7a4dc76257521d0c": "본인 일정만 관리",
+  "7a685d8afa1e9e06": ["Still to add on ", ["hosts"]],
+  "7a97d7c698ccad0b": "Reload this Bot to change it.",
   "7aa992c49546febb": "Remove the Bot and its triggers here",
   "7ab22b47308bf037": "Discard this Bot?",
   "7b60bcf09b8690cc": "Loading run activity",
@@ -624,6 +644,7 @@
   "81e392ad44aecbed": [["field"], " is not valid."],
   "83503cc1d7851f87": "Some steps are still waiting. Retry when they can be sent.",
   "837993cecee361ca": "대화",
+  "83b807e06040cc22": "Each environment gets only the secret entered for it. Secrets are kept in memory until saved and never copied.",
   "83bde6085dfd969f": "Another new Bot is being saved",
   "83c314849514cc25": "Git remote ref updated (git.remote_ref.updated)",
   "8402caf76310345b": ["Cooldown must be whole seconds from ", ["min"], " to ", ["max"], "."],
@@ -632,6 +653,7 @@
   "8461263e64d2df44": "Ultra event",
   "84944d77c0828191": "The selected environments differ. Enter minutes or choose Unlimited to use on all of them.",
   "84a744e3ecf32ff3": "Not in view",
+  "84d74cd85efa840d": "Retry the waiting steps first, then fix the refused ones.",
   "853812510a47ecb8": "Timed out",
   "85e8324ed0ed34f7": [["count"], " Bots"],
   "85f0a70e23df53cf": [
@@ -645,6 +667,7 @@
     ]
   ],
   "8642280cf522c116": "24 hours",
+  "8642bf515808ca24": "Edit a copy for the environments still waiting",
   "8645cbf5da1e5658": "간격 늘리기",
   "86551638c0aba332": "To remove it everywhere, every environment here must be online, up to date and let you change Bots.",
   "865add577b5ec776": ["Latest · ", ["outcome"], " · ", ["time"], " · ", ["host"]],
@@ -699,6 +722,7 @@
   "926e2cf013fedb83": "Some environments are not connected.",
   "92d88755fa6bb1b4": "Finish the save in Review before making more changes.",
   "92ebdb3709e34e8f": ["Checking whether ", ["host"], " shares ", ["field"], " with this Bot…"],
+  "9383478e4722c2a6": "Signing secret",
   "94da58fc72fd20fc": "this device's zone; host zone unknown",
   "94f3af35cf0d43c5": [["host"], " has not loaded"],
   "94f854f25929cbb2": "Offline. Its value stays the same. Tap Retry once it reconnects to end its link.",
@@ -729,6 +753,7 @@
   "9a3a256b4f7fac5c": ["Remove “", ["name"], "” from ", ["count"], " environments?"],
   "9a5257713f0b93e2": "This Bot is no longer available in the environments you can see.",
   "9aa06c3bb60ec770": "Not in this view, or this Bot was removed",
+  "9ab0764d0dbf2ddb": ["Signing secret · ", ["step"]],
   "9ac958084d446610": "Fires once per episode with single-flight protection and this minimum cooldown between runs.",
   "9b1b0954330af54a": "On each environment",
   "9b2b47cdd85b702a": ["No access to Bots on ", ["host"], "."],
@@ -744,6 +769,7 @@
     ["hosts"],
     " is not in this view. Show it in Settings before you review again, or discard the remaining changes."
   ],
+  "9d9732caf5b60a36": "Fix refused steps and save again",
   "9df234c85ea4dd13": "Runs",
   "9e5f616187912947": [
     "You do not have permission to change Bots on ",
@@ -799,6 +825,7 @@
   "a4c72b19d725d5bc": "Runs when its webhook is called",
   "a4c8fab177d8988b": "Retry the steps without an answer first, so nothing is applied twice.",
   "a4f124e421981a65": "Runtime limit",
+  "a51f3d9b49e6d9cc": ["Saved on ", ["hosts"], "."],
   "a564e9a91e304a81": "이 환경은 클라우드 봇용으로 구성되어 있지 않습니다. 저장하려면 로컬로 전환하거나 봇을 일시 중지하세요.",
   "a683ee540d67d562": [
     [
@@ -828,6 +855,7 @@
     "."
   ],
   "a85ec449b632dc9f": ["봇을 보려면 ", ["label"], "을(를) 다시 연결하세요."],
+  "a86f3195536cad1f": "Some triggers changed elsewhere. Reopen this Bot and try again.",
   "a88368441f5bfd50": ["Add trigger for ", ["name"], " on ", ["host"]],
   "a88a5f313dac798f": "Saved",
   "a8ed23fc0359d65a": "No Bots yet. Use New Bot to create one.",
@@ -837,6 +865,7 @@
   "aa4126144cb541cc": "Rolled back",
   "aaeee425f357d545": "This change could not be prepared. Review the triggers and try again.",
   "aafe8f71e91645d1": "Remove Bot",
+  "ab5fbbf83846a104": ["Signature · ", ["title"]],
   "ab708b6ce1a19620": "Git ref",
   "aba3f673b73d9a9a": "일",
   "ad018acc57020b78": ["Reconnect ", ["label"], " to manage this Bot there."],
@@ -871,6 +900,7 @@
   "b447d6cc43e835b5": "On",
   "b462063af2dbd5da": "Could not save Bot settings.",
   "b479cb9c251fbf7f": "Runs when the event happens on this environment",
+  "b513dbda536ba321": "This Bot changed. Reopen it and try again.",
   "b525720eaeccb097": [["field"], " changed on ", ["host"], " after you started."],
   "b540c52afa8b6d5e": "도구를 고르는 에이전트를 위한 이 Bot의 역할",
   "b55179117c3a61b7": "Your unsaved settings and triggers will be lost.",
@@ -942,9 +972,11 @@
       }
     ]
   ],
+  "c0b19b75d9ac07da": "Reload this Bot to remove it.",
   "c19d8690dc603431": "This trigger no longer exists.",
   "c1fe374c641d6b6d": "No runs yet",
   "c252355a8f2e8f2d": "실행 주기",
+  "c276659e7b387b95": "Kept only in memory on this device until the change is saved. Never copied to another environment.",
   "c30a895adb7bf63c": ["다음 실행 ", ["day"], " ", ["time"]],
   "c30d72970f6302c7": ["아바타를 변경해 주세요 — ", ["description"]],
   "c34170836397996a": "Waiting for current settings",
@@ -970,6 +1002,7 @@
   "c9f5afc7d264944d": "Projects, skills, MCP tools, cloud mode, avatars and triggers stay on each environment.",
   "ca31a524af20ad2e": "Scheduled",
   "ca391537c01813a3": "Wait this long after the event fires before running the Bot. Leave blank or 0 for no offset.",
+  "ca59c0af7b7f49db": "Check request signatures",
   "caa96d53a8d7dfc9": "Some trigger changes are not confirmed yet. Save again to retry only those.",
   "cabb430f18883c5a": "Enter this environment's signing secret to send it.",
   "cabe41235b0f27bc": "Event",
@@ -997,6 +1030,11 @@
   "d00d33f3585fbb41": "No answer yet. Retry checks with the same request, so it never applies twice.",
   "d02a31a4a5ddeedb": "봇 아바타",
   "d041a1c29be7b5ce": "A host has more Bots than one read carries; counts are partial.",
+  "d07f55783861069e": [
+    "Already created on ",
+    ["hosts"],
+    ". Saving again only adds what is still missing."
+  ],
   "d11c3ea4ec4a31d1": "Completed",
   "d13ce8d2a4ce72fa": [["name"], "에 트리거 추가"],
   "d261808d580e7731": ["On the event, after a ", ["delay"], "s delay"],
@@ -1016,12 +1054,8 @@
   ],
   "d3519f1fb75b4231": "웹훅 · 요청 도착 시",
   "d3579c608a0cb0c8": "Sent · outcome unknown. Retry to check.",
-  "d3611855ec1e26a0": [
-    "Already created on ",
-    ["hosts"],
-    ". Saving again only creates it on the other environments."
-  ],
   "d37acc38ac8c2890": ["Add trigger “", ["title"], "”"],
+  "d37ef5c997622b13": "This environment’s Bots are not loaded yet. Reconnect and try again.",
   "d3aa6bde6eb873b6": [["host"], " is disconnected · showing its last known state"],
   "d3ede1a39393479e": "최대 실행 시간(분)",
   "d42d9b3bd38fc3c9": "Another new Bot is open",
@@ -1092,6 +1126,7 @@
   "de0974ada38a0bc5": "이 호스트에는 클라우드 봇이 구성되어 있지 않습니다. 저장하려면 로컬로 전환하거나 봇을 일시 중지하세요.",
   "de1184afe862d485": "Now & next",
   "de1801626deb6a4f": "Some steps were refused. Saved steps stay saved and are not sent again.",
+  "de70d1fe0a6df5d9": "Don’t add it to the environments still waiting",
   "de7f446026fe37da": [
     [
       "count",
@@ -1111,6 +1146,7 @@
   "df933cbfe0771b23": "Link not ended yet",
   "dfbcdf6f8eed26c2": ["Change trigger ", ["title"]],
   "e06627d8f7af200f": "There is nothing to save.",
+  "e08221bfab62d8b7": "Secret entered",
   "e0a6617b6d00885d": "Only the selected environments change, and they stay linked.",
   "e0cf76f5f9e71998": ["Configure ", ["name"], " on ", ["host"]],
   "e0d4870953382c1c": ["Connect ", ["host"], " to include its Bots."],
@@ -1160,6 +1196,7 @@
   "ec6aea6fceff07b8": "Verify signatures",
   "ecbca1086f434996": "The cloud starts each run on one connected environment; which one is not known ahead. Triggers must match on every environment.",
   "eccfce0913fb1e9d": "Forget this change on this device",
+  "ed200e9da5f38d38": "Use secret",
   "ed7748767ecb90a2": "Update this environment to configure it here",
   "edb588c9f93fc007": [["count"], "시간"],
   "edb9614a2faa39c8": "이름으로 스킬 추가",
@@ -1194,6 +1231,7 @@
   ],
   "f50df48ce15e23a4": "Fixing this change replaces the unsaved new Bot you started.",
   "f52f0308b341dc9f": "Cannot remove everywhere right now",
+  "f536b3bf4ab3a00c": "Enter this environment’s secret",
   "f55eab73ff19f0b3": "This change is already being saved. Try again in a moment.",
   "f5b009dfa3594df9": "No environment can run this Bot right now.",
   "f5b66c481aa3e4df": "편집",
@@ -1246,7 +1284,9 @@
   "fe49ce2aa2e9ab9e": "Update this environment to save from here.",
   "fe5886fa09bf2e20": "Loading",
   "fe6b6744faeea43e": ["A change for ", ["host"], " is not valid for that environment."],
+  "fed0133f73dc1092": "Wait for its runs to finish before removing it everywhere.",
   "ff76871f985735b9": "답장은 현재 세션으로 전송됩니다.",
   "ff92c8e5ca632e4d": ["No answer yet · ", ["reason"]],
+  "ffdd7812919387c3": ["Enter the signing secret for ", ["host"], "."],
   "fff8d7e69f5dc807": "No environment can be edited from here right now."
 }
