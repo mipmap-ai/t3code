@@ -314,6 +314,11 @@
   "5fe60ae135733186": "Manage Bots",
   "604c9669d5b12450": "Outside your selection",
   "60ed9a4768aaf8b0": "Low disk space (host.disk.low)",
+  "61bd2d6d3cd17f6c": [
+    "Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing more is sent until ",
+    ["hosts"],
+    " is back in this view: show it in Settings, then tap Retry to resend the same requests, or discard the remaining changes."
+  ],
   "6258c6a9a3a4744e": "The selected environments differ. Type a value to use on all of them.",
   "63ccb20624bc42cb": ["A trigger could not start a run on ", ["host"]],
   "6470d36bc854cf07": "Link ends",
@@ -341,6 +346,7 @@
   "68ee9edb7aa02af2": "runs",
   "69336e5ce586f3dd": "Introduce un tiempo de ejecución entero positivo",
   "6961ca2e0621544d": "Describe cualquier personaje",
+  "69cfa81708adf2ae": "Discard remaining changes",
   "6aa48fea4593f2c0": [["count"], " min"],
   "6ab423696be33960": "Unknown environment",
   "6b3d4217064fa954": ["Todos los días a las ", ["time"]],
@@ -354,6 +360,7 @@
     ". Edit the event on desktop or web. Changes here keep its event, filter, delay and cooldown."
   ],
   "6c71c50dd1924719": "La clave de solicitud duplicada debe contener un marcador de solicitud válido.",
+  "6c991b2271e9d796": "Discard the remaining changes? Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing else will be sent.",
   "6ca62d414d8eabbd": "Use changes",
   "6cb1d266d1bad3e9": "Could not remove Bot",
   "6d3e1df59d50bc56": [["count"], " never started"],
