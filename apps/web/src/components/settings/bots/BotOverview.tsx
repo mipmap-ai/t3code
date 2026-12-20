@@ -29,6 +29,9 @@ import { ScheduledRelativeLabel } from "../ScheduledRelativeLabel";
 import { SettingsGroup } from "../SettingsGroup";
 import { BotFleetWindowSelect } from "./BotFleetChart";
 import {
+  botRunPinOnOpen,
+  botRunTarget,
+  botRunTargets,
   bucketLabels,
   FLEET_WINDOW_LABELS,
   issueSummary,
@@ -39,6 +42,7 @@ import {
   runsIn,
   type BotRow,
   type BotRowInstallation,
+  type BotRunTarget,
 } from "./botsFleet.logic";
 import { BotsPane, BotsPaneHeader, BotStatusText } from "./BotsParts";
 import { useLocale } from "gt-react";
@@ -83,7 +87,7 @@ export function BotOverview({
   const triggersId = useId();
   const [runOpen, setRunOpen] = useState(false);
   const [assignment, setAssignment] = useState("");
-  const [runTarget, setRunTarget] = useState<EnvironmentId | null>(null);
+  const [pinnedRunTarget, setPinnedRunTarget] = useState<BotRunTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [runs, setRuns] = useState<readonly ScopedBotRun[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -94,7 +98,7 @@ export function BotOverview({
     installations.find((entry) => entry.health.environmentId === environmentId)?.label ??
     gt`Unavailable environment`;
   const writable = installations.filter((entry) => entry.writable);
-  const runnable = writable.filter((entry) => entry.health.bot.enabled);
+  const runnable = botRunTargets(installations);
   const readable = installations.filter((entry) => entry.host?.connected === true);
   const allEnabled = installations.every((entry) => entry.health.bot.enabled);
   const running = runningInstallations(health);
@@ -108,8 +112,11 @@ export function BotOverview({
           (entry) => !issues.some((issue) => issue.environmentId === entry.health.environmentId),
         )
       : [];
-  const chosenRunTarget =
-    runnable.find((entry) => entry.health.environmentId === runTarget) ?? runnable[0];
+  const chosenRunTarget = runOpen ? botRunTarget(runnable, pinnedRunTarget) : undefined;
+  const toggleRun = () => {
+    if (!runOpen) setPinnedRunTarget(botRunPinOnOpen(runnable, pinnedRunTarget, assignment));
+    setRunOpen(!runOpen);
+  };
 
   const reportError = (result: { readonly _tag: "Failure"; readonly cause: unknown }) => {
     if (!isAtomCommandInterrupted(result as never))
@@ -164,11 +171,12 @@ export function BotOverview({
   };
 
   const runOnce = async () => {
-    if (!chosenRunTarget) return;
+    const target = chosenRunTarget;
+    if (!target) return;
     setBusy(true);
     const result = await command({
-      environmentId: chosenRunTarget.health.environmentId,
-      input: { type: "run", id: chosenRunTarget.health.botId, assignment },
+      environmentId: target.health.environmentId,
+      input: { type: "run", id: target.health.botId, assignment },
     });
     setBusy(false);
     if (result._tag === "Failure") {
@@ -215,8 +223,8 @@ export function BotOverview({
           <InlineButton
             className="ms-auto"
             aria-expanded={runOpen}
-            disabled={runnable.length === 0 || busy}
-            onClick={() => setRunOpen(!runOpen)}
+            disabled={busy || (!runOpen && runnable.length === 0)}
+            onClick={toggleRun}
           >
             <PlayIcon aria-hidden className="size-3.5" />
             <T>Run once</T>
@@ -265,13 +273,29 @@ export function BotOverview({
         ) : null}
         {runOpen ? (
           <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
-            {runnable.length > 1 ? (
-              <Select
+            {chosenRunTarget === undefined ? (
+              <p role="status" className="text-xs text-warning-foreground">
+                {pinnedRunTarget === null
+                  ? gt`No environment can run this Bot right now.`
+                  : runnable.length > 0
+                    ? gt`${{ host: labelFor(pinnedRunTarget.environmentId) }} can no longer run this Bot. Choose another environment.`
+                    : gt`${{ host: labelFor(pinnedRunTarget.environmentId) }} can no longer run this Bot.`}
+              </p>
+            ) : null}
+            {runnable.length > 1 || (chosenRunTarget === undefined && runnable.length > 0) ? (
+              <Select<EnvironmentId>
                 value={chosenRunTarget?.health.environmentId ?? null}
-                onValueChange={(value) => setRunTarget(value)}
+                onValueChange={(value) => {
+                  const entry = runnable.find((item) => item.health.environmentId === value);
+                  if (entry)
+                    setPinnedRunTarget({
+                      environmentId: entry.health.environmentId,
+                      botId: entry.health.botId,
+                    });
+                }}
               >
                 <SelectTrigger size="sm" className="w-auto min-w-40" aria-label={gt`Run on`}>
-                  <SelectValue>{chosenRunTarget?.label}</SelectValue>
+                  <SelectValue>{chosenRunTarget?.label ?? gt`Choose an environment`}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   {runnable.map((entry) => (
@@ -280,11 +304,26 @@ export function BotOverview({
                       value={entry.health.environmentId}
                       label={entry.label}
                     >
-                      {entry.label}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <EnvironmentMachineIcon
+                          kind={entry.host?.machine ?? "server"}
+                          className="size-4"
+                        />
+                        <span className="truncate">{entry.label}</span>
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectPopup>
               </Select>
+            ) : chosenRunTarget ? (
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <EnvironmentMachineIcon
+                  kind={chosenRunTarget.host?.machine ?? "server"}
+                  aria-hidden
+                  className="size-3.5"
+                />
+                {gt`Runs on ${{ host: chosenRunTarget.label }}`}
+              </p>
             ) : null}
             <Textarea
               value={assignment}

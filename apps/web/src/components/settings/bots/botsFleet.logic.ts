@@ -68,13 +68,12 @@ export const BOT_STATUS_TONE: Record<BotStatus, { readonly text: string; readonl
     paused: { text: "text-info-foreground", fill: "var(--info)" },
   };
 
-/** `BotFleetHost.loading`: a connected host still owes its first catalog or Fleet read. */
 export function isHostLoading(host: BotFleetHost): boolean {
-  return "loading" in host && host.loading === true;
+  return host.loading;
 }
 
 export function loadingHostIds(view: BotFleetView): ReadonlySet<EnvironmentId> {
-  return new Set(view.hosts.filter(isHostLoading).map((host) => host.environmentId));
+  return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
 }
 
 export function botStatus(
@@ -518,4 +517,42 @@ export function buildBotRows(input: {
     (left, right) =>
       left.name.localeCompare(right.name) || left.logicalBotId.localeCompare(right.logicalBotId),
   );
+}
+
+/** The exact installation a Run once assignment is addressed to. */
+export interface BotRunTarget {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+}
+
+/** Installations that can take a run now: writable (connected, current, permitted) and enabled. */
+export function botRunTargets(installations: readonly BotRowInstallation[]): BotRowInstallation[] {
+  return installations.filter((entry) => entry.writable && entry.health.bot.enabled);
+}
+
+/** The pinned installation while it can still run; never another host or a replaced Bot id. */
+export function botRunTarget(
+  runnable: readonly BotRowInstallation[],
+  pinned: BotRunTarget | null,
+): BotRowInstallation | undefined {
+  if (pinned === null) return undefined;
+  return runnable.find(
+    (entry) =>
+      entry.health.environmentId === pinned.environmentId && entry.health.botId === pinned.botId,
+  );
+}
+
+/**
+ * The pin when Run once opens. A pin that can still run stays, and so does one with a typed
+ * assignment, so a reopen asks to choose again instead of sending it somewhere new.
+ */
+export function botRunPinOnOpen(
+  runnable: readonly BotRowInstallation[],
+  pinned: BotRunTarget | null,
+  assignment: string,
+): BotRunTarget | null {
+  if (pinned !== null && (botRunTarget(runnable, pinned) || assignment.trim() !== ""))
+    return pinned;
+  const first = runnable[0];
+  return first ? { environmentId: first.health.environmentId, botId: first.health.botId } : null;
 }

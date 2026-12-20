@@ -6,6 +6,9 @@ import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botRunPinOnOpen,
+  botRunTarget,
+  botRunTargets,
   buildBotRows,
   matchesManageFilter,
   resolveBotsView,
@@ -262,6 +265,68 @@ describe("buildBotRows", () => {
     ]);
     expect(rows[0]!.status).toBe("paused");
     expect(rows[0]!.health.issues).toEqual([]);
+  });
+});
+
+describe("Run once target", () => {
+  const scoutOn = (overrides: Partial<Record<EnvironmentId, Record<string, unknown>>> = {}) =>
+    [hostA, hostB, hostC].map((environmentId) =>
+      source({
+        environmentId,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout", overrides[environmentId])])),
+      }),
+    );
+  const runnableOn = (options: Parameters<typeof rowsFor>[1] = {}, sources = scoutOn()) =>
+    botRunTargets(rowsFor(sources, options).rows[0]!.installations);
+  const pinB = { environmentId: hostB, botId: "1" };
+
+  it("offers only enabled installations on connected, current hosts that permit Bot commands", () => {
+    expect(runnableOn().map((entry) => entry.label)).toEqual(["A", "B", "C"]);
+    expect(
+      runnableOn({ writable: (environmentId) => environmentId !== hostB }).map((e) => e.label),
+    ).toEqual(["A", "C"]);
+    expect(
+      runnableOn({
+        hosts: [host(hostA, "A"), host(hostB, "B"), { ...host(hostC, "C"), outdated: true }],
+      }).map((entry) => entry.label),
+    ).toEqual(["A", "B"]);
+    expect(
+      runnableOn({}, scoutOn({ [hostA]: { enabled: false } })).map((entry) => entry.label),
+    ).toEqual(["B", "C"]);
+  });
+
+  it("keeps the pinned installation through a reorder and never moves to another host", () => {
+    const runnable = runnableOn();
+    expect(botRunTarget(runnable, pinB)?.label).toBe("B");
+    expect(botRunTarget(runnable.toReversed(), pinB)?.label).toBe("B");
+
+    const disconnected = runnableOn({
+      hosts: [host(hostA, "A"), host(hostB, "B", false), host(hostC, "C")],
+    });
+    const revoked = runnableOn({ writable: (environmentId) => environmentId !== hostB });
+    const paused = runnableOn({}, scoutOn({ [hostB]: { enabled: false } }));
+    for (const remaining of [disconnected, revoked, paused]) {
+      expect(remaining.length).toBe(2);
+      expect(botRunTarget(remaining, pinB)).toBeUndefined();
+    }
+    // A host that now holds another Bot id under this identity is not the one the user chose.
+    expect(botRunTarget(runnable, { environmentId: hostB, botId: "replaced" })).toBeUndefined();
+    expect(botRunTarget(runnable, null)).toBeUndefined();
+  });
+
+  it("pins the first runnable installation on opening, keeps a typed assignment's pin across close and reopen", () => {
+    const runnable = runnableOn();
+    expect(botRunPinOnOpen(runnable, null, "")).toEqual({ environmentId: hostA, botId: "1" });
+    expect(botRunPinOnOpen(runnable, pinB, "")).toEqual(pinB);
+
+    const withoutB = runnableOn({ writable: (environmentId) => environmentId !== hostB });
+    expect(botRunPinOnOpen(withoutB, pinB, "Ship the release")).toEqual(pinB);
+    expect(botRunTarget(withoutB, botRunPinOnOpen(withoutB, pinB, "Ship the release"))).toBe(
+      undefined,
+    );
+    // Nothing typed, so nothing can be misrouted: opening again starts from a runnable host.
+    expect(botRunPinOnOpen(withoutB, pinB, "  ")).toEqual({ environmentId: hostA, botId: "1" });
+    expect(botRunPinOnOpen([], null, "")).toBeNull();
   });
 });
 
