@@ -10,8 +10,10 @@ import type { BotConfigPatchResult } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
 import {
+  freezeBotReview,
   hasBotConfigurationEdits,
   isBotReviewOutdated,
+  rebaseBotConfigurationDraft,
   unseenBotReviewHosts,
   type FrozenBotReview,
 } from "./botConfigure.logic.ts";
@@ -79,10 +81,34 @@ export function hasUnsavedBotConfiguration(): boolean {
 export type BotConfigureSend = (patch: BotConfigurationPatch) => Promise<BotConfigPatchResult>;
 
 /**
- * Sends the frozen review, or resumes it with the previous progress on retry. One save at a time:
- * a second call while one runs does nothing. Nothing is sent while `blocked` (a link member the
- * review cannot see), while a reviewed installation is out of view, or when the hosts moved since
- * an unsent review. Only the session that started the save takes its result.
+ * Replaces the review with a fresh one from current values, keeping every staged edit and, when
+ * `rebase`, restarting from what each host holds now. Refused while a save runs: its patches are
+ * already out, and only the review that sent them can take their replies and retry them.
+ */
+export function reviewBotConfigureAgain(
+  logicalBotId: string,
+  hosts: readonly BotConfigurationHost[],
+  ids: BotConfigurationIds,
+  rebase: boolean,
+): boolean {
+  const session = sessions.get(logicalBotId);
+  if (session === undefined || session.saving) return false;
+  const draft = rebase ? rebaseBotConfigurationDraft(session.draft, hosts) : session.draft;
+  setBotConfigureSession(logicalBotId, {
+    draft,
+    frozen: freezeBotReview(draft, hosts, ids),
+    progress: null,
+    saving: false,
+    failure: null,
+  });
+  return true;
+}
+
+/**
+ * Sends the frozen review, or resumes it with its progress. One save at a time; nothing is sent
+ * while `blocked`, while a reviewed installation is out of view, or after hosts moved under an
+ * unsent review. Only the session that started the save takes its result: `superseded` means it
+ * was discarded or replaced meanwhile, so the caller must not act on it.
  */
 export async function runBotConfigureSave(
   logicalBotId: string,
@@ -91,7 +117,7 @@ export async function runBotConfigureSave(
   ids: BotConfigurationIds,
   describeError: (error: unknown) => string,
   blocked: boolean,
-): Promise<"complete" | "incomplete" | "skipped"> {
+): Promise<"complete" | "incomplete" | "skipped" | "superseded"> {
   const session = sessions.get(logicalBotId);
   if (session?.frozen == null || session.saving || blocked) return "skipped";
   const { frozen, progress, draft } = session;
@@ -105,25 +131,23 @@ export async function runBotConfigureSave(
   try {
     const next = await saveBotConfiguration(frozen.review, hosts, send, ids, progress ?? undefined);
     const current = owned();
+    if (current === null) return "superseded";
     if (next.complete) {
-      if (current !== null) {
-        sessions.delete(logicalBotId);
-        saved.set(logicalBotId, next.applied.length);
-        notify();
-      }
+      sessions.delete(logicalBotId);
+      saved.set(logicalBotId, next.applied.length);
+      notify();
       return "complete";
     }
-    if (current !== null)
-      setBotConfigureSession(logicalBotId, { ...current, progress: next, saving: false });
+    setBotConfigureSession(logicalBotId, { ...current, progress: next, saving: false });
     return "incomplete";
   } catch (error) {
     const current = owned();
-    if (current !== null)
-      setBotConfigureSession(logicalBotId, {
-        ...current,
-        saving: false,
-        failure: describeError(error),
-      });
+    if (current === null) return "superseded";
+    setBotConfigureSession(logicalBotId, {
+      ...current,
+      saving: false,
+      failure: describeError(error),
+    });
     return "incomplete";
   }
 }

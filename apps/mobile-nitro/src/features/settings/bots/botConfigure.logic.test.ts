@@ -24,9 +24,14 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
+import { m } from "../../../i18n/messages.ts";
 import {
+  BOT_CLEAR_VALUES,
   botFieldImpact,
   botFieldScopes,
+  botRepairFooterText,
+  botRepairStatusText,
+  botRepairWait,
   botSavePause,
   botSaveStates,
   commonBotModels,
@@ -37,6 +42,7 @@ import {
   freezeBotReview,
   initialBotSelection,
   isBotReviewOutdated,
+  botTextInput,
   rebaseBotConfigurationDraft,
   toggleBotSelection,
   unavailableBotSelection,
@@ -45,6 +51,7 @@ import {
 import {
   hasUnsavedBotConfiguration,
   readBotConfigureSession,
+  reviewBotConfigureAgain,
   runBotConfigureSave,
   setBotConfigureSession,
 } from "./botConfigureSession.ts";
@@ -735,7 +742,211 @@ describe("Settings scope", () => {
     );
     setBotConfigureSession(id, null);
     release();
-    expect(await saving).toBe("incomplete");
+    expect(await saving).toBe("superseded");
     expect(readBotConfigureSession(id)).toBeNull();
+  });
+
+  it("refuses a fresh review while a retry is in flight, even when a host leaves the view", async () => {
+    const id = "logical-inflight-review";
+    const wide = [host(envA), host(envB)];
+    const draft = editBotField(
+      createBotConfigurationDraft(wide, wide.map(botHostKey)),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, wide, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    await runBotConfigureSave(
+      id,
+      wide,
+      async (patch) => {
+        if (patch.environmentId === envB) throw new Error("timeout");
+        return applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const retrying = runBotConfigureSave(
+      id,
+      wide,
+      async (patch) => {
+        await gate;
+        return applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    // envB drops out of the Settings scope while its resent patch is still unanswered.
+    const narrow = [wide[0]!];
+    expect(reviewBotConfigureAgain(id, narrow, counter(), true)).toBe(false);
+    expect(readBotConfigureSession(id)!.frozen).toBe(frozen);
+    release();
+    expect(await retrying).toBe("complete");
+    expect(readBotConfigureSession(id)).toBeNull();
+  });
+
+  it("reports a save whose session was replaced as superseded, leaving the new session alone", async () => {
+    const id = "logical-replaced";
+    const hosts = [host(envA)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA)]),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    setBotConfigureSession(id, {
+      draft,
+      frozen: freezeBotReview(draft, hosts, counter()),
+      progress: null,
+      saving: false,
+      failure: null,
+    });
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const saving = runBotConfigureSave(
+      id,
+      hosts,
+      async (patch) => {
+        await gate;
+        return applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    const replacement = {
+      draft,
+      frozen: freezeBotReview(draft, hosts, counter()),
+      progress: null,
+      saving: false,
+      failure: null,
+    };
+    setBotConfigureSession(id, replacement);
+    release();
+    expect(await saving).toBe("superseded");
+    expect(readBotConfigureSession(id)).toBe(replacement);
+    setBotConfigureSession(id, null);
+  });
+});
+
+describe("clearing text fields", () => {
+  it("keeps an empty box over differing values untouched and clears only on request", () => {
+    expect(botTextInput("description", "", true)).toBeNull();
+    expect(botTextInput("limitMinutes", "", true)).toBeNull();
+    expect(botTextInput("description", "", false)).toEqual({ value: "" });
+    expect(botTextInput("limitMinutes", "", false)).toEqual({ value: undefined });
+    expect(botTextInput("limitMinutes", "15", true)).toEqual({ value: 15 });
+
+    const hosts = [
+      host(envA, { bot: { description: "Old notes", limitMinutes: 30 } }),
+      host(envB, { bot: { description: "", limitMinutes: null } }),
+    ];
+    const draft = createBotConfigurationDraft(hosts, hosts.map(botHostKey));
+    const cleared = editBotField(
+      editBotField(draft, "description", BOT_CLEAR_VALUES.description, "once"),
+      "limitMinutes",
+      BOT_CLEAR_VALUES.limitMinutes,
+      "once",
+    );
+    const review = freezeBotReview(cleared, hosts, counter()).review;
+    expect(review.ready).toBe(true);
+    // Only the host that held a value is written, and nothing else on it changes.
+    expect(
+      review.patches.map(({ environmentId, input }) => [environmentId, input.set, input.clear]),
+    ).toEqual([[envA, { description: "" }, ["limitMinutes"]]]);
+  });
+});
+
+describe("pending link repairs", () => {
+  const linked = (status: BotConfigurationHost["status"]) => [
+    host(envA, { links: { instructions: "g1" } }),
+    host(envB),
+    host(envC, { links: { instructions: "g1" }, status }),
+  ];
+  const deferredReview = (hosts: BotConfigurationHost[]) =>
+    freezeBotReview(
+      editBotField(
+        createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+        "instructions",
+        "Triage",
+        "once",
+      ),
+      hosts,
+      counter(),
+    ).review;
+
+  it("never calls a view-only or denied installation offline", () => {
+    const hosts = linked("denied");
+    expect([...deferredBotHostKeys(deferredReview(hosts), null)]).toEqual([key(envC)]);
+    expect(botRepairWait(key(envC), hosts, null)).toBe("denied");
+    for (const saved of [false, true])
+      expect(botRepairFooterText("denied", saved, m)).not.toMatch(/offline|reconnect/i);
+    expect(botRepairStatusText("denied", m)).not.toMatch(/offline|reconnect/i);
+    expect(botRepairFooterText("offline", true, m)).toMatch(/^Offline\./);
+    // Live but unable to take patches reads as no access too.
+    const old = [
+      ...hosts.slice(0, 2),
+      { ...host(envC, { links: { instructions: "g1" } }), configPatchVersion: undefined },
+    ];
+    expect(botRepairWait(key(envC), old, null)).toBe("denied");
+  });
+
+  it("tells offline, reconnecting, back, lost reply and out of view apart", async () => {
+    expect(botRepairWait(key(envC), linked("offline"), null)).toBe("offline");
+    expect(botRepairWait(key(envC), linked("stale"), null)).toBe("reconnecting");
+    expect(botRepairWait(key(envC), linked("ready"), null)).toBe("ready");
+    expect(botRepairWait(key(envC), linked("ready").slice(0, 2), null)).toBe("missing");
+
+    const id = "logical-repair-wait";
+    const offline = linked("offline");
+    const draft = editBotField(
+      createBotConfigurationDraft(offline, [key(envA), key(envB)]),
+      "instructions",
+      "Triage",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, offline, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    await runBotConfigureSave(
+      id,
+      offline,
+      async (patch) => applied(patch),
+      counter(),
+      String,
+      false,
+    );
+    const back = linked("ready");
+    expect(botRepairWait(key(envC), back, readBotConfigureSession(id)!.progress)).toBe("ready");
+    await runBotConfigureSave(
+      id,
+      back,
+      async () => {
+        throw new Error("timeout");
+      },
+      counter(),
+      String,
+      false,
+    );
+    const lost = readBotConfigureSession(id)!.progress;
+    expect(botRepairWait(key(envC), back, lost)).toBe("lost");
+    // Offline again after the lost reply: it needs to reconnect before Retry can resend.
+    expect(botRepairWait(key(envC), offline, lost)).toBe("offline");
+    const waits = ["lost", "ready", "offline", "reconnecting", "denied", "missing"] as const;
+    const copy = waits.flatMap((wait) => [
+      botRepairStatusText(wait, m),
+      botRepairFooterText(wait, false, m),
+      botRepairFooterText(wait, true, m),
+    ]);
+    for (const text of copy) expect(text).not.toMatch(/automatic|by itself|when it reconnects/i);
+    setBotConfigureSession(id, null);
   });
 });

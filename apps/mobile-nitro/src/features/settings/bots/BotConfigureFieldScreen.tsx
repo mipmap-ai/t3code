@@ -23,6 +23,7 @@ import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, ChoiceRow, Note, SettingsPage } from "../controls.tsx";
 import {
   BOT_CHOICE_FIELDS,
+  BOT_CLEAR_VALUES,
   botChoiceText,
   botFieldImpact,
   botFieldLabel,
@@ -35,9 +36,11 @@ import {
   botScopeDescription,
   botScopeIssueText,
   botScopeTitle,
+  botTextInput,
   commonBotModels,
   defaultBotFieldScope,
   fitBotModelOptions,
+  isBotClearableText,
 } from "./botConfigure.logic.ts";
 import { BotMenuRow, BotValueRow } from "./BotConfigureParts.tsx";
 import { setBotConfigureSession, useBotConfigureSession } from "./botConfigureSession.ts";
@@ -53,11 +56,6 @@ const BLOCKING = new Set<BotReviewIssue["kind"]>([
   "option-unavailable",
 ]);
 const DEFAULT_OPTION = "default";
-
-function limitValue(text: string): number | undefined {
-  const trimmed = text.trim();
-  return trimmed === "" ? undefined : Number(trimmed);
-}
 
 /** One shared field: what each installation holds, the new value, and how far it reaches. */
 export function BotConfigureFieldScreen() {
@@ -84,6 +82,8 @@ export function BotConfigureFieldScreen() {
     () => existing?.scope ?? defaultBotFieldScope(hosts, selected, field),
   );
   const scope = scopes.includes(chosenScope) ? chosenScope : "once";
+  // Bumped to reset the uncontrolled text box after an explicit clear.
+  const [textGeneration, setTextGeneration] = useState(0);
 
   if (draft === undefined || session === null) {
     return (
@@ -107,6 +107,9 @@ export function BotConfigureFieldScreen() {
   const selectedNames = list(selected.map(labelOf));
   const outsideNames = list(summary.outsideLinked.map(labelOf));
   const targets = botFieldTargets(hosts, selected, field, scope);
+  const textual = TEXT_FIELDS.has(field) || field === "limitMinutes";
+  const clearable = isBotClearableText(field);
+  const clearValue = isBotClearableText(field) ? BOT_CLEAR_VALUES[field] : undefined;
 
   const stage = () => {
     if (!canStage) return;
@@ -173,9 +176,9 @@ export function BotConfigureFieldScreen() {
             }
           : {})}
       >
-        {TEXT_FIELDS.has(field) || field === "limitMinutes" ? (
+        {textual ? (
           <View
-            key={field}
+            key={`${field}:${textGeneration}`}
             layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 6, paddingBottom: 6 }}
           >
             <TextInput
@@ -189,10 +192,10 @@ export function BotConfigureFieldScreen() {
                     : String(input.value ?? "")
               }
               placeholder={
-                field === "limitMinutes"
-                  ? m(msg("No limit"))
-                  : summary.differs
-                    ? m(msg({ context: "Bot field differs across environments" })`Mixed values`)
+                summary.differs && input === null
+                  ? m(msg({ context: "Bot field differs across environments" })`Mixed values`)
+                  : field === "limitMinutes"
+                    ? m(msg("No limit"))
                     : botFieldLabel(field, m)
               }
               multiline={field === "description" || field === "instructions"}
@@ -203,9 +206,7 @@ export function BotConfigureFieldScreen() {
                   }
                 : {})}
               onTextChanged={(change) =>
-                setInput({
-                  value: field === "limitMinutes" ? limitValue(change.text) : change.text,
-                })
+                setInput(botTextInput(field, change.text, summary.differs))
               }
               layout={
                 field === "description" || field === "instructions"
@@ -214,7 +215,19 @@ export function BotConfigureFieldScreen() {
               }
             />
           </View>
-        ) : field === "autoSettle" ? (
+        ) : null}
+        {clearable ? (
+          <ChoiceRow
+            title={field === "limitMinutes" ? m(msg("No limit")) : m(msg("Clear description"))}
+            selected={input !== null && input.value === clearValue}
+            disabled={locked}
+            onPress={() => {
+              setInput({ value: clearValue });
+              setTextGeneration((generation) => generation + 1);
+            }}
+          />
+        ) : null}
+        {textual ? null : field === "autoSettle" ? (
           ([undefined, true, false] as const).map((choice) => (
             <ChoiceRow
               key={String(choice)}

@@ -248,6 +248,26 @@ export function botFieldImpact<F extends SharedBotField>(
   };
 }
 
+/** Text fields that can be emptied on purpose, with the value that empties them. */
+export const BOT_CLEAR_VALUES = { description: "", limitMinutes: undefined } as const;
+
+export const isBotClearableText = (field: SharedBotField): field is keyof typeof BOT_CLEAR_VALUES =>
+  field in BOT_CLEAR_VALUES;
+
+/**
+ * What a text box holds as an edit. An empty box over differing values reads as untouched, so it
+ * stages nothing; clearing those needs the explicit clear choice.
+ */
+export function botTextInput(
+  field: SharedBotField,
+  text: string,
+  differs: boolean,
+): { readonly value: unknown } | null {
+  if (text === "" && differs) return null;
+  if (field !== "limitMinutes") return { value: text };
+  return { value: text.trim() === "" ? undefined : Number(text.trim()) };
+}
+
 /** Models every target offers, with the options each of them accepts; labels from the first. */
 export function commonBotModels(
   hosts: readonly BotConfigurationHost[],
@@ -358,8 +378,9 @@ export type BotHostSaveState =
     };
 
 /**
- * Installations whose link repair is still owed because they were offline: what the save has left
- * once it has run, otherwise everything the review defers.
+ * Installations whose link repair is still owed because they could not be written (offline,
+ * reconnecting or without access): what the save has left once it has run, otherwise everything
+ * the review defers.
  */
 export function deferredBotHostKeys(
   review: BotConfigurationReview,
@@ -373,8 +394,33 @@ export function deferredBotHostKeys(
 }
 
 /**
- * Why an unfinished save stopped. `waiting` means every sent step was answered and only offline
- * link repairs remain; `interrupted` means a patch, or a link repair whose reply was lost, is
+ * What an owed link repair waits on now: `lost` when its unlink was sent but no reply came, `ready`
+ * when the installation can take it again, otherwise why it cannot be written yet. Nothing ends
+ * the link on its own; only a Retry that reaches the installation does.
+ */
+export type BotRepairWait = "lost" | "ready" | "offline" | "reconnecting" | "denied" | "missing";
+
+export function botRepairWait(
+  key: string,
+  hosts: readonly BotConfigurationHost[],
+  progress: BotConfigurationProgress | null,
+): BotRepairWait {
+  const host = hosts.find((candidate) => botHostKey(candidate) === key);
+  if (host === undefined) return "missing";
+  if (host.status === "denied") return "denied";
+  if (host.status === "offline") return "offline";
+  if (host.status === "stale") return "reconnecting";
+  // A host that cannot take patches any more needs someone who can update it.
+  if (!canEditBotHost(host)) return "denied";
+  const sent = progress?.retry.some(
+    (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
+  );
+  return sent ? "lost" : "ready";
+}
+
+/**
+ * Why an unfinished save stopped. `waiting` means every sent step was answered and only link
+ * repairs the save could not send remain; `interrupted` means a patch, or a link repair whose reply was lost, is
  * still unanswered.
  */
 export type BotSavePause = "review" | "interrupted" | "waiting";
@@ -633,9 +679,7 @@ export function botSaveStateText(state: BotHostSaveState, resolve: MessageResolv
     case "waiting":
       return resolve(msg({ context: "Bot configuration save state" })`Not saved yet`);
     case "link-pending":
-      return resolve(
-        msg({ context: "Bot configuration save state" })`Offline · retry after it reconnects`,
-      );
+      return resolve(msg({ context: "Bot configuration save state" })`Link not ended yet`);
     case "conflict":
       return resolve(msg({ context: "Bot configuration save state" })`Changed elsewhere`);
     case "moved":
@@ -644,6 +688,89 @@ export function botSaveStateText(state: BotHostSaveState, resolve: MessageResolv
       return state.message.trim() !== ""
         ? state.message
         : resolve(msg({ context: "Bot configuration save state" })`Refused by this environment`);
+  }
+}
+
+/** A pending link repair's status line, saying what it waits on. */
+export function botRepairStatusText(wait: BotRepairWait, resolve: MessageResolver): string {
+  switch (wait) {
+    case "offline":
+      return resolve(
+        msg({ context: "Bot link repair status" })`Offline · retry after it reconnects`,
+      );
+    case "reconnecting":
+      return resolve(
+        msg({ context: "Bot link repair status" })`Reconnecting · retry once connected`,
+      );
+    case "denied":
+      return resolve(msg({ context: "Bot link repair status" })`No access · link not ended`);
+    case "missing":
+      return resolve(msg({ context: "Bot link repair status" })`Not in this view · link not ended`);
+    case "lost":
+      return resolve(msg({ context: "Bot link repair status" })`Reply lost · tap Retry`);
+    case "ready":
+      return resolve(msg({ context: "Bot link repair status" })`Available again · tap Retry`);
+  }
+}
+
+/**
+ * Explains a pending link repair under its installation. `saved` is false before the first save,
+ * when Retry is not offered yet. Never says the link ends by itself.
+ */
+export function botRepairFooterText(
+  wait: BotRepairWait,
+  saved: boolean,
+  resolve: MessageResolver,
+): string {
+  switch (wait) {
+    case "offline":
+      return saved
+        ? resolve(
+            msg("Offline. Its value stays the same. Tap Retry once it reconnects to end its link."),
+          )
+        : resolve(
+            msg(
+              "Offline. Its value stays the same. After you save, tap Retry once it reconnects to end its link.",
+            ),
+          );
+    case "reconnecting":
+      return saved
+        ? resolve(
+            msg(
+              "Reconnecting. Its value stays the same. Tap Retry once it is connected to end its link.",
+            ),
+          )
+        : resolve(
+            msg(
+              "Reconnecting. Its value stays the same. After you save, tap Retry once it is connected to end its link.",
+            ),
+          );
+    case "denied":
+      return resolve(
+        msg(
+          "You cannot edit this Bot on this environment. Its value stays the same and it stays linked. Tap Retry if your access is restored, or ask someone with access to end the link.",
+        ),
+      );
+    case "missing":
+      return resolve(
+        msg(
+          "Not in this view. Its value stays the same and its link has not ended. Show it in Settings, then tap Retry.",
+        ),
+      );
+    case "lost":
+      return resolve(
+        msg(
+          "The reply to ending its link was lost. Its value stays the same. Tap Retry to resend the same request; it is not applied twice.",
+        ),
+      );
+    case "ready":
+      return saved
+        ? resolve(msg("Available again. Its value stays the same. Tap Retry to end its link."))
+        : resolve(
+            msg(
+              "Available again. Its value stays the same. Refresh the review to end its link in this save.",
+            ),
+          );
   }
 }
 

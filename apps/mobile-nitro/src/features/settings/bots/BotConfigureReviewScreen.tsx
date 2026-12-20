@@ -18,19 +18,21 @@ import { ActionRow, ConfirmRow, Note, SettingsPage } from "../controls.tsx";
 import {
   botFieldLabel,
   botFieldValueText,
+  botRepairFooterText,
+  botRepairStatusText,
+  botRepairWait,
   botReviewIssueText,
   botSavePause,
   botSaveStates,
   botSaveStateText,
   botScopeIssueText,
   deferredBotHostKeys,
-  freezeBotReview,
   isBotReviewOutdated,
-  rebaseBotConfigurationDraft,
   unseenBotReviewHosts,
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds } from "./BotConfigureParts.tsx";
 import {
+  reviewBotConfigureAgain,
   runBotConfigureSave,
   setBotConfigureSession,
   useBotConfigureSession,
@@ -116,18 +118,13 @@ export function BotConfigureReviewScreen() {
           : m(msg("Could not save Bot settings.")),
       hidden.length > 0,
     );
-    if (outcome === "complete") navigation.goBack();
+    // The user may have left, or another page may be on top, by the time the save answers.
+    if (outcome === "complete" && navigation.isFocused()) navigation.goBack();
   };
   const refresh = (rebase: boolean) => {
-    const next = rebase ? rebaseBotConfigurationDraft(draft, hosts) : draft;
-    setBotConfigureSession(logicalBotId, {
-      draft: next,
-      frozen: freezeBotReview(next, hosts, botConfigureIds),
-      progress: null,
-      saving: false,
-      failure: null,
-    });
+    reviewBotConfigureAgain(logicalBotId, hosts, botConfigureIds, rebase);
   };
+  const repairWait = (key: string) => botRepairWait(key, hosts, progress);
 
   const outsideKeys = review.hosts.filter((host) => host.outsideSelection).map((host) => host.key);
 
@@ -192,20 +189,7 @@ export function BotConfigureReviewScreen() {
                 : labelOf(host.key)
             }
             {...(deferredKeys.has(host.key)
-              ? {
-                  footer:
-                    progress === null
-                      ? m(
-                          msg(
-                            "Offline. Its value stays the same. After you save, tap Retry once it reconnects to end its link.",
-                          ),
-                        )
-                      : m(
-                          msg(
-                            "Offline. Its value stays the same. Tap Retry once it reconnects to end its link.",
-                          ),
-                        ),
-                }
+              ? { footer: botRepairFooterText(repairWait(host.key), progress !== null, m) }
               : host.linkOnly
                 ? { footer: m(msg("Link only. The value stays the same.")) }
                 : {})}
@@ -235,7 +219,12 @@ export function BotConfigureReviewScreen() {
               <BotValueRow
                 key="state"
                 title={m(msg({ context: "Bot configuration save state heading" })`Status`)}
-                value={botSaveStateText(state, m)}
+                value={
+                  deferredKeys.has(host.key) &&
+                  (state.kind === "link-pending" || state.kind === "waiting")
+                    ? botRepairStatusText(repairWait(host.key), m)
+                    : botSaveStateText(state, m)
+                }
               />
             )}
           </GroupedSection>
@@ -254,7 +243,7 @@ export function BotConfigureReviewScreen() {
       ) : pause === "waiting" ? (
         <Note>
           {m(
-            msg`Everything else is saved. ${{ hosts: list([...deferredKeys].map(labelOf)) }} is offline, so its link has not ended yet. Tap Retry once it reconnects.`,
+            msg`Everything else is saved. The link on ${{ hosts: list([...deferredKeys].map(labelOf)) }} has not ended yet; each environment above says what it needs.`,
           )}
         </Note>
       ) : pause === "interrupted" ? (
@@ -267,7 +256,15 @@ export function BotConfigureReviewScreen() {
 
       <GroupedSection>
         <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
-          {needsReview || drifted || (progress !== null && unseen.length > 0) ? (
+          {saving ? (
+            <Button
+              label={m(msg("Saving…"))}
+              tone="primary"
+              fullWidth
+              disabled
+              onPress={() => {}}
+            />
+          ) : needsReview || drifted || (progress !== null && unseen.length > 0) ? (
             <Button
               label={m(msg("Review again"))}
               tone="primary"
@@ -284,11 +281,9 @@ export function BotConfigureReviewScreen() {
           ) : (
             <Button
               label={
-                saving
-                  ? m(msg("Saving…"))
-                  : progress !== null
-                    ? m(msg({ context: "retry an interrupted Bot settings save" })`Retry`)
-                    : m(msg("Save changes"))
+                progress !== null
+                  ? m(msg({ context: "retry an interrupted Bot settings save" })`Retry`)
+                  : m(msg("Save changes"))
               }
               tone="primary"
               fullWidth
