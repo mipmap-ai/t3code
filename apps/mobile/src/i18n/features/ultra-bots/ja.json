@@ -101,6 +101,10 @@
   "1a47c2cc18b465c1": "繰り返す曜日",
   "1ab99de0aa14be86": ["約 ", ["count"], " 回/日"],
   "1bb0313ce1163bef": [["host"], " is not connected · last known data"],
+  "1bc730fa69dca165": [
+    ["host"],
+    " stays saved, but it must be back in this view so its links can be checked before anything else is sent."
+  ],
   "1c7a5d79e59141bd": "ファイルを検索中",
   "1d6cb0c7d741d6c5": [["hosts"], " is not connected · its Bots show without runs."],
   "1e1ed12d08eadccd": [["completed"], " of ", ["total"], " runs completed"],
@@ -550,6 +554,10 @@
   "9c69e6f3251717a5": "Ultra event",
   "9d05421baf6e6d4b": "ローカル",
   "9d52b32725f28655": "The selected environments differ.",
+  "9d6383b90b913419": [
+    ["hosts"],
+    " is not in this view. Show it in Settings before you review again, or discard the remaining changes."
+  ],
   "9df234c85ea4dd13": "Runs",
   "9e5f616187912947": [
     "You do not have permission to change Bots on ",
@@ -793,6 +801,10 @@
   "d9adc31cc25e6bdb": "Nothing to change. The environments already have these settings.",
   "da5a193839d990a7": "Could not save changes",
   "da78124b6c8f18c3": "These environments keep their values. The edit finishes once their links are removed; nothing retries on its own.",
+  "dacb15aff9534aea": [
+    ["hosts"],
+    " stays saved, but it must be back in this view so its links can be checked before anything else is sent. Show it in Settings, then tap Retry, or discard the remaining changes."
+  ],
   "dbe6f0c0a42289c1": "Delay offset must be a whole duration up to 24 hours, or leave it blank for no offset.",
   "dcacc05735e07baf": "Change only this environment",
   "dcd39e4aaee7b00f": "Interaction mode",
