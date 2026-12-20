@@ -24,14 +24,12 @@ import {
 export type NewBotCloudMode = "local" | "pinned" | "any";
 
 /** One destination of a new Bot, with its own local settings. */
-export interface NewBotHost {
+export type NewBotHost = {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly modelSelection: ModelSelection | null;
   readonly enabled: boolean;
-  /** An earlier save created the Bot here, so later saves only add its missing triggers. */
-  readonly created: boolean;
-}
+} & ({ readonly created: false } | { readonly created: true; readonly botRevision: number });
 
 /** One trigger and the destinations that get it. Each destination gets its own copy. */
 export interface NewBotTrigger {
@@ -403,6 +401,7 @@ export function newBotRequest(
       hosts.push({
         kind: "triggers",
         environmentId: host.environmentId,
+        expectedBotRevision: host.botRevision,
         botId: draft.logicalBotId,
         ...(draft.cloudMode === "local" ? {} : { cloudMode: draft.cloudMode }),
         changes: triggers.map(({ trigger, match }) => ({
@@ -488,13 +487,14 @@ export function applyNewBotProgress(
   origins: ReadonlyMap<string, string>,
 ): NewBotDraft {
   if (progress.plan.logicalBotId !== draft.logicalBotId) return draft;
-  const created = new Set<EnvironmentId>();
+  const created = new Map<EnvironmentId, number>();
   const savedTriggers = new Map<string, Record<string, ScheduledTaskId>>();
   for (const host of progress.plan.hosts)
     for (const planned of host.steps) {
       const record = progress.records.get(planned.operationId);
       if (record?.status !== "answered" || record.result.status !== "applied") continue;
-      if (planned.step.type === "createBot") created.add(host.environmentId);
+      if (planned.step.type === "createBot" && record.result.botRevision !== undefined)
+        created.set(host.environmentId, record.result.botRevision);
       if (planned.step.type === "upsertTrigger") {
         const key = origins.get(planned.operationId);
         if (key === undefined) continue;
@@ -506,9 +506,10 @@ export function applyNewBotProgress(
     }
   return {
     ...draft,
-    hosts: draft.hosts.map((host) =>
-      created.has(host.environmentId) ? { ...host, created: true } : host,
-    ),
+    hosts: draft.hosts.map((host) => {
+      const botRevision = created.get(host.environmentId);
+      return botRevision === undefined ? host : { ...host, created: true, botRevision };
+    }),
     triggers: draft.triggers.map((trigger) => {
       const saved = savedTriggers.get(trigger.key);
       return saved ? { ...trigger, saved: { ...trigger.saved, ...saved } } : trigger;

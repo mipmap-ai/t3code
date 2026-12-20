@@ -115,7 +115,7 @@ const answer = (input: BotMutationInput, outcome: "applied" | "refused"): BotMut
     ? {
         ...base,
         status: "applied",
-        botRevision: 1,
+        botRevision: 7,
         triggerRevision: 1,
         appliedAt: "2026-12-20T12:00:00.000Z",
         replayed: false,
@@ -179,6 +179,7 @@ describe("New Bot across environments", () => {
       "upsertTrigger",
     ]);
     expect(second.plan.hosts[1]!.steps.map((step) => step.step.type)).toEqual(["upsertTrigger"]);
+    expect(second.plan.hosts[1]!.steps[0]!.step).toMatchObject({ expectedBotRevision: 7 });
     const firstOperations = new Set(
       first.plan.hosts.flatMap((host) => host.steps.map((step) => step.operationId)),
     );
