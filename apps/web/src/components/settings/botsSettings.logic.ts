@@ -398,3 +398,23 @@ export function configureDestinations<Installation extends ConfigurableInstallat
 ): readonly Installation[] {
   return installations.filter((entry) => entry.writable);
 }
+
+export type ConfigureEntry<Installation> =
+  | { readonly kind: "configure" }
+  | { readonly kind: "edit"; readonly installation: Installation }
+  | null;
+
+/**
+ * Where Configure leads. A kept multi-host session always reopens, even when the scope now shows
+ * one installation or none the client can edit: its frozen save is only retried or discarded there.
+ */
+export function configureEntry<Installation extends ConfigurableInstallation>(
+  installations: readonly Installation[],
+  hasSession: boolean,
+): ConfigureEntry<Installation> {
+  if (hasSession) return { kind: "configure" };
+  const destinations = configureDestinations(installations);
+  if (installations.length > 1 && destinations.length > 0) return { kind: "configure" };
+  if (destinations.length === 1) return { kind: "edit", installation: destinations[0]! };
+  return null;
+}

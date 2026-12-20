@@ -33,6 +33,7 @@ export function BotsManage({
   onFilterChange,
   onOpenBot,
   onConfigure,
+  canConfigure,
   loading,
   notices,
   nameMatchCount,
@@ -43,6 +44,8 @@ export function BotsManage({
   readonly onFilterChange: (filter: ManageFilter) => void;
   readonly onOpenBot: (logicalBotId: string) => void;
   readonly onConfigure: (row: BotRow) => void;
+  /** Configure stays open for a kept save even when no visible installation is editable. */
+  readonly canConfigure: (row: BotRow) => boolean;
   readonly loading: boolean;
   /** Load errors and host warnings, already worded. */
   readonly notices: ReactNode;
@@ -144,6 +147,7 @@ export function BotsManage({
               key={row.logicalBotId}
               row={row}
               onOpen={() => onOpenBot(row.logicalBotId)}
+              configurable={canConfigure(row)}
               onConfigure={() => onConfigure(row)}
             />
           ))}
@@ -186,10 +190,12 @@ export function BotsManage({
 
 function ManageRow({
   row,
+  configurable,
   onOpen,
   onConfigure,
 }: {
   readonly row: BotRow;
+  readonly configurable: boolean;
   readonly onOpen: () => void;
   readonly onConfigure: () => void;
 }) {
@@ -212,7 +218,6 @@ function ManageRow({
           : uniqueTriggers.length === 1
             ? uniqueTriggers[0]!.title
             : gt`${{ count: uniqueTriggers.length }} triggers`;
-  const writable = row.installations.some((entry) => entry.writable);
   return (
     <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 sm:px-2.5" data-slot="settings-row">
       <button
@@ -234,8 +239,8 @@ function ManageRow({
         size="icon-sm"
         variant="ghost"
         aria-label={gt`Configure ${{ name: row.name }}`}
-        title={writable ? gt`Configure` : gt`No environment you can edit is connected`}
-        disabled={!writable}
+        title={configurable ? gt`Configure` : gt`No environment you can edit is connected`}
+        disabled={!configurable}
         onClick={onConfigure}
       >
         <Settings2Icon className="size-4" />

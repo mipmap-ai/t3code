@@ -27,7 +27,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
-import { BotConfigure } from "./bots/BotConfigure";
+import { BotConfigure, ConfigureOutOfView } from "./bots/BotConfigure";
 import type { ConfigureSession } from "./bots/botConfigure.logic";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
@@ -51,7 +51,7 @@ import { BotsManage } from "./bots/BotsManage";
 import { BotsHeader, type BotsCrumb } from "./bots/BotsParts";
 import { SettingsGroup } from "./SettingsGroup";
 import {
-  configureDestinations,
+  configureEntry,
   reconcileBotDeepLinkModal,
   resolveBotDeepLink,
   resolveTriggerDeepLink,
@@ -552,11 +552,13 @@ export function BotsSettings(target: {
       dirty: false,
     });
   // A Bot on several environments configures them together; one installation edits in place.
+  const entryOf = (row: BotRow) =>
+    configureEntry(row.installations, configureSessions.has(row.logicalBotId));
   const configure = (row: BotRow) => {
-    const destinations = configureDestinations(row.installations);
-    if (row.installations.length > 1 && destinations.length > 0)
+    const entry = entryOf(row);
+    if (entry?.kind === "configure")
       openView({ kind: "configure", logicalBotId: row.logicalBotId });
-    else if (destinations.length === 1) editInstallation(destinations[0]!);
+    else if (entry?.kind === "edit") editInstallation(entry.installation);
   };
   const editTrigger = (environmentId: EnvironmentId, owner: UltraBot, task: ScheduledTask | null) =>
     setBotModal({
@@ -614,7 +616,7 @@ export function BotsSettings(target: {
       <Button
         size="xs"
         variant="default"
-        disabled={configureDestinations(overviewRow.installations).length === 0}
+        disabled={entryOf(overviewRow) === null}
         onClick={() => configure(overviewRow)}
       >
         <T>Configure</T>
@@ -749,6 +751,7 @@ export function BotsSettings(target: {
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
                   onConfigure={configure}
+                  canConfigure={(row) => entryOf(row) !== null}
                   loading={loadingHosts.size > 0 || connectionsPending}
                   notices={notices}
                   nameMatchCount={fleet.nameMatches.flat().length}
@@ -776,6 +779,17 @@ export function BotsSettings(target: {
                       returnFromConfigure(overviewRow.logicalBotId);
                     }}
                     onBack={() => openView({ kind: "bot", logicalBotId: overviewRow.logicalBotId })}
+                  />
+                </>
+              ) : pageView.kind === "configure" && configureSessions.has(pageView.logicalBotId) ? (
+                // Every installation left the scope mid-save: keep the save, but never show its
+                // hosts or values here, and keep a way out.
+                <>
+                  {notices}
+                  <ConfigureOutOfView
+                    session={configureSessions.get(pageView.logicalBotId)!}
+                    updateSession={updateConfigureSession(pageView.logicalBotId)}
+                    onExit={() => openView({ kind: "manage" })}
                   />
                 </>
               ) : pageView.kind === "bot" || pageView.kind === "configure" ? (

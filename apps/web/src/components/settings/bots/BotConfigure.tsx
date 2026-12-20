@@ -70,6 +70,7 @@ import {
   FIELD_CHOICES,
   FIELD_LABELS,
   findOptionDescriptor,
+  heldRetryHosts,
   hostAvailability,
   installationKeyLabel,
   landSaveProgress,
@@ -1389,7 +1390,11 @@ function ConfigureOutcome({
   const stateText = (state: ProgressState, linkOnly: boolean) => {
     switch (state.kind) {
       case "saved":
-        return linkOnly ? gt`Link updated` : gt`Saved`;
+        return state.hidden
+          ? gt`Saved · not in view, retry waits until it's shown`
+          : linkOnly
+            ? gt`Link updated`
+            : gt`Saved`;
       case "pending":
         return gt`Not saved yet`;
       case "conflict":
@@ -1419,6 +1424,7 @@ function ConfigureOutcome({
         : "text-warning-foreground";
   const needsReview = progress.needsReview.length > 0;
   const missing = missingBotReviewHosts(review, progress, hosts);
+  const held = heldRetryHosts(review, progress, hosts);
   const leftBehind = discardSummary(progress);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const list = (keys: readonly string[]) => keys.map(labelOf).join(", ");
@@ -1431,9 +1437,11 @@ function ConfigureOutcome({
         <p className="text-xs text-muted-foreground">
           {needsReview
             ? gt`Some environments changed or refused the edit. Nothing more is sent until you review again.`
-            : missing.length > 0
-              ? gt`${{ hosts: missing.map(labelOf).join(", ") }} isn't available right now. Nothing more is sent until it's back; then choose Retry. Your draft is kept.`
-              : gt`Only the unsaved steps are retried. Your draft is kept.`}
+            : held.owed.length > 0
+              ? gt`${{ hosts: held.owed.map(labelOf).join(", ") }} isn't available right now. Nothing more is sent until it's back; then choose Retry. Your draft is kept.`
+              : held.hidden.length > 0
+                ? gt`${{ hosts: held.hidden.map(labelOf).join(", ") }} is already saved but isn't in the current view. It shares links the rest of this save changes, so Retry waits until it's shown again. Your draft is kept.`
+                : gt`Only the unsaved steps are retried. Your draft is kept.`}
         </p>
       </div>
       {scopeIssues.length > 0 ? (
@@ -1532,5 +1540,86 @@ function ConfigureOutcome({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * A kept Configure session whose Bot has no installation in the current scope. It names no host
+ * and shows no values, and sends nothing; it only leaves, or discards the session on purpose.
+ */
+export function ConfigureOutOfView({
+  session,
+  updateSession,
+  onExit,
+}: {
+  readonly session: ConfigureSession;
+  readonly updateSession: SessionUpdate;
+  readonly onExit: () => void;
+}) {
+  const gt = useGT();
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const partial = session.progress !== null;
+  return (
+    <SettingsGroup>
+      <SettingsRow
+        role="status"
+        title={partial ? gt`Save incomplete` : gt`Bot not in view`}
+        description={
+          partial
+            ? gt`None of this Bot's environments are in the current view. The rest of the save is kept; clear the filter or reconnect to retry it.`
+            : gt`None of this Bot's environments are in the current view. Your draft is kept; clear the filter or reconnect to keep editing.`
+        }
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="xs" variant="outline" onClick={onExit}>
+              <T>Manage Bots</T>
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={session.saving}
+              onClick={() => setConfirmingDiscard(true)}
+            >
+              {partial ? <T>Discard remaining changes</T> : <T>Discard</T>}
+            </Button>
+          </div>
+        }
+      />
+      <AlertDialog open={confirmingDiscard} onOpenChange={setConfirmingDiscard}>
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {partial ? <T>Discard remaining changes?</T> : <T>Discard changes?</T>}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {partial ? (
+                <T>
+                  Changes already saved stay. Nothing more is sent, and Retry won't be available for
+                  this save.
+                </T>
+              ) : (
+                <T>Your staged edits are cleared. Nothing has been sent.</T>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Keep</T>
+            </AlertDialogClose>
+            <Button
+              variant="destructive"
+              disabled={session.saving}
+              onClick={() => {
+                setConfirmingDiscard(false);
+                updateSession((value) => (value === session && !value.saving ? null : undefined));
+                onExit();
+              }}
+            >
+              <T>Discard</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </SettingsGroup>
   );
 }

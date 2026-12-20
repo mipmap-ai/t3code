@@ -670,7 +670,8 @@ export function repairWaits(
 }
 
 export type ProgressState =
-  | { readonly kind: "saved" }
+  /** `hidden`: saved, but out of view while Retry still needs it shown to check its links. */
+  | { readonly kind: "saved"; readonly hidden?: true }
   | { readonly kind: "pending" }
   | { readonly kind: "conflict" }
   | { readonly kind: "rejected"; readonly message: string }
@@ -701,7 +702,9 @@ export function progressRows(
         (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
       );
     const state: ProgressState = progress.applied.includes(key)
-      ? { kind: "saved" }
+      ? missing.has(key)
+        ? { kind: "saved", hidden: true }
+        : { kind: "saved" }
       : progress.needsReview.includes(key)
         ? result?.status === "conflict"
           ? { kind: "conflict" }
@@ -719,6 +722,23 @@ export function progressRows(
       state,
     };
   });
+}
+
+/**
+ * Why Retry is held: `owed` hosts still owe this save an answer; `hidden` ones already saved, but
+ * share a link group the remaining steps change, so Retry waits until they are in view again.
+ */
+export function heldRetryHosts(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress,
+  hosts: readonly BotConfigurationHost[],
+): { readonly owed: readonly string[]; readonly hidden: readonly string[] } {
+  const missing = missingBotReviewHosts(review, progress, hosts);
+  const saved = new Set(progress.applied);
+  return {
+    owed: missing.filter((key) => !saved.has(key)),
+    hidden: missing.filter((key) => saved.has(key)),
+  };
 }
 
 /** Retry resends only unanswered steps, and only while nothing needs a fresh review. */

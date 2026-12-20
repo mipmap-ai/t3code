@@ -32,6 +32,7 @@ import {
   defaultFieldScope,
   discardSummary,
   displayFieldValue,
+  heldRetryHosts,
   initialConfigureSelection,
   installationKeyLabel,
   landSaveProgress,
@@ -575,6 +576,85 @@ describe("Configure link repairs", () => {
     expect(sent.map((entry) => entry.split(":")[0])).toEqual([envA, envB, envC, envC]);
     expect(sent[3]).toBe(sent[2]);
     expect(retried).toMatchObject({ complete: true, deferred: [] });
+  });
+  it("holds Retry while a saved member of the repaired group is hidden, then sends only C", async () => {
+    // A and C share one limit group; A and B were saved once, ending C's link while C was offline.
+    const { hosts, review } = reviewWith("offline");
+    const sent: EnvironmentId[] = [];
+    const send = async (patch: BotConfigurationPatch): Promise<BotConfigPatchResult> => {
+      sent.push(patch.environmentId);
+      return {
+        status: "applied",
+        version: 1,
+        operationId: patch.input.operationId,
+        botId: patch.input.botId,
+        revision: 4,
+        changedFields: [],
+        linkChangedFields: ["limitMinutes"],
+        appliedAt: "2026-12-20T00:00:00.000Z",
+        replayed: false,
+      };
+    };
+    const first = await saveBotConfiguration(review, hosts, send, ids());
+    expect(first).toMatchObject({ applied: [key(envA), key(envB)], needsReview: [] });
+    expect(first.deferred.map((repair) => repair.environmentId)).toEqual([envC]);
+
+    // The scope now shows B and C; C is back online and A, already saved, is out of view.
+    const [liveA, liveB, liveC] = fleet();
+    const narrowed = [liveB!, liveC!];
+    expect(missingBotReviewHosts(review, first, narrowed)).toEqual([key(envA)]);
+    expect(heldRetryHosts(review, first, narrowed)).toEqual({ owed: [], hidden: [key(envA)] });
+    expect(
+      progressRows(review, first, narrowed).find((row) => row.key === key(envA))?.state,
+    ).toEqual({ kind: "saved", hidden: true });
+    // Progress is kept: Retry stays the way forward and nothing is replanned.
+    expect(canRetrySave(first)).toBe(true);
+    expect(canReviewAgain({ saving: false, progress: first })).toBe(false);
+
+    const restored = [liveA!, liveB!, liveC!];
+    expect(missingBotReviewHosts(review, first, restored)).toEqual([]);
+    expect(heldRetryHosts(review, first, restored)).toEqual({ owed: [], hidden: [] });
+    const retried = await saveBotConfiguration(review, restored, send, ids(), first);
+    expect(sent).toEqual([envA, envB, envC]);
+    expect(retried).toMatchObject({ complete: true, needsReview: [], deferred: [] });
+  });
+
+  it("still asks for a fresh review when a shown member really moved", async () => {
+    const { hosts, review } = reviewWith("offline");
+    const first = await saveBotConfiguration(
+      review,
+      hosts,
+      async (patch) => ({
+        status: "applied",
+        version: 1,
+        operationId: patch.input.operationId,
+        botId: patch.input.botId,
+        revision: 4,
+        changedFields: [],
+        linkChangedFields: ["limitMinutes"],
+        appliedAt: "2026-12-20T00:00:00.000Z",
+        replayed: false,
+      }),
+      ids(),
+    );
+    // B joined another group elsewhere after it was saved: a real move, so Retry sends nothing.
+    const moved = fleet().map((entry) =>
+      entry.environmentId === envB ? { ...entry, links: { limitMinutes: "elsewhere" } } : entry,
+    );
+    const retried = await saveBotConfiguration(
+      review,
+      moved,
+      async () => {
+        throw new Error("nothing should be sent");
+      },
+      ids(),
+      first,
+    );
+    expect(retried.needsReview).toContain(key(envB));
+    expect(canReviewAgain({ saving: false, progress: retried })).toBe(true);
+    expect(
+      progressRows(review, retried, moved).find((row) => row.key === key(envB))?.state.kind,
+    ).not.toBe("missing");
   });
 });
 
