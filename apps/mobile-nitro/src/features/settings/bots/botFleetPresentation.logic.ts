@@ -4,6 +4,7 @@ import type {
   BotFleetTimeline,
   BotHealthIssue,
   BotHealthState,
+  BotInstallationHealth,
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
 import type {
@@ -16,7 +17,7 @@ import { msg } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";
 
-/** Paused sits beside health; `loading` hides warnings while a connected host's first reads land. */
+/** Paused sits beside health; `loading` stands in for a missing-runs gap while a host's reads land. */
 export type BotRowState = BotHealthState | "paused" | "loading";
 
 export const BOT_ROW_STATES = [
@@ -42,7 +43,7 @@ export interface BotFleetEnvironment {
   readonly connected: boolean;
 }
 
-/** Hosts whose first or window-switch reads are in flight; their gaps are not yet warnings. */
+/** Hosts whose first or window-switch reads are in flight; their missing-runs gaps are not yet warnings. */
 export function loadingBotFleetHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {
   return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
 }
@@ -51,7 +52,7 @@ export interface BotFleetRow {
   readonly logicalBotId: string;
   readonly name: string;
   readonly state: BotRowState;
-  /** Settled issues, worst first; issues from hosts still loading are left out. */
+  /** Issues worst first, leaving out missing-runs gaps from hosts still loading. */
   readonly issues: readonly BotHealthIssue[];
   /** One per installation host, in label order. */
   readonly environmentIds: readonly EnvironmentId[];
@@ -62,18 +63,40 @@ export interface BotFleetRow {
   readonly health: LogicalBotHealth;
 }
 
+/** Only the missing-runs gap waits on a loading host; catalog-confirmed problems stay visible. */
+function isPendingGap(issue: BotHealthIssue, loading: ReadonlySet<EnvironmentId>): boolean {
+  return issue.cause === "data_unreported" && loading.has(issue.environmentId);
+}
+
+function rowState(
+  paused: boolean,
+  allIssues: readonly BotHealthIssue[],
+  pending: boolean,
+  loading: ReadonlySet<EnvironmentId>,
+): { readonly state: BotRowState; readonly issues: readonly BotHealthIssue[] } {
+  const issues = allIssues
+    .filter((issue) => !isPendingGap(issue, loading))
+    .toSorted((left, right) => SEVERITY[right.state] - SEVERITY[left.state]);
+  if (paused) return { state: "paused", issues };
+  const worst = issues[0]?.state;
+  if (worst !== undefined) return { state: worst, issues };
+  return { state: pending ? "loading" : "healthy", issues };
+}
+
 export function botRowState(
   bot: LogicalBotHealth,
   loading: ReadonlySet<EnvironmentId>,
 ): { readonly state: BotRowState; readonly issues: readonly BotHealthIssue[] } {
-  const issues = bot.issues
-    .filter((issue) => !loading.has(issue.environmentId))
-    .toSorted((left, right) => SEVERITY[right.state] - SEVERITY[left.state]);
-  if (bot.paused) return { state: "paused", issues };
-  const worst = issues[0]?.state;
-  if (worst !== undefined) return { state: worst, issues };
   const pending = bot.installations.some((entry) => loading.has(entry.environmentId));
-  return { state: pending ? "loading" : "healthy", issues };
+  return rowState(bot.paused, bot.issues, pending, loading);
+}
+
+export function installationRowState(
+  installation: BotInstallationHealth,
+  loading: ReadonlySet<EnvironmentId>,
+): BotRowState {
+  const pending = loading.has(installation.environmentId);
+  return rowState(installation.paused, installation.issues, pending, loading).state;
 }
 
 export function buildBotFleetRows(

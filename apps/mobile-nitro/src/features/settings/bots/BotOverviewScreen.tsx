@@ -29,6 +29,7 @@ import {
   botRunOutcomeLabel,
   environmentLabelLookup,
   formatBotEvidenceTime,
+  installationRowState,
   loadingBotFleetHosts,
 } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
@@ -166,16 +167,9 @@ export function BotOverviewScreen() {
         const label = labelOf(installation.environmentId);
         const serverConfig = environment?.presentation.serverConfig ?? null;
         const outdated = needsBotHostUpdate(serverConfig?.environment.databaseMigration);
-        const status = installation.paused
-          ? botRowStateLabel("paused", m)
-          : loading.has(installation.environmentId)
-            ? botRowStateLabel("loading", m)
-            : botRowStateLabel(installation.state, m);
-        const statusColor = installation.paused
-          ? botStateColor(theme, "paused")
-          : loading.has(installation.environmentId)
-            ? botStateColor(theme, "loading")
-            : botStateColor(theme, installation.state);
+        const state = installationRowState(installation, loading);
+        const status = botRowStateLabel(state, m);
+        const statusColor = botStateColor(theme, state);
         return (
           <GroupedSection key={`${installation.environmentId}:${installation.botId}`}>
             <View

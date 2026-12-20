@@ -18,6 +18,8 @@ import {
   buildBotFleetRows,
   countBotRowStates,
   filterBotRows,
+  installationRowState,
+  loadingBotFleetHosts,
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
@@ -312,6 +314,60 @@ describe("Nitro Bot Fleet presentation", () => {
     expect(botFleetHostGap(stale.hosts[0]!, "MacBook Air", mFallback)).toBe(
       "MacBook Air is not connected. Showing its last known Bots.",
     );
+  });
+
+  it("keeps confirmed problems while a window switch reloads a host's runs", () => {
+    const view = buildBotFleet(
+      [
+        source({
+          environmentId: air,
+          catalog: AsyncResult.success(
+            catalog(
+              [
+                { id: "gate", name: "Gate" },
+                { id: "sweep", name: "Sweep" },
+                { id: "scout", name: "Scout" },
+                { id: "nightly", name: "Nightly", enabled: false },
+              ],
+              true,
+              [
+                { ...trigger("gate-hourly", "gate"), blockedByPolicy: "Project is archived" },
+                {
+                  ...trigger("sweep-hourly", "sweep"),
+                  lastRunAt: AT,
+                  lastRunStatus: "failed",
+                  lastRunError: "Gate exited 1",
+                },
+                trigger("scout-hourly", "scout"),
+              ],
+            ),
+          ),
+          fleet: AsyncResult.initial(true),
+        }),
+      ],
+      query,
+    );
+    const loading = loadingBotFleetHosts(view);
+    expect([...loading]).toEqual([air]);
+    const rows = buildBotFleetRows(view, environments, "en");
+    const byName = (name: string) => rows.find((row) => row.name === name)!;
+
+    expect(byName("Gate")).toMatchObject({
+      state: "blocked",
+      issues: [{ cause: "policy_blocked", detail: "Project is archived" }],
+    });
+    expect(byName("Sweep")).toMatchObject({
+      state: "degraded",
+      issues: [{ cause: "dispatch_failed", detail: "Gate exited 1" }],
+    });
+    expect(byName("Scout")).toMatchObject({ state: "loading", issues: [] });
+    expect(byName("Nightly").state).toBe("paused");
+
+    const installationOf = (name: string) => byName(name).health.installations[0]!;
+    expect(installationRowState(installationOf("Gate"), loading)).toBe("blocked");
+    expect(installationRowState(installationOf("Sweep"), loading)).toBe("degraded");
+    expect(installationRowState(installationOf("Scout"), loading)).toBe("loading");
+    expect(installationRowState(installationOf("Nightly"), loading)).toBe("paused");
   });
 
   it("filters Manage rows by name, host, health and environment", () => {
