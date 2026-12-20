@@ -1,4 +1,5 @@
 import { buildBotFleet, type BotFleetSource } from "@t3tools/client-runtime/bot-fleet";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { BotFleetResult, EnvironmentId, ScheduledTaskListResult } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -7,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   botRunPinOnOpen,
+  botsHostLink,
   botRunTarget,
   botRunTargets,
   buildBotRows,
@@ -494,16 +496,46 @@ describe("Fleet while hosts load", () => {
     expect(fleetNeedsUpdate(mixed.hosts)).toBe(false);
   });
 
-  it("shows an Overview as unavailable once every host is disconnected and none is pending", () => {
+  it("reads a host's link from its connection phase, enablement and server config", () => {
+    const link = (phase: EnvironmentConnectionPhase, serverConfig: unknown = {}, enabled = true) =>
+      botsHostLink({ entry: { enabled }, connection: { phase }, serverConfig });
+    expect(link("connected")).toBe("ready");
+    expect(link("connected", null)).toBe("connecting");
+    expect(link("connecting", null)).toBe("connecting");
+    expect(link("reconnecting", null)).toBe("reconnecting");
+    for (const phase of ["available", "offline", "error", "unsupported"] as const)
+      expect(link(phase, null)).toBe("settled");
+    expect(link("connecting", null, false)).toBe("settled");
+  });
+
+  it("calls an Overview's Bot unavailable only once every host has settled", () => {
+    // Both hosts are not connected, so the Fleet itself has nothing pending.
     const offline = rowsFor([
       source({ environmentId: hostA, connected: false, catalog: AsyncResult.initial() }),
       source({ environmentId: hostB, connected: false, catalog: AsyncResult.initial() }),
     ]);
     expect(offline.rows).toEqual([]);
-    expect(overviewFallback(offline.view)).toBe("unavailable");
+    expect(offline.view.hosts.some((entry) => entry.loading)).toBe(false);
+    expect(overviewFallback(offline.view, ["settled", "settled"], true)).toBe("unavailable");
+    // Starting up: the environment list or a first connection has not answered yet.
+    expect(overviewFallback(offline.view, [], false)).toBe("loading");
+    expect(overviewFallback(offline.view, ["connecting", "settled"], true)).toBe("loading");
+    // Retrying after a failure may never end, so it is neutral rather than a spinner.
+    expect(overviewFallback(offline.view, ["reconnecting", "settled"], true)).toBe("reconnecting");
 
     const pending = rowsFor([source({ environmentId: hostA, catalog: AsyncResult.initial() })]);
-    expect(overviewFallback(pending.view)).toBe("loading");
+    expect(overviewFallback(pending.view, ["ready"], true)).toBe("loading");
+
+    // A connected host that answered without the Bot settles it, whatever the scope filters.
+    const answered = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout")], [], 1)),
+        fleet: AsyncResult.success(fleetRead(["1"])),
+      }),
+    ]);
+    expect(answered.rows.some((row) => row.logicalBotId === "gone")).toBe(false);
+    expect(overviewFallback(answered.view, ["ready"], true)).toBe("unavailable");
   });
 });
 

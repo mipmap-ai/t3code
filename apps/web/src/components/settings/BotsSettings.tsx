@@ -29,6 +29,7 @@ import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
 import {
+  botsHostLink,
   buildBotRows,
   EMPTY_MANAGE_FILTER,
   loadingHostIds,
@@ -314,6 +315,11 @@ export function BotsSettings(target: {
     unknownHostLabel: gt`Unavailable environment`,
   });
   const loadingHosts = loadingHostIds(fleet);
+  const hostLinks = environments.map((entry) => ({
+    label: entry.label,
+    link: botsHostLink(entry),
+  }));
+  const connectingAny = hostLinks.some((entry) => entry.link === "connecting");
   const runSummary = summarizeRuns(
     rows.map((row) => row.health.runs),
     fleet.timeline,
@@ -565,9 +571,21 @@ export function BotsSettings(target: {
   const anyOutdated = connectedEnvironments.some((entry) =>
     needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
   );
-  const disconnectedLabels = environments
-    .filter((entry) => !isConnected(entry))
+  // A host still on its first attempt has not failed, so it is not asked to reconnect yet.
+  const disconnectedLabels = hostLinks
+    .filter((entry) => entry.link === "reconnecting" || entry.link === "settled")
     .map((entry) => entry.label);
+  const reconnectingLabels = hostLinks
+    .filter((entry) => entry.link === "reconnecting")
+    .map((entry) => entry.label);
+  const overviewMissing =
+    pageView.kind === "bot" && overviewRow === undefined
+      ? overviewFallback(
+          fleet,
+          hostLinks.map((entry) => entry.link),
+          environmentsReady,
+        )
+      : null;
   const loadedAny = catalogs.size > 0 || rows.length > 0;
   const notices = (
     <>
@@ -617,6 +635,10 @@ export function BotsSettings(target: {
             <SettingsSection title={gt`Unavailable selection`}>
               <SettingsRow title={scope.message} />
             </SettingsSection>
+          ) : environments.length === 0 && !environmentsReady ? (
+            <SettingsGroup>
+              <SettingsRow role="status" title={gt`Loading Bots…`} />
+            </SettingsGroup>
           ) : environments.length === 0 ? (
             <Empty>
               <EmptyHeader>
@@ -674,7 +696,7 @@ export function BotsSettings(target: {
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
                   onConfigure={configureFromManage}
-                  loading={loadingHosts.size > 0}
+                  loading={loadingHosts.size > 0 || connectingAny}
                   notices={notices}
                   nameMatchCount={fleet.nameMatches.flat().length}
                 />
@@ -718,8 +740,23 @@ export function BotsSettings(target: {
                     />
                   ) : (
                     <SettingsGroup>
-                      {overviewFallback(fleet) === "loading" ? (
+                      {overviewMissing === "loading" ? (
                         <SettingsRow role="status" title={gt`Loading Bots…`} />
+                      ) : overviewMissing === "reconnecting" ? (
+                        <SettingsRow
+                          role="status"
+                          title={gt`Bot not reachable right now`}
+                          description={gt`Still reconnecting to ${{ hosts: reconnectingLabels.join(", ") }}. This Bot appears here once an environment that runs it answers.`}
+                          control={
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openView({ kind: "manage" })}
+                            >
+                              <T>Manage Bots</T>
+                            </Button>
+                          }
+                        />
                       ) : (
                         <SettingsRow
                           role="status"

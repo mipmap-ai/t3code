@@ -1,4 +1,5 @@
 import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fleet";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type {
   BotCoverageGap,
   BotFleetTimeline,
@@ -98,9 +99,43 @@ export function fleetNeedsUpdate(
   return live.length > 0 && live.every((host) => host.fleetVersion === null);
 }
 
-/** An Overview whose Bot is not in the rows waits only while a host still owes its first answer. */
-export function overviewFallback(view: Pick<BotFleetView, "hosts">): "loading" | "unavailable" {
-  return view.hosts.some((host) => host.loading) ? "loading" : "unavailable";
+/**
+ * How this client reaches a host. `connecting` is a first attempt that will answer soon;
+ * `reconnecting` retries after a failure and may not; `settled` is disabled, offline or refused.
+ */
+export type BotsHostLink = "ready" | "connecting" | "reconnecting" | "settled";
+
+export function botsHostLink(environment: {
+  readonly entry: { readonly enabled: boolean };
+  readonly connection: { readonly phase: EnvironmentConnectionPhase };
+  readonly serverConfig: unknown;
+}): BotsHostLink {
+  if (!environment.entry.enabled) return "settled";
+  switch (environment.connection.phase) {
+    case "connected":
+      return environment.serverConfig === null ? "connecting" : "ready";
+    case "connecting":
+      return "connecting";
+    case "reconnecting":
+      return "reconnecting";
+    default:
+      return "settled";
+  }
+}
+
+/**
+ * An Overview whose Bot is not in the rows waits while the environment list, a connection or a
+ * first read is still starting. A host retrying after a failure may hold the Bot, so it gets a
+ * neutral notice rather than an endless spinner; only settled hosts make the Bot unavailable.
+ */
+export function overviewFallback(
+  view: Pick<BotFleetView, "hosts">,
+  links: readonly BotsHostLink[],
+  environmentsReady: boolean,
+): "loading" | "reconnecting" | "unavailable" {
+  if (!environmentsReady || links.includes("connecting") || view.hosts.some((host) => host.loading))
+    return "loading";
+  return links.includes("reconnecting") ? "reconnecting" : "unavailable";
 }
 
 export function botStatus(
