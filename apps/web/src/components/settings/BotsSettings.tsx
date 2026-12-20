@@ -686,7 +686,17 @@ export function BotsSettings(target: {
       <SettingsSearchTarget {...setting("bots")}>
         <div className="space-y-4">
           <BotsHeader crumbs={crumbs} actions={headerActions} />
-          {scope.kind === "unavailable" ? (
+          {pageView.kind === "configure" &&
+          configureSessions.has(pageView.logicalBotId) &&
+          (!overviewRow || scope.kind === "unavailable" || environments.length === 0) ? (
+            // An empty scope must still let the user leave a partial save without revealing values.
+            <ConfigureOutOfView
+              key={pageView.logicalBotId}
+              session={configureSessions.get(pageView.logicalBotId)!}
+              updateSession={updateConfigureSession(pageView.logicalBotId)}
+              onExit={() => openView({ kind: "manage" })}
+            />
+          ) : scope.kind === "unavailable" ? (
             <SettingsSection title={gt`Unavailable selection`}>
               <SettingsRow title={scope.message} />
             </SettingsSection>
@@ -779,17 +789,6 @@ export function BotsSettings(target: {
                       returnFromConfigure(overviewRow.logicalBotId);
                     }}
                     onBack={() => openView({ kind: "bot", logicalBotId: overviewRow.logicalBotId })}
-                  />
-                </>
-              ) : pageView.kind === "configure" && configureSessions.has(pageView.logicalBotId) ? (
-                // Every installation left the scope mid-save: keep the save, but never show its
-                // hosts or values here, and keep a way out.
-                <>
-                  {notices}
-                  <ConfigureOutOfView
-                    session={configureSessions.get(pageView.logicalBotId)!}
-                    updateSession={updateConfigureSession(pageView.logicalBotId)}
-                    onExit={() => openView({ kind: "manage" })}
                   />
                 </>
               ) : pageView.kind === "bot" || pageView.kind === "configure" ? (
