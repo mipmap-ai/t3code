@@ -596,7 +596,8 @@ function answers(planned: BotMutationPlannedStep, result: BotMutationResult) {
     result.operationId === planned.operationId &&
     result.step === planned.step.type &&
     result.botId === stepBotId(planned.step) &&
-    (result.triggerId === undefined || result.triggerId === triggerId)
+    result.triggerId === triggerId &&
+    (result.step !== "createBot" || result.status !== "applied" || result.botRevision !== undefined)
   );
 }
 
@@ -684,6 +685,19 @@ async function runOnce(
         if (HOST_HOLDS.has(state.hold)) return;
         continue;
       }
+      let step = planned.step;
+      const parent = host.steps[0];
+      if (step.type === "upsertTrigger" && parent?.step.type === "createBot") {
+        // A retry must target the Bot as created, even if its live catalog has since advanced.
+        const receipt = records.get(parent.operationId);
+        if (
+          receipt?.status !== "answered" ||
+          receipt.result.status !== "applied" ||
+          receipt.result.botRevision === undefined
+        )
+          return;
+        step = { ...step, expectedBotRevision: receipt.result.botRevision };
+      }
       const previous = records.get(planned.operationId);
       records.set(planned.operationId, { status: "sent" });
       if (!(await checkpoint())) {
@@ -696,7 +710,7 @@ async function runOnce(
         result = await options.send(host.environmentId, {
           version: BOT_MUTATION_VERSION,
           operationId: planned.operationId,
-          step: withCredential(planned.step, credentials.get(planned.operationId)),
+          step: withCredential(step, credentials.get(planned.operationId)),
         });
       } catch {
         // Unknown outcome: the step stays sent and this host waits for the next run.

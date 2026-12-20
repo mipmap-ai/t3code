@@ -394,6 +394,56 @@ describe("runBotMutationPlan", () => {
     expect(again.records).toEqual(first.records);
   });
 
+  it("holds children on an incomplete create receipt and waits for exact trigger receipts", async () => {
+    const { plan } = createABC();
+    const { progress } = await runBotMutationPlan(startBotMutationProgress(plan), {
+      destinations: ready(envA, envB),
+      persist: async () => undefined,
+      send: async (environmentId, input) => {
+        const result = applied(input);
+        if (environmentId === envA) {
+          if (result.status !== "applied") return result;
+          const { botRevision: _revision, ...rest } = result;
+          return rest;
+        }
+        const { triggerId: _triggerId, ...rest } = result;
+        return rest;
+      },
+    });
+    expect(states(progress)[envA]).toEqual([
+      ["bot", "uncertain"],
+      ["trigger:trigger-1", "pending"],
+      ["trigger:trigger-2", "pending"],
+    ]);
+    expect(states(progress)[envB]).toEqual([
+      ["bot", "applied"],
+      ["trigger:trigger-3", "uncertain"],
+      ["trigger:trigger-4", "pending"],
+    ]);
+  });
+
+  it("pins child writes to the original create receipt across a restart", async () => {
+    const { plan } = createABC();
+    const { storage } = memoryStorage();
+    const sent: BotMutationInput[] = [];
+    const options = {
+      destinations: ready(envA),
+      persist: botMutationPersister(storage),
+      send: async (_environmentId: EnvironmentId, input: BotMutationInput) => {
+        if (input.step.type === "createBot") return { ...applied(input), botRevision: 7 };
+        sent.push(input);
+        if (sent.length === 1) throw new Error("Lost reply");
+        return applied(input);
+      },
+    };
+    await runBotMutationPlan(startBotMutationProgress(plan), options);
+    const { progress } = await loadBotMutations(storage);
+    await runBotMutationPlan(progress[0]!, options);
+    expect(sent).toHaveLength(3);
+    expect(sent[1]).toEqual(sent[0]);
+    for (const input of sent) expect(input.step).toMatchObject({ expectedBotRevision: 7 });
+  });
+
   it("after a lost reply and a restart, resends only unresolved steps with their operations", async () => {
     const { plan: created } = createABC();
     let lost = false;
