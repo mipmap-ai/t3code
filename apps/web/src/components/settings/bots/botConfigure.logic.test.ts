@@ -6,6 +6,7 @@ import {
   type BotConfigurationHost,
   type BotConfigurationProgress,
   type BotFieldLinks,
+  type SharedBotField,
 } from "@t3tools/client-runtime/bot-configuration";
 import {
   EnvironmentId,
@@ -18,7 +19,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   canRetrySave,
+  compareReview,
+  CONFIGURE_SECTIONS,
   configureFieldState,
+  configureSelectionLocked,
   defaultFieldScope,
   displayFieldValue,
   initialConfigureSelection,
@@ -26,9 +30,12 @@ import {
   previewFieldEdit,
   progressRows,
   rebaseConfigureDraft,
+  releaseConfigureSelection,
   reviewFingerprint,
   reviewRows,
+  reviewWritesAnything,
   scopeChoices,
+  selectAllConfigureHosts,
   startConfigureSession,
   toggleConfigureHost,
 } from "./botConfigure.logic";
@@ -98,11 +105,88 @@ describe("Configure selection", () => {
     expect(startConfigureSession(hosts).draft.selected).toEqual([key(envA)]);
   });
 
-  it("keeps at least one host selected", () => {
-    const draft = startConfigureSession([host(envA), host(envB)]).draft;
-    const one = toggleConfigureHost(draft, key(envB));
+  it("keeps at least one live host selected, but always lets a vanished host go", () => {
+    const hosts = [host(envA), host(envB)];
+    const draft = startConfigureSession(hosts).draft;
+    const one = toggleConfigureHost(draft, hosts, key(envB));
     expect(one.selected).toEqual([key(envA)]);
-    expect(toggleConfigureHost(one, key(envA))).toBe(one);
+    expect(toggleConfigureHost(one, hosts, key(envA))).toBe(one);
+    // envC stopped running the Bot after it was chosen; it is the only destination left.
+    const stranded = { ...one, selected: [key(envC)] };
+    expect(toggleConfigureHost(stranded, hosts, key(envC)).selected).toEqual([]);
+  });
+
+  it("never moves staged edits to other destinations until they are discarded", () => {
+    const hosts = fleet();
+    const start = { ...startConfigureSession(hosts).draft, selected: [key(envA), key(envC)] };
+    expect(configureSelectionLocked(start, false)).toBe(false);
+    expect(configureSelectionLocked(start, true)).toBe(true);
+    const staged = editBotField(start, "limitMinutes", 60, "linked");
+    expect(configureSelectionLocked(staged, false)).toBe(true);
+    expect(toggleConfigureHost(staged, hosts, key(envB))).toBe(staged);
+    expect(toggleConfigureHost(staged, hosts, key(envC))).toBe(staged);
+    expect(selectAllConfigureHosts(staged, hosts)).toBe(staged);
+    expect(selectAllConfigureHosts(start, hosts).selected).toEqual(hosts.map(botHostKey));
+  });
+
+  it("discarding edits to change destinations rebases on live hosts and drops vanished ones", () => {
+    const hosts = fleet();
+    const staged = editBotField(
+      { ...startConfigureSession(hosts).draft, selected: [key(envB), "env-gone:scout"] },
+      "limitMinutes",
+      60,
+      "once",
+    );
+    const live = [hosts[0]!, host(envB, { bot: { limitMinutes: 50 } }), hosts[2]!];
+    const released = releaseConfigureSelection(staged, live);
+    expect(released.edits).toEqual({});
+    expect(released.selected).toEqual([key(envB)]);
+    expect(released.base.get(key(envB))?.values.limitMinutes).toBe(50);
+    const edited = editBotField(released, "limitMinutes", 60, "once");
+    expect(reviewBotConfiguration(edited, live, ids()).issues).toEqual([]);
+    // Nothing live left in the selection: start again from every writable host.
+    const gone = { ...staged, selected: ["env-gone:scout"] };
+    expect(releaseConfigureSelection(gone, live).selected).toEqual(live.map(botHostKey));
+  });
+});
+
+describe("Configure description", () => {
+  const hosts = () => [
+    host(envA, { bot: { description: "Triage inbound issues" }, links: { description: "about" } }),
+    host(envB, { bot: { description: "Sort the queue" } }),
+    host(envC, { bot: { description: "Triage inbound issues" }, links: { description: "about" } }),
+  ];
+  const selected = [key(envA), key(envB)];
+
+  it("is a shared General field", () => {
+    expect(CONFIGURE_SECTIONS.find((section) => section.key === "general")?.fields).toEqual([
+      "name",
+      "description",
+    ]);
+  });
+
+  it("accepts an explicit empty value and writes only the description", () => {
+    const draft = { ...startConfigureSession(hosts()).draft, selected };
+    const preview = previewFieldEdit(draft, hosts(), "description", "", "once");
+    expect(preview.invalid).toBeNull();
+    expect(preview.changes.toSorted()).toEqual(selected.toSorted());
+    expect(preview.linkEnds).toEqual([key(envC)]);
+    const review = reviewBotConfiguration(
+      editBotField(draft, "description", "", "once"),
+      hosts(),
+      ids(),
+    );
+    expect(review.ready).toBe(true);
+    const patchOn = (environmentId: EnvironmentId) =>
+      review.patches.find((patch) => patch.environmentId === environmentId)!.input;
+    expect(patchOn(envA).set).toEqual({ description: "" });
+    expect(patchOn(envB).set).toEqual({ description: "" });
+    expect(patchOn(envA).links).toEqual([{ field: "description", linkGroupId: null }]);
+    // envC stays out of the edit: its link ends, its own description is not written.
+    expect(patchOn(envC).set).toBeUndefined();
+    expect(patchOn(envC).links).toEqual([{ field: "description", linkGroupId: null }]);
+    for (const patch of review.patches) expect(patch.input.clear).toBeUndefined();
+    expect(previewFieldEdit(draft, hosts(), "name", "", "once").invalid).toBe("required");
   });
 });
 
@@ -176,6 +260,11 @@ describe("Configure field preview", () => {
 });
 
 describe("Configure review", () => {
+  const current =
+    (hosts: readonly BotConfigurationHost[]) => (entry: string, field: SharedBotField) => {
+      const match = hosts.find((candidate) => botHostKey(candidate) === entry);
+      return match ? sharedBotValues(match.bot)[field] : undefined;
+    };
   const edited = () =>
     editBotField(
       { ...startConfigureSession(fleet()).draft, selected: [key(envA), key(envB)] },
@@ -187,10 +276,7 @@ describe("Configure review", () => {
   it("lays out every host per changed field, untouched fields left out", () => {
     const hosts = fleet();
     const review = reviewBotConfiguration(edited(), hosts, ids());
-    const rows = reviewRows(review, hosts, (entry, field) => {
-      const match = hosts.find((candidate) => botHostKey(candidate) === entry);
-      return match ? sharedBotValues(match.bot)[field] : undefined;
-    });
+    const rows = reviewRows(review, hosts, current(hosts));
     expect(rows.map((row) => row.field)).toEqual(["limitMinutes"]);
     const [cellA, cellB, cellC] = rows[0]!.cells;
     expect(cellA!.change).toMatchObject({ from: 45, to: 60, valueChanges: true });
@@ -199,6 +285,32 @@ describe("Configure review", () => {
     expect(cellB!.change).toMatchObject({ from: 30, to: 60, linkFrom: [], linkTo: [] });
     expect(cellC).toMatchObject({ outsideSelection: true });
     expect(cellC!.change).toMatchObject({ from: 45, to: 45, valueChanges: false, linkTo: [] });
+  });
+
+  it("shows every field as it stands when asked, unchanged ones with their current links", () => {
+    const hosts = fleet();
+    const review = reviewBotConfiguration(edited(), hosts, ids());
+    const rows = reviewRows(review, hosts, current(hosts), true);
+    expect(rows.map((row) => row.field)).toEqual(CONFIGURE_SECTIONS.flatMap((s) => s.fields));
+    const name = rows.find((row) => row.field === "name")!;
+    expect(name.cells.every((cell) => cell.change === null && cell.current === "Scout")).toBe(true);
+    const limit = rows.find((row) => row.field === "limitMinutes")!;
+    expect(limit.cells[0]!.change).toMatchObject({ from: 45, to: 60 });
+  });
+
+  it("compares current settings read-only, with nothing to save even when edits are staged", () => {
+    const hosts = fleet();
+    const comparison = compareReview(edited(), hosts);
+    expect(reviewWritesAnything(comparison)).toBe(false);
+    expect(comparison.patches).toEqual([]);
+    const rows = reviewRows(comparison, hosts, current(hosts), true);
+    const limit = rows.find((row) => row.field === "limitMinutes")!;
+    expect(limit.cells.map((cell) => [cell.current, cell.currentLinks, cell.change])).toEqual([
+      [45, [key(envC)], null],
+      [30, [], null],
+      [45, [key(envA)], null],
+    ]);
+    expect(reviewWritesAnything(reviewBotConfiguration(edited(), hosts, ids()))).toBe(true);
   });
 
   it("matches a frozen review to live hosts regardless of generated ids, until a revision moves", () => {

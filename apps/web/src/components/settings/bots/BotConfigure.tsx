@@ -8,6 +8,7 @@ import {
   saveBotConfiguration,
   sharedBotValues,
   type BotConfigurationHost,
+  type BotConfigurationReview,
   type BotConfigurationIds,
   type BotConfigurationPatch,
   type BotFieldScope,
@@ -47,8 +48,10 @@ import { SettingsGroup } from "../SettingsGroup";
 import { SettingsRow, SettingsSection } from "../settingsLayout";
 import {
   canRetrySave,
+  compareReview,
   CONFIGURE_SECTIONS,
   configureFieldState,
+  configureSelectionLocked,
   defaultFieldScope,
   displayFieldValue,
   FIELD_CHOICES,
@@ -62,9 +65,12 @@ import {
   previewReview,
   progressRows,
   rebaseConfigureDraft,
+  releaseConfigureSelection,
   reviewFingerprint,
   reviewRows,
+  reviewWritesAnything,
   scopeChoices,
+  selectAllConfigureHosts,
   startConfigureSession,
   toggleConfigureHost,
   withModelOption,
@@ -249,10 +255,15 @@ export function BotConfigure({
     return host ? sharedBotValues(host.bot)[field] : undefined;
   };
 
-  if (current.stage === "review" && current.review) {
+  const comparing = current.stage === "compare";
+  const shownReview = comparing ? compareReview(current.draft, hosts) : current.review;
+  if ((current.stage === "review" || comparing) && shownReview) {
     return (
       <ConfigureReview
         session={current}
+        review={shownReview}
+        compare={comparing}
+        dirty={dirty}
         hosts={hosts}
         liveFingerprint={reviewFingerprint(live, hosts)}
         scopeIssues={scopeIssues}
@@ -302,16 +313,13 @@ export function BotConfigure({
       display={display}
       issueText={issueText}
       onToggleHost={(key) =>
-        update((value) => ({ ...value, draft: toggleConfigureHost(value.draft, key) }))
+        update((value) => ({ ...value, draft: toggleConfigureHost(value.draft, hosts, key) }))
       }
       onSelectAll={() =>
-        update((value) => ({
-          ...value,
-          draft: {
-            ...value.draft,
-            selected: hosts.filter((host) => hostAvailability(host) === "ready").map(botHostKey),
-          },
-        }))
+        update((value) => ({ ...value, draft: selectAllConfigureHosts(value.draft, hosts) }))
+      }
+      onReleaseSelection={() =>
+        update((value) => ({ ...value, draft: releaseConfigureSelection(value.draft, hosts) }))
       }
       onStage={(field, value, scope) =>
         update((session) => ({
@@ -324,12 +332,16 @@ export function BotConfigure({
       }
       onDiscard={() => updateSession(() => null)}
       onReview={() =>
-        update((value) => ({
-          ...value,
-          stage: "review",
-          review: reviewBotConfiguration(value.draft, hosts, SAVE_IDS),
-          progress: null,
-        }))
+        update((value) =>
+          Object.keys(value.draft.edits).length === 0
+            ? { ...value, stage: "compare", review: null, progress: null }
+            : {
+                ...value,
+                stage: "review",
+                review: reviewBotConfiguration(value.draft, hosts, SAVE_IDS),
+                progress: null,
+              },
+        )
       }
       onOpenHostSettings={onOpenHostSettings}
     />
@@ -353,6 +365,7 @@ function ConfigureEditor({
   issueText,
   onToggleHost,
   onSelectAll,
+  onReleaseSelection,
   onStage,
   onRevert,
   onDiscard,
@@ -375,6 +388,7 @@ function ConfigureEditor({
   readonly issueText: (issue: BotConfigurationScopeIssue) => string;
   readonly onToggleHost: (key: string) => void;
   readonly onSelectAll: () => void;
+  readonly onReleaseSelection: () => void;
   readonly onStage: (field: SharedBotField, value: unknown, scope: BotFieldScope) => void;
   readonly onRevert: (field: SharedBotField) => void;
   readonly onDiscard: () => void;
@@ -389,6 +403,10 @@ function ConfigureEditor({
   const ready = hosts.filter((host) => hostAvailability(host) === "ready").map(botHostKey);
   const allReadySelected = ready.length > 0 && ready.every((key) => selected.includes(key));
   const writableSelected = selected.filter((key) => ready.includes(key));
+  const known = new Set(hosts.map(botHostKey));
+  const liveSelected = selected.filter((key) => known.has(key));
+  // Staged edits were planned for these destinations; they never move without a discard.
+  const locked = configureSelectionLocked(draft, open !== null);
 
   return (
     <div className="space-y-4">
@@ -409,17 +427,19 @@ function ConfigureEditor({
       <SettingsSection
         title={gt`Environments`}
         description={
-          ready.length === 0
-            ? gt`No environment can take shared edits right now. Open an environment's settings to edit it on its own.`
-            : gt`Editing ${{ count: writableSelected.length }} of ${{ total: hosts.length }} environments. Project, skills, MCP tool, avatar, cloud and availability stay on each environment; open its settings to change them.`
+          dirty
+            ? gt`Environments are fixed while changes are staged, so your edits stay on the environments you chose. Discard the edits to pick different ones.`
+            : ready.length === 0
+              ? gt`No environment can take shared edits right now. Open an environment's settings to edit it on its own.`
+              : gt`Editing ${{ count: writableSelected.length }} of ${{ total: hosts.length }} environments. Project, skills, MCP tool, avatar, cloud and availability stay on each environment; open its settings to change them.`
         }
         headerAction={
-          ready.length > 1 ? (
-            <InlineButton
-              tone="muted"
-              disabled={open !== null || allReadySelected}
-              onClick={onSelectAll}
-            >
+          dirty ? (
+            <InlineButton tone="muted" disabled={open !== null} onClick={onReleaseSelection}>
+              <T>Discard edits to change environments</T>
+            </InlineButton>
+          ) : ready.length > 1 ? (
+            <InlineButton tone="muted" disabled={locked || allReadySelected} onClick={onSelectAll}>
               {allReadySelected ? <T>All selected</T> : <T>Select all</T>}
             </InlineButton>
           ) : null
@@ -432,8 +452,8 @@ function ConfigureEditor({
           const installation = installationOf(key);
           // A host that stopped being writable can still be left out, never newly added.
           const disabled =
-            open !== null ||
-            (checked && selected.length === 1) ||
+            locked ||
+            (checked && liveSelected.length === 1) ||
             (!checked && availability !== "ready");
           return (
             <div key={key} className="flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4">
@@ -473,8 +493,8 @@ function ConfigureEditor({
         })}
         {missingSelected.map((key) => (
           <div key={key} className="flex min-w-0 items-center gap-3 px-3 py-2.5 sm:px-4">
-            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-              <Checkbox checked onCheckedChange={() => onToggleHost(key)} />
+            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 has-disabled:cursor-default">
+              <Checkbox checked disabled={locked} onCheckedChange={() => onToggleHost(key)} />
               <span className="min-w-0 text-sm text-muted-foreground">
                 {gt`${{ host: labelOf(key) }} · no longer runs this Bot`}
               </span>
@@ -521,8 +541,8 @@ function ConfigureEditor({
         <Button size="xs" variant="ghost" disabled={!dirty || open !== null} onClick={onDiscard}>
           <T>Discard</T>
         </Button>
-        <Button size="xs" disabled={!dirty || open !== null} onClick={onReview}>
-          <T>Review changes</T>
+        <Button size="xs" disabled={open !== null} onClick={onReview}>
+          {dirty ? <T>Review changes</T> : <T>Compare</T>}
         </Button>
       </div>
     </div>
@@ -760,8 +780,27 @@ function ConfigureFieldEditor({
             onChange={(event) => choose(event.target.value)}
           />
         );
-      case "instructions":
       case "description":
+        // Optional: blank is a real value, so it can be chosen even when the selection differs.
+        return (
+          <div className="flex items-center gap-2">
+            <Input
+              id={inputId}
+              value={typeof value === "string" ? value : ""}
+              placeholder={chosen ? gt`No description` : gt`Enter a description for the selection`}
+              onChange={(event) => choose(event.target.value)}
+            />
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={chosen && value === ""}
+              onClick={() => choose("")}
+            >
+              <T>Clear</T>
+            </Button>
+          </div>
+        );
+      case "instructions":
         return (
           <Textarea
             id={inputId}
@@ -1039,6 +1078,9 @@ function ModelControl({
 
 function ConfigureReview({
   session,
+  review,
+  compare,
+  dirty,
   hosts,
   liveFingerprint,
   scopeIssues,
@@ -1053,6 +1095,10 @@ function ConfigureReview({
   onBack,
 }: {
   readonly session: ConfigureSession;
+  /** The frozen review, or under `compare` a live one with nothing staged. */
+  readonly review: BotConfigurationReview;
+  readonly compare: boolean;
+  readonly dirty: boolean;
   readonly hosts: readonly BotConfigurationHost[];
   readonly liveFingerprint: string;
   readonly scopeIssues: readonly BotConfigurationScopeIssue[];
@@ -1068,9 +1114,9 @@ function ConfigureReview({
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const review = session.review!;
+  const [allFields, setAllFields] = useState(false);
   const { progress, saving } = session;
-  if (progress) {
+  if (progress && !compare) {
     return (
       <ConfigureOutcome
         session={session}
@@ -1085,15 +1131,14 @@ function ConfigureReview({
     );
   }
   // The review is frozen; if the hosts no longer match it, it must be reviewed again first.
-  const changedSince = reviewFingerprint(review, hosts) !== liveFingerprint;
-  const rows = reviewRows(review, hosts, valueOf);
+  const changedSince = !compare && reviewFingerprint(review, hosts) !== liveFingerprint;
+  const writes = !compare && reviewWritesAnything(review);
+  // A clean review that writes nothing is just a comparison: every field, as it stands now.
+  const comparison = compare || (review.ready && !writes);
+  const rows = reviewRows(review, hosts, valueOf, allFields || comparison);
   const hasDrift = review.issues.some((issue) => issue.kind === "drift");
-  const canSave =
-    review.ready &&
-    !changedSince &&
-    scopeIssues.length === 0 &&
-    !saving &&
-    (review.patches.length > 0 || review.deferred.length > 0);
+  const issues = compare ? [] : [...review.issues, ...scopeIssues];
+  const canSave = writes && review.ready && !changedSince && scopeIssues.length === 0 && !saving;
   const relation = (keys: readonly string[]) =>
     keys.length > 0 ? gt`Linked with ${{ hosts: keys.map(labelOf).join(", ") }}` : gt`Independent`;
   const cellTag = (cell: ReviewCell) =>
@@ -1106,18 +1151,32 @@ function ConfigureReview({
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-3 sm:px-4">
-        <h3 className="text-sm font-semibold text-foreground">
-          <T>Review changes</T>
-        </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="min-w-0 flex-1 text-sm font-semibold text-foreground">
+            {comparison ? <T>Compare current settings</T> : <T>Review changes</T>}
+          </h3>
+          <InlineButton
+            tone="muted"
+            disabled={comparison}
+            aria-pressed={!comparison && allFields}
+            onClick={() => setAllFields((value) => !value)}
+          >
+            {!comparison && allFields ? <T>Changes only</T> : <T>Show all fields</T>}
+          </InlineButton>
+        </div>
         <p className="text-xs text-muted-foreground">
-          <T>Check the values and links for each environment. Nothing is sent until you save.</T>
+          {!comparison
+            ? gt`Check the values and links for each environment. Nothing is sent until you save.`
+            : dirty
+              ? gt`Your edits match the current settings, so there is nothing to save.`
+              : gt`No changes staged. These are the current values and links on each environment.`}
         </p>
       </div>
-      {review.issues.length > 0 || scopeIssues.length > 0 ? (
+      {issues.length > 0 ? (
         <Alert variant="warning" size="compact">
           <AlertDescription>
             <ul className="space-y-1">
-              {[...review.issues, ...scopeIssues].map((issue) => (
+              {issues.map((issue) => (
                 <li key={JSON.stringify(issue)}>{issueText(issue)}</li>
               ))}
             </ul>
@@ -1208,7 +1267,7 @@ function ConfigureReview({
           </div>
         </section>
       ))}
-      {review.deferred.length > 0 ? (
+      {!compare && review.deferred.length > 0 ? (
         <p className="px-3 text-xs text-warning-foreground sm:px-4" role="status">
           {gt`${{
             hosts: review.deferred
@@ -1221,7 +1280,13 @@ function ConfigureReview({
         <Button size="xs" variant="ghost" disabled={saving} onClick={onEdit}>
           <T>Keep editing</T>
         </Button>
-        <Button size="xs" variant="ghost" className="ms-auto" disabled={saving} onClick={onDiscard}>
+        <Button
+          size="xs"
+          variant="ghost"
+          className="ms-auto"
+          disabled={saving || !dirty}
+          onClick={onDiscard}
+        >
           <T>Discard</T>
         </Button>
         <Button size="xs" disabled={!canSave} onClick={onSave}>

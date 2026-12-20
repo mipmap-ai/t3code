@@ -33,7 +33,8 @@ import type { MessageResolver } from "../../../i18n/messages";
 /** One multi-host Configure draft, kept per logical Bot so leaving the page keeps it. */
 export interface ConfigureSession {
   readonly draft: BotConfigurationDraft;
-  readonly stage: "edit" | "review";
+  /** `compare` is read-only: live values and links with nothing staged, so nothing to save. */
+  readonly stage: "edit" | "review" | "compare";
   /** Frozen when Review opens: its destinations, revisions and operation ids are what Save sends. */
   readonly review: BotConfigurationReview | null;
   readonly progress: BotConfigurationProgress | null;
@@ -41,15 +42,15 @@ export interface ConfigureSession {
 }
 
 /**
- * Shared fields by section. Description is legacy and hidden like in the host editor; project,
- * skills, MCP tool, avatar, cloud and pause stay in each environment's own editor.
+ * Shared fields by section: exactly the linkable ones. Project, skills, MCP tool, avatar, cloud and
+ * pause stay in each environment's own editor.
  */
 export const CONFIGURE_SECTIONS: readonly {
   readonly key: string;
   readonly title: string | Msg;
   readonly fields: readonly SharedBotField[];
 }[] = [
-  { key: "general", title: msg("General"), fields: ["name"] },
+  { key: "general", title: msg("General"), fields: ["name", "description"] },
   {
     key: "model",
     title: msg("Model & instructions"),
@@ -140,13 +141,54 @@ export function rebaseConfigureDraft(
   return { ...createBotConfigurationDraft(hosts, draft.selected), edits: draft.edits };
 }
 
-/** Changes the selection only while no field editor is open; the last host cannot be removed. */
-export function toggleConfigureHost(draft: BotConfigurationDraft, key: string) {
-  if (draft.selected.includes(key)) {
-    if (draft.selected.length === 1) return draft;
-    return { ...draft, selected: draft.selected.filter((entry) => entry !== key) };
-  }
-  return { ...draft, selected: [...draft.selected, key] };
+/**
+ * Staged edits were planned for the current destinations, so the selection is fixed while any
+ * exist or a field editor is open; changing it first means discarding the edits.
+ */
+export function configureSelectionLocked(draft: BotConfigurationDraft, editorOpen: boolean) {
+  return editorOpen || Object.keys(draft.edits).length > 0;
+}
+
+/**
+ * Adds or removes one destination while nothing is staged. The last live host cannot be removed,
+ * but a host that no longer runs the Bot always can, so it never traps the selection.
+ */
+export function toggleConfigureHost(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+  key: string,
+) {
+  if (configureSelectionLocked(draft, false)) return draft;
+  if (!draft.selected.includes(key)) return { ...draft, selected: [...draft.selected, key] };
+  const known = new Set(hosts.map(botHostKey));
+  const remaining = draft.selected.filter((entry) => entry !== key);
+  if (known.has(key) && !remaining.some((entry) => known.has(entry))) return draft;
+  return { ...draft, selected: remaining };
+}
+
+/** Selects every writable host, dropping ones that no longer run the Bot; only while unstaged. */
+export function selectAllConfigureHosts(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+) {
+  if (configureSelectionLocked(draft, false)) return draft;
+  return { ...draft, selected: initialConfigureSelection(hosts) };
+}
+
+/**
+ * Drops the staged edits so destinations can change, keeping the live part of the selection and
+ * starting a fresh base so the next edit is checked against what hosts hold now.
+ */
+export function releaseConfigureSelection(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): BotConfigurationDraft {
+  const known = new Set(hosts.map(botHostKey));
+  const kept = draft.selected.filter((key) => known.has(key));
+  return createBotConfigurationDraft(
+    hosts,
+    kept.length > 0 ? kept : initialConfigureSelection(hosts),
+  );
 }
 
 export type FieldLinkState = "linked" | "partial" | "independent";
@@ -268,6 +310,19 @@ export function previewReview(
   hosts: readonly BotConfigurationHost[],
 ): BotConfigurationReview {
   return reviewBotConfiguration(draft, hosts, PREVIEW_IDS);
+}
+
+/** Every host as it stands now with nothing staged, for the read-only comparison. */
+export function compareReview(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): BotConfigurationReview {
+  return reviewBotConfiguration({ ...draft, edits: {} }, hosts, PREVIEW_IDS);
+}
+
+/** Whether saving a review would send anything at all, a deferred link repair included. */
+export function reviewWritesAnything(review: BotConfigurationReview): boolean {
+  return review.hosts.length > 0 || review.deferred.length > 0;
 }
 
 /**
@@ -458,12 +513,14 @@ export interface ReviewRow {
 
 /**
  * The review per field, with every installation of the Bot in its own column so unchanged hosts
- * are visibly untouched, and link membership spelled out before and after.
+ * are visibly untouched, and link membership spelled out before and after. `allFields` also lists
+ * fields nothing changes, as they stand now.
  */
 export function reviewRows(
   review: BotConfigurationReview,
   hosts: readonly BotConfigurationHost[],
   current: (key: string, field: SharedBotField) => unknown,
+  allFields = false,
 ): ReviewRow[] {
   const byKey = new Map(review.hosts.map((host) => [host.key, host]));
   const keys = hosts.map(botHostKey);
@@ -485,7 +542,7 @@ export function reviewRows(
     group === undefined
       ? []
       : keys.filter((other) => other !== key && linkOf(other, field) === group);
-  return FIELD_ORDER.filter((field) => changedFields.has(field)).map((field) => ({
+  return FIELD_ORDER.filter((field) => allFields || changedFields.has(field)).map((field) => ({
     field,
     cells: keys.map((key): ReviewCell => {
       const host = byKey.get(key);
