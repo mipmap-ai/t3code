@@ -129,7 +129,11 @@ import {
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
 import { SettingsBotsTargetRouteScreen } from "./features/settings/BotSettingsTargetOpener";
+import { BotHistoryScreen } from "./features/settings/bots/BotHistoryScreen";
+import { BotOverviewScreen } from "./features/settings/bots/BotOverviewScreen";
+import { BotsManageScreen } from "./features/settings/bots/BotsManageScreen";
 import {
+  SettingsBotsRouteScreen,
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
@@ -214,6 +218,10 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsVoiceAdvanced: msg("Advanced"),
   SettingsFollowUp: msg({ context: "noun, settings page title" })`Chat`,
   SettingsBots: msg("Bots"),
+  SettingsBotsManage: msg("Manage Bots"),
+  SettingsBotOverview: msg("Bot"),
+  SettingsBotHistory: msg("Run history"),
+  SettingsBotsByHost: msg("Bots by environment"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsScheduledTaskNew: msg("New scheduled task"),
   SettingsScheduledTaskEdit: msg("Edit scheduled task"),
@@ -412,6 +420,25 @@ const SETTINGS_SCREENS = {
   SettingsBots: createNativeStackScreen({
     screen: SettingsBotsTargetRouteScreen,
     linking: "settings/bots",
+    options: settingsPage(),
+  }),
+  SettingsBotsManage: createNativeStackScreen({
+    screen: BotsManageScreen,
+    linking: "settings/bots/manage",
+    options: settingsPage(),
+  }),
+  // Params name one logical Bot or one installation; a URL would replay them after they change.
+  SettingsBotOverview: createNativeStackScreen({
+    screen: BotOverviewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotHistory: createNativeStackScreen({
+    screen: BotHistoryScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotsByHost: createNativeStackScreen({
+    screen: SettingsBotsRouteScreen,
+    linking: "settings/bots/environments",
     options: settingsPage(),
   }),
   SettingsScheduledTasks: createNativeStackScreen({

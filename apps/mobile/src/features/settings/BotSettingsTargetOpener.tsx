@@ -31,7 +31,7 @@ import {
   scheduledTaskEditorHasChanges,
   scheduledTaskEditorSessionAtom,
 } from "./scheduled-task-editor-state";
-import { SettingsBotsRouteScreen } from "./SettingsScheduledTasksRouteScreen";
+import { BotsFleetScreen } from "./bots/BotsFleetScreen";
 
 type BotsNavigation = NativeStackNavigationProp<{
   SettingsScheduledTaskEdit: undefined;
@@ -204,7 +204,7 @@ export function SettingsBotsTargetRouteScreen(
   const target = parseBotSettingsTarget(props.route.params);
   const [settled, setSettled] = useState<BotSettingsTargetSettlement | null>(null);
   return (
-    <SettingsBotsRouteScreen
+    <BotsFleetScreen
       targetBanner={
         target ? (
           <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />

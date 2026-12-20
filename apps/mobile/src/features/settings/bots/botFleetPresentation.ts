@@ -1,0 +1,403 @@
+import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fleet";
+import type {
+  BotHealthIssue,
+  BotHealthState,
+  LogicalBotHealth,
+} from "@t3tools/client-runtime/bot-fleet-health";
+import type {
+  BotFleetRunOutcome,
+  BotFleetWindow,
+  EnvironmentId,
+  ScheduledTask,
+  ScheduledTaskListResult,
+} from "@t3tools/contracts";
+import { msg, type Msg } from "gt-react-native";
+
+import type { MessageResolver } from "../../../i18n/messages";
+
+/**
+ * What a Bot row shows. Health comes from the shared Fleet read; `paused` is shown beside it, and
+ * `loading` replaces an unknown that only waits on a host's first read, so it never flashes a
+ * warning.
+ */
+export type BotDisplayStatus = BotHealthState | "paused" | "loading";
+
+export const BOT_DISPLAY_STATUSES = [
+  "healthy",
+  "degraded",
+  "blocked",
+  "unknown",
+  "paused",
+  "loading",
+] as const satisfies readonly BotDisplayStatus[];
+
+export const botDisplayStatusLabels: Record<BotDisplayStatus, string | Msg> = {
+  healthy: msg({ context: "Bot health" })`Healthy`,
+  degraded: msg({ context: "Bot health" })`Degraded`,
+  blocked: msg({ context: "Bot health" })`Blocked`,
+  unknown: msg({ context: "Bot health" })`Unknown`,
+  paused: msg({ context: "Bot health" })`Paused`,
+  loading: msg({ context: "Bot health, still loading" })`Checking`,
+};
+
+export const BOT_FLEET_WINDOWS = ["24h", "7d", "30d"] as const satisfies readonly BotFleetWindow[];
+
+export const botFleetWindowLabels: Record<BotFleetWindow, string> = {
+  "24h": msg("24 hours"),
+  "7d": msg("7 days"),
+  "30d": msg("30 days"),
+};
+
+export interface BotFleetEnvironmentInput {
+  readonly environmentId: EnvironmentId;
+  readonly enabled: boolean;
+  readonly connected: boolean;
+}
+
+/**
+ * The hosts a Fleet view reads: every enabled saved host, or only those the Settings scope names.
+ * A saved host this client cannot reach stays in, as stale, so its Bots show with an explicit gap.
+ */
+export function botFleetEnvironments(
+  environments: readonly BotFleetEnvironmentInput[],
+  selectedIds: ReadonlySet<EnvironmentId> | null,
+) {
+  return environments
+    .filter(
+      (entry) => entry.enabled && (selectedIds === null || selectedIds.has(entry.environmentId)),
+    )
+    .map((entry) => ({ environmentId: entry.environmentId, connected: entry.connected }))
+    .sort((left, right) => (left.environmentId < right.environmentId ? -1 : 1));
+}
+
+export function loadingHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {
+  return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
+}
+
+export function botDisplayStatus(
+  bot: LogicalBotHealth,
+  loading: ReadonlySet<EnvironmentId>,
+): BotDisplayStatus {
+  if (bot.state === "blocked" || bot.state === "degraded") return bot.state;
+  if (bot.paused) return "paused";
+  if (
+    bot.state === "unknown" &&
+    bot.issues.every((issue) => issue.state !== "unknown" || loading.has(issue.environmentId))
+  )
+    return "loading";
+  return bot.state;
+}
+
+/** The name a logical Bot shows: its first installation on a live host, else its first. */
+export function botDisplayName(bot: LogicalBotHealth, view: Pick<BotFleetView, "hosts">): string {
+  const live = new Set(
+    view.hosts.filter((host) => host.reach === "live").map((host) => host.environmentId),
+  );
+  return (
+    bot.installations.find((entry) => live.has(entry.environmentId))?.bot.name ??
+    bot.installations[0]?.bot.name ??
+    ""
+  );
+}
+
+export function botStatusCounts(view: BotFleetView): Record<BotDisplayStatus, number> {
+  const loading = loadingHosts(view);
+  const counts: Record<BotDisplayStatus, number> = {
+    healthy: 0,
+    degraded: 0,
+    blocked: 0,
+    unknown: 0,
+    paused: 0,
+    loading: 0,
+  };
+  for (const bot of view.bots) counts[botDisplayStatus(bot, loading)]++;
+  return counts;
+}
+
+const SEVERITY: Record<BotHealthIssue["state"], number> = { unknown: 1, degraded: 2, blocked: 3 };
+
+/** The issue a row explains first: the most severe, skipping waits on a host still loading. */
+export function primaryIssue(
+  bot: LogicalBotHealth,
+  loading: ReadonlySet<EnvironmentId>,
+): BotHealthIssue | null {
+  let best: BotHealthIssue | null = null;
+  for (const issue of bot.issues) {
+    if (issue.state === "unknown" && loading.has(issue.environmentId)) continue;
+    if (best === null || SEVERITY[issue.state] > SEVERITY[best.state]) best = issue;
+  }
+  return best;
+}
+
+/** Bots with a confirmed problem, blocked first; each logical Bot once. */
+export function botsNeedingAttention(view: BotFleetView): readonly LogicalBotHealth[] {
+  const loading = loadingHosts(view);
+  const rank = (bot: LogicalBotHealth) => {
+    const status = botDisplayStatus(bot, loading);
+    return status === "blocked" ? 0 : status === "degraded" ? 1 : -1;
+  };
+  return view.bots.filter((bot) => rank(bot) >= 0).sort((left, right) => rank(left) - rank(right));
+}
+
+export type HostLabel = (environmentId: EnvironmentId) => string;
+
+/** One actionable sentence for an issue, naming the host it is on. */
+export function botIssueSummary(
+  issue: BotHealthIssue,
+  hostLabel: HostLabel,
+  resolve: MessageResolver,
+): string {
+  const host = hostLabel(issue.environmentId);
+  switch (issue.cause) {
+    case "policy_blocked":
+      return issue.detail
+        ? resolve(msg`Blocked by policy on ${{ host }}: ${{ detail: issue.detail }}`)
+        : resolve(msg`Blocked by policy on ${{ host }}`);
+    case "dispatch_failed":
+      return resolve(msg`A trigger could not start a run on ${{ host }}`);
+    case "run_failed":
+      return issue.outdated
+        ? resolve(msg`Last run failed on ${{ host }}, before the latest edit`)
+        : resolve(msg`Last run failed on ${{ host }}`);
+    case "host_offline":
+      return resolve(msg`${{ host }} is offline`);
+    case "host_stale":
+      return resolve(msg`${{ host }} is disconnected · showing its last known state`);
+    case "host_denied":
+      return resolve(msg`You do not have access to Bots on ${{ host }}`);
+    case "host_unseen":
+      return resolve(msg`${{ host }} has not reported its Bots`);
+    case "data_unreported":
+      return issue.detail === "unsupported"
+        ? resolve(msg`Update ${{ host }} to see this Bot's runs`)
+        : issue.detail === "truncated"
+          ? resolve(msg`${{ host }} reported only part of its Bots`)
+          : resolve(msg`${{ host }} has not reported this Bot's runs`);
+  }
+}
+
+/** Why Fleet counts may be incomplete, as sentences a user can act on. Pending hosts are skipped. */
+export function botFleetCoverageNotes(
+  view: BotFleetView,
+  hostLabel: HostLabel,
+  resolve: MessageResolver,
+): readonly string[] {
+  const notes: string[] = [];
+  const named = (hosts: readonly BotFleetHost[]) =>
+    hosts.map((host) => hostLabel(host.environmentId)).join(", ");
+  const settled = view.hosts.filter((host) => !host.loading);
+  const outdated = settled.filter((host) => host.reach === "live" && host.fleetVersion === null);
+  const stale = settled.filter((host) => host.reach === "stale" || host.reach === "offline");
+  const denied = settled.filter((host) => host.reach === "denied");
+  const unseen = settled.filter((host) => host.reach === "unseen");
+  if (outdated.length > 0)
+    notes.push(resolve(msg`Update ${{ hosts: named(outdated) }} to include its runs.`));
+  if (stale.length > 0)
+    notes.push(
+      resolve(msg`${{ hosts: named(stale) }} is not connected · its Bots show without runs.`),
+    );
+  if (denied.length > 0)
+    notes.push(resolve(msg`You do not have access to Bots on ${{ hosts: named(denied) }}.`));
+  if (unseen.length > 0)
+    notes.push(resolve(msg`${{ hosts: named(unseen) }} could not list its Bots.`));
+  const gaps = new Set(view.totals.runs.gaps);
+  if (gaps.has("truncated"))
+    notes.push(resolve(msg("A host has more Bots than one read carries; counts are partial.")));
+  if (gaps.has("unavailable") && !view.hosts.some((host) => host.loading))
+    notes.push(resolve(msg("A host could not report runs for this window.")));
+  if (gaps.has("retention"))
+    notes.push(resolve(msg("This window reaches past the runs a host keeps.")));
+  if (gaps.has("pending_records"))
+    notes.push(resolve(msg("Some finished runs are not recorded yet.")));
+  if (gaps.has("misaligned"))
+    notes.push(
+      resolve(msg("A host uses another time zone; its runs are counted but not charted.")),
+    );
+  return notes;
+}
+
+export interface BotFleetChartBucket {
+  readonly index: number;
+  readonly start: string;
+  readonly completed: number;
+  /** Failed, timed out and never started. */
+  readonly problems: number;
+  /** Interrupted and cancelled. */
+  readonly stopped: number;
+  readonly total: number;
+}
+
+type RunBuckets = Pick<BotFleetView["totals"]["runs"], "buckets">;
+
+/** Dense chart buckets on the Fleet timeline; empty when no host answered a Fleet read. */
+export function botFleetChartBuckets(
+  timeline: BotFleetView["timeline"],
+  runs: RunBuckets,
+): readonly BotFleetChartBucket[] {
+  if (timeline === null) return [];
+  const byIndex = new Map(runs.buckets.map((bucket) => [bucket.index, bucket]));
+  return timeline.bucketStarts.map((start, index) => {
+    const bucket = byIndex.get(index);
+    const completed = bucket?.completed ?? 0;
+    const problems = (bucket?.failed ?? 0) + (bucket?.timedOut ?? 0) + (bucket?.neverStarted ?? 0);
+    const stopped = (bucket?.interrupted ?? 0) + (bucket?.cancelled ?? 0);
+    return { index, start, completed, problems, stopped, total: completed + problems + stopped };
+  });
+}
+
+/** A round axis maximum, a multiple of four steps, so gridlines land on whole runs. */
+export function botFleetChartScale(buckets: readonly BotFleetChartBucket[]): number {
+  const peak = Math.max(0, ...buckets.map((bucket) => bucket.total));
+  const step = [1, 2, 3, 5, 10, 15, 20, 25, 50, 100, 250, 500, 1000].find(
+    (value) => value * 4 >= peak,
+  );
+  return (step ?? Math.ceil(peak / 4)) * 4;
+}
+
+/** Which bucket starts get an axis label, so a phone width never crowds them. */
+export function botFleetChartLabelIndices(count: number): ReadonlySet<number> {
+  if (count <= 7) return new Set(Array.from({ length: count }, (_, index) => index));
+  const step = Math.ceil(count / 5);
+  const indices = new Set<number>();
+  for (let index = 0; index < count; index += step) indices.add(index);
+  indices.add(count - 1);
+  return indices;
+}
+
+export function formatBotFleetBucket(
+  start: string,
+  window: BotFleetWindow,
+  timeZone: string,
+  locale: string,
+): string {
+  const date = new Date(start);
+  const options: Intl.DateTimeFormatOptions =
+    window === "24h"
+      ? { hour: "numeric" }
+      : window === "7d"
+        ? { weekday: "short" }
+        : { month: "short", day: "numeric" };
+  try {
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat(locale, options).format(date);
+  }
+}
+
+export interface BotScheduleEntry {
+  readonly logicalBotId: string;
+  readonly environmentId: EnvironmentId;
+  readonly kind: "running" | "next";
+  /** The next run time; null while running. */
+  readonly at: string | null;
+  readonly task: ScheduledTask | null;
+}
+
+/** Bots running now, then each Bot's next scheduled run, from live catalogs only. */
+export function botFleetSchedule(
+  view: BotFleetView,
+  catalogs: ReadonlyMap<EnvironmentId, ScheduledTaskListResult>,
+): readonly BotScheduleEntry[] {
+  const running: BotScheduleEntry[] = [];
+  const next: BotScheduleEntry[] = [];
+  const live = new Set(
+    view.hosts.filter((host) => host.reach === "live").map((host) => host.environmentId),
+  );
+  for (const bot of view.bots) {
+    const active = bot.installations.find((entry) => entry.runs.active > 0);
+    if (active !== undefined) {
+      running.push({
+        logicalBotId: bot.logicalBotId,
+        environmentId: active.environmentId,
+        kind: "running",
+        at: null,
+        task: null,
+      });
+      continue;
+    }
+    let soonest: BotScheduleEntry | null = null;
+    for (const installation of bot.installations) {
+      if (installation.paused || !live.has(installation.environmentId)) continue;
+      for (const task of catalogs.get(installation.environmentId)?.tasks ?? []) {
+        if (task.botId !== installation.botId || !task.enabled || task.nextRunAt === null) continue;
+        if (soonest === null || Date.parse(task.nextRunAt) < Date.parse(soonest.at!))
+          soonest = {
+            logicalBotId: bot.logicalBotId,
+            environmentId: installation.environmentId,
+            kind: "next",
+            at: task.nextRunAt,
+            task,
+          };
+      }
+    }
+    if (soonest !== null) next.push(soonest);
+  }
+  next.sort((left, right) => Date.parse(left.at!) - Date.parse(right.at!));
+  return [...running, ...next];
+}
+
+export const botRunOutcomeLabels: Record<BotFleetRunOutcome, string | Msg> = {
+  completed: msg({ context: "Bot run outcome" })`Completed`,
+  failed: msg({ context: "Bot run outcome" })`Failed`,
+  timed_out: msg({ context: "Bot run outcome" })`Timed out`,
+  interrupted: msg({ context: "Bot run outcome" })`Interrupted`,
+  cancelled: msg({ context: "Bot run outcome" })`Cancelled`,
+  rolled_back: msg({ context: "Bot run outcome" })`Rolled back`,
+  never_started: msg({ context: "Bot run outcome" })`Never started`,
+};
+
+export function isProblemOutcome(outcome: BotFleetRunOutcome): boolean {
+  return outcome === "failed" || outcome === "timed_out" || outcome === "never_started";
+}
+
+/** Each Bot's latest recorded run, newest first, from the Fleet read: no per-Bot history reads. */
+export function botFleetRecentResults(view: BotFleetView) {
+  return view.bots
+    .flatMap((bot) =>
+      bot.evidence.latest === null ? [] : [{ bot, evidence: bot.evidence.latest }],
+    )
+    .sort(
+      (left, right) => Date.parse(right.evidence.occurredAt) - Date.parse(left.evidence.occurredAt),
+    );
+}
+
+export interface BotManageFilters {
+  readonly query: string;
+  readonly status: BotDisplayStatus | null;
+  readonly environmentId: EnvironmentId | null;
+}
+
+/** Manage's rows: one per logical Bot, filtered by explicit choices only, sorted by name. */
+export function botManageRows(
+  view: BotFleetView,
+  filters: BotManageFilters,
+  hostLabel: HostLabel,
+  locale: string,
+): readonly LogicalBotHealth[] {
+  const loading = loadingHosts(view);
+  const query = filters.query.trim().toLocaleLowerCase(locale);
+  return view.bots
+    .filter((bot) => filters.status === null || botDisplayStatus(bot, loading) === filters.status)
+    .filter(
+      (bot) =>
+        filters.environmentId === null ||
+        bot.installations.some((entry) => entry.environmentId === filters.environmentId),
+    )
+    .filter(
+      (bot) =>
+        query.length === 0 ||
+        bot.installations.some(
+          (entry) =>
+            entry.bot.name.toLocaleLowerCase(locale).includes(query) ||
+            hostLabel(entry.environmentId).toLocaleLowerCase(locale).includes(query),
+        ),
+    )
+    .sort((left, right) =>
+      botDisplayName(left, view).localeCompare(botDisplayName(right, view), locale),
+    );
+}
+
+/** The share of decided runs that completed, as a whole percent; null when counts are partial. */
+export function botCompletionPercent(runs: LogicalBotHealth["runs"]): number | null {
+  return runs.completionRate === null ? null : Math.round(runs.completionRate * 1000) / 10;
+}
