@@ -19,6 +19,7 @@ import {
   matchesManageFilter,
   overviewFallback,
   primaryIssue,
+  removalChoices,
   resolveBotsView,
   runsPartial,
   settledCount,
@@ -619,4 +620,31 @@ describe("Manage filter across scope changes", () => {
     expect(effectiveManageFilter(onlyB, [host(hostB, "B")]).environmentId).toBeNull();
     expect(effectiveManageFilter(onlyB, [host(hostA, "A"), host(hostB, "B")])).toBe(onlyB);
   });
+});
+
+it("keeps running, unverified and denied installations out of removal choices", () => {
+  const { rows } = rowsFor([
+    source({
+      environmentId: hostA,
+      catalog: AsyncResult.success(catalog([bot("1", "Scout")], [], 1)),
+    }),
+  ]);
+  const row = rows[0]!;
+  const entry = row.installations[0]!;
+  const host = { environmentId: hostA, connected: true, canMutate: true, mutationVersion: 1 };
+  expect(removalChoices(row, [host]).writable).toEqual([entry]);
+  expect(removalChoices(row, [{ ...host, canMutate: false }]).kept).toEqual([entry]);
+  const unknown = { ...host, mutationVersion: null };
+  expect(removalChoices(row, [unknown]).kept).toEqual([entry]);
+  const legacy = { ...unknown, legacy: true as const };
+  expect(removalChoices(row, [legacy]).writable).toEqual([entry]);
+  const running = {
+    ...entry,
+    health: { ...entry.health, runs: { ...entry.health.runs, active: 1 } },
+  };
+  for (const destination of [host, legacy]) {
+    expect(removalChoices({ ...row, installations: [running] }, [destination]).writable).toEqual(
+      [],
+    );
+  }
 });

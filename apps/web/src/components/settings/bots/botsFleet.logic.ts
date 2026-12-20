@@ -1,3 +1,5 @@
+import type { BotMutationDestination } from "@t3tools/client-runtime/bot-mutations";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts";
 import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fleet";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type {
@@ -650,4 +652,22 @@ export function botRunPinOnOpen(
     return pinned;
   const first = runnable[0];
   return first ? { environmentId: first.health.environmentId, botId: first.health.botId } : null;
+}
+
+/** Removal scope is always chosen explicitly: one exact installation, or every one you can edit. */
+export function removalChoices(row: BotRow, destinations: readonly BotMutationDestination[]) {
+  const writable = row.installations.filter((entry) => {
+    const host = destinations.find((item) => item.environmentId === entry.health.environmentId);
+    return (
+      entry.writable &&
+      entry.health.runs.active === 0 &&
+      host?.connected &&
+      (host.legacy ||
+        (host.canMutate &&
+          (host.mutationVersion ?? 0) >= BOT_MUTATION_VERSION &&
+          entry.health.revision !== null))
+    );
+  });
+  const kept = row.installations.filter((entry) => !writable.includes(entry));
+  return { writable, kept };
 }
