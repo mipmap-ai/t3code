@@ -155,6 +155,10 @@
       "types": "./src/botConfiguration.ts",
       "default": "./src/botConfiguration.ts"
     },
+    "./bot-configuration-scope": {
+      "types": "./src/botConfigurationScope.ts",
+      "default": "./src/botConfigurationScope.ts"
+    },
     "./bot-fleet": {
       "types": "./src/botFleet.ts",
       "default": "./src/botFleet.ts"
