@@ -37,7 +37,7 @@ If no host animator is installed, run native-host animate locally with descripti
 
 ## Host installation
 
-Link native-host into ~/.config/ultra-bots/avatar-animator and restart the server. A configured full generator takes precedence. The direct renderer uses a signed-in Grok Build CLI with image_to_video only. Enable and sign into the OpenRouter MCP server in T3 for backup.
+Link native-host into ~/.config/ultra-bots/avatar-studio for four designs and motion, or avatar-animator for motion only. Restart the server. A configured full generator takes precedence. The direct renderer uses a signed-in Grok Build CLI with image_gen for the sheet and image_to_video for the chosen tile. Enable and sign into the OpenRouter MCP server in T3 for backup.
 
 ## Use the conversation card
 
