@@ -238,6 +238,27 @@ export function loadingHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {
   return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
 }
 
+/** A host has not listed its Bots yet, so no Bots, or a missing Bot, is not settled. */
+export function botCatalogsPending(view: Pick<BotFleetView, "hosts">): boolean {
+  return view.hosts.some((host) => host.loading && host.reach === "unseen");
+}
+
+/**
+ * A host still owes run counts for this window, so a zero or a gap would be premature. For one Bot,
+ * only its own hosts and hosts that have not listed their Bots yet count.
+ */
+export function botRunsPending(
+  view: Pick<BotFleetView, "hosts">,
+  bot?: Pick<LogicalBotHealth, "installations">,
+): boolean {
+  const hosts = bot && new Set(bot.installations.map((entry) => entry.environmentId));
+  return view.hosts.some(
+    (host) =>
+      host.loading &&
+      (hosts === undefined || host.reach === "unseen" || hosts.has(host.environmentId)),
+  );
+}
+
 export function botDisplayStatus(
   bot: LogicalBotHealth,
   loading: ReadonlySet<EnvironmentId>,

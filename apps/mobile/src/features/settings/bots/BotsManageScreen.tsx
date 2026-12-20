@@ -15,6 +15,7 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
   BOT_DISPLAY_STATUSES,
+  botCatalogsPending,
   botDisplayName,
   botDisplayStatus,
   botDisplayStatusLabels,
@@ -43,9 +44,12 @@ export function BotsManageScreen() {
   const createMenu = useCreateBotMenu(fleet, (host) => editor.createBot(host));
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<BotDisplayStatus | null>(null);
-  const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [selectedHost, setSelectedHost] = useState<EnvironmentId | null>(null);
+  const environmentId = view.hosts.some((host) => host.environmentId === selectedHost)
+    ? selectedHost
+    : null;
   const loading = loadingHosts(view);
-  const firstLoad = view.hosts.length > 0 && view.hosts.every((host) => host.loading);
+  const catalogsPending = botCatalogsPending(view);
   const rows = botManageRows(view, { query, status, environmentId }, fleet.hostLabel, locale);
   const filtered = query.trim().length > 0 || status !== null || environmentId !== null;
   const visibleIds = new Set(rows.map((bot) => bot.logicalBotId));
@@ -86,14 +90,14 @@ export function BotsManageScreen() {
             id: "environment:all",
             title: gt`All environments`,
             selected: environmentId === null,
-            onPress: () => setEnvironmentId(null),
+            onPress: () => setSelectedHost(null),
           },
           ...view.hosts.map((host) => ({
             id: `environment:${host.environmentId}`,
             title: fleet.hostLabel(host.environmentId),
             icon: ENVIRONMENT_MACHINE_SYMBOLS[fleet.hostKind(host.environmentId)],
             selected: environmentId === host.environmentId,
-            onPress: () => setEnvironmentId(host.environmentId),
+            onPress: () => setSelectedHost(host.environmentId),
           })),
         ],
       },
@@ -103,7 +107,7 @@ export function BotsManageScreen() {
   const clearFilters = () => {
     setQuery("");
     setStatus(null);
-    setEnvironmentId(null);
+    setSelectedHost(null);
   };
 
   return (
@@ -151,7 +155,7 @@ export function BotsManageScreen() {
           {rows.length === 0 ? (
             <View className="gap-3 px-4 py-4">
               <Text className="text-base text-foreground-muted">
-                {firstLoad
+                {catalogsPending
                   ? gt`Loading Bots…`
                   : filtered
                     ? gt`No matching Bots.`

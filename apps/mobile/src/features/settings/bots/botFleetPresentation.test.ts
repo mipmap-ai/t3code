@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { m } from "../../../i18n/messages";
 import {
+  botCatalogsPending,
   botCreatableEnvironmentIds,
   botDisplayStatus,
   createBotCommandAccessAtom,
@@ -21,6 +22,7 @@ import {
   botManageRows,
   botRunTarget,
   botRunTargets,
+  botRunsPending,
   botStatusCounts,
   botsNeedingAttention,
   loadingHosts,
@@ -76,6 +78,56 @@ describe("Fleet loading", () => {
     expect(botStatusCounts(view)).toMatchObject({ loading: 1, unknown: 0 });
     // The pending host is not reported as unable to answer.
     expect(botFleetCoverageNotes(view, hostLabel, m)).toEqual([]);
+  });
+
+  it("waits on a pending host before calling the Fleet empty when another host is disconnected", () => {
+    const disconnected = source({ environmentId: mini, connected: false });
+    const view = buildBotFleet([disconnected, source({ environmentId: air })], {
+      window: "7d",
+      timeZone: "UTC",
+    });
+    expect(view.bots).toEqual([]);
+    expect(botCatalogsPending(view)).toBe(true);
+    expect(botRunsPending(view)).toBe(true);
+
+    const settled = buildBotFleet(
+      [
+        disconnected,
+        source({
+          environmentId: air,
+          catalog: AsyncResult.success(catalog([])),
+          fleet: AsyncResult.success(fleetRead("7d", [])),
+        }),
+      ],
+      { window: "7d", timeZone: "UTC" },
+    );
+    expect(settled.bots).toEqual([]);
+    expect(botCatalogsPending(settled)).toBe(false);
+    expect(botRunsPending(settled)).toBe(false);
+  });
+
+  it("holds run reliability only for Bots whose hosts still owe the new window", () => {
+    const view = buildBotFleet(
+      [
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(catalog([{ id: "digest", name: "Digest" }])),
+          fleet: AsyncResult.success(fleetRead("7d", [{ botId: "digest" }])),
+        }),
+        source({
+          environmentId: air,
+          catalog: AsyncResult.success(catalog([{ id: "scout", name: "Scout" }])),
+          fleet: AsyncResult.success(fleetRead("24h", [{ botId: "scout" }]), { waiting: true }),
+        }),
+      ],
+      { window: "7d", timeZone: "UTC" },
+    );
+    const byId = (id: string) => view.bots.find((bot) => bot.logicalBotId === id)!;
+    expect(botCatalogsPending(view)).toBe(false);
+    expect(botRunsPending(view)).toBe(true);
+    expect(botRunsPending(view, byId("scout"))).toBe(true);
+    expect(botRunsPending(view, byId("digest"))).toBe(false);
+    expect(byId("digest").runs.complete).toBe(true);
   });
 
   it("keeps the last answer out after a failed refresh and says which host could not report", () => {

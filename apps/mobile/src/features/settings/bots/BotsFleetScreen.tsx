@@ -25,6 +25,7 @@ import { formatNextScheduledTaskRun } from "../scheduledTaskPresentation";
 import {
   BOT_DISPLAY_STATUSES,
   BOT_FLEET_WINDOWS,
+  botCatalogsPending,
   botCompletionPercent,
   botDisplayName,
   botDisplayStatus,
@@ -36,6 +37,7 @@ import {
   botFleetWindowLabels,
   botIssueSummary,
   botRunOutcomeLabels,
+  botRunsPending,
   botStatusCounts,
   botsNeedingAttention,
   formatBotFleetBucket,
@@ -119,7 +121,7 @@ export function BotsFleetScreen(props: {
   const [allResults, setAllResults] = useState(false);
 
   const loading = loadingHosts(view);
-  const firstLoad = view.hosts.length > 0 && view.hosts.every((host) => host.loading);
+  const catalogsPending = botCatalogsPending(view);
   const openBot = (bot: LogicalBotHealth) =>
     navigation.navigate("SettingsBotOverview", { logicalBotId: bot.logicalBotId });
   const counts = botStatusCounts(view);
@@ -134,8 +136,7 @@ export function BotsFleetScreen(props: {
 
   const runs = view.totals.runs;
   const buckets = botFleetChartBuckets(view.timeline, runs);
-  const chartPending =
-    view.timeline === null && view.hosts.some((host) => host.loading && host.reach !== "denied");
+  const chartPending = botRunsPending(view);
   const selectedIndex =
     selected !== null && selected.window === fleet.window ? selected.index : null;
   const selectedBucket = selectedIndex === null ? null : buckets[selectedIndex];
@@ -149,7 +150,7 @@ export function BotsFleetScreen(props: {
           {gt`Connect an environment to view and create Bots.`}
         </Text>
       </SettingsSection>
-    ) : view.bots.length === 0 && !firstLoad ? (
+    ) : view.bots.length === 0 && !catalogsPending ? (
       <SettingsSection title={fleet.canCreateBot ? gt`No Bots yet` : gt`Bots`}>
         <View className="gap-3 px-4 py-4">
           <Text className="text-base text-foreground-muted">
@@ -343,7 +344,7 @@ export function BotsFleetScreen(props: {
           {attention.length === 0 ? (
             <Text className="px-4 py-4 text-base text-foreground-muted">
               {filter === null
-                ? firstLoad
+                ? loading.size > 0
                   ? gt`Checking your Bots…`
                   : gt`No Bots need attention.`
                 : gt`No Bots in this group.`}

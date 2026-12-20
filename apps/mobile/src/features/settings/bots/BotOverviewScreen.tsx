@@ -43,6 +43,7 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import { formatNextScheduledTaskRun } from "../scheduledTaskPresentation";
 import {
+  botCatalogsPending,
   botCompletionPercent,
   botDisplayName,
   botDisplayStatus,
@@ -51,6 +52,7 @@ import {
   botInstallationActions,
   botIssueSummary,
   botRunOutcomeLabels,
+  botRunsPending,
   botRunTarget,
   botRunTargets,
   isProblemOutcome,
@@ -82,7 +84,7 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
   const palette = useBotPalette();
   const bot = view.bots.find((entry) => entry.logicalBotId === props.route.params.logicalBotId);
   const loading = loadingHosts(view);
-  const firstLoad = view.hosts.length > 0 && view.hosts.every((host) => host.loading);
+  const catalogsPending = botCatalogsPending(view);
   const name = bot ? botDisplayName(bot, view) : gt`Bot`;
 
   return (
@@ -99,7 +101,7 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
         {bot === undefined ? (
           <SettingsSection>
             <Text className="px-4 py-4 text-base text-foreground-muted">
-              {firstLoad
+              {catalogsPending
                 ? gt`Loading Bot…`
                 : gt`This Bot is no longer available in the environments you can see.`}
             </Text>
@@ -363,17 +365,22 @@ function ReliabilitySection(props: {
   const decided = runs.completed + runs.failed + runs.timedOut;
   const percent = botCompletionPercent(runs);
   const latest = evidence.latest;
+  const pending = botRunsPending(fleet.view, props.bot);
   return (
     <SettingsSection
       title={gt`Run reliability · ${{ window: m(botFleetWindowLabels[fleet.window]) }}`}
       footer={
-        runs.complete
+        pending || runs.complete
           ? undefined
           : gt`Some hosts have not reported every run, so these counts are partial.`
       }
     >
       <View className="gap-3 px-4 py-3">
-        {decided === 0 ? (
+        {pending ? (
+          <Text textRole="footnote" className="text-foreground-muted">
+            {gt`Checking runs…`}
+          </Text>
+        ) : decided === 0 ? (
           <Text textRole="footnote" className="text-foreground-muted">
             {runs.total === 0
               ? gt`No runs in this window. Reliability appears after the next run.`
@@ -389,7 +396,7 @@ function ReliabilitySection(props: {
             </Text>
           </View>
         )}
-        {buckets.length > 0 ? (
+        {!pending && buckets.length > 0 ? (
           <View
             className="flex-row gap-[3px]"
             accessibilityLabel={gt`Runs per period, oldest first`}
