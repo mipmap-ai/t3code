@@ -160,7 +160,11 @@ export function BotConfigureReviewScreen(
 
   // Reads the live hosts when confirmed, not the ones on screen when the dialog opened.
   const confirmStopRetrying = useEffectEvent((opened: BotConfigureSession) => {
-    if (canStopBotConfigureRetry(opened, readBotConfigureSession(), hosts)) finish();
+    if (
+      navigation.isFocused() &&
+      canStopBotConfigureRetry(opened, readBotConfigureSession(), hosts)
+    )
+      finish();
   });
 
   const stopRetrying = () => {
