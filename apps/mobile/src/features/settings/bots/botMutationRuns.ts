@@ -1,6 +1,7 @@
 import {
   botMutationPersister,
   botMutationView,
+  decodeBotMutationProgress,
   encodeBotMutationProgress,
   loadBotMutations,
   planBotMutation,
@@ -13,6 +14,10 @@ import {
   type BotMutationProgress,
   type BotMutationStorage,
 } from "@t3tools/client-runtime/bot-mutations";
+import {
+  botMutationOperationIds,
+  withoutBotMutationEnvironments,
+} from "@t3tools/client-runtime/bot-mutation-environments";
 import type {
   BotMutationInput,
   BotMutationResult,
@@ -179,6 +184,30 @@ async function retireSupersededPlan(planId: string) {
 
 export type BotMutationRunOutcome = "ran" | "busy" | "storage_failed" | "missing";
 
+/** Environments removed while a plan was sending. The run owns that plan's file until it stops. */
+const runningDrops = new Map<string, Set<EnvironmentId>>();
+
+/** The entry at `progress`, without the credentials and trigger keys of hosts it no longer has. */
+function prunedEntry(entry: BotMutationEntry, progress: BotMutationProgress): BotMutationEntry {
+  if (progress.plan.hosts.length === entry.progress.plan.hosts.length)
+    return { ...entry, progress };
+  const operations = botMutationOperationIds(progress);
+  const keep = <V>(map: ReadonlyMap<string, V>) =>
+    new Map([...map].filter(([operationId]) => operations.has(operationId)));
+  return {
+    ...entry,
+    progress,
+    credentials: keep(entry.credentials),
+    ...(entry.origins ? { origins: keep(entry.origins) } : {}),
+  };
+}
+
+function forgetPlan(planId: string) {
+  setEntry(planId, () => null);
+  const session = readNewBotSession();
+  if (session?.planId === planId) setNewBotSession({ ...session, planId: null });
+}
+
 /**
  * Saves the plan's progress before anything is sent, then sends what the gates allow. Every
  * answer is written to disk before the next send; a finished plan's file is removed.
@@ -193,11 +222,32 @@ export async function runBotMutation(
   if (entry.running) return "busy";
   setEntry(planId, (current) => ({ ...current, running: true, storageFailed: false }));
   const persist = botMutationPersister(storage);
+  const dropped = new Set<EnvironmentId>();
+  runningDrops.set(planId, dropped);
+  const retained = (progress: BotMutationProgress) =>
+    withoutBotMutationEnvironments(progress, dropped);
+  // A removal during a write can be overtaken by it, so the file is rewritten until none arrive.
+  const settle = async (progress: BotMutationProgress, saved: boolean) => {
+    let kept = retained(progress);
+    for (let seen = 0; seen !== dropped.size;) {
+      seen = dropped.size;
+      kept = retained(progress);
+      if (kept === null) await storage.remove(planId).catch(() => undefined);
+      else if (saved)
+        saved = await persist(kept).then(
+          () => true,
+          () => false,
+        );
+    }
+    runningDrops.delete(planId);
+    return { kept, saved };
+  };
   try {
     if (!entry.stored) {
       try {
         await storage.write(planId, encodeBotMutationProgress(entry.progress));
       } catch {
+        runningDrops.delete(planId);
         setEntry(planId, (current) => ({ ...current, running: false, storageFailed: true }));
         return "storage_failed";
       }
@@ -205,28 +255,76 @@ export async function runBotMutation(
       await retireSupersededPlan(planId);
     }
     const run = await runBotMutationPlan(entry.progress, {
-      send: send as Parameters<typeof runBotMutationPlan>[1]["send"],
+      send: ((environmentId, input) =>
+        dropped.has(environmentId)
+          ? Promise.reject(new Error("Environment removed"))
+          : send(environmentId, input)) as Parameters<typeof runBotMutationPlan>[1]["send"],
       destinations,
       credentials: entry.credentials,
       persist: async (progress) => {
-        await persist(progress);
-        setEntry(planId, (current) => ({ ...current, progress }));
+        const kept = retained(progress);
+        if (kept === null) return;
+        await persist(kept);
+        setEntry(planId, (current) => {
+          const latest = retained(progress);
+          return latest === null ? null : prunedEntry(current, latest);
+        });
       },
     });
+    const { kept: progress, saved } = await settle(run.progress, run.saved);
+    if (progress === null) {
+      forgetPlan(planId);
+      return "missing";
+    }
     setEntry(planId, (current) => ({
-      ...current,
-      progress: run.progress,
+      ...prunedEntry(current, progress),
       running: false,
-      storageFailed: !run.saved,
+      storageFailed: !saved,
     }));
-    linkNewBotProgress(run.progress, entry.origins);
-    if (botMutationView(run.progress, destinations, entry.credentials).complete)
+    const latest = readBotMutation(planId) ?? entry;
+    linkNewBotProgress(progress, latest.origins);
+    if (botMutationView(progress, destinations, latest.credentials).complete)
       await storage.remove(planId).catch(() => undefined);
-    return run.saved ? "ran" : "storage_failed";
+    return saved ? "ran" : "storage_failed";
   } catch {
-    setEntry(planId, (current) => ({ ...current, running: false }));
+    const { kept } = await settle(readBotMutation(planId)?.progress ?? entry.progress, true);
+    if (kept === null) forgetPlan(planId);
+    else setEntry(planId, (current) => ({ ...current, running: false }));
     return "busy";
   }
+}
+
+/**
+ * A removed environment takes its steps, answers and secrets out of every stored plan, here and
+ * on disk; other hosts keep theirs with the same operations. Plans left with no host are forgotten.
+ */
+export async function dropBotMutationEnvironment(environmentId: EnvironmentId) {
+  for (const dropped of runningDrops.values()) dropped.add(environmentId);
+  await recoverBotMutations();
+  // Memory first, in one pass, so a run started meanwhile already sends the pruned plan.
+  const files = new Map<string, BotMutationProgress | null>();
+  for (const [planId, entry] of appAtomRegistry.get(botMutationsAtom)) {
+    const progress = withoutBotMutationEnvironments(entry.progress, [environmentId]);
+    if (progress === entry.progress) continue;
+    if (progress === null) forgetPlan(planId);
+    else setEntry(planId, (current) => prunedEntry(current, progress));
+    if (entry.stored && !runningDrops.has(planId)) files.set(planId, progress);
+  }
+  const memory = appAtomRegistry.get(botMutationsAtom);
+  // A launch whose recovery failed has not read these into memory.
+  for (const planId of await storage.list().catch(() => [])) {
+    if (memory.has(planId) || files.has(planId)) continue;
+    const text = await storage.read(planId).catch(() => null);
+    const stored = text === null ? null : decodeBotMutationProgress(text);
+    const progress = stored && withoutBotMutationEnvironments(stored, [environmentId]);
+    if (stored !== null && progress !== stored) files.set(planId, progress);
+  }
+  for (const [planId, progress] of files)
+    await (
+      progress === null || botMutationView(progress, []).complete
+        ? storage.remove(planId)
+        : botMutationPersister(storage)(progress)
+    ).catch(() => undefined);
 }
 
 /** Forgets a plan here and on disk. What hosts already applied stays applied. */

@@ -183,6 +183,10 @@
       "types": "./src/botMutations.ts",
       "default": "./src/botMutations.ts"
     },
+    "./bot-mutation-environments": {
+      "types": "./src/botMutationEnvironments.ts",
+      "default": "./src/botMutationEnvironments.ts"
+    },
     "./bot-trigger-draft": {
       "types": "./src/botTriggerDraft.ts",
       "default": "./src/botTriggerDraft.ts"

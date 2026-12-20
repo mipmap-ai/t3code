@@ -1,5 +1,6 @@
 import {
   botMutationView,
+  decodeBotMutationProgress,
   planBotMutation,
   startBotMutationProgress,
   type BotMutationDestination,
@@ -25,6 +26,7 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import {
   botMutationsAtom,
   correctNewBotMutation,
+  dropBotMutationEnvironment,
   readBotMutation,
   readNewBotSession,
   recoverBotMutations,
@@ -538,6 +540,107 @@ describe("Fixing refused New Bot steps after a restart", () => {
     expect(readNewBotSession()!.draft).toBe(other);
     expect(correctNewBotMutation(first.plan.planId, fallback, { replace: true })).toBe("opened");
     expect(readNewBotSession()!.draft.logicalBotId).toBe("logical-scout");
+  });
+});
+
+describe("Removing an environment from unfinished Bot changes", () => {
+  const hook = () => ({
+    ...createEmptyBotTriggerDraft(() => "hook", { nowMs: NOW, mode: "webhook" }),
+    name: "Hook",
+    signatureEnabled: true,
+    signatureTouched: true,
+    replayKey: "{{headers.x-delivery}}",
+  });
+  const operationsOf = (plan: BotMutationPlan, environmentId: EnvironmentId) =>
+    stepsOf(plan, environmentId).map((step) => step.operationId);
+  const storedHosts = (files: Map<string, string>, planId: string) =>
+    decodeBotMutationProgress(files.get(planId)!)!.plan.hosts.map((host) => host.environmentId);
+
+  it("prunes a stored plan even while it is first loading, and forgets it once nothing is left", async () => {
+    const { files, storage } = memoryStorage();
+    restart(storage);
+    const planned = review(newBotOn("any", [hook()]));
+    const { planId } = planned.plan;
+    startBotMutation(startBotMutationProgress(planned.plan), planned.credentials, planned.origins);
+    await runBotMutation(planId, [allDestinations[1]!], async (_id, input) =>
+      answerAs(input, "applied"),
+    );
+    // Leaving A and C out of scope holds their steps; it never removes them.
+    expect(storedHosts(files, planId)).toEqual([envA, envB, envC]);
+
+    restart(storage);
+    await Promise.all([recoverBotMutations(), dropBotMutationEnvironment(envA)]);
+    const entry = readBotMutation(planId)!;
+    expect(entry.progress.plan.hosts.map((host) => host.environmentId)).toEqual([envB, envC]);
+    expect(storedHosts(files, planId)).toEqual([envB, envC]);
+    for (const environmentId of [envB, envC])
+      expect(operationsOf(entry.progress.plan, environmentId)).toEqual(
+        operationsOf(planned.plan, environmentId),
+      );
+    for (const operationId of operationsOf(planned.plan, envB))
+      expect(entry.progress.records.get(operationId)?.status).toBe("answered");
+    for (const operationId of operationsOf(planned.plan, envA))
+      expect(entry.progress.records.has(operationId)).toBe(false);
+
+    // B already finished, so dropping C leaves nothing to recover.
+    await dropBotMutationEnvironment(envC);
+    expect(files.has(planId)).toBe(false);
+    restart(storage);
+    await recoverBotMutations();
+    expect(readBotMutation(planId)).toBeUndefined();
+  });
+
+  it("drops the removed host's secrets and trigger keys from a plan not yet saved", async () => {
+    const { files, storage } = memoryStorage();
+    restart(storage);
+    const planned = review(newBotOn("any", [hook()]));
+    const { planId } = planned.plan;
+    startBotMutation(startBotMutationProgress(planned.plan), planned.credentials, planned.origins);
+    await dropBotMutationEnvironment(envA);
+    const entry = readBotMutation(planId)!;
+    expect(files.size).toBe(0);
+    for (const operationId of operationsOf(planned.plan, envA)) {
+      expect(entry.credentials.has(operationId)).toBe(false);
+      expect(entry.origins?.has(operationId)).toBe(false);
+    }
+    const kept = [...operationsOf(planned.plan, envB), ...operationsOf(planned.plan, envC)];
+    expect([...entry.credentials.keys()].every((id) => kept.includes(id))).toBe(true);
+    expect(entry.credentials.size).toBeGreaterThan(0);
+  });
+
+  it("keeps a removal made while the plan is sending, on disk and in memory", async () => {
+    const { files, storage } = memoryStorage();
+    restart(storage);
+    const planned = review(newBotOn("any", [hook()]));
+    const { planId } = planned.plan;
+    startBotMutation(startBotMutationProgress(planned.plan), planned.credentials, planned.origins);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const sent: EnvironmentId[] = [];
+    let dropped = false;
+    const running = runBotMutation(planId, allDestinations, async (environmentId, input) => {
+      if (dropped) sent.push(environmentId);
+      if (environmentId === envB && input.step.type === "createBot") await held;
+      return answerAs(input, environmentId === envC ? "refused" : "applied");
+    });
+    await Promise.resolve();
+    expect(readBotMutation(planId)?.running).toBe(true);
+    await dropBotMutationEnvironment(envA);
+    dropped = true;
+    release();
+    expect(await running).toBe("ran");
+    expect(sent).not.toContain(envA);
+    expect(readBotMutation(planId)?.progress.plan.hosts.map((host) => host.environmentId)).toEqual([
+      envB,
+      envC,
+    ]);
+    expect(storedHosts(files, planId)).toEqual([envB, envC]);
+    restart(storage);
+    await recoverBotMutations();
+    expect(readBotMutation(planId)?.progress.plan.hosts.map((host) => host.environmentId)).toEqual([
+      envB,
+      envC,
+    ]);
   });
 });
 

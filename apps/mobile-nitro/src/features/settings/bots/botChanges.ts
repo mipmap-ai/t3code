@@ -9,9 +9,14 @@ import {
   type BotMutationCredentials,
   type BotMutationDestination,
   type BotMutationPlanIssue,
+  type BotMutationProgress,
   type BotMutationRequest,
   type BotMutationView,
 } from "@t3tools/client-runtime/bot-mutations";
+import {
+  botMutationOperationIds,
+  withoutBotMutationEnvironments,
+} from "@t3tools/client-runtime/bot-mutation-environments";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ScheduledTaskId,
@@ -124,12 +129,6 @@ function setChange(change: BotChange): void {
   appAtomRegistry.set(changesAtom, next);
 }
 
-async function putChange(change: BotChange): Promise<void> {
-  await loadBotChanges();
-  setChange(change);
-  await writeChanges();
-}
-
 async function dropChange(planId: string, finished?: BotChange): Promise<void> {
   await loadBotChanges();
   const next = new Map(appAtomRegistry.get(changesAtom));
@@ -171,20 +170,98 @@ export type BotChangeRun =
   | { readonly kind: "storage"; readonly change: BotChange | null }
   | { readonly kind: "issues"; readonly issues: readonly BotMutationPlanIssue[] };
 
+/** Environments removed while a change was sending; its answers for them are never kept. */
+const runningDrops = new Map<string, Set<EnvironmentId>>();
+
+/** The change at `progress`, without trigger keys or secrets for hosts it no longer has. */
+function prunedChange(change: BotChange, progress: BotMutationProgress): BotChange {
+  if (progress.plan.hosts.length === change.progress.plan.hosts.length)
+    return { ...change, progress };
+  const operations = botMutationOperationIds(progress);
+  const credentials = credentialsFor(change.planId);
+  if (credentials.size > 0)
+    setCredentials(
+      change.planId,
+      new Map([...credentials].filter(([operationId]) => operations.has(operationId))),
+    );
+  const { triggerKeys, ...rest } = change;
+  return {
+    ...rest,
+    progress,
+    ...(triggerKeys === undefined
+      ? {}
+      : {
+          triggerKeys: Object.fromEntries(
+            Object.entries(triggerKeys).filter(([operationId]) => operations.has(operationId)),
+          ),
+        }),
+  };
+}
+
+/**
+ * A removed environment takes its steps, answers, trigger keys and secrets out of every saved
+ * change, in memory and in the file; other hosts keep theirs with the same operations. A change
+ * left with no host is forgotten. Every write takes the newest state, so one write settles a race.
+ */
+export async function dropBotChangesEnvironment(environmentId: EnvironmentId): Promise<void> {
+  for (const dropped of runningDrops.values()) dropped.add(environmentId);
+  await loadBotChanges();
+  const current = appAtomRegistry.get(changesAtom);
+  const next = new Map(current);
+  const done = new Map(appAtomRegistry.get(finishedAtom));
+  let changed = false;
+  for (const [planId, change] of current) {
+    const progress = withoutBotMutationEnvironments(change.progress, [environmentId]);
+    if (progress === change.progress) continue;
+    changed = true;
+    if (progress === null) {
+      next.delete(planId);
+      setCredentials(planId, null);
+      continue;
+    }
+    const pruned = prunedChange(change, progress);
+    if (!runningDrops.has(planId) && botMutationView(progress, []).complete) {
+      next.delete(planId);
+      setCredentials(planId, null);
+      done.set(planId, pruned);
+    } else next.set(planId, pruned);
+  }
+  if (!changed) return;
+  appAtomRegistry.set(finishedAtom, done);
+  appAtomRegistry.set(changesAtom, next);
+  await writeChanges().catch(() => undefined);
+}
+
 async function run(
   change: BotChange,
   destinations: readonly BotMutationDestination[],
 ): Promise<BotChangeRun> {
   if (appAtomRegistry.get(runningAtom).has(change.planId)) return { kind: "busy" };
   setRunning(change.planId, true);
+  const dropped = new Set<EnvironmentId>();
+  runningDrops.set(change.planId, dropped);
+  const retained = (progress: BotMutationProgress) =>
+    withoutBotMutationEnvironments(progress, dropped);
   try {
-    const { progress, saved } = await runBotMutationPlan(change.progress, {
-      send,
+    const result = await runBotMutationPlan(change.progress, {
+      send: (environmentId, input) =>
+        dropped.has(environmentId)
+          ? Promise.reject(new Error("Environment removed"))
+          : send(environmentId, input),
       destinations,
       credentials: credentialsFor(change.planId),
-      persist: (next) => putChange({ ...change, progress: next }),
+      persist: async (next) => {
+        await loadBotChanges();
+        const kept = retained(next);
+        if (kept === null) return;
+        setChange(prunedChange(change, kept));
+        await writeChanges();
+      },
     });
-    const next = { ...change, progress };
+    const { saved } = result;
+    const progress = retained(result.progress);
+    if (progress === null) return { kind: "busy" };
+    const next = prunedChange(change, progress);
     if (!saved) {
       setChange(next);
       return { kind: "storage", change: next };
@@ -194,6 +271,7 @@ async function run(
     else setChange(next);
     return { kind: "ran", change: next, view };
   } finally {
+    runningDrops.delete(change.planId);
     setRunning(change.planId, false);
   }
 }

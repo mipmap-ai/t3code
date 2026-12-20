@@ -145,7 +145,7 @@ const loadRecord = <A, B, E>(input: {
  * The shell, each thread's snapshot and the server config, as files. A thread opens from its
  * cached snapshot while the subscription catches up; the RN app keeps the same records in SQLite.
  */
-export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
+const cacheStoreLayer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
   const encodeShell = makeStoredShellSnapshotEncoder({
     rowsPerChunk: 8,
     yieldToHost: yieldToScrollIdle,
@@ -239,3 +239,22 @@ export const layer = Layer.sync(Persistence.EnvironmentCacheStore, () => {
     }),
   });
 });
+
+/**
+ * Runs only when the user removes an environment, unlike the cache clear in Settings. Bot changes
+ * load lazily because their module reaches back into the connection runtime this layer builds.
+ */
+const ownedDataCleanupLayer = Layer.succeed(
+  Persistence.EnvironmentOwnedDataCleanup,
+  Persistence.EnvironmentOwnedDataCleanup.of({
+    clear: Effect.fn("NitroOwnedData.clear")((environmentId) =>
+      Effect.promise(() =>
+        import("../features/settings/bots/botChanges.ts")
+          .then((botChanges) => botChanges.dropBotChangesEnvironment(environmentId))
+          .catch(() => undefined),
+      ),
+    ),
+  }),
+);
+
+export const layer = Layer.merge(cacheStoreLayer, ownedDataCleanupLayer);
