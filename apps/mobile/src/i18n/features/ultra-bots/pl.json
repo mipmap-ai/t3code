@@ -154,6 +154,7 @@
   "4a28b56ab348075e": "Włącz",
   "4c1effa647ffe7e9": "Event",
   "4ccd407b385baa53": [["host"], " has not reported runs"],
+  "4d493a5565ad20f2": [["host"], " can no longer run this Bot."],
   "4d76c55c33a91e34": [["count"], " more"],
   "4f1bf962db0f6499": "seconds",
   "4ffeeca2d8bcd16e": "Uruchamia się wyłącznie lokalnie na tym hoście.",
@@ -453,6 +454,7 @@
   "c9997c4ee8ed997f": "Not connected · showing the last known settings. Reconnect to edit or run.",
   "ca391537c01813a3": "Wait this long after the event fires before running the Bot. Leave blank or 0 for no offset.",
   "cabe41235b0f27bc": "Event",
+  "cb189dc8584b0f49": [["host"], " can no longer run this Bot. Choose another environment."],
   "cbd9de76bb27956a": "Partial counts",
   "cc84de5aae856d4e": "Bez limitu",
   "ccc2752d7196d198": "To środowisko nie jest już dostępne.",
@@ -554,6 +556,7 @@
     ["reason"],
     "). Popraw go lub stuknij Zapisz bota, aby spróbować ponownie bez duplikowania bota."
   ],
+  "f5b009dfa3594df9": "No environment can run this Bot right now.",
   "f5b66c481aa3e4df": "Edytuj",
   "f5d97c22f0d96239": "Oczekiwanie na przychodzące żądanie",
   "f5f4ca2949799f92": ["Last run ", ["outcome"]],
