@@ -178,3 +178,122 @@
     gap: 3px;
   }
 }
+
+[data-bot-lens] [data-outgoing] {
+  animation: bot-actor-out 160ms ease-out forwards;
+}
+@keyframes bot-actor-out {
+  to {
+    opacity: 0;
+  }
+}
+
+[data-bot-avatar-picker] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: min(100%, 432px);
+  margin: 4px auto 8px;
+  padding: 10px 12px 12px;
+  border-radius: 16px;
+  color: #e0edff;
+  background: linear-gradient(115deg, #12263b, #191c35);
+  border: 1px solid #77ddff55;
+}
+[data-bot-avatar-picker] header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+[data-bot-avatar-picker] header p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-bot-avatar-picker] header button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  color: #b9c8e6;
+}
+[data-bot-avatar-picker] header button:hover {
+  background: #ffffff14;
+}
+[data-bot-avatar-picker] header svg {
+  width: 14px;
+  height: 14px;
+}
+[data-bot-avatar-picker] > div {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+[data-bot-avatar-picker] > div label {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0b1530;
+  border: 1px solid #ba9bff44;
+}
+[data-bot-avatar-picker] > div label:has(:checked) {
+  border-color: #7affdc;
+  box-shadow: 0 0 0 1px #7affdc;
+}
+[data-bot-avatar-picker] > div img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+[data-bot-avatar-picker] label {
+  cursor: pointer;
+  min-width: 0;
+}
+[data-bot-avatar-picker] label:has(:focus-visible) {
+  outline: 2px solid #c2b2ff;
+  outline-offset: 2px;
+}
+[data-bot-avatar-picker] input[type="radio"] {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 17px;
+  height: 17px;
+  appearance: none;
+  border-radius: 50%;
+  border: 1.5px solid #d1def4;
+  background: #0b1530;
+  cursor: pointer;
+}
+[data-bot-avatar-picker] input[type="radio"]:checked {
+  border-color: #7affdc;
+  background: radial-gradient(circle, #7affdc 0 45%, #0b1530 48%);
+}
+[data-bot-avatar-picker] footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #b9c8e6;
+  font-size: 12px;
+}
+[data-bot-avatar-picker] footer button {
+  border-radius: 20px;
+  padding: 7px 20px;
+  background: #7affdc;
+  color: #071a27;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+[data-bot-avatar-picker] footer button:disabled {
+  background: #3a4765;
+  color: #cad4e6;
+  cursor: default;
+}

@@ -1,7 +1,13 @@
 import { BotPortal, BotTyping } from "./BotPortal";
 import { serverEnvironment } from "../../state/server";
 import { composerBots, isBotThread, threadBot } from "@t3tools/client-runtime/bot-editor";
-import { portalActivity, mobilePortalCue, showTyping } from "@t3tools/client-runtime/bot-portal";
+import {
+  portalActivity,
+  mobilePortalCue,
+  showTyping,
+  threadAvatarDraft,
+} from "@t3tools/client-runtime/bot-portal";
+import { BotAvatarPicker } from "./BotAvatarPicker";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1040,13 +1046,15 @@ function ThreadDetailBody(
     devicePreviewCount > 0 ||
     browserTabCount > 0;
   const selectedThreadFeed = props.selectedThreadFeed;
-  const botEntries = useAtomValue(
-    portalBots(isBotThread(props.selectedThread) ? JSON.stringify([props.environmentId]) : ""),
-  );
-  const portalBot = threadBot(
-    props.selectedThread.title,
-    botEntries.map((entry) => entry.bot),
-  );
+  // Loaded for every thread: an agent may propose a Bot's avatar options from any thread.
+  const botEntries = useAtomValue(portalBots(JSON.stringify([props.environmentId])));
+  const portalBot = isBotThread(props.selectedThread)
+    ? threadBot(
+        props.selectedThread.title,
+        botEntries.map((entry) => entry.bot),
+      )
+    : undefined;
+  const avatarDraft = threadAvatarDraft(botEntries, props.selectedThread.id);
   const portalActive = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
   const portalState = portalBot
     ? portalActivity(
@@ -1704,13 +1712,24 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
-          {portalBot && (
+          {(portalBot || avatarDraft?.bot.avatarDraft) && (
             <View style={{ paddingTop: navigationHeaderHeight }}>
-              <BotPortal
-                bot={portalBot}
-                activity={portalState}
-                compact={isKeyboardVisible || screenAreaHeight < 540}
-              />
+              {portalBot && (
+                <BotPortal
+                  environmentId={props.environmentId}
+                  bot={portalBot}
+                  activity={portalState}
+                  compact={isKeyboardVisible || screenAreaHeight < 540}
+                />
+              )}
+              {avatarDraft?.bot.avatarDraft && (
+                <BotAvatarPicker
+                  key={avatarDraft.bot.avatarDraft.options.join(":")}
+                  environmentId={avatarDraft.environmentId}
+                  bot={avatarDraft.bot}
+                  draft={avatarDraft.bot.avatarDraft}
+                />
+              )}
             </View>
           )}
           <RenderErrorBoundary

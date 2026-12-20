@@ -17,6 +17,8 @@ import {
   readBotSkills,
   type BotAction,
   type BotCloudMode,
+  avatarDesignRequest,
+  botMessage,
   botPreset,
   saveBot,
   schedulingLabels,
@@ -1427,6 +1429,19 @@ function TaskForm({
         Dialog.alert(m(msg("Partial save")), formatBotPartialSaveError(outcome, m));
         return;
       }
+      // The Bot designs the new appearance in its own chat, where its four options appear.
+      const designRequest = avatarDesignRequest(draft.bot, draft.avatarDescription);
+      if (designRequest)
+        void command({
+          environmentId,
+          input: botMessage(
+            request.bot.id,
+            m(msg`Update your avatar: ${{ description: designRequest }}`),
+          ),
+        }).then((result) => {
+          if (result._tag !== "Success")
+            Dialog.alert(m(msg("Bots")), String(squashAtomCommandFailure(result)));
+        });
       onSaved();
       return;
     }
@@ -1819,7 +1834,7 @@ function TaskForm({
             <FormField
               label={gt`Avatar description`}
               value={draft.avatarDescription ?? ""}
-              placeholder={gt`Clockwork heron, fox, bear or robot`}
+              placeholder={gt`Describe any character`}
               disabled={saving}
               onChange={(avatarDescription) =>
                 setDraft((current) => ({
@@ -1828,6 +1843,25 @@ function TaskForm({
                 }))
               }
             />
+            {(draft.bot?.avatar || draft.bot?.avatarDraft) && (
+              <Button
+                tone="secondary"
+                disabled={saving}
+                label={gt`Reset avatar`}
+                onPress={() => {
+                  const botId = draft.bot?.id;
+                  if (!botId) return;
+                  void command({
+                    environmentId,
+                    input: { type: "avatar", id: botId, change: { action: "reset" } },
+                  }).then((result) => {
+                    if (result._tag === "Success")
+                      setDraft((current) => ({ ...current, avatarDescription: "" }));
+                    else Dialog.alert(m(msg("Bots")), String(squashAtomCommandFailure(result)));
+                  });
+                }}
+              />
+            )}
             {promptField}
           </SettingsSection>
 

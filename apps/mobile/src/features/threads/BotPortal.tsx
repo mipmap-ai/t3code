@@ -6,20 +6,37 @@ import { useIsFocused } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import {
+  avatarAsset,
   avatarCharacter,
+  generatedAvatarFile,
   portalLabels,
   portalClip,
   type PortalActivity,
 } from "@t3tools/client-runtime/bot-portal";
-import type { UltraBot } from "@t3tools/contracts";
+import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
+import { assetImageCacheKey } from "../../lib/assetImageSource";
+import { useAssetUrlState } from "../../state/assets";
 import { portalArt } from "./botPortalArt";
 
+/** An avatar file as an expo-image source; attachment ids never change, so the disk cache keeps it. */
+export function useAvatarImage(
+  environmentId: EnvironmentId | null,
+  attachmentId: string | undefined,
+) {
+  const resource = attachmentId ? avatarAsset(attachmentId) : null;
+  const asset = useAssetUrlState(environmentId, resource);
+  if (!resource || !environmentId || asset._tag !== "Success") return null;
+  return { uri: asset.url, cacheKey: assetImageCacheKey(environmentId, resource) };
+}
+
 export function BotPortal({
+  environmentId,
   bot,
   activity,
   compact = false,
 }: {
-  bot: Pick<UltraBot, "name" | "avatarDescription">;
+  environmentId: EnvironmentId | null;
+  bot: Pick<UltraBot, "name" | "avatarDescription" | "avatar">;
   activity: PortalActivity;
   compact?: boolean;
 }) {
@@ -32,7 +49,20 @@ export function BotPortal({
   const animate = foreground && focused && !reduced;
   const pose = portalClip(activity);
   const art = portalArt[avatarCharacter(bot.avatarDescription, bot.name)];
-  const source = animate ? art[pose] : pose === "work" ? art.workStill : art.idleStill;
+  // A generated avatar plays its clip for the pose; the still stands in when paused or loading.
+  const file = generatedAvatarFile(bot.avatar, pose, animate);
+  const generatedStill = useAvatarImage(environmentId, bot.avatar?.still);
+  const generatedPose = useAvatarImage(
+    environmentId,
+    file !== bot.avatar?.still ? file : undefined,
+  );
+  const source = bot.avatar
+    ? (generatedPose ?? generatedStill)
+    : animate
+      ? art[pose]
+      : pose === "work"
+        ? art.workStill
+        : art.idleStill;
   const size = compact ? 48 : large ? 158 : 82;
   const color = pose === "found" ? "#7affdc" : pose === "reply" ? "#ffa5df" : "#77ddff";
   return (
@@ -81,6 +111,7 @@ export function BotPortal({
             <Image source={portalArt.room} style={{ position: "absolute", inset: 0 }} />
             <Image
               source={source}
+              transition={animate && (bot.avatar || art === portalArt.capybara) ? 160 : 0}
               contentFit="contain"
               style={{
                 position: "absolute",

@@ -1,6 +1,5 @@
 import {
   type BotCommand,
-  type BotResult,
   type UltraBot,
   CommandId,
   MessageId,
@@ -38,8 +37,8 @@ import {
   taskGrantDenial,
   type BotCallerGrant,
   type BotCommandOptions,
+  type BotCommandResult,
   type BotRunGrant,
-  type BotWakeReceipt,
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
@@ -358,7 +357,7 @@ export class ScheduledTaskService extends Context.Service<
     readonly botCommand: (
       input: BotCommand,
       options?: BotCommandOptions,
-    ) => Effect.Effect<BotResult & { readonly receipt?: BotWakeReceipt }, ScheduledTaskError>;
+    ) => Effect.Effect<BotCommandResult, ScheduledTaskError>;
     readonly botAuthority: (
       threadId: ThreadId,
       task?: ScheduledTask,

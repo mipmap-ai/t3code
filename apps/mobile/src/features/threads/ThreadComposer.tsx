@@ -957,7 +957,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {props.isDraft && selected && (
-          <BotPortal bot={selected.bot} activity={busyBot ? "starting" : "idle"} compact />
+          <BotPortal
+            environmentId={selected.environmentId}
+            bot={selected.bot}
+            activity={busyBot ? "starting" : "idle"}
+            compact
+          />
         )}
         {lastSentBot && !selected && (
           <View className="mb-1.5 flex-row items-center px-3">

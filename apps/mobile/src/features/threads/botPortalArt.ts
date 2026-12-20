@@ -23,6 +23,14 @@ export const portalArt = {
     idleStill: require("@t3tools/client-runtime/bot-art/robot-idle-still.webp") as number,
     workStill: require("@t3tools/client-runtime/bot-art/robot-work-still.webp") as number,
   },
+  capybara: {
+    idle: require("@t3tools/client-runtime/bot-art/capybara-idle.webp") as number,
+    work: require("@t3tools/client-runtime/bot-art/capybara-work.webp") as number,
+    found: require("@t3tools/client-runtime/bot-art/capybara-found.webp") as number,
+    reply: require("@t3tools/client-runtime/bot-art/capybara-reply.webp") as number,
+    idleStill: require("@t3tools/client-runtime/bot-art/capybara-idle-still.webp") as number,
+    workStill: require("@t3tools/client-runtime/bot-art/capybara-work-still.webp") as number,
+  },
   heron: {
     idle: require("@t3tools/client-runtime/bot-art/heron-idle.webp") as number,
     work: require("@t3tools/client-runtime/bot-art/heron-work.webp") as number,

@@ -1,6 +1,12 @@
 import { BotPortal, BotTyping } from "./chat/BotPortal";
+import { BotAvatarPicker } from "./chat/BotAvatarPicker";
 import { threadBot } from "@t3tools/client-runtime/bot-editor";
-import { portalActivity, showTyping, latestPortalCue } from "@t3tools/client-runtime/bot-portal";
+import {
+  portalActivity,
+  showTyping,
+  latestPortalCue,
+  threadAvatarDraft,
+} from "@t3tools/client-runtime/bot-portal";
 import { BotComposerContext, BotComposerStack, BotLock, useBotComposer } from "./chat/BotComposer";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -3893,6 +3899,14 @@ export default function ChatView(props: ChatViewProps) {
             .map((c) => c.bot),
         )
       : botComposer.selected?.bot;
+  const portalEnvironmentId =
+    isServerThread && activeThread
+      ? activeThread.environmentId
+      : (botComposer.selected?.environmentId ?? null);
+  const avatarDraft = isServerThread
+    ? threadAvatarDraft(botComposer.choices, activeThread?.id)
+    : undefined;
+
   const portalState = portalBot
     ? portalActivity(
         isWorking || botComposer.busy,
@@ -4225,7 +4239,24 @@ export default function ChatView(props: ChatViewProps) {
               setThreadError={setThreadError}
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
-            {portalBot && <BotPortal key={portalBot.id} bot={portalBot} activity={portalState} />}
+            <div className="chat-composer-lane">
+              {portalBot && (
+                <BotPortal
+                  key={portalBot.id}
+                  environmentId={portalEnvironmentId}
+                  bot={portalBot}
+                  activity={portalState}
+                />
+              )}
+              {avatarDraft?.bot.avatarDraft && (
+                <BotAvatarPicker
+                  key={avatarDraft.bot.avatarDraft.options.join(":")}
+                  environmentId={avatarDraft.environmentId}
+                  bot={avatarDraft.bot}
+                  draft={avatarDraft.bot.avatarDraft}
+                />
+              )}
+            </div>
             <div
               {...conversationArea}
               className="relative flex min-h-0 flex-1 flex-col bg-background"

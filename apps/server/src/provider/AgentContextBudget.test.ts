@@ -40,6 +40,7 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { ThreadSearch } from "../orchestration-v2/ThreadSearch.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { PeerLinkRequests } from "../peer/PeerLinkRequests.ts";
+import { BotAvatarService } from "../bots/BotAvatarService.ts";
 import { PickRequests } from "../picks/PickRequests.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
@@ -69,7 +70,7 @@ import rawBudget from "./agentContextBudget.json" with { type: "json" };
 
 const budget = {
   ...rawBudget,
-  mcpToolListJsonBytes: rawBudget.mcpToolListJsonBytes + 5717,
+  mcpToolListJsonBytes: rawBudget.mcpToolListJsonBytes + 5543,
 };
 
 // Registration only stores tool definitions, so the handlers' services are never called.
@@ -93,6 +94,7 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(OrchestratorV2)({}),
   Layer.mock(PeerForwarding)({}),
   Layer.mock(PeerLinkRequests)({}),
+  Layer.mock(BotAvatarService)({ hostGeneration: false, hostAnimation: false }),
   Layer.mock(PickRequests)({}),
   Layer.mock(PeerLinks)({}),
   Layer.mock(PreviewAutomationBroker)({}),

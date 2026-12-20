@@ -26,6 +26,7 @@ export function showTyping(activity: PortalActivity) {
 }
 
 export function avatarCharacter(description: UltraBot["avatarDescription"], name = "") {
+  if (/\bcapybaras?\b/iu.test(description ?? "")) return "capybara";
   if (!description?.trim() && name.trim().toLowerCase() === "fleet harvest") return "heron";
   if (
     /(?<!\p{L})(heron|quill|reiher|garza|héron|czapla|garça|цапля|häger)(?!\p{L})|サギ|鷺|苍鹭|왜가리/iu.test(
@@ -103,4 +104,28 @@ export function mobilePortalCue(
       return row.activities.at(-1)?.projectedItem.item;
     if (row?.type === "work-toggle" && row.runId === runId && row.live) return row.liveItem;
   }
+}
+
+/** A generated avatar's file for a pose: its clip while animating, otherwise (or if missing) the still. */
+export function generatedAvatarFile(
+  avatar: UltraBot["avatar"],
+  clip: PortalClip,
+  animate: boolean,
+): string | undefined {
+  if (!avatar) return;
+  return (animate ? avatar.clips[clip] : undefined) ?? avatar.still;
+}
+
+/** Avatar files are attachments on the Bot's host, fetched by signed URL rather than over the socket. */
+export function avatarAsset(attachmentId: string) {
+  return { _tag: "attachment", attachmentId, disposition: "inline" } as const;
+}
+
+/** The Bot whose four avatar options were proposed in this thread, if any. */
+export function threadAvatarDraft<T extends { readonly bot: UltraBot }>(
+  entries: readonly T[],
+  threadId: string | undefined,
+) {
+  if (!threadId) return;
+  return entries.find((entry) => entry.bot.avatarDraft?.threadId === threadId);
 }
