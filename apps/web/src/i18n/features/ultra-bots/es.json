@@ -57,6 +57,7 @@
   "0dd0ace95efdb5cb": "The setting becomes independent on each selected environment.",
   "0e02a90e03893958": "Auto-settle after run",
   "0fd7c66ec6ef0612": ["Runs ", ["delay"], " after this Ultra event fires"],
+  "0fe96390f8437b06": "Bot already created here · keeps its current approval mode",
   "1004ba0541754f52": "Conecta un entorno para gestionar los Bots.",
   "106aa337e893a76e": "Runs when a request arrives",
   "1081bc0ef0da8d26": [["count"], " environments · starts paused"],
@@ -208,6 +209,7 @@
   ],
   "356e50b17614f4b0": "Add standing instructions.",
   "35ba446b79347ddf": "Nuevo bot",
+  "361fc30cdea3f7fd": ["New signing secret for ", ["host"]],
   "3659e4a4cdcb528e": "Progress could not be saved on this device, so nothing was sent.",
   "36dc830d2279c791": "No edit access · retry once you have access to end its link",
   "37303f3851f78a17": ["Bot · ", ["name"]],
@@ -319,6 +321,11 @@
   "5add23578869bd8e": "Choose a compatible host",
   "5b135414eb437343": "Starts paused",
   "5baa09b75a8a8535": "Unknown",
+  "5c5d803264a0d950": [
+    "Applies only where the Bot is not created yet. Already created, with their current approval mode: ",
+    ["hosts"],
+    "."
+  ],
   "5d583f6d42e06f69": "Selected environments differ. Choose a value to apply.",
   "5d9b67f37fd89154": "Stop tracking",
   "5deb5d4912914908": "Bots pages",
@@ -440,6 +447,7 @@
     ["hosts"],
     ", so its link can't end yet. Once you have access again, choose Retry to finish. The edit stays incomplete until then."
   ],
+  "85f329480f07ba47": "Signing secrets for this mirrored trigger differ between environments. Enter the same secret again where it is wrong.",
   "86245b09187a4a82": "cloud mirror",
   "8645cbf5da1e5658": "Increase interval",
   "86531a2ed3b569a3": "It no longer exists here.",
@@ -680,7 +688,6 @@
   "cd8d6b94cb418361": ["Share this setting across ", ["hosts"], "."],
   "ce4e19ce0bedc3f3": "Descripción del avatar",
   "cea52fd79be16b52": "Degraded",
-  "cee8290e0ca3035c": "Signing secrets for this mirrored trigger differ between environments.",
   "cf0698f069f8536f": "It is kept on this device. Click Retry save, or retry it from Settings › Bots.",
   "cf569fa5c17be3bc": [
     [
