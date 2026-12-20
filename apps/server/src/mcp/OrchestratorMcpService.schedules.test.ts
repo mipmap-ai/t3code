@@ -148,6 +148,20 @@ function makeTestDependencies(
           ],
         } as never);
       },
+      getProjectThreadRecords: ({ threadId: id }) => {
+        const shell = shells.get(id);
+        if (!shell) return Effect.die(`missing test shell ${id}`);
+        return Effect.succeed({
+          thread: shell,
+          runs: [
+            {
+              id: shell.activeRunId ?? RunId.make(`run:${id}`),
+              status: "running",
+              providerInstanceId: shell.providerInstanceId,
+            },
+          ],
+        } as never);
+      },
     }),
     Layer.mock(Launch.ThreadLaunchService)({
       isNonGitProject: () => Effect.succeed(true),
@@ -714,6 +728,137 @@ it.effect(
         }),
       );
       expect(allOnFullErr.code).toBe("runtime_mode_escalation_denied");
+    }).pipe(Effect.provide(botLayer));
+  },
+);
+
+it.effect(
+  "sendToThread fails fast synchronously on pre-job or deleted Bot chats and allows active Bot job follow-ups",
+  () => {
+    const callerThread = ThreadId.make("thread:caller");
+    const preJobChat = ThreadId.make("thread:bot-chat:pre-job");
+    const activeBotJob = ThreadId.make("thread:bot-active-job");
+    const deletedBotChat = ThreadId.make("thread:bot-deleted");
+    const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+      [callerThread, makeThreadShell(callerThread, { runtimeMode: "full-access" })],
+      [preJobChat, makeThreadShell(preJobChat, { runtimeMode: "approval-required" })],
+      [activeBotJob, makeThreadShell(activeBotJob, { runtimeMode: "approval-required" })],
+      [deletedBotChat, makeThreadShell(deletedBotChat, { runtimeMode: "approval-required" })],
+    ]);
+    const dispatched: Array<Threads.ThreadManagementSendInput> = [];
+    const baseDeps = makeTestDependencies(shells);
+    const threadsWithSend = Layer.mock(Threads.ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+      getThreadRecords: (id) => {
+        const shell = shells.get(id);
+        if (!shell) return Effect.die(`missing test shell ${id}`);
+        return Effect.succeed({
+          thread: shell,
+          runs: [
+            {
+              id: shell.activeRunId ?? RunId.make(`run:${id}`),
+              status: "running",
+              providerInstanceId: shell.providerInstanceId,
+            },
+          ],
+        } as never);
+      },
+      getProjectThreadRecords: ({ threadId: id }) => {
+        const shell = shells.get(id);
+        if (!shell) return Effect.die(`missing test shell ${id}`);
+        return Effect.succeed({
+          thread: shell,
+          runs: [
+            {
+              id: shell.activeRunId ?? RunId.make(`run:${id}`),
+              status: "running",
+              providerInstanceId: shell.providerInstanceId,
+            },
+          ],
+        } as never);
+      },
+      sendToThread: (input) => {
+        dispatched.push(input);
+        return Effect.succeed({
+          thread: shells.get(input.threadId)!,
+          run: { id: RunId.make(`run:sent:${dispatched.length}`), status: "queued" },
+          message: { id: input.messageId },
+          delivery: "queued",
+        } as never);
+      },
+    });
+    const sendDeps = Layer.merge(baseDeps, threadsWithSend);
+    const botLayer = Schedules.layer.pipe(Layer.provideMerge(sendDeps));
+
+    return Effect.gen(function* () {
+      const schedules = yield* Schedules.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const mcp = yield* Mcp.OrchestratorMcpService.pipe(Effect.provide(Mcp.layer));
+
+      const bot = makeBot("bot-send-check");
+      yield* schedules.botCommand({ type: "save", create: true, bot });
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${preJobChat},${bot.id},NULL)`;
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${activeBotJob},${bot.id},NULL)`;
+      yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+        VALUES(${MessageId.make("bot-msg:active")},${bot.id},${activeBotJob},${RunId.make("run:active")},'Run',NULL,NULL,${now},'new_thread',NULL)`;
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${deletedBotChat},NULL,NULL)`;
+
+      // 1. Pre-job Bot chat rejects synchronously with actionable t3_bots_manage guidance.
+      const preJobErr = yield* Effect.flip(
+        mcp.sendToThread(threadScope(callerThread), {
+          threadId: preJobChat,
+          message: "Please start now",
+        }),
+      );
+      expect(preJobErr.code).toBe("thread_not_sendable");
+      expect(preJobErr.message).toContain("t3_bots_manage");
+      expect(preJobErr.message).toContain("run");
+      expect(dispatched).toHaveLength(0);
+
+      // 2. Deleted-Bot chat rejects synchronously.
+      const deletedErr = yield* Effect.flip(
+        mcp.sendToThread(threadScope(callerThread), {
+          threadId: deletedBotChat,
+          message: "Still there?",
+        }),
+      );
+      expect(deletedErr.code).toBe("thread_not_sendable");
+      expect(deletedErr.message).toContain("no longer available");
+      expect(dispatched).toHaveLength(0);
+
+      // 3. Active Bot job thread accepts local t3_thread_send follow-up.
+      const localSent = yield* mcp.sendToThread(threadScope(callerThread), {
+        threadId: activeBotJob,
+        message: "Follow-up from local agent",
+      });
+      expect(localSent.status).toBe("queued");
+      expect(dispatched).toHaveLength(1);
+      expect(dispatched[0]?.senderThreadId).toBe(callerThread);
+      expect(dispatched[0]?.creationSource).toBe("mcp");
+
+      // 4. Active Bot job thread accepts full-access linked t3_thread_send follow-up.
+      const linkedScope: McpInvocationScope = {
+        ...client,
+        client: {
+          sessionId: "peer-full",
+          label: "Linked Mac",
+          access: "full-access",
+          linked: true,
+          senderThread: {
+            environmentId: EnvironmentId.make("env:linked"),
+            threadId: ThreadId.make("thread:remote-agent"),
+            title: "Linked agent",
+          },
+        },
+      };
+      const linkedSent = yield* mcp.sendToThread(linkedScope, {
+        threadId: activeBotJob,
+        message: "Follow-up from linked agent",
+      });
+      expect(linkedSent.status).toBe("queued");
+      expect(dispatched).toHaveLength(2);
+      expect(dispatched[1]?.linkedSender?.threadId).toBe(ThreadId.make("thread:remote-agent"));
     }).pipe(Effect.provide(botLayer));
   },
 );
