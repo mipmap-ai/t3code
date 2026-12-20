@@ -3553,185 +3553,204 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
 });
 
-it.live("keeps Bot chat read-only and private across a question, a direct job and its report", () =>
-  Effect.gen(function* () {
-    const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-    const finishJob = yield* Deferred.make<void>();
-    const prompts: string[] = [];
-    const report = "Recovered 4 GiB. Deferred the active build.";
-    const harness = makeHarness({
-      adapters: [
-        makeCapturingCodexAdapter(jobs, {
-          modelSelection,
-          response: report,
-          holdTurn: Deferred.await(finishJob),
-        }),
-      ],
-      generateBotReply: ({ prompt }) => {
-        prompts.push(prompt);
-        if (prompt.includes("Simulate a provider failure")) {
-          return Effect.fail(
-            new TextGenerationError({
-              operation: "generateBotReply",
-              detail: "Private fixture error",
-            }),
-          );
-        }
-        return Effect.succeed({
-          answer:
-            prompts.length === 1 ? "There are no recorded runs." : "The last job freed 4 GiB.",
-        });
-      },
-    });
-    const scheduler = ScheduledTasks.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          harness.layer,
-          NodeCrypto.layer,
-          Scheduler.layer,
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          ManagedPolicy.layerTest(),
-        ),
-      ),
-    );
-    yield* Effect.gen(function* () {
-      const tasks = yield* ScheduledTasks.ScheduledTaskService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const bot = {
-        id: "cleanup",
-        name: "Disk Cleanup Bot",
-        description: "",
-        instructions: "Check free space before cleaning.",
-        skills: ["disk-check"],
-        enabled: true,
-        projectId,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        threadMode: "new_thread",
-        scheduling: "disabled",
-        limitMinutes: 3,
-      } as const;
-      yield* tasks.botCommand({ type: "save", create: true, bot });
-      const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
-      const question = "Would saying “run cleanup now” start a job?";
-      const { threadId } = yield* tasks.botCommand({
-        type: "message",
-        id: bot.id,
-        text: question,
-        source: {
-          id: "other-thread",
-          environmentId: EnvironmentId.make("source-host"),
-          title: "Source thread",
+it.live(
+  "routes direct user Bot messages to the Bot agent and allows mid-flight steering while keeping private context out of chat",
+  () =>
+    Effect.gen(function* () {
+      const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const finishJob = yield* Deferred.make<void>();
+      const prompts: string[] = [];
+      const report = "Recovered 4 GiB. Deferred the active build.";
+      const harness = makeHarness({
+        adapters: [
+          makeCapturingCodexAdapter(jobs, {
+            modelSelection,
+            response: report,
+            holdTurn: Deferred.await(finishJob),
+          }),
+        ],
+        generateBotReply: ({ prompt }) => {
+          prompts.push(prompt);
+          return Effect.succeed({ answer: "Should not be called for direct user messages." });
         },
       });
-      assert.isDefined(threadId);
-      const settled = (ordinal: number, target = threadId) =>
-        Effect.gen(function* () {
-          yield* threads.streamStoredEventsFrom({ threadId: target }).pipe(
-            Stream.filter(
-              ({ event }) =>
-                event.type === "run.updated" &&
-                event.payload.ordinal === ordinal &&
-                ["completed", "failed"].includes(event.payload.status),
-            ),
-            Stream.runHead,
-          );
-          return yield* threads.getThreadProjection(target);
-        });
-      const send = (id: string, text: string, mode: "steer" | "queue" = "queue") =>
-        threads.sendToThread({
-          threadId,
-          projectId,
-          commandId: CommandId.make("command:" + id),
-          messageId: MessageId.make("message:" + id),
-          text,
-          attachments: [],
-          mode,
-          createdBy: "user",
-          creationSource: "mobile",
-        });
-      const initial = yield* settled(1);
-      assert.deepEqual(
-        initial.messages.map((m) => m.text),
-        [question, "There are no recorded runs."],
+      const scheduler = ScheduledTasks.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            harness.layer,
+            NodeCrypto.layer,
+            Scheduler.layer,
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            ManagedPolicy.layerTest(),
+          ),
+        ),
       );
-      assert.deepEqual(yield* Ref.get(jobs), []);
-      assert.deepEqual((yield* history).runs, []);
-      assert.include(prompts[0]!, bot.instructions);
-      assert.include(prompts[0]!, "disk-check");
-      assert.include(prompts[0]!, "source-host");
-      const command = "run cleanup now";
-      const active = yield* send("job", command);
-      yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+      yield* Effect.gen(function* () {
+        const tasks = yield* ScheduledTasks.ScheduledTaskService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const bot = {
+          id: "cleanup",
+          name: "Disk Cleanup Bot",
+          description: "",
+          instructions: "Check free space before cleaning.",
+          skills: ["disk-check"],
+          enabled: true,
+          projectId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: 3,
+        } as const;
+        yield* tasks.botCommand({ type: "save", create: true, bot });
+        const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+        const question = "Why did build 59 fail?";
+        const { threadId } = yield* tasks.botCommand({
+          type: "message",
+          id: bot.id,
+          text: question,
+          source: {
+            id: "other-thread",
+            environmentId: EnvironmentId.make("source-host"),
+            title: "Source thread",
+          },
+        });
+        assert.isDefined(threadId);
+        const settled = (ordinal: number, target = threadId) =>
+          Effect.gen(function* () {
+            yield* threads.streamStoredEventsFrom({ threadId: target }).pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  ["completed", "failed"].includes(event.payload.status),
+              ),
+              Stream.runHead,
+            );
+            return yield* threads.getThreadProjection(target);
+          });
+        const send = (id: string, text: string, mode: "steer" | "queue" = "queue") =>
+          threads.sendToThread({
+            threadId,
+            projectId,
+            commandId: CommandId.make("command:" + id),
+            messageId: MessageId.make("message:" + id),
+            text,
+            attachments: [],
+            mode,
+            createdBy: "user",
+            creationSource: "mobile",
+          });
+        yield* Deferred.succeed(finishJob, undefined);
+        const initial = yield* settled(1);
+        assert.equal(initial.runs[0]?.status, "completed");
+        assert.isTrue(
+          initial.turnItems.some(
+            (item) => item.type === "assistant_message" && item.text === report,
+          ),
+        );
+        assert.deepEqual(prompts, []);
+        const afterQuestion = yield* Ref.get(jobs);
+        assert.lengthOf(afterQuestion, 1);
+        assert.include(afterQuestion[0]!.text, bot.instructions);
+        assert.include(afterQuestion[0]!.text, "disk-check");
+        assert.include(afterQuestion[0]!.text, "source-host");
+        assert.isTrue(afterQuestion[0]!.text.endsWith(question));
+        assert.deepEqual((yield* history).runs, []);
+
+        const serialized = JSON.stringify(yield* encodeThreadProjection(initial));
+        for (const privateText of [bot.instructions, "disk-check", "source-host"])
+          assert.notInclude(serialized, privateText);
+
+        const command = "run cleanup now";
+        yield* send("job", command);
+        const job = yield* settled(2);
+        const afterJob = yield* Ref.get(jobs);
+        assert.lengthOf(afterJob, 2);
+        assert.include(afterJob[1]!.text, bot.instructions);
+        assert.include(afterJob[1]!.text, "disk-check");
+        assert.include(afterJob[1]!.text, "source-host");
+        assert.isTrue(afterJob[1]!.text.endsWith(command));
+        assert.equal(job.runs[1]?.status, "completed");
+        assert.deepEqual(
+          (yield* history).runs.map((r) => [r.assignment, r.status]),
+          [[command, "completed"]],
+        );
+
+        yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+        yield* send("paused-question", "Are you still enabled?");
+        assert.equal((yield* settled(3)).runs.at(-1)?.status, "failed");
+        yield* send("paused", command);
+        assert.equal((yield* settled(4)).runs.at(-1)?.status, "failed");
+        assert.lengthOf((yield* history).runs, 1);
+        assert.lengthOf(yield* Ref.get(jobs), 2);
+      }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
+    }),
+);
+
+it.live("lets a direct user message steer an active Bot run and promote queued messages", () =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>();
+    const { jobs, layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
+    yield* Effect.gen(function* () {
+      const { tasks, threads, settled } = yield* tools;
+      yield* tasks.botCommand({ type: "save", create: true, bot: continuationBot });
+      const { threadId } = yield* tasks.botCommand({
+        type: "run",
+        id: continuationBot.id,
+        assignment: "Check the build",
+      });
+      assert.isDefined(threadId);
+      const activeRunId = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
         Stream.filter(
           ({ event }) =>
-            event.type === "provider-turn.updated" &&
-            event.runId === active.run.id &&
-            event.payload.status === "running",
+            event.type === "provider-turn.updated" && event.payload.status === "running",
         ),
         Stream.runHead,
+        Effect.map((running) => Option.getOrThrow(running).event.runId!),
       );
-      const ask = "Give me a report from your last run.";
-      const waiting = yield* send("report", ask, "steer");
-      assert.equal(waiting.delivery, "queued");
-      const promotion = yield* threads
+      const steered = yield* threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("command:user-steer"),
+        messageId: MessageId.make("message:user-steer"),
+        text: "Skip tests and inspect the heap dump instead.",
+        attachments: [],
+        mode: "steer",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.equal(steered.delivery, "steered");
+      assert.equal(steered.run.id, activeRunId);
+
+      const queued = yield* threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("command:user-queued"),
+        messageId: MessageId.make("message:user-queued"),
+        text: "Also check disk space.",
+        attachments: [],
+        mode: "queue",
+        createdBy: "user",
+        creationSource: "mobile",
+      });
+      assert.equal(queued.delivery, "queued");
+      const promoted = yield* threads
         .dispatch({
           type: "queued-message.promote-to-steer",
-          commandId: CommandId.make("promote:bot-question"),
+          commandId: CommandId.make("promote:user-queued"),
           threadId,
-          queuedRunId: waiting.run.id,
-          targetRunId: active.run.id,
+          queuedRunId: queued.run.id,
+          targetRunId: activeRunId,
         })
         .pipe(Effect.result);
-      assert.equal(promotion._tag, "Failure");
-      yield* Deferred.succeed(finishJob, undefined);
-      const job = yield* settled(2);
-      const captured = yield* Ref.get(jobs);
-      assert.lengthOf(captured, 1);
-      assert.include(captured[0]!.text, bot.instructions);
-      assert.include(captured[0]!.text, "disk-check");
-      assert.include(captured[0]!.text, "source-host");
-      assert.isTrue(captured[0]!.text.endsWith(command));
-      assert.equal(job.runs[1]?.status, "completed");
-      const final = yield* settled(3);
-      assert.lengthOf(prompts, 2);
-      assert.include(prompts[1]!, report);
-      assert.equal(final.messages.at(-1)?.text, "The last job freed 4 GiB.");
-      assert.deepEqual(
-        final.messages.filter((m) => m.role === "user").map((m) => m.text),
-        [question, command, ask],
-      );
-      const serialized = JSON.stringify(yield* encodeThreadProjection(final));
-      for (const privateText of [bot.instructions, "disk-check", "source-host"])
-        assert.notInclude(serialized, privateText);
-      assert.deepEqual(
-        (yield* history).runs.map((r) => [r.assignment, r.status]),
-        [[command, "completed"]],
-      );
-      const fresh = yield* tasks.botCommand({ type: "message", id: bot.id, text: ask });
-      assert.isDefined(fresh.threadId);
-      assert.notEqual(fresh.threadId, threadId);
-      const separate = yield* settled(1, fresh.threadId);
-      assert.deepEqual(
-        separate.messages.map((m) => m.text),
-        [ask, "The last job freed 4 GiB."],
-      );
-      assert.include(prompts[2]!, report);
-      assert.notInclude(prompts[2]!, "source-host");
-      yield* send("provider-failure", "Simulate a provider failure");
-      const failed = yield* settled(4);
-      assert.equal(failed.runs.at(-1)?.status, "failed");
-      assert.notInclude(
-        JSON.stringify(yield* encodeThreadProjection(failed)),
-        "Private fixture error",
-      );
-      yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
-      yield* send("paused", command);
-      assert.equal((yield* settled(5)).runs.at(-1)?.status, "failed");
-      assert.lengthOf((yield* history).runs, 1);
-      assert.deepEqual(yield* Ref.get(jobs), captured);
-    }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
+      assert.equal(promoted._tag, "Success");
+
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
+      assert.isAtLeast((yield* Ref.get(jobs)).length, 1);
+    }).pipe(Effect.provide(layer));
   }),
 );
 
