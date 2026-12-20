@@ -3,10 +3,19 @@ import { botFleetKey } from "@t3tools/client-runtime/bot-fleet";
 import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 
-import { botFleetAtoms, botFleetCatalogsAtom, botFleetWindowAtom } from "../../../state/bot-fleet";
+import {
+  botCommandAccessAtom,
+  botFleetAtoms,
+  botFleetCatalogsAtom,
+  botFleetWindowAtom,
+} from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
-import { botFleetEnvironments, scopeBotFleetCatalogs } from "./botFleetPresentation";
+import {
+  botCreatableEnvironmentIds,
+  botFleetEnvironments,
+  scopeBotFleetCatalogs,
+} from "./botFleetPresentation";
 
 const viewerTimeZone = () => {
   try {
@@ -41,12 +50,12 @@ export function useBotFleet() {
   const view = useAtomValue(
     botFleetAtoms(botFleetKey({ environments: fleetEnvironments, window, timeZone })),
   );
+  const environmentKey = fleetEnvironments.map((entry) => entry.environmentId).join(",");
   const catalogs = scopeBotFleetCatalogs(
-    useAtomValue(
-      botFleetCatalogsAtom(fleetEnvironments.map((entry) => entry.environmentId).join(",")),
-    ),
+    useAtomValue(botFleetCatalogsAtom(environmentKey)),
     fleetEnvironments,
   );
+  const commandable = useAtomValue(botCommandAccessAtom(environmentKey));
   const byId = new Map(environments.map((entry) => [entry.environmentId, entry]));
   const unknownHost = gt`Unknown environment`;
   const hostLabel = (environmentId: EnvironmentId) => byId.get(environmentId)?.label ?? unknownHost;
@@ -62,12 +71,14 @@ export function useBotFleet() {
     hostLabel,
     hostKind,
     hostConnected,
-    /** Hosts a new Bot can be created on: connected and in scope. */
-    creatableHosts: fleetEnvironments
-      .filter((entry) => entry.connected)
-      .flatMap((entry) => {
-        const environment = byId.get(entry.environmentId);
+    /** Whether this host, in the Fleet scope, lets this client send Bot commands right now. */
+    canCommandBots: (environmentId: EnvironmentId) => commandable.has(environmentId),
+    /** Hosts a new Bot can be created on: connected, in scope and open to Bot commands. */
+    creatableHosts: botCreatableEnvironmentIds(fleetEnvironments, commandable).flatMap(
+      (environmentId) => {
+        const environment = byId.get(environmentId);
         return environment ? [environment] : [];
-      }),
+      },
+    ),
   };
 }

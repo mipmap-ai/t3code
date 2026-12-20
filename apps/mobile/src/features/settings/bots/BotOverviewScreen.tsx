@@ -48,6 +48,7 @@ import {
   botDisplayStatus,
   botFleetChartBuckets,
   botFleetWindowLabels,
+  botInstallationActions,
   botIssueSummary,
   botRunOutcomeLabels,
   isProblemOutcome,
@@ -113,6 +114,7 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
                   label: fleet.hostLabel(installation.environmentId),
                 }}
                 connected={fleet.hostConnected(installation.environmentId)}
+                canCommand={fleet.canCommandBots(installation.environmentId)}
                 palette={palette}
                 status={botDisplayStatus(
                   {
@@ -158,7 +160,10 @@ function HealthCard(props: {
       ? gt`Paused`
       : gt`Idle`;
   const runnable = bot.installations.filter(
-    (entry) => !entry.paused && fleet.hostConnected(entry.environmentId),
+    (entry) =>
+      !entry.paused &&
+      fleet.hostConnected(entry.environmentId) &&
+      fleet.canCommandBots(entry.environmentId),
   );
   const [runOpen, setRunOpen] = useState(false);
   return (
@@ -425,6 +430,7 @@ function InstallationSection(props: {
   readonly installation: BotInstallationHealth;
   readonly host: BotEditorHost;
   readonly connected: boolean;
+  readonly canCommand: boolean;
   readonly palette: BotPalette;
   readonly status: ReturnType<typeof botDisplayStatus>;
   readonly now: number;
@@ -444,10 +450,15 @@ function InstallationSection(props: {
   const triggers = (catalog.data?.tasks ?? []).filter((task) => task.botId === installation.botId);
   const liveBot =
     catalog.data?.bots?.find((entry) => entry.id === installation.botId) ?? installation.bot;
-  const canOperate = useAtomValue(
+  const canEditTriggers = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(host.environmentId),
   );
-  const editable = props.connected && canOperate && !outdated;
+  const actions = botInstallationActions({
+    connected: props.connected,
+    outdated,
+    canCommand: props.canCommand,
+    canEditTriggers,
+  });
   const editor = useBotEditorLaunch();
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
   const [busy, setBusy] = useState(false);
@@ -498,15 +509,15 @@ function InstallationSection(props: {
         <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
           {summary}
         </Text>
-        {!props.connected ? (
+        {actions.notice === "offline" ? (
           <Text textRole="footnote" className="text-foreground-muted">
             {gt`Not connected · showing the last known settings. Reconnect to edit or run.`}
           </Text>
-        ) : outdated ? (
+        ) : actions.notice === "outdated" ? (
           <Text textRole="footnote" className="text-warning-foreground">
             {gt`Update this environment to edit its Bots.`}
           </Text>
-        ) : !canOperate ? (
+        ) : actions.notice === "denied" ? (
           <Text textRole="footnote" className="text-foreground-muted">
             {gt`You do not have permission to change Bots here.`}
           </Text>
@@ -517,7 +528,7 @@ function InstallationSection(props: {
           key={task.id}
           accessibilityRole="button"
           accessibilityLabel={gt`Edit trigger ${{ title: task.title }}`}
-          disabled={!editable}
+          disabled={!actions.editTriggers}
           onPress={() => editor.editTrigger(host, task)}
           className="border-t border-border-subtle bg-grouped-card"
         >
@@ -563,7 +574,7 @@ function InstallationSection(props: {
           icon="slider.horizontal.3"
           label={gt`Configure`}
           accessibilityLabel={gt`Configure ${{ name: liveBot.name }} on ${{ host: host.label }}`}
-          disabled={!editable || busy}
+          disabled={!actions.changeBot || busy}
           onPress={() => editor.editBot(host, liveBot, triggers)}
         />
         <Button
@@ -572,7 +583,7 @@ function InstallationSection(props: {
           icon="plus"
           label={gt`Add trigger`}
           accessibilityLabel={gt`Add trigger for ${{ name: liveBot.name }} on ${{ host: host.label }}`}
-          disabled={!editable || busy}
+          disabled={!actions.editTriggers || busy}
           onPress={() => editor.addTrigger(host, liveBot)}
         />
         <Button
@@ -581,7 +592,7 @@ function InstallationSection(props: {
           icon="clock"
           label={gt`History`}
           accessibilityLabel={gt`Run history for ${{ name: liveBot.name }} on ${{ host: host.label }}`}
-          disabled={!props.connected}
+          disabled={!actions.history}
           onPress={() =>
             navigation.navigate("SettingsBotHistory", {
               environmentId: host.environmentId,
@@ -599,7 +610,7 @@ function InstallationSection(props: {
               ? gt`Pause ${{ name: liveBot.name }} on ${{ host: host.label }}`
               : gt`Resume ${{ name: liveBot.name }} on ${{ host: host.label }}`
           }
-          disabled={!editable || busy}
+          disabled={!actions.changeBot || busy}
           onPress={() =>
             void act(
               { type: "setEnabled", id: liveBot.id, enabled: !liveBot.enabled },
@@ -612,7 +623,7 @@ function InstallationSection(props: {
           tone="danger"
           label={gt`Remove`}
           accessibilityLabel={gt`Remove ${{ name: liveBot.name }} from ${{ host: host.label }}`}
-          disabled={!editable || busy}
+          disabled={!actions.changeBot || busy}
           onPress={removeBot}
         />
       </View>

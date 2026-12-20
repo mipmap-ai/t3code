@@ -11,6 +11,7 @@ import type {
   ScheduledTask,
   ScheduledTaskListResult,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { msg, type Msg } from "gt-react-native";
 
 import type { MessageResolver } from "../../../i18n/messages";
@@ -127,6 +128,67 @@ export function scopeBotFleetCatalogs(
     });
   }
   return scoped;
+}
+
+/** Hosts a new Bot can be created on: connected, in the Fleet scope and open to Bot commands. */
+export function botCreatableEnvironmentIds(
+  environments: readonly BotFleetScopedEnvironment[],
+  canCommand: ReadonlySet<EnvironmentId>,
+): readonly EnvironmentId[] {
+  return environments
+    .filter((entry) => entry.connected && canCommand.has(entry.environmentId))
+    .map((entry) => entry.environmentId);
+}
+
+export interface BotCommandAccessSources {
+  readonly botCommand: {
+    readonly permissionAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  };
+}
+
+/**
+ * The hosts, among a comma-joined list of environment ids, that let this client send Bot
+ * commands. It follows each host's live grant, so a scope change updates every Bots page.
+ */
+export const createBotCommandAccessAtom = (server: BotCommandAccessSources) =>
+  Atom.family((key: string) =>
+    Atom.make(
+      (get): ReadonlySet<EnvironmentId> =>
+        new Set(
+          (key.split(",").filter(Boolean) as EnvironmentId[]).filter((environmentId) =>
+            get(server.botCommand.permissionAtom(environmentId)),
+          ),
+        ),
+    ).pipe(Atom.withLabel(`bot-fleet:bot-command-access:${key}`)),
+  );
+
+export interface BotInstallationAccess {
+  readonly connected: boolean;
+  readonly outdated: boolean;
+  /** The host grants Bot commands: configure, pause, resume, remove and run. */
+  readonly canCommand: boolean;
+  /** The host grants trigger writes: add and edit triggers. */
+  readonly canEditTriggers: boolean;
+}
+
+/**
+ * What one installation's controls allow. Each kind of change needs its own grant on that exact
+ * host; viewing the installation, its triggers and its History needs only a connection.
+ */
+export function botInstallationActions(access: BotInstallationAccess) {
+  const writable = access.connected && !access.outdated;
+  return {
+    changeBot: writable && access.canCommand,
+    editTriggers: writable && access.canEditTriggers,
+    history: access.connected,
+    notice: !access.connected
+      ? ("offline" as const)
+      : access.outdated
+        ? ("outdated" as const)
+        : !access.canCommand
+          ? ("denied" as const)
+          : null,
+  };
 }
 
 export function loadingHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {

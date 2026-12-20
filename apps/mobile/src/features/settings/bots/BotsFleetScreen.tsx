@@ -64,7 +64,10 @@ export type BotsRoutes = {
 
 const COLLAPSED_ROWS = 3;
 
-/** The create menu: one entry per connected host in scope; outdated hosts say why they can't. */
+/**
+ * The create menu: one entry per connected host in scope that allows Bot commands. Outdated hosts
+ * stay listed and say why they can't.
+ */
 export function useCreateBotMenu(
   fleet: ReturnType<typeof useBotFleet>,
   onCreate: (host: BotEditorHost) => void,

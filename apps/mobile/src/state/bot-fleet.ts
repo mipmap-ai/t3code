@@ -3,6 +3,7 @@ import type { BotFleetWindow, EnvironmentId, ScheduledTaskListResult } from "@t3
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { createBotCommandAccessAtom } from "../features/settings/bots/botFleetPresentation";
 import { serverEnvironment } from "./server";
 
 /** Fleet views keyed by `botFleetKey`, shared by the Bots Fleet, Manage and Overview pages. */
@@ -30,3 +31,6 @@ export const botFleetCatalogsAtom = Atom.family((key: string) =>
     return catalogs as ReadonlyMap<EnvironmentId, ScheduledTaskListResult>;
   }).pipe(Atom.withLabel(`bot-fleet:catalogs:${key}`)),
 );
+
+/** The hosts, among a comma-joined id list, that let this client send Bot commands right now. */
+export const botCommandAccessAtom = createBotCommandAccessAtom(serverEnvironment);

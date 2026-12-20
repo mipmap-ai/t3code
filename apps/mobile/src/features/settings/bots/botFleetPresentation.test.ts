@@ -1,12 +1,14 @@
 import { buildBotFleet } from "@t3tools/client-runtime/bot-fleet";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import { m } from "../../../i18n/messages";
 import {
+  botCreatableEnvironmentIds,
   botDisplayStatus,
+  createBotCommandAccessAtom,
   botFleetChartBuckets,
   botFleetChartLabelIndices,
   botFleetChartScale,
@@ -14,6 +16,7 @@ import {
   botFleetEnvironments,
   botFleetRecentResults,
   botFleetSchedule,
+  botInstallationActions,
   botIssueSummary,
   botManageRows,
   botStatusCounts,
@@ -438,5 +441,90 @@ describe("Fleet scope", () => {
       { environmentId: air, connected: false },
     ];
     expect(scopeBotFleetCatalogs(catalogs, unfiltered)).toBe(catalogs);
+  });
+});
+
+describe("Bot access", () => {
+  const hosts = [
+    { environmentId: air, enabled: true, connected: true },
+    { environmentId: mini, enabled: true, connected: true },
+    { environmentId: old, enabled: true, connected: false },
+  ];
+
+  it("offers New Bot only on connected, in-scope hosts that grant Bot commands", () => {
+    const everywhere = botFleetEnvironments(hosts, null, null);
+    expect(botCreatableEnvironmentIds(everywhere, new Set([mini, old]))).toEqual([mini]);
+    expect(botCreatableEnvironmentIds(everywhere, new Set())).toEqual([]);
+    expect(
+      botCreatableEnvironmentIds(
+        botFleetEnvironments(hosts, new Set([air]), null),
+        new Set([mini]),
+      ),
+    ).toEqual([]);
+  });
+
+  it("follows each host's live Bot command grant without reading hosts outside the scope", () => {
+    const grants = new Map([
+      [mini, Atom.make(true)],
+      [air, Atom.make(false)],
+      [old, Atom.make(true)],
+    ]);
+    const asked: string[] = [];
+    const access = createBotCommandAccessAtom({
+      botCommand: {
+        permissionAtom: (environmentId) => {
+          asked.push(environmentId);
+          return grants.get(environmentId)!;
+        },
+      },
+    });
+    const registry = AtomRegistry.make();
+    const key = [air, mini].join(",");
+    const unmount = registry.mount(access(key));
+    expect([...registry.get(access(key))]).toEqual([mini]);
+    registry.set(grants.get(air)!, true);
+    registry.set(grants.get(mini)!, false);
+    expect([...registry.get(access(key))]).toEqual([air]);
+    expect(asked).not.toContain(old);
+    unmount();
+    registry.dispose();
+  });
+
+  it("gates Bot changes and trigger edits on their own grants and keeps viewing open", () => {
+    const live = { connected: true, outdated: false };
+    expect(botInstallationActions({ ...live, canCommand: false, canEditTriggers: true })).toEqual({
+      changeBot: false,
+      editTriggers: true,
+      history: true,
+      notice: "denied",
+    });
+    expect(botInstallationActions({ ...live, canCommand: true, canEditTriggers: false })).toEqual({
+      changeBot: true,
+      editTriggers: false,
+      history: true,
+      notice: null,
+    });
+    expect(botInstallationActions({ ...live, canCommand: false, canEditTriggers: false })).toEqual({
+      changeBot: false,
+      editTriggers: false,
+      history: true,
+      notice: "denied",
+    });
+  });
+
+  it("allows no writes on a disconnected or outdated host even with every grant", () => {
+    const granted = { canCommand: true, canEditTriggers: true };
+    expect(botInstallationActions({ ...granted, connected: false, outdated: false })).toEqual({
+      changeBot: false,
+      editTriggers: false,
+      history: false,
+      notice: "offline",
+    });
+    expect(botInstallationActions({ ...granted, connected: true, outdated: true })).toEqual({
+      changeBot: false,
+      editTriggers: false,
+      history: true,
+      notice: "outdated",
+    });
   });
 });
