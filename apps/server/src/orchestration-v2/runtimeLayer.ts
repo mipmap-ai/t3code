@@ -59,6 +59,8 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as BotAvatarGenerator from "../bots/BotAvatarGenerator.ts";
+import * as BotAvatarService from "../bots/BotAvatarService.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
@@ -445,6 +447,13 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
+  // Chat, MCP and WebSocket choices must use the same host generator and Bot store.
+  Layer.provideMerge(
+    BotAvatarService.layer.pipe(
+      Layer.provide(BotAvatarGenerator.layer),
+      Layer.provide(Layer.merge(ProcessRunner.layer, layerScheduledTaskProvided)),
+    ),
+  ),
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),

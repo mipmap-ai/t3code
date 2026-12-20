@@ -12,6 +12,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { BotAvatarService } from "./BotAvatarServiceTag.ts";
+import { avatarBrief } from "./avatarBrief.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 
 const decodeBot = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
@@ -105,6 +107,7 @@ type BotTurn =
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const generator = yield* TextGeneration;
+  const avatars = yield* Effect.serviceOption(BotAvatarService);
   const fileSystem = yield* FileSystem.FileSystem;
 
   /** Walks a continuation chain back to the job run it resumes. */
@@ -232,9 +235,27 @@ export const make = Effect.gen(function* () {
 
   const answerBotQuestion = Effect.fn("BotConversation.answer")(function* (
     chat: Extract<BotTurn, { kind: "chat" }>,
-    message: OrchestrationV2ConversationMessage,
+    message: Pick<OrchestrationV2ConversationMessage, "threadId" | "text">,
   ) {
     const { bot } = chat;
+    // resolveBotTurn has already authenticated direct user text and bound it to this Bot.
+    const brief = avatarBrief(
+      message.text,
+      bot.avatarDraft?.threadId === message.threadId ? bot.avatarDraft.description : undefined,
+    );
+    if (brief !== undefined) {
+      if (!brief) return "What should my avatar look like?";
+      if (brief.length > 512) return "Please describe the avatar in 512 characters or fewer.";
+      if (avatars._tag === "None" || !avatars.value.hostGeneration)
+        return "Avatar design is unavailable on this host. Your current avatar is unchanged.";
+      return yield* avatars.value.proposeGenerated(bot.id, brief, message.threadId).pipe(
+        Effect.as("Choose one of the four designs to animate it, or tell me what to change."),
+        Effect.orElseSucceed(
+          () =>
+            "I couldn't create the four designs. Your current avatar is unchanged. Please try again.",
+        ),
+      );
+    }
     const recent = yield* sql<{ role: string; text: string }>`
     SELECT m.role, substr(json_extract(m.payload_json, '$.text'), 1, 2000) AS text
     FROM orchestration_v2_projection_messages m
