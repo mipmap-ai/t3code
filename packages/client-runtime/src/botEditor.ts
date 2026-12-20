@@ -225,7 +225,9 @@ export function botPreset(action: BotAction) {
   return {
     ...common,
     bot: trigger ? undefined : bot,
-    avatarDescription: trigger ? "" : (bot.avatarDescription ?? ""),
+    ...(!trigger && bot.avatarDescription !== undefined
+      ? { avatarDescription: bot.avatarDescription }
+      : {}),
     triggerBotId: trigger ? bot.id : undefined,
     title: bot.name,
     prompt: trigger ? "" : bot.instructions,
