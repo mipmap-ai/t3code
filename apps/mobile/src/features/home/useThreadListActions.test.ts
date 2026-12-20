@@ -81,6 +81,22 @@ vi.mock("../../state/presentation", () => ({
 }));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
+  serverEnvironment: {
+    updateSettings: async (request: {
+      environmentId: string;
+      input: { patch: Record<string, unknown> };
+    }) => {
+      state.requests.push({
+        action: "updateSettings",
+        environmentId: request.environmentId,
+        input: { threadId: "", ...request.input },
+      });
+      if (state.failedAction === "updateSettings") {
+        return AsyncResult.failure(Cause.fail(new Error(state.failedMessage)));
+      }
+      return AsyncResult.success(undefined);
+    },
+  },
 }));
 vi.mock("../../state/atom-registry", async () => {
   const registry = (await import("effect/reactivity")).AtomRegistry.make();

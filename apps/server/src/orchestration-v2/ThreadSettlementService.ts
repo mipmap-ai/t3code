@@ -877,6 +877,19 @@ export const make = Effect.gen(function* () {
     function* (threadId: ThreadId) {
       const settled = yield* projections.getThread(threadId);
       if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
+      const settings = yield* settingsService.getSettings;
+      if (settings.favoriteThreads[threadId] === true) {
+        yield* settingsService.updateSettings({ favoriteThreads: { [threadId]: null } }).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            (cause) =>
+              Effect.logWarning("unfavoriting a settled thread failed", {
+                threadId,
+                cause: Cause.pretty(cause),
+              }),
+          ),
+        );
+      }
       const settledAt =
         settled.worktreePath !== null &&
         settled.settledAt !== null &&

@@ -353,6 +353,15 @@ describe("planThreadUndo snooze restoration", () => {
     ]);
   });
 
+  it("restores favorite status when undoing settle on a favorited thread", () => {
+    expect(planThreadUndo("settle", { unsettledAt: null, isFavorite: true }, { now: NOW })).toEqual(
+      [{ action: "unsettle", restoreUnsettledAt: null }, { action: "favorite" }],
+    );
+    expect(
+      planThreadUndo("settle", { unsettledAt: null, isFavorite: false }, { now: NOW }),
+    ).toEqual([{ action: "unsettle", restoreUnsettledAt: null }]);
+  });
+
   it("detects expired snooze restore rejections from server errors or elapsed deadlines", () => {
     expect(
       isExpiredSnoozeRestoreFailure(

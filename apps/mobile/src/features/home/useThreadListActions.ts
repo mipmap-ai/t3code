@@ -17,7 +17,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
@@ -334,6 +334,12 @@ export function useThreadListActions(): {
   const regenerateTitle = useAtomCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const isThreadFavorite = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
+    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.settings
+      ?.favoriteThreads?.[thread.id] === true;
   const snoozeInFlightThreadKeys = useRef(new Set<string>());
   const titleRegenerationInFlightThreadKeys = useRef(new Set<string>());
   const bulkDeleteInFlight = useRef(false);
@@ -406,6 +412,14 @@ export function useThreadListActions(): {
               );
               return false;
             }
+            return true;
+          }
+          case "favorite": {
+            const result = await updateServerSettings({
+              environmentId: thread.environmentId,
+              input: { patch: { favoriteThreads: { [thread.id]: true } } },
+            });
+            if (result._tag === "Failure") throw Cause.squash(result.cause);
             return true;
           }
         }
@@ -484,7 +498,10 @@ export function useThreadListActions(): {
   };
   const settleThread = async (thread: EnvironmentThreadShell) => {
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    const plan = ThreadUndo.planThreadUndo("settle", thread);
+    const plan = ThreadUndo.planThreadUndo("settle", {
+      ...thread,
+      isFavorite: isThreadFavorite(thread),
+    });
     const sequence = ThreadUndo.nextSequence();
     let claim: ReturnType<typeof ThreadUndo.begin> | undefined;
     const succeeded = await executeAction("settle", thread, () => {
@@ -1025,7 +1042,10 @@ export function useThreadListActions(): {
     await Promise.all(
       eligible.map(async (thread) => {
         const key = scopedThreadKey(thread.environmentId, thread.id);
-        const plan = ThreadUndo.planThreadUndo("settle", thread);
+        const plan = ThreadUndo.planThreadUndo("settle", {
+          ...thread,
+          isFavorite: isThreadFavorite(thread),
+        });
         ThreadUndo.invalidate("pin", key);
         ThreadUndo.invalidate("snooze", key);
         const claim = ThreadUndo.begin("settle", key);

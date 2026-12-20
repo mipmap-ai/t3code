@@ -50,7 +50,8 @@ export type ThreadUndoStep =
   /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
   | { readonly action: "pin"; readonly orderKey?: string | null }
   | { readonly action: "reorderActive"; readonly orderKey: string }
-  | { readonly action: "snooze"; readonly snoozedUntil: string };
+  | { readonly action: "snooze"; readonly snoozedUntil: string }
+  | { readonly action: "favorite" };
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 
@@ -59,6 +60,7 @@ export type ThreadUndoSource = {
   readonly pinOrderKey?: string | null;
   readonly activeOrderKey?: string | null;
   readonly unsettledAt?: string | null;
+  readonly isFavorite?: boolean;
 } & Partial<ThreadSnoozeShell>;
 
 export function planThreadUndo(
@@ -104,7 +106,8 @@ export function planThreadUndo(
     thread == null
       ? { action: "unsettle" }
       : { action: "unsettle", restoreUnsettledAt: thread.unsettledAt ?? null };
-  return [unsettle, ...placement, ...snooze];
+  const favorite: ThreadUndoStep[] = thread?.isFavorite === true ? [{ action: "favorite" }] : [];
+  return [unsettle, ...placement, ...snooze, ...favorite];
 }
 
 /** True when a snooze restore failed because its prior wake time already elapsed. */

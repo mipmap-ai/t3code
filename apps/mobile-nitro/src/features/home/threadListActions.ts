@@ -21,7 +21,7 @@ import { m } from "../../i18n/messages.ts";
 import { readPreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentSession, readEnvironmentScope } from "../../state/server.ts";
+import { environmentSession, readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import {
   connectedEnvironmentIdsAtom,
   environmentServerConfigsAtom,
@@ -72,6 +72,13 @@ function failureText(cause: Cause.Cause<unknown>, fallback: string): string {
 
 function configLoaded(thread: Thread) {
   return appAtomRegistry.get(environmentServerConfigsAtom).has(thread.environmentId);
+}
+
+function isThreadFavorite(thread: Pick<Thread, "environmentId" | "id">) {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.settings
+      ?.favoriteThreads?.[thread.id] === true
+  );
 }
 
 /** The host answered and does not grant the scope. */
@@ -264,6 +271,19 @@ async function runUndoPlan(
           }
           return true;
         }
+        case "favorite": {
+          const result = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.updateSettings,
+            {
+              environmentId: thread.environmentId,
+              input: { patch: { favoriteThreads: { [thread.id]: true } } },
+            },
+            { reportFailure: false },
+          );
+          if (result._tag === "Failure") throw Cause.squash(result.cause);
+          return true;
+        }
       }
     },
     (result) => result,
@@ -363,7 +383,10 @@ export async function confirmDeleteThread(thread: Thread) {
 export async function settleThread(input: Thread) {
   const thread = liveThread(input);
   const key = threadKey(thread);
-  const plan = ThreadUndo.planThreadUndo("settle", thread);
+  const plan = ThreadUndo.planThreadUndo("settle", {
+    ...thread,
+    isFavorite: isThreadFavorite(thread),
+  });
   const sequence = ThreadUndo.nextSequence();
   let claim: ReturnType<typeof ThreadUndo.begin> | undefined;
   const succeeded = await executeAction("settle", thread, {
@@ -945,7 +968,10 @@ export async function settleThreads(inputThreads: ReadonlyArray<Thread>): Promis
   await Promise.all(
     eligible.map(async (thread) => {
       const key = threadKey(thread);
-      const plan = ThreadUndo.planThreadUndo("settle", thread);
+      const plan = ThreadUndo.planThreadUndo("settle", {
+        ...thread,
+        isFavorite: isThreadFavorite(thread),
+      });
       ThreadUndo.invalidate("pin", key);
       ThreadUndo.invalidate("snooze", key);
       const claim = ThreadUndo.begin("settle", key);

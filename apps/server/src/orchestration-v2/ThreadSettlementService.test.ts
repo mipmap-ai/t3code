@@ -1900,6 +1900,35 @@ describe("ThreadSettlementServiceV2 terminals", () => {
       }).pipe(Effect.provide(fixture.layer));
     }),
   );
+
+  it.effect(
+    "unfavorites a favorited thread when it settles without disturbing other favorites",
+    () =>
+      Effect.gen(function* () {
+        const settledFavorite = appThread("settled-favorite", "settled");
+        const otherFavoriteId = ThreadId.make("other-favorite");
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [settledFavorite],
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            favoriteThreads: {
+              [settledFavorite.id]: true,
+              [otherFavoriteId]: true,
+            },
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+          yield* fixture.publishEvent(settledEvent(settledFavorite));
+          assert.deepEqual(yield* Queue.take(fixture.closedIdle), { threadId: settledFavorite.id });
+          const updatedSettings = yield* Ref.get(fixture.settings);
+          assert.deepEqual(updatedSettings.favoriteThreads, { [otherFavoriteId]: true });
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+  );
 });
 
 describe("isSnoozed", () => {
