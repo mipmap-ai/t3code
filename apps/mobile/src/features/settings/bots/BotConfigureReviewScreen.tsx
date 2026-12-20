@@ -282,15 +282,20 @@ export function BotConfigureReviewScreen(
     const needsReview = (progress?.needsReview.length ?? 0) > 0;
     // Before the first send a vanished host already reads as outdated; after it, Retry waits.
     // A vanished link repair is explained with the other repairs below.
+    const repairs = botPendingRepairs(review, progress);
     const waitingFor =
       outdated || needsReview
         ? []
-        : missing.filter((key) => review.hosts.some((host) => host.key === key));
+        : missing.filter(
+            (key) =>
+              !repairs.some(
+                (repair) => installationKey(repair.environmentId, repair.botId) === key,
+              ),
+          );
     const done =
       progress?.complete === true ||
       (review.ready && review.hosts.length === 0 && review.deferred.length === 0);
     const remaining = progress ? botRemainingHosts(progress) : 0;
-    const repairs = botPendingRepairs(review, progress);
     const retryHint = (host: string) =>
       progress
         ? gt`${{ host }} is connected again. Retry to end its link.`

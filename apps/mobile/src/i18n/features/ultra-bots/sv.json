@@ -69,6 +69,7 @@
   "11844da873754be1": "When a request arrives",
   "11e7e31ea0d934a0": "All changes saved.",
   "124ea90af43b0333": "Offline · retry after it reconnects",
+  "1264d1baaf8c9b7d": "You cannot edit this Bot on this environment. Its value stays the same and it stays linked. Ask someone with access to end the link.",
   "127a2d9cace58b30": "Every run",
   "12b09e1880cb0b74": "Link not removed yet",
   "1327f20ad8a52cb1": "Provider default",
@@ -166,6 +167,7 @@
   "3443a67a8d3eb450": "Partial",
   "34705db0d68dac23": ["On event · ", ["event"], " (+", ["delay"], ")"],
   "356d195e957c47c5": [["host"], " no longer has this Bot."],
+  "36a7ab29983f40cf": "Needs update · link not ended",
   "36b0f9c2a48007da": "This Bot is no longer available. Review or discard your changes.",
   "374869393fbd0020": "Settle finished threads",
   "3766b5e631562b63": [["host"], " has not reported its current settings."],
@@ -205,6 +207,7 @@
   "40c927b726ff4a09": "Its links changed elsewhere since you reviewed",
   "41102d99f56c9987": "Only the selected environments change.",
   "4186b778525d3b19": "Tillgängliga färdigheter",
+  "41db015f528328ac": "Waiting for environments",
   "42398835b1273591": "Only this environment changes.",
   "42ccbf72ce4a877e": [["bot"], " · ", ["host"]],
   "42fd0e1a6681de6e": "Your changes were edited after this review. Review them again.",
@@ -273,6 +276,7 @@
   "5837ea4f6626dd11": "An environment changed its settings, links, permission or connection after this review was prepared. Nothing has been sent. Review again to compare your edits with the newest settings; your edits are kept.",
   "58d68925ad835d8d": "Agenter i dina trådar kan starta den här boten som ett verktyg. Svaret skickas tillbaka till tråden som frågade.",
   "58f8bb2067c88758": "The setting will be independent on each environment you write.",
+  "59487e94ed1194bd": "Not in this view. Its value stays the same and its link has not ended. Show it in Settings, then refresh the review to end its link in this save.",
   "5958a97273eeaae5": "En körning",
   "59ba6cfb6e7b8afd": "Recent results",
   "5a3d71811971cc24": "The selected environments have not reported their models yet.",
@@ -339,6 +343,7 @@
   "6961ca2e0621544d": "Beskriv valfri figur",
   "6aa48fea4593f2c0": [["count"], " min"],
   "6ab423696be33960": "Unknown environment",
+  "6b0dacef5f975669": "Nothing is sent until it is back.",
   "6b3d4217064fa954": ["Dagligen kl. ", ["time"]],
   "6b663395a9f6aeb5": "Ange ett namn och ett giltigt schema.",
   "6bb0ff4adaeac43f": [
@@ -450,6 +455,7 @@
   "844990522d4c4530": "Keep selected environments linked",
   "8461263e64d2df44": "Ultra event",
   "84944d77c0828191": "The selected environments differ. Enter minutes or choose Unlimited to use on all of them.",
+  "84a744e3ecf32ff3": "Not in view",
   "853812510a47ecb8": "Timed out",
   "85e8324ed0ed34f7": [["count"], " Bots"],
   "85f0a70e23df53cf": [
@@ -499,6 +505,7 @@
   "8da2cb2319c96a81": "Discard",
   "8dd2955e8740b26b": "Bots by environment",
   "8df1d16b2255e3a3": "Körningsläge",
+  "8e036ed6383dd088": "Nothing more is sent until it is back. Your saved progress is kept, and Retry continues the same changes then.",
   "8e946af2ec660847": "Sammanfogningsfönstret måste vara hela sekunder från 10 till 3600.",
   "8ea04b76fb8b5800": "Completed",
   "9006053953001c11": [["reason"], " · before the last edit"],
@@ -798,6 +805,7 @@
       }
     ]
   ],
+  "deb80fa82a2fa820": "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Tap Retry after it is updated.",
   "deee0e9781734029": "Moln · Valfri behörig värd",
   "df03f7f6d74a01bd": [["enabled"], " of ", ["total"], " enabled"],
   "df4edfdfa8fcaba4": "Stopped",
@@ -829,6 +837,7 @@
   "e7f5c5865b9603e3": "The selected environments differ. Choose one value for all of them.",
   "e845f17f3b7434e0": "Paused",
   "e87cf8c3e4e5e04f": "Running",
+  "e95a1184bab4acfb": "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Update it, then refresh the review to end its link in this save.",
   "e9ff4175bc35ef01": "Older runs are past retention.",
   "e9ffe314f6b766e7": [["host"], " must be updated before its link can be removed."],
   "ea3a603e41c6fba5": "Before you can save",
@@ -885,6 +894,10 @@
   "f9782d7afec52bae": [["host"], " · outside your selection"],
   "fa646cb6560e8858": "Could not run Bot",
   "faff64da030539bb": "Molnbotar är inte konfigurerade på den här värden. Byt till Lokalt eller pausa boten för att spara.",
+  "fb93edca71bf049f": [
+    ["host"],
+    " no longer shows this Bot here, or the environment filter hides it."
+  ],
   "fbe10344798995dc": "Endast på begäran",
   "fc6d2f608e615fb7": [
     ["field"],
