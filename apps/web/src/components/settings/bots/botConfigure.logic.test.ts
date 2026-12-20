@@ -456,7 +456,7 @@ describe("Configure save progress", () => {
     expect(canRetrySave(first)).toBe(true);
     // Replanning now would drop B's frozen operation, so only Retry or a deliberate discard remain.
     expect(canReviewAgain({ saving: false, progress: first })).toBe(false);
-    expect(discardSummary(review, first)).toEqual({
+    expect(discardSummary(first)).toEqual({
       applied: [key(envA)],
       unconfirmed: [key(envB)],
       linksLeft: [],
@@ -548,7 +548,7 @@ describe("Configure link repairs", () => {
     expect(missingBotReviewHosts(review, first, withoutC)).toEqual([key(envC)]);
     expect(canRetrySave(first)).toBe(true);
     expect(canReviewAgain({ saving: false, progress: first })).toBe(false);
-    expect(discardSummary(review, first)).toEqual({
+    expect(discardSummary(first)).toEqual({
       applied: [key(envA), key(envB)],
       unconfirmed: [],
       linksLeft: [key(envC)],
@@ -556,8 +556,24 @@ describe("Configure link repairs", () => {
 
     const back = fleet();
     expect(missingBotReviewHosts(review, first, back)).toEqual([]);
-    const retried = await saveBotConfiguration(review, back, send, ids(), first);
-    expect(sent.map((entry) => entry.split(":")[0])).toEqual([envA, envB, envC]);
+    const lost = await saveBotConfiguration(
+      review,
+      back,
+      async (patch) => {
+        await send(patch);
+        throw new Error("lost repair reply");
+      },
+      ids(),
+      first,
+    );
+    expect(discardSummary(lost)).toEqual({
+      applied: [key(envA), key(envB)],
+      unconfirmed: [key(envC)],
+      linksLeft: [],
+    });
+    const retried = await saveBotConfiguration(review, back, send, ids(), lost);
+    expect(sent.map((entry) => entry.split(":")[0])).toEqual([envA, envB, envC, envC]);
+    expect(sent[3]).toBe(sent[2]);
     expect(retried).toMatchObject({ complete: true, deferred: [] });
   });
 });

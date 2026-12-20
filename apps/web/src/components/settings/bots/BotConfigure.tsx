@@ -1419,7 +1419,7 @@ function ConfigureOutcome({
         : "text-warning-foreground";
   const needsReview = progress.needsReview.length > 0;
   const missing = missingBotReviewHosts(review, progress, hosts);
-  const leftBehind = discardSummary(review, progress);
+  const leftBehind = discardSummary(progress);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const list = (keys: readonly string[]) => keys.map(labelOf).join(", ");
   return (

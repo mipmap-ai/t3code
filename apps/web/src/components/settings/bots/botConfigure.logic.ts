@@ -766,21 +766,15 @@ export interface DiscardSummary {
 }
 
 /** What stays as it is if the rest of a partial save is discarded instead of retried. */
-export function discardSummary(
-  review: BotConfigurationReview,
-  progress: BotConfigurationProgress,
-): DiscardSummary {
-  const linksLeft = [
-    ...new Set(
-      progress.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
-    ),
-  ];
-  const settled = new Set([...progress.applied, ...progress.needsReview, ...linksLeft]);
-  return {
-    applied: progress.applied,
-    unconfirmed: review.hosts.map((host) => host.key).filter((key) => !settled.has(key)),
-    linksLeft,
-  };
+export function discardSummary(progress: BotConfigurationProgress): DiscardSummary {
+  // A repair stays deferred until acknowledged, even when its request may already have succeeded.
+  const unconfirmed = new Set(
+    progress.retry.map((patch) => installationKey(patch.environmentId, patch.input.botId)),
+  );
+  const linksLeft = progress.deferred
+    .map((repair) => installationKey(repair.environmentId, repair.botId))
+    .filter((key) => !unconfirmed.has(key));
+  return { applied: progress.applied, unconfirmed: [...unconfirmed], linksLeft };
 }
 
 /** A provider option's descriptor as any host offering the model describes it. */
