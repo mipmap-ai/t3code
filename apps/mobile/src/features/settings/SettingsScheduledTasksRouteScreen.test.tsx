@@ -298,10 +298,11 @@ vi.mock("../../state/queries", () => ({
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { FabSuppressionContext } from "../home/FabScrollContext";
-import { editDraft } from "./scheduledTaskDraft";
+import { editDraft, type ScheduledTaskDraft } from "./scheduledTaskDraft";
 import {
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
+  updateScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
 import {
   SettingsBotsRouteScreen,
@@ -1053,6 +1054,329 @@ describe("scheduled task batched edits", () => {
     expect(call?.input.schedule).not.toHaveProperty("maxDeliveryAgeMinutes");
     expect(call?.input.schedule).not.toHaveProperty("dedupe");
     expect(call?.input.schedule).not.toHaveProperty("filters");
+  });
+
+  it("keeps a nested trigger edit on its own trigger when the list is reordered, deleted from, or replaced underneath it", async () => {
+    const existingBot = {
+      id: "bot:existing",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const intervalTask: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-interval"),
+      botId: existingBot.id,
+      title: "Heartbeat",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 30 * 60_000 },
+      projectId: existingBot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: existingBot.modelSelection,
+      runtimeMode: existingBot.runtimeMode,
+      interactionMode: existingBot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const webhookTask: ScheduledTask = {
+      ...intervalTask,
+      id: ScheduledTaskId.make("trig-webhook"),
+      title: "Disk alert",
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      },
+      webhook: { path: "/hooks/trig-webhook", url: null, hasSecret: true },
+    };
+    const eventTask: ScheduledTask = {
+      ...intervalTask,
+      id: ScheduledTaskId.make("trig-event"),
+      title: "Ref watch",
+      schedule: {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "refs/heads/main",
+        cooldownSeconds: 120,
+        delaySeconds: 600,
+      },
+    };
+    mocks.bots = [existingBot];
+    mocks.tasks = [intervalTask, webhookTask, eventTask];
+    const renderRoute = (screen: ReactElement) =>
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <FabSuppressionContext value={acquireFabSuppression}>{screen}</FabSuppressionContext>
+          </RegistryContext.Provider>,
+        ),
+      );
+    const editTrigger = (title: string) => {
+      const target = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === `Edit ${title}`,
+      );
+      if (!target) throw new Error(`Missing Edit ${title} button`);
+      act(() => target.click());
+    };
+    const typeTriggerName = (value: string) => {
+      const nameInput = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Trigger name (optional)"]',
+      );
+      if (!nameInput) throw new Error("Missing Trigger name input");
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+        setter?.call(nameInput, value);
+        nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    const updateDraft = (update: (draft: ScheduledTaskDraft) => ScheduledTaskDraft) =>
+      act(() =>
+        updateScheduledTaskEditor(
+          (current) => (current ? { ...current, draft: update(current.draft) } : current),
+          null,
+        ),
+      );
+
+    renderRoute(<SettingsBotsRouteScreen />);
+    act(() => button("Edit").click());
+    renderRoute(<SettingsScheduledTaskEditRouteScreen />);
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+
+    // Opened at row 1; the list rotates underneath, so row 1 is now another trigger.
+    editTrigger("Disk alert");
+    updateDraft((draft) => {
+      const [first, ...rest] = draft.botTriggers ?? [];
+      return { ...draft, botTriggers: first ? [...rest, first] : rest };
+    });
+    expect(container.querySelector("h1")?.textContent).toBe("Edit trigger");
+    typeTriggerName("Low disk alert");
+    act(() => button("Done").click());
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+    const afterReorder = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
+    expect(afterReorder?.botTriggers?.map((entry) => [entry.id, entry.name, entry.dirty])).toEqual([
+      ["trig-webhook", "Low disk alert", true],
+      ["trig-event", "Ref watch", false],
+      ["trig-interval", "Heartbeat", false],
+    ]);
+
+    // Removed while its editor is open: Done neither revives it nor edits a neighbour.
+    editTrigger("Heartbeat");
+    updateDraft((draft) => ({
+      ...draft,
+      botTriggers: (draft.botTriggers ?? []).filter((entry) => entry.id !== "trig-interval"),
+      removedBotTriggerIds: [{ id: ScheduledTaskId.make("trig-interval"), title: "Heartbeat" }],
+    }));
+    typeTriggerName("Revived");
+    act(() => button("Done").click());
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Trigger",
+      "This trigger was removed while you were editing. Your changes were not applied.",
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("Edit Bot");
+    expect(container.textContent).not.toContain("Revived");
+    expect(
+      appAtomRegistry
+        .get(scheduledTaskEditorSessionAtom)
+        ?.current?.draft.botTriggers?.map((entry) => entry.id),
+    ).toEqual(["trig-webhook", "trig-event"]);
+
+    // Changed underneath its editor: Done refuses rather than overwriting the newer value.
+    editTrigger("Ref watch");
+    updateDraft((draft) => ({
+      ...draft,
+      botTriggers: (draft.botTriggers ?? []).map((entry) =>
+        entry.id === "trig-event" ? { ...entry, eventCooldownSeconds: "900", dirty: true } : entry,
+      ),
+    }));
+    mocks.alert.mockClear();
+    act(() => button("Done").click());
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Trigger",
+      "This trigger changed while you were editing. Your changes were not applied.",
+    );
+    updateDraft((draft) => ({
+      ...draft,
+      botTriggers: (draft.botTriggers ?? []).map((entry) =>
+        entry.id === "trig-event" ? { ...entry, eventCooldownSeconds: "120", dirty: false } : entry,
+      ),
+    }));
+
+    // Saving writes only the renamed trigger by ID and keeps its signature and the event untouched.
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.deleteTask).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: { id: "trig-interval" },
+    });
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        id: "trig-webhook",
+        requireExisting: true,
+        title: "Low disk alert",
+        schedule: { type: "webhook" },
+      }),
+    });
+
+    // A link swapping in another Bot closes the open trigger instead of applying it there.
+    editTrigger("Ref watch");
+    expect(container.querySelector("h1")?.textContent).toBe("Edit trigger");
+    const current = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+    if (!current) throw new Error("Missing editor");
+    act(() =>
+      startScheduledTaskEditor({
+        ...current,
+        draft: {
+          ...current.draft,
+          bot: null,
+          botDraftId: "bot:other",
+          botBaseline: null,
+          botTriggers: [],
+          removedBotTriggerIds: [],
+          title: "Other",
+        },
+      }),
+    );
+    expect(container.querySelector("h1")?.textContent).toBe("New Bot");
+    expect(container.textContent).not.toContain("Ref watch");
+  });
+
+  it("saves a Bot-only edit with zero trigger upserts across interval, once, fixed time, signed webhook and event triggers", async () => {
+    const existingBot = {
+      id: "bot:existing",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const base: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-interval"),
+      botId: existingBot.id,
+      title: "Heartbeat",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 30 * 60_000 },
+      projectId: existingBot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: existingBot.modelSelection,
+      runtimeMode: existingBot.runtimeMode,
+      interactionMode: existingBot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const triggers: ScheduledTask[] = [
+      base,
+      {
+        ...base,
+        id: ScheduledTaskId.make("trig-once"),
+        title: "Launch",
+        schedule: { type: "once", runAt: "2099-01-02T09:00:00.000Z" },
+      },
+      {
+        ...base,
+        id: ScheduledTaskId.make("trig-fixed"),
+        title: "Morning",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 3] },
+      },
+      {
+        ...base,
+        id: ScheduledTaskId.make("trig-webhook"),
+        title: "Disk alert",
+        schedule: {
+          type: "webhook",
+          signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+        },
+        webhook: { path: "/hooks/trig-webhook", url: null, hasSecret: true },
+      },
+      {
+        ...base,
+        id: ScheduledTaskId.make("trig-event"),
+        title: "Ref watch",
+        schedule: {
+          type: "event",
+          event: "git.remote_ref.updated",
+          ref: "refs/heads/main",
+          cooldownSeconds: 60,
+          delaySeconds: 600,
+        },
+      },
+    ];
+    mocks.bots = [existingBot];
+    mocks.tasks = triggers;
+    const renderRoute = (screen: ReactElement) =>
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <FabSuppressionContext value={acquireFabSuppression}>{screen}</FabSuppressionContext>
+          </RegistryContext.Provider>,
+        ),
+      );
+    renderRoute(<SettingsBotsRouteScreen />);
+    act(() => button("Edit").click());
+    renderRoute(<SettingsScheduledTaskEditRouteScreen />);
+
+    // Opening and applying each trigger untouched must not mark any of them for writing.
+    for (const task of triggers) {
+      const target = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === `Edit ${task.title}`,
+      );
+      if (!target) throw new Error(`Missing Edit ${task.title} button`);
+      act(() => target.click());
+      act(() => button("Done").click());
+    }
+    act(() =>
+      updateScheduledTaskEditor(
+        (current) =>
+          current
+            ? { ...current, draft: { ...current.draft, prompt: "Watch alerts closely." } }
+            : current,
+        null,
+      ),
+    );
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          type: "save",
+          bot: expect.objectContaining({ instructions: "Watch alerts closely." }),
+        }),
+      }),
+    );
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.deleteTask).not.toHaveBeenCalled();
   });
 
   it("retries a failed sibling trigger after a persisted once trigger's time has passed", async () => {

@@ -136,14 +136,15 @@ import {
   availableBotSkills,
   botRecapText,
   botTriggerDraftSignature,
-  commitBotTriggerList,
+  commitBotTriggerEdit,
   countInvalidBotTriggers,
   formatBotPartialSaveError,
   formatBotTriggerDetail,
   isBotFieldsDirty,
   normalizeFriendlyBotTrigger,
-  removeBotTriggerFromList,
+  removeBotTriggerEdit,
   toggleBotSkill,
+  type BotTriggerListEdit,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers";
 import { buildBotEditEditorState } from "./botSettingsNavigation";
@@ -708,6 +709,8 @@ function BotSkillSnapshotMount(props: {
 
 const NOOP_SUBSCRIBE = () => () => {};
 
+type EditingBotTrigger = { readonly isNew: boolean; readonly draft: BotTriggerDraft };
+
 function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly title: string }) {
   const gt = useGT();
   const {
@@ -720,20 +723,29 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
     setSaving,
     draftForEnvironment,
   } = useScheduledTaskEditor();
-  const [editingTrigger, setEditingTrigger] = useState<{
-    readonly index: number;
-    readonly draft: BotTriggerDraft;
-  } | null>(null);
+  const [openedTrigger, setOpenedTrigger] = useState<
+    (EditingBotTrigger & { readonly ownerKey: string }) | null
+  >(null);
   const [nestedTriggerDirty, setNestedTriggerDirty] = useState(false);
   const [standaloneTriggerDirty, setStandaloneTriggerDirty] = useState(false);
   const isFocused = useIsFocused();
   const draft = editor?.draft;
+  // A link that swaps the editor must not let an open trigger apply to the new Bot's list.
+  const triggerOwnerKey = editor
+    ? `${voiceOwnerKey}:${editor.environmentId}:${draft?.botDraftId ?? ""}`
+    : null;
+  const editingTrigger =
+    openedTrigger !== null && openedTrigger.ownerKey === triggerOwnerKey ? openedTrigger : null;
+  const setEditingTrigger = (next: EditingBotTrigger | null) =>
+    setOpenedTrigger(
+      next === null || triggerOwnerKey === null ? null : { ...next, ownerKey: triggerOwnerKey },
+    );
   const isBotOrTriggerEditor =
     draft?.bot !== undefined || Boolean(draft?.task?.botId || draft?.triggerBotId);
   useSuppressAndroidHomeFab(isFocused && isBotOrTriggerEditor);
   const title =
     editingTrigger !== null
-      ? editingTrigger.index < 0
+      ? editingTrigger.isNew
         ? gt`New trigger`
         : gt`Edit trigger`
       : draft?.bot !== undefined
@@ -842,11 +854,7 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
       guardBack={preventRemove}
     >
       <ScrollView
-        key={
-          editingTrigger === null
-            ? "bot-editor"
-            : `bot-trigger:${editingTrigger.index}:${editingTrigger.draft.id}`
-        }
+        key={editingTrigger === null ? "bot-editor" : `bot-trigger:${editingTrigger.draft.id}`}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         contentInsetAdjustmentBehavior="automatic"
@@ -990,10 +998,8 @@ function TaskForm({
   readonly saving: boolean;
   readonly setSaving: (saving: boolean) => void;
   readonly dictationPending: boolean;
-  readonly editingTrigger: { readonly index: number; readonly draft: BotTriggerDraft } | null;
-  readonly setEditingTrigger: (
-    next: { readonly index: number; readonly draft: BotTriggerDraft } | null,
-  ) => void;
+  readonly editingTrigger: EditingBotTrigger | null;
+  readonly setEditingTrigger: (next: EditingBotTrigger | null) => void;
   readonly onNestedTriggerDirtyChange: (dirty: boolean) => void;
   readonly onRequestCloseNestedTrigger: () => void;
   readonly onStandaloneTriggerDirtyChange: (dirty: boolean) => void;
@@ -1546,17 +1552,34 @@ function TaskForm({
   };
 
   if (isBot && editingTrigger !== null) {
+    // The list can change under an open editor; never retarget the edit to another row.
+    const finishTriggerEdit = (outcome: BotTriggerListEdit | null) => {
+      if (outcome === null) return;
+      onNestedTriggerDirtyChange(false);
+      setEditingTrigger(null);
+      if (outcome.conflict === "missing") {
+        Dialog.alert(
+          m(msg("Trigger")),
+          gt`This trigger was removed while you were editing. Your changes were not applied.`,
+        );
+      } else if (outcome.conflict === "changed") {
+        Dialog.alert(
+          m(msg("Trigger")),
+          gt`This trigger changed while you were editing. Your changes were not applied.`,
+        );
+      }
+    };
     const liveTriggerTask = editingTrigger.draft.persisted
       ? (tasks.data?.tasks.find((entry) => entry.id === editingTrigger.draft.id) ?? null)
       : null;
     return (
       <BotTriggerEditor
-        key={`${editingTrigger.index}:${editingTrigger.draft.id}`}
+        key={editingTrigger.draft.id}
         botName={draft.title}
         environmentLabel={environmentLabel}
         botEnabled={draft.enabled}
         isCloudBot={draft.cloudMode !== undefined}
-        isNew={editingTrigger.index < 0}
+        isNew={editingTrigger.isNew}
         initialDraft={editingTrigger.draft}
         liveTask={liveTriggerTask}
         timeZone={tasks.data?.timeZone}
@@ -1577,13 +1600,16 @@ function TaskForm({
           )
         }
         onApply={(updated) => {
-          onNestedTriggerDirtyChange(false);
+          let outcome: BotTriggerListEdit | null = null;
           setDraft((current) => {
-            const nextTriggers = commitBotTriggerList(
+            const edit = commitBotTriggerEdit(
               current.botTriggers ?? [],
-              editingTrigger.index,
+              current.removedBotTriggerIds ?? [],
+              { original: editingTrigger.draft, isNew: editingTrigger.isNew },
               updated,
             );
+            outcome = edit;
+            if (edit.conflict !== null) return current;
             const nextErrors = current.botTriggerErrors
               ? Object.fromEntries(
                   Object.entries(current.botTriggerErrors).filter(([id]) => id !== updated.id),
@@ -1591,41 +1617,43 @@ function TaskForm({
               : undefined;
             return {
               ...current,
-              botTriggers: nextTriggers,
+              botTriggers: edit.triggers,
               botSaveFailure: null,
               botTriggerErrors:
                 nextErrors && Object.keys(nextErrors).length > 0 ? nextErrors : undefined,
             };
           });
-          setEditingTrigger(null);
+          finishTriggerEdit(outcome);
         }}
         onCancel={onRequestCloseNestedTrigger}
         onRemove={
-          editingTrigger.index >= 0
-            ? () => {
-                onNestedTriggerDirtyChange(false);
+          editingTrigger.isNew
+            ? undefined
+            : () => {
+                let outcome: BotTriggerListEdit | null = null;
                 setDraft((current) => {
                   const fallbackTitle = resolveBotTriggerTitle(
                     editingTrigger.draft,
                     current.botTriggers ?? [],
                     { nowMs, timeZone: tasks.data?.timeZone, locale, resolve: m },
                   );
-                  const { triggers: nextTriggers, removed: nextRemoved } = removeBotTriggerFromList(
+                  const edit = removeBotTriggerEdit(
                     current.botTriggers ?? [],
                     current.removedBotTriggerIds ?? [],
-                    editingTrigger.index,
+                    editingTrigger.draft,
                     fallbackTitle,
                   );
+                  outcome = edit;
+                  if (edit.conflict !== null) return current;
                   return {
                     ...current,
-                    botTriggers: nextTriggers,
-                    removedBotTriggerIds: nextRemoved,
+                    botTriggers: edit.triggers,
+                    removedBotTriggerIds: edit.removed,
                     botSaveFailure: null,
                   };
                 });
-                setEditingTrigger(null);
+                finishTriggerEdit(outcome);
               }
-            : undefined
         }
       />
     );
@@ -1913,7 +1941,7 @@ function TaskForm({
                   disabled={saving}
                   onPress={() => {
                     onNestedTriggerDirtyChange(false);
-                    setEditingTrigger({ index, draft: trigger });
+                    setEditingTrigger({ isNew: false, draft: trigger });
                   }}
                   className={
                     index === 0
@@ -1963,7 +1991,7 @@ function TaskForm({
               onPress={() => {
                 onNestedTriggerDirtyChange(false);
                 setEditingTrigger({
-                  index: -1,
+                  isNew: true,
                   draft: createEmptyBotTriggerDraft(randomUUID, { nowMs }),
                 });
               }}

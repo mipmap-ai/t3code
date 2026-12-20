@@ -17,11 +17,11 @@ import {
 import {
   addBotSkill,
   applyBotSaveResult,
-  commitBotTriggerList,
+  commitBotTriggerEdit,
   countInvalidBotTriggers,
   isBotFieldsDirty,
   normalizeFriendlyBotTrigger,
-  removeBotTriggerFromList,
+  removeBotTriggerEdit,
   toggleBotSkill,
 } from "./botFormHelpers";
 import {
@@ -236,16 +236,26 @@ describe("bot editor trigger & skill helpers", () => {
       nowMs: Date.parse("2026-12-17T09:00:00Z"),
     });
     // Untouched commit keeps persisted trigger clean; edit marks it dirty.
-    expect(commitBotTriggerList([persisted], 0, { ...persisted })[0]?.dirty).toBe(false);
-    expect(commitBotTriggerList([persisted], 0, { ...persisted, name: "Updated" })[0]?.dirty).toBe(
-      true,
-    );
+    const opened = { original: persisted, isNew: false };
+    const untouched = commitBotTriggerEdit([persisted], [], opened, { ...persisted });
+    expect(untouched.conflict === null && untouched.triggers[0]?.dirty).toBe(false);
+    const renamed = commitBotTriggerEdit([persisted], [], opened, {
+      ...persisted,
+      name: "Updated",
+    });
+    expect(renamed.conflict === null && renamed.triggers[0]?.dirty).toBe(true);
 
     // Removing unsaved draft emits no server delete; removing persisted trigger records explicit removal.
-    expect(removeBotTriggerFromList([fresh], [], 0, "Every 30 minutes").removed).toEqual([]);
-    expect(removeBotTriggerFromList([persisted, fresh], [], 0, "Morning").removed).toEqual([
-      { id: "trig-1", title: "Morning" },
-    ]);
+    expect(removeBotTriggerEdit([fresh], [], fresh, "Every 30 minutes")).toMatchObject({
+      conflict: null,
+      triggers: [],
+      removed: [],
+    });
+    expect(removeBotTriggerEdit([persisted, fresh], [], persisted, "Morning")).toMatchObject({
+      conflict: null,
+      triggers: [fresh],
+      removed: [{ id: "trig-1", title: "Morning" }],
+    });
 
     // Draft change detection covers skills, cloudMode, triggers, and removals.
     const initialBotDraft = { ...base, bot: null, botTriggers: [persisted], skills: [] };
@@ -310,6 +320,175 @@ describe("bot editor trigger & skill helpers", () => {
     expect(afterPartial.botTriggers?.[1]).toMatchObject({ persisted: false, dirty: true });
     expect(afterPartial.botTriggerErrors?.[fresh.id]).toBe("Network timeout");
     expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
+  });
+
+  it("applies and removes nested trigger edits by stable ID, refusing reordered-away, deleted, or changed targets", () => {
+    const task = (
+      id: string,
+      title: string,
+      schedule: ScheduledTask["schedule"],
+    ): ScheduledTask => ({
+      id: ScheduledTaskId.make(id),
+      botId: "bot-1",
+      title,
+      prompt: "",
+      enabled: true,
+      schedule,
+      projectId: ProjectId.make("project"),
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      ...(schedule.type === "webhook"
+        ? { webhook: { path: `/hooks/${id}`, url: null, hasSecret: true } }
+        : {}),
+    });
+    const interval = taskToBotTriggerDraft(
+      task("t-interval", "Heartbeat", { type: "interval", everyMs: 30 * 60_000 }),
+    );
+    const once = taskToBotTriggerDraft(
+      task("t-once", "Once", { type: "once", runAt: "2027-01-02T09:00:00.000Z" }),
+    );
+    const fixed = taskToBotTriggerDraft(
+      task("t-fixed", "Morning", { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 3] }),
+    );
+    const signed = taskToBotTriggerDraft(
+      task("t-webhook", "Hook", {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      }),
+    );
+    const event = taskToBotTriggerDraft(
+      task("t-event", "Ref watch", {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "refs/heads/main",
+        cooldownSeconds: 120,
+        delaySeconds: 600,
+      }),
+    );
+    const list = [interval, once, fixed, signed, event];
+    const triggersOf = (edit: ReturnType<typeof commitBotTriggerEdit>) => {
+      if (edit.conflict !== null) throw new Error(`Unexpected ${edit.conflict} conflict`);
+      return edit.triggers;
+    };
+
+    // Opened at row 1, then the list is reordered: the edit still lands on the same trigger.
+    const reordered = [event, signed, fixed, once, interval];
+    const renamedOnce = triggersOf(
+      commitBotTriggerEdit(
+        reordered,
+        [],
+        { original: once, isNew: false },
+        {
+          ...once,
+          name: "Renamed",
+        },
+      ),
+    );
+    expect(renamedOnce.map((entry) => entry.id)).toEqual(reordered.map((entry) => entry.id));
+    expect(renamedOnce.find((entry) => entry.id === once.id)).toMatchObject({
+      name: "Renamed",
+      dirty: true,
+    });
+    expect(renamedOnce.find((entry) => entry.id === signed.id)).toBe(signed);
+
+    // A trigger deleted while its editor was open is neither revived nor redirected.
+    const withoutFixed = list.filter((entry) => entry.id !== fixed.id);
+    const removed = [{ id: fixed.id, title: "Morning" }];
+    expect(
+      commitBotTriggerEdit(
+        withoutFixed,
+        removed,
+        { original: fixed, isNew: false },
+        {
+          ...fixed,
+          name: "Late edit",
+        },
+      ),
+    ).toEqual({ conflict: "missing" });
+    expect(removeBotTriggerEdit(withoutFixed, removed, fixed, "Morning")).toEqual({
+      conflict: "missing",
+    });
+
+    // A trigger changed since its editor opened refuses both apply and remove.
+    const changedInterval = { ...interval, intervalAmount: "45", dirty: true };
+    const changedList = list.map((entry) => (entry.id === interval.id ? changedInterval : entry));
+    expect(
+      commitBotTriggerEdit(changedList, [], { original: interval, isNew: false }, interval),
+    ).toEqual({ conflict: "changed" });
+    expect(removeBotTriggerEdit(changedList, [], interval, "Heartbeat")).toEqual({
+      conflict: "changed",
+    });
+
+    // An edit can never be rekeyed onto another trigger, and a new trigger never replaces one.
+    expect(
+      commitBotTriggerEdit(
+        list,
+        [],
+        { original: interval, isNew: false },
+        {
+          ...interval,
+          id: signed.id,
+        },
+      ),
+    ).toEqual({ conflict: "changed" });
+    expect(commitBotTriggerEdit(list, [], { original: signed, isNew: true }, signed)).toEqual({
+      conflict: "changed",
+    });
+    const fresh = createEmptyBotTriggerDraft(() => "t-new", {
+      nowMs: Date.parse("2026-12-17T09:00:00Z"),
+    });
+    expect(
+      triggersOf(commitBotTriggerEdit(list, [], { original: fresh, isNew: true }, fresh)).at(-1),
+    ).toMatchObject({ id: "t-new", dirty: true });
+
+    // Opening and applying each kind untouched keeps it clean, so a Bot-only save sends nothing.
+    for (const trigger of list) {
+      const applied = triggersOf(
+        commitBotTriggerEdit(list, [], { original: trigger, isNew: false }, { ...trigger }),
+      );
+      expect(applied.find((entry) => entry.id === trigger.id)?.dirty).toBe(false);
+    }
+    expect(event).toMatchObject({
+      eventName: "git.remote_ref.updated",
+      eventRef: "refs/heads/main",
+      eventCooldownSeconds: "120",
+      eventDelayAmount: "10",
+      eventDelayUnit: "minutes",
+    });
+    expect(signed).toMatchObject({ signatureEnabled: true, hasStoredSecret: true });
+
+    // Each event-only field, including clearing it or setting zero, marks only that trigger dirty.
+    for (const change of [
+      { eventRef: "" },
+      { eventRef: "refs/heads/release" },
+      { eventCooldownSeconds: "" },
+      { eventCooldownSeconds: "60" },
+      { eventDelayAmount: "" },
+      { eventDelayAmount: "0" },
+      { eventDelayUnit: "hours" as const },
+      { eventName: "host.disk.low" as const },
+    ]) {
+      const applied = triggersOf(
+        commitBotTriggerEdit(list, [], { original: event, isNew: false }, { ...event, ...change }),
+      );
+      expect(applied.find((entry) => entry.id === event.id)).toMatchObject({
+        ...change,
+        dirty: true,
+      });
+      expect(applied.filter((entry) => entry.dirty).map((entry) => entry.id)).toEqual([event.id]);
+    }
   });
 
   it("omits untouched webhook fields, persists generated titles on partial save, skips clean past once triggers, and normalizes 360 min to 6 hours", () => {
