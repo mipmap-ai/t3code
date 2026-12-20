@@ -192,7 +192,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  width: min(100%, 432px);
+  /* Four square previews share vertical space with the portal and composer. */
+  width: min(100%, var(--chat-content-max-width), 100dvh);
   margin: 4px auto 8px;
   padding: 10px 12px 12px;
   border-radius: 16px;
@@ -249,7 +250,7 @@
 [data-bot-avatar-picker] > div img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 [data-bot-avatar-picker] label {
   cursor: pointer;
