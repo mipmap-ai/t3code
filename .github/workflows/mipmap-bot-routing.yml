@@ -10,7 +10,7 @@ on:
       - "packages/contracts/src/scheduledTask.ts"
       - ".github/workflows/mipmap-bot-routing.yml"
   push:
-    branches: [main]
+    branches: [main, ultra]
 
 permissions:
   contents: read
