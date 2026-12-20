@@ -11,7 +11,9 @@ Use the existing Ultra Code product and the [UltraMobile workspace](UltraMobile.
 
 ## Source and signing
 
-[Post-clone](ci_scripts/ci_post_clone.sh) installs the locked JavaScript dependencies and runs [Expo prebuild and CocoaPods](prepare.py) in a clean checkout. The workspace points at the generated projects under `apps/mobile/ios`. Open it after prebuild and pod installation to inspect the targets locally. Only the workspace and shared scheme are tracked. Expo’s app target identifier is checked against that scheme each time.
+[Post-clone](ci_scripts/ci_post_clone.sh) installs the locked JavaScript dependencies and runs [Expo prebuild and CocoaPods](prepare.py) in a clean checkout. The workspace points at the generated projects under `apps/mobile/ios`. Expo’s app target identifier is checked against the shared scheme each time.
+
+CocoaPods adds Clerk’s Swift packages to the generated project. Xcode Cloud requires their [lockfile](UltraMobile.xcworkspace/xcshareddata/swiftpm/Package.resolved) in the committed workspace. When those dependencies change, run `xcodebuild -resolvePackageDependencies -workspace UltraMobile.xcworkspace -scheme UltraMobile` from this directory after prebuild and pod installation. Review and commit the updated lockfile with the dependency change.
 
 [Target configuration](configure-project.cjs) sets automatic signing and the same version for Ultra and each extension. The app and extensions use Xcode Cloud signing. Do not add local provisioning profiles or signing keys. The [archive check](check_archive.py) requires the exact set of extensions, matching versions, the embedded JavaScript bundle and disabled Expo updates.
 
