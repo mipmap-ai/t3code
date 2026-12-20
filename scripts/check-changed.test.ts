@@ -530,28 +530,29 @@ it("invalidates the patcher verification digest when ignored check inputs, CI, o
   NodeChildProcess.execFileSync("git", ["add", ".gitignore"], { cwd: project.root, env });
   NodeChildProcess.execFileSync("git", ["commit", "-m", "gitignore"], { cwd: project.root, env });
 
-  const baseDigest = computePatcherVerificationDigest(project.root, env);
+  const localEnv = { ...env, CI: "" };
+  const baseDigest = computePatcherVerificationDigest(project.root, localEnv);
   write(".env.local", "VITE_CLERK_PUBLISHABLE_KEY=pk_test_1\n");
-  const envDigest = computePatcherVerificationDigest(project.root, env);
+  const envDigest = computePatcherVerificationDigest(project.root, localEnv);
   expect(envDigest).not.toBe(baseDigest);
 
   write(".env.local", "VITE_CLERK_PUBLISHABLE_KEY=pk_test_2\n");
-  const envEditedDigest = computePatcherVerificationDigest(project.root, env);
+  const envEditedDigest = computePatcherVerificationDigest(project.root, localEnv);
   expect(envEditedDigest).not.toBe(envDigest);
 
   const ciDigest = computePatcherVerificationDigest(project.root, { ...env, CI: "true" });
   expect(ciDigest).not.toBe(envEditedDigest);
 
   write("node_modules/.pnpm/lock.yaml", "lockfileVersion: '9.0'\n");
-  const lockDigest = computePatcherVerificationDigest(project.root, env);
+  const lockDigest = computePatcherVerificationDigest(project.root, localEnv);
   expect(lockDigest).not.toBe(envEditedDigest);
 
   // Declaration files are check inputs, except in build output, which a build running beside the checks rewrites.
   write("apps/web/dist/index.d.ts", "export {};\n");
   write("apps/desktop/dist-electron/main.d.ts", "export {};\n");
   write("native/apple-speech/build/speech.d.ts", "export {};\n");
-  expect(computePatcherVerificationDigest(project.root, env)).toBe(lockDigest);
+  expect(computePatcherVerificationDigest(project.root, localEnv)).toBe(lockDigest);
 
   write("apps/web/.generated/routes.d.ts", "export {};\n");
-  expect(computePatcherVerificationDigest(project.root, env)).not.toBe(lockDigest);
+  expect(computePatcherVerificationDigest(project.root, localEnv)).not.toBe(lockDigest);
 });

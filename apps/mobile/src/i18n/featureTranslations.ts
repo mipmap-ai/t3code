@@ -70,6 +70,21 @@ const MOBILE_FEATURE_CATALOGS: ReadonlyArray<MobileFeatureCatalogEntry> = [
     },
   },
   {
+    feature: "settle-when-done",
+    load: {
+      de: () => require("./features/settle-when-done/de.json"),
+      es: () => require("./features/settle-when-done/es.json"),
+      fr: () => require("./features/settle-when-done/fr.json"),
+      ja: () => require("./features/settle-when-done/ja.json"),
+      ko: () => require("./features/settle-when-done/ko.json"),
+      pl: () => require("./features/settle-when-done/pl.json"),
+      "pt-BR": () => require("./features/settle-when-done/pt-BR.json"),
+      ru: () => require("./features/settle-when-done/ru.json"),
+      sv: () => require("./features/settle-when-done/sv.json"),
+      zh: () => require("./features/settle-when-done/zh.json"),
+    },
+  },
+  {
     feature: "thread-favorites",
     load: {
       de: () => require("./features/thread-favorites/de.json"),
