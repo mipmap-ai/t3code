@@ -108,13 +108,14 @@ export function BotConfigureReviewScreen(
     const frozen = current.review;
     updateBotConfigure(logicalBotId, (entry) => (entry === current ? started : entry));
     if (readBotConfigureSession() !== started) return;
+    const previousProgress = current.progress ?? undefined;
     try {
       const next = await saveBotConfiguration(
         frozen,
         hosts,
         send,
         botConfigurationIds,
-        current.progress ?? undefined,
+        previousProgress,
       );
       updateBotConfigure(logicalBotId, (entry) => settleBotConfigureSave(entry, frozen, next));
     } catch (error) {
