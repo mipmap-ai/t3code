@@ -112,6 +112,7 @@ export function BotsFleetScreen(props: {
   const environmentMenu = useSettingsEnvironmentMenu();
   const editor = useBotEditorLaunch(props.onUserOpenEditor);
   const createMenu = useCreateBotMenu(fleet, (host) => editor.createBot(host));
+  const emptyCreateMenu = fleet.canCreateBot ? createMenu : null;
   const [selected, setSelected] = useState<{ window: string; index: number } | null>(null);
   const [filter, setFilter] = useState<BotDisplayStatus | null>(null);
   const [allSchedule, setAllSchedule] = useState(false);
@@ -149,36 +150,40 @@ export function BotsFleetScreen(props: {
         </Text>
       </SettingsSection>
     ) : view.bots.length === 0 && !firstLoad ? (
-      <SettingsSection title={gt`No Bots yet`}>
+      <SettingsSection title={fleet.canCreateBot ? gt`No Bots yet` : gt`Bots`}>
         <View className="gap-3 px-4 py-4">
           <Text className="text-base text-foreground-muted">
-            {gt`Create a Bot on one of your environments. Run activity appears after its first run.`}
+            {fleet.canCreateBot
+              ? gt`Create a Bot on one of your environments. Run activity appears after its first run.`
+              : gt`No Bots yet.`}
           </Text>
           {notes.map((note) => (
             <Text key={note} textRole="footnote" className="text-foreground-muted">
               {note}
             </Text>
           ))}
-          {createMenu && createMenu.items.length === 1 && "onPress" in createMenu.items[0]! ? (
+          {emptyCreateMenu &&
+          emptyCreateMenu.items.length === 1 &&
+          "onPress" in emptyCreateMenu.items[0]! ? (
             <Button
               tone="primary"
               icon="plus"
               label={gt`Create Bot`}
-              disabled={createMenu.items[0].disabled}
-              onPress={createMenu.items[0].onPress}
+              disabled={emptyCreateMenu.items[0].disabled}
+              onPress={emptyCreateMenu.items[0].onPress}
             />
-          ) : createMenu ? (
+          ) : emptyCreateMenu ? (
             <Menu
               accessible
               accessibilityRole="button"
               accessibilityLabel={gt`Create Bot`}
-              actions={createMenu.items.map((item) => ({
+              actions={emptyCreateMenu.items.map((item) => ({
                 id: item.id,
                 title: item.title ?? "",
                 ...("disabled" in item && item.disabled ? { attributes: { disabled: true } } : {}),
               }))}
               onPressAction={({ nativeEvent }) => {
-                const item = createMenu.items.find((entry) => entry.id === nativeEvent.event);
+                const item = emptyCreateMenu.items.find((entry) => entry.id === nativeEvent.event);
                 if (item && "onPress" in item) item.onPress();
               }}
             >

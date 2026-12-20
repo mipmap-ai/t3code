@@ -1,4 +1,5 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import { botFleetKey } from "@t3tools/client-runtime/bot-fleet";
 import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
@@ -63,6 +64,14 @@ export function useBotFleet() {
     resolveEnvironmentMachineKind(byId.get(environmentId)?.serverConfig ?? null);
   const hostConnected = (environmentId: EnvironmentId) =>
     byId.get(environmentId)?.connection.phase === "connected";
+  const hostOutdated = (environmentId: EnvironmentId) =>
+    needsBotHostUpdate(byId.get(environmentId)?.serverConfig?.environment.databaseMigration);
+  const creatableHosts = botCreatableEnvironmentIds(fleetEnvironments, commandable).flatMap(
+    (environmentId) => {
+      const environment = byId.get(environmentId);
+      return environment ? [environment] : [];
+    },
+  );
   return {
     view,
     catalogs,
@@ -71,14 +80,13 @@ export function useBotFleet() {
     hostLabel,
     hostKind,
     hostConnected,
+    /** Whether this host runs a server too old to change Bots. */
+    hostOutdated,
     /** Whether this host, in the Fleet scope, lets this client send Bot commands right now. */
     canCommandBots: (environmentId: EnvironmentId) => commandable.has(environmentId),
     /** Hosts a new Bot can be created on: connected, in scope and open to Bot commands. */
-    creatableHosts: botCreatableEnvironmentIds(fleetEnvironments, commandable).flatMap(
-      (environmentId) => {
-        const environment = byId.get(environmentId);
-        return environment ? [environment] : [];
-      },
-    ),
+    creatableHosts,
+    /** Whether New Bot has a host it can create on now, outdated hosts aside. */
+    canCreateBot: creatableHosts.some((environment) => !hostOutdated(environment.environmentId)),
   };
 }

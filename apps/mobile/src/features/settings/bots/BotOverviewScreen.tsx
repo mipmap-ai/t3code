@@ -51,9 +51,12 @@ import {
   botInstallationActions,
   botIssueSummary,
   botRunOutcomeLabels,
+  botRunTarget,
+  botRunTargets,
   isProblemOutcome,
   loadingHosts,
   primaryIssue,
+  type BotRunTarget,
 } from "./botFleetPresentation";
 import { BotMark, BotStatusLabel, useBotPalette, type BotPalette } from "./BotFleetVisuals";
 import { useBotEditorLaunch, type BotEditorHost } from "./useBotEditorLaunch";
@@ -159,12 +162,11 @@ function HealthCard(props: {
     : bot.paused
       ? gt`Paused`
       : gt`Idle`;
-  const runnable = bot.installations.filter(
-    (entry) =>
-      !entry.paused &&
-      fleet.hostConnected(entry.environmentId) &&
-      fleet.canCommandBots(entry.environmentId),
-  );
+  const runnable = botRunTargets(bot.installations, {
+    connected: fleet.hostConnected,
+    outdated: fleet.hostOutdated,
+    canCommand: fleet.canCommandBots,
+  });
   const [runOpen, setRunOpen] = useState(false);
   return (
     <SettingsSection>
@@ -247,22 +249,29 @@ function HealthCard(props: {
   );
 }
 
+/**
+ * Runs the Bot once on the exact installation picked when this opened. If that installation stops
+ * being runnable, Run stays off and says so until the user picks another; it never moves on its own.
+ */
 function RunOnce(props: {
   readonly installations: readonly BotInstallationHealth[];
   readonly hostLabel: (environmentId: EnvironmentId) => string;
   readonly onDone: () => void;
 }) {
   const gt = useGT();
-  const [hostIndex, setHostIndex] = useState(0);
+  const [pinned, setPinned] = useState<BotRunTarget | null>(() => {
+    const first = props.installations[0];
+    return first ? { environmentId: first.environmentId, botId: first.botId } : null;
+  });
   const [assignment, setAssignment] = useState("");
   const [busy, setBusy] = useState(false);
-  const target = props.installations[Math.min(hostIndex, props.installations.length - 1)];
+  const target = botRunTarget(props.installations, pinned);
   const allowed = useAtomValue(
     serverEnvironment.botCommand.permissionAtom(target?.environmentId ?? null),
   );
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
-  if (target === undefined) return null;
   const run = async () => {
+    if (target === undefined) return;
     setBusy(true);
     const result = await command({
       environmentId: target.environmentId,
@@ -277,9 +286,19 @@ function RunOnce(props: {
     setAssignment("");
     props.onDone();
   };
+  const choosing = props.installations.length > 1 || target === undefined;
   return (
     <View className="gap-3 rounded-xl border border-border-subtle p-3">
-      {props.installations.length > 1 ? (
+      {target === undefined ? (
+        <Text textRole="footnote" className="text-warning-foreground">
+          {pinned === null
+            ? gt`No environment can run this Bot right now.`
+            : props.installations.length > 0
+              ? gt`${{ host: props.hostLabel(pinned.environmentId) }} can no longer run this Bot. Choose another environment.`
+              : gt`${{ host: props.hostLabel(pinned.environmentId) }} can no longer run this Bot.`}
+        </Text>
+      ) : null}
+      {choosing && props.installations.length > 0 ? (
         <SegmentedControl
           variant="card"
           size="compact"
@@ -287,14 +306,17 @@ function RunOnce(props: {
             value: index,
             label: props.hostLabel(entry.environmentId),
           }))}
-          selected={hostIndex}
-          onSelect={setHostIndex}
+          selected={target === undefined ? -1 : props.installations.indexOf(target)}
+          onSelect={(index) => {
+            const entry = props.installations[index];
+            if (entry) setPinned({ environmentId: entry.environmentId, botId: entry.botId });
+          }}
         />
-      ) : (
+      ) : target !== undefined ? (
         <Text textRole="footnote" className="text-foreground-muted">
           {gt`Runs on ${{ host: props.hostLabel(target.environmentId) }}`}
         </Text>
-      )}
+      ) : null}
       <TextInput
         accessibilityLabel={gt`Optional assignment and context`}
         placeholder={gt`Optional assignment and context`}
@@ -319,7 +341,7 @@ function RunOnce(props: {
           icon="play.fill"
           label={gt`Run now`}
           loading={busy}
-          disabled={!allowed || busy}
+          disabled={target === undefined || !allowed || busy}
           onPress={() => void run()}
         />
       </View>

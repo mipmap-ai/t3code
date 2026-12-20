@@ -19,6 +19,8 @@ import {
   botInstallationActions,
   botIssueSummary,
   botManageRows,
+  botRunTarget,
+  botRunTargets,
   botStatusCounts,
   botsNeedingAttention,
   loadingHosts,
@@ -526,5 +528,75 @@ describe("Bot access", () => {
       history: true,
       notice: "outdated",
     });
+  });
+});
+
+describe("Run once target", () => {
+  const install = (environmentId: typeof mini, botId: string, paused = false) => ({
+    environmentId,
+    botId,
+    paused,
+  });
+  const reachable = new Set([mini, air, old]);
+  const granted = new Set([mini, air, old]);
+  const outdated = new Set<typeof mini>();
+  const access = {
+    connected: (id: typeof mini) => reachable.has(id),
+    outdated: (id: typeof mini) => outdated.has(id),
+    canCommand: (id: typeof mini) => granted.has(id),
+  };
+
+  it("offers only unpaused installations on connected, current hosts that grant Bot commands", () => {
+    const installations = [
+      install(mini, "deploy"),
+      install(air, "deploy-air"),
+      install(old, "deploy-old"),
+      install(mini, "paused", true),
+    ];
+    expect(botRunTargets(installations, access)).toEqual(installations.slice(0, 3));
+    expect(
+      botRunTargets(installations, { ...access, outdated: (id) => id === old }).map(
+        (entry) => entry.environmentId,
+      ),
+    ).toEqual([mini, air]);
+    expect(
+      botRunTargets(installations, { ...access, connected: (id) => id !== air }).map(
+        (entry) => entry.environmentId,
+      ),
+    ).toEqual([mini, old]);
+    expect(
+      botRunTargets(installations, { ...access, canCommand: (id) => id === mini }).map(
+        (entry) => entry.botId,
+      ),
+    ).toEqual(["deploy"]);
+  });
+
+  it("follows the pinned installation through a reorder and never falls back when it goes", () => {
+    const pinned = { environmentId: air, botId: "deploy-air" };
+    const first = [install(mini, "deploy"), install(air, "deploy-air")];
+    expect(botRunTarget(first, pinned)?.environmentId).toBe(air);
+    expect(botRunTarget([...first].reverse(), pinned)?.environmentId).toBe(air);
+
+    const revoked = botRunTargets(first, { ...access, canCommand: (id) => id !== air });
+    expect(botRunTarget(revoked, pinned)).toBeUndefined();
+    const disconnected = botRunTargets(first, { ...access, connected: (id) => id !== air });
+    expect(botRunTarget(disconnected, pinned)).toBeUndefined();
+    const paused = botRunTargets(
+      [install(mini, "deploy"), install(air, "deploy-air", true)],
+      access,
+    );
+    expect(botRunTarget(paused, pinned)).toBeUndefined();
+    expect(botRunTarget([install(mini, "deploy"), install(air, "other")], pinned)).toBeUndefined();
+    expect(botRunTarget(first, null)).toBeUndefined();
+  });
+
+  it("runs on the same installation when it returns, or on the one the user picks again", () => {
+    const pinned = { environmentId: air, botId: "deploy-air" };
+    const back = [install(old, "deploy-old"), install(air, "deploy-air"), install(mini, "deploy")];
+    expect(botRunTarget(back, pinned)).toEqual(install(air, "deploy-air"));
+    const picked = back[0]!;
+    expect(
+      botRunTarget(back, { environmentId: picked.environmentId, botId: picked.botId }),
+    ).toEqual(install(old, "deploy-old"));
   });
 });

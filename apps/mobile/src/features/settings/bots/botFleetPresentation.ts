@@ -2,6 +2,7 @@ import type { BotFleetHost, BotFleetView } from "@t3tools/client-runtime/bot-fle
 import type {
   BotHealthIssue,
   BotHealthState,
+  BotInstallationHealth,
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
 import type {
@@ -189,6 +190,48 @@ export function botInstallationActions(access: BotInstallationAccess) {
           ? ("denied" as const)
           : null,
   };
+}
+
+/** One exact installation: the host and that host's Bot. */
+export interface BotRunTarget {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+}
+
+type BotRunCandidate = Pick<BotInstallationHealth, "environmentId" | "botId" | "paused">;
+
+export interface BotRunTargetAccess {
+  readonly connected: (environmentId: EnvironmentId) => boolean;
+  readonly outdated: (environmentId: EnvironmentId) => boolean;
+  readonly canCommand: (environmentId: EnvironmentId) => boolean;
+}
+
+/** Installations Run once can start: not paused, on a connected, current host that grants Bot commands. */
+export function botRunTargets<Installation extends BotRunCandidate>(
+  installations: readonly Installation[],
+  access: BotRunTargetAccess,
+): readonly Installation[] {
+  return installations.filter(
+    (entry) =>
+      !entry.paused &&
+      access.connected(entry.environmentId) &&
+      !access.outdated(entry.environmentId) &&
+      access.canCommand(entry.environmentId),
+  );
+}
+
+/**
+ * The installation a pinned Run once target still names, matched exactly by host and Bot. When it
+ * is gone there is no fallback: the caller shows it unavailable until the user picks again.
+ */
+export function botRunTarget<Installation extends BotRunCandidate>(
+  targets: readonly Installation[],
+  pinned: BotRunTarget | null,
+): Installation | undefined {
+  if (pinned === null) return undefined;
+  return targets.find(
+    (entry) => entry.environmentId === pinned.environmentId && entry.botId === pinned.botId,
+  );
 }
 
 export function loadingHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {

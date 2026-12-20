@@ -157,7 +157,9 @@ export function BotsManageScreen() {
                     ? gt`No matching Bots.`
                     : view.hosts.length === 0
                       ? gt`Connect an environment to view and create Bots.`
-                      : gt`No Bots yet. Use New Bot to create one.`}
+                      : fleet.canCreateBot
+                        ? gt`No Bots yet. Use New Bot to create one.`
+                        : gt`No Bots yet.`}
               </Text>
               {filtered ? (
                 <Button
