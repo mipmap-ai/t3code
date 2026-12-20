@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 
 import {
   ForwardCompatibleArray,
+  ForwardCompatibleNullable,
   IsoDateTime,
   ProjectId,
   TrimmedNonEmptyString,
@@ -108,18 +109,21 @@ export const BotFleetBot = Schema.Struct({
   queued: Count,
   totals: BotFleetCounts,
   buckets: ForwardCompatibleArray(BotFleetBucket),
-  /** Latest evidence within retention, regardless of window. Null when none is recorded. */
-  latest: Schema.NullOr(BotFleetRunEvidence),
-  lastCompleted: Schema.NullOr(BotFleetRunEvidence),
-  /** Latest failed, timed-out, interrupted or never-started execution. */
-  lastProblem: Schema.NullOr(BotFleetRunEvidence),
   /**
-   * The newest completed, failed, timed-out or never-started execution of each trigger within
-   * retention, with a null trigger for direct runs. Absent from older hosts, and when a Bot has
-   * more triggers than one read carries; the per-Bot slots apply then.
+   * Latest evidence within retention, regardless of window. Null when none is recorded, or when
+   * this client cannot read it (a newer outcome or kind); the rest of the Bot still decodes.
+   */
+  latest: ForwardCompatibleNullable(BotFleetRunEvidence),
+  lastCompleted: ForwardCompatibleNullable(BotFleetRunEvidence),
+  /** Latest failed, timed-out or never-started execution; interruptions never replace it. */
+  lastProblem: ForwardCompatibleNullable(BotFleetRunEvidence),
+  /**
+   * The newest completed, failed, timed-out or never-started execution of each current enabled
+   * trigger within retention, with a null trigger for direct runs. Absent from older hosts, and
+   * when a Bot has more enabled triggers than one read carries; the per-Bot slots apply then.
    */
   latestByTrigger: Schema.optionalKey(ForwardCompatibleArray(BotFleetRunEvidence)),
-  lastDispatchProblem: Schema.NullOr(BotFleetDispatchEvidence),
+  lastDispatchProblem: ForwardCompatibleNullable(BotFleetDispatchEvidence),
   fieldLinks: ForwardCompatibleArray(UltraBotFieldLink),
 });
 export type BotFleetBot = typeof BotFleetBot.Type;

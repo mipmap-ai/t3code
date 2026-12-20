@@ -13,6 +13,7 @@ import {
   type BotFleetRunEvidence,
   type BotFleetRunOutcome,
   type ModelSelection,
+  type ProviderOptionSelection,
   type ServerProvider,
   type UltraBot,
   ForwardCompatibleArray,
@@ -27,6 +28,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
+import { modelCatalogSwitchedByOptions } from "../mcp/OrchestratorMcpService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
@@ -41,10 +43,14 @@ import { BOT_TELEMETRY_RETENTION_DAYS } from "./BotTelemetry.ts";
 const MAX_FLEET_BOTS = 500;
 const RUN_FACT = "bot.run.terminal";
 const DISPATCH_FACTS = ["bot.run.refused", "bot.run.dispatch_failed"] as const;
-const PROBLEM_OUTCOMES = ["failed", "timed_out", "interrupted", "never_started"];
 /** Interrupted and cancelled runs were stopped, not decided; they neither raise nor clear. */
 const DECISIVE_OUTCOMES = ["completed", "failed", "timed_out", "never_started"];
-/** A Bot with more triggers than this omits `latestByTrigger` rather than send a partial list. */
+/** Without interruptions, so a later stop never hides the failure clients fall back to. */
+const PROBLEM_OUTCOMES = ["failed", "timed_out", "never_started"];
+/**
+ * A Bot with more enabled triggers than this omits `latestByTrigger` rather than send a partial
+ * list. Deleted and disabled triggers never count toward it.
+ */
 export const MAX_TRIGGER_EVIDENCE = 64;
 const QUEUED_STATUSES = new Set(["preparing", "queued"]);
 const ACTIVE_STATUSES = new Set(["starting", "running", "waiting"]);
@@ -158,21 +164,22 @@ function dispatchEvidence(row: EvidenceRow): BotFleetDispatchEvidence {
   };
 }
 
-/** The destination's own instance for a requested model; never another host's instance id. */
+/**
+ * The destination's own instance for a requested model; never another host's instance id. With a
+ * driver, a disabled instance gives way to an enabled one of that driver.
+ */
 export function resolveModelInstance(
   providers: ReadonlyArray<ServerProvider>,
   live: ModelSelection,
   requested: BotConfigPatchModelSelection,
 ): ServerProvider | undefined {
-  const exact = providers.find(
-    (provider) =>
-      provider.instanceId === requested.instanceId &&
-      (requested.driver === undefined || provider.driver === requested.driver),
-  );
-  if (exact !== undefined) return exact;
-  if (requested.driver === undefined) return undefined;
+  const usable = (provider: ServerProvider | undefined) =>
+    provider !== undefined && provider.driver === requested.driver && provider.enabled;
+  const exact = providers.find((provider) => provider.instanceId === requested.instanceId);
+  if (requested.driver === undefined) return exact;
+  if (usable(exact)) return exact;
   const current = providers.find((provider) => provider.instanceId === live.instanceId);
-  if (current?.driver === requested.driver) return current;
+  if (usable(current)) return current;
   return providers
     .filter((provider) => provider.driver === requested.driver && provider.enabled)
     .sort(
@@ -181,6 +188,48 @@ export function resolveModelInstance(
           Number(left.instanceId === String(requested.driver)) ||
         (left.instanceId < right.instanceId ? -1 : left.instanceId > right.instanceId ? 1 : 0),
     )[0];
+}
+
+/** Why `model` with `options` cannot run on `provider`, or undefined when it can. */
+export function modelSelectionProblem(
+  provider: ServerProvider,
+  model: string,
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+): string | undefined {
+  const lowered = model.toLowerCase();
+  const listed =
+    provider.models.find((candidate) => candidate.slug === model) ??
+    provider.models.find((candidate) =>
+      candidate.aliases?.some((alias) => alias.toLowerCase() === lowered),
+    );
+  const catalog = listed ?? modelCatalogSwitchedByOptions(provider, model, options);
+  if (catalog === undefined) {
+    // An empty, incomplete or retained catalog, or a folder's own models, may lack a model the
+    // provider still runs; those reach the provider, which decides.
+    const open =
+      provider.models.length === 0 ||
+      provider.modelsIncomplete === true ||
+      provider.modelsRetained === true ||
+      provider.workspaceSnapshots?.some((snapshot) =>
+        snapshot.models?.some((candidate) => candidate.slug === model),
+      ) === true;
+    return open ? undefined : `${model} is not available on this host.`;
+  }
+  const descriptors = catalog.capabilities?.optionDescriptors;
+  if (descriptors === undefined) return undefined;
+  const seen = new Set<string>();
+  for (const option of options ?? []) {
+    const descriptor = descriptors.find((candidate) => candidate.id === option.id);
+    const valid =
+      !seen.has(option.id) &&
+      descriptor !== undefined &&
+      (descriptor.type === "boolean"
+        ? typeof option.value === "boolean"
+        : descriptor.options.some((choice) => choice.id === option.value));
+    seen.add(option.id);
+    if (!valid) return `Option ${option.id} is not available for ${model} on this host.`;
+  }
+  return undefined;
 }
 
 export const makeBotFleet = Effect.gen(function* () {
@@ -278,29 +327,34 @@ export const makeBotFleet = Effect.gen(function* () {
             )),
             ...(yield* latestOf("dispatch", sql`x.kind IN ${sql.in(DISPATCH_FACTS)}`)),
           ];
-          // Newest decisive run per (Bot, trigger) in one pass over (bot_id, kind, occurred_at).
-          // One row past the cap marks a Bot whose list would be partial.
-          const triggers = yield* sql<RunRow>`
-          SELECT botId, executionId, occurredAt, triggerId, configRevision, outcome, origin
-          FROM (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY botId ORDER BY triggerId) AS position
-            FROM (
-              SELECT e.bot_id AS botId, e.execution_id AS executionId,
-                e.occurred_at AS occurredAt, e.trigger_id AS triggerId,
-                e.config_revision AS configRevision,
-                json_extract(e.payload_json, '$.outcome') AS outcome,
-                json_extract(e.payload_json, '$.origin') AS origin,
-                ROW_NUMBER() OVER (
-                  PARTITION BY e.bot_id, e.trigger_id
-                  ORDER BY e.occurred_at DESC, e.event_id DESC) AS newest
-              FROM (SELECT id FROM ultra_bots ORDER BY id LIMIT ${MAX_FLEET_BOTS}) b
-              JOIN ultra_bot_telemetry_events e ON e.bot_id = b.id AND e.kind = ${RUN_FACT}
-              WHERE json_extract(e.payload_json, '$.outcome') IN ${sql.in(DECISIVE_OUTCOMES)}
+          // The direct slot and each current enabled trigger, one row past the cap marking a Bot
+          // whose list would be partial; then one probe on (bot_id, kind, occurred_at) per slot.
+          const triggers = yield* sql<RunRow & { readonly slotTriggerId: string | null }>`
+          WITH b AS (SELECT id FROM ultra_bots ORDER BY id LIMIT ${MAX_FLEET_BOTS}),
+          slots AS (
+            SELECT id AS botId, NULL AS triggerId FROM b
+            UNION ALL
+            SELECT botId, triggerId FROM (
+              SELECT s.bot_id AS botId, s.task_id AS triggerId,
+                ROW_NUMBER() OVER (PARTITION BY s.bot_id ORDER BY s.task_id) AS position
+              FROM scheduled_tasks s JOIN b ON b.id = s.bot_id
+              WHERE s.enabled = 1
             )
-            WHERE newest = 1
+            WHERE position <= ${MAX_TRIGGER_EVIDENCE + 1}
           )
-          WHERE position <= ${MAX_TRIGGER_EVIDENCE + 1}
-          ORDER BY botId, position`;
+          SELECT t.botId, t.triggerId AS slotTriggerId, e.execution_id AS executionId,
+            e.occurred_at AS occurredAt, e.trigger_id AS triggerId,
+            e.config_revision AS configRevision,
+            json_extract(e.payload_json, '$.outcome') AS outcome,
+            json_extract(e.payload_json, '$.origin') AS origin
+          FROM slots t
+          LEFT JOIN ultra_bot_telemetry_events e ON e.event_id = (
+            SELECT x.event_id FROM ultra_bot_telemetry_events x
+            WHERE x.bot_id = t.botId AND x.kind = ${RUN_FACT} AND x.occurred_at >= ${retainedSince}
+              AND x.trigger_id IS t.triggerId
+              AND json_extract(x.payload_json, '$.outcome') IN ${sql.in(DECISIVE_OUTCOMES)}
+            ORDER BY x.occurred_at DESC, x.event_id DESC LIMIT 1)
+          ORDER BY t.botId, t.triggerId`;
           // Unrecorded requests only, on the partial index the telemetry sweep uses.
           const live = yield* sql<{ botId: string; status: string | null; requestedAt: string }>`
           SELECT b.bot_id AS botId, r.status, b.requested_at AS requestedAt
@@ -361,11 +415,13 @@ export const makeBotFleet = Effect.gen(function* () {
         evidenceByBot.set(row.botId, slots);
       }
 
-      const triggersByBot = new Map<string, RunRow[]>();
+      const triggersByBot = new Map<string, { enabled: number; runs: BotFleetRunEvidence[] }>();
       for (const row of triggers) {
-        const rows = triggersByBot.get(row.botId) ?? [];
-        rows.push(row);
-        triggersByBot.set(row.botId, rows);
+        const entry = triggersByBot.get(row.botId) ?? { enabled: 0, runs: [] };
+        if (row.slotTriggerId !== null) entry.enabled += 1;
+        const run = runEvidence(row);
+        if (run !== null) entry.runs.push(run);
+        triggersByBot.set(row.botId, entry);
       }
 
       const fleetBots: BotFleetBot[] = [];
@@ -376,7 +432,7 @@ export const makeBotFleet = Effect.gen(function* () {
           return row === undefined ? null : runEvidence(row);
         };
         const dispatchRow = slots?.get("dispatch");
-        const triggerRows = triggersByBot.get(bot.botId) ?? [];
+        const triggerEvidence = triggersByBot.get(bot.botId) ?? { enabled: 0, runs: [] };
         const liveCounts = liveByBot.get(bot.botId);
         fleetBots.push({
           botId: bot.botId,
@@ -392,9 +448,9 @@ export const makeBotFleet = Effect.gen(function* () {
           latest: slot("latest"),
           lastCompleted: slot("completed"),
           lastProblem: slot("problem"),
-          ...(triggerRows.length > MAX_TRIGGER_EVIDENCE
+          ...(triggerEvidence.enabled > MAX_TRIGGER_EVIDENCE
             ? {}
-            : { latestByTrigger: triggerRows.flatMap((row) => runEvidence(row) ?? []) }),
+            : { latestByTrigger: triggerEvidence.runs }),
           lastDispatchProblem: dispatchRow === undefined ? null : dispatchEvidence(dispatchRow),
           fieldLinks: yield* decodeFieldLinks(bot.fieldLinks),
         });
@@ -454,18 +510,11 @@ export const makeBotFleet = Effect.gen(function* () {
         message: `This host has no enabled ${modelSelection.driver ?? modelSelection.instanceId} provider.`,
         field: "modelSelection",
       });
-    const model = target.models.find((candidate) => candidate.slug === modelSelection.model);
-    const known = new Set(
-      (model?.capabilities?.optionDescriptors ?? []).map((descriptor) => descriptor.id),
-    );
-    const unknown =
-      model === undefined
-        ? undefined
-        : modelSelection.options?.find((option) => !known.has(option.id));
-    if (unknown !== undefined)
+    const problem = modelSelectionProblem(target, modelSelection.model, modelSelection.options);
+    if (problem !== undefined)
       return yield* new BotPatchRejected({
         reason: "model_unavailable",
-        message: `Option ${unknown.id} is not available for ${modelSelection.model} on this host.`,
+        message: problem,
         field: "modelSelection",
       });
     return {

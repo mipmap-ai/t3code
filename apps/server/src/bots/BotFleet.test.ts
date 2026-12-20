@@ -32,7 +32,12 @@ const NOW = "2026-12-20T12:00:00.000Z";
 const PROJECT_A = ProjectId.make("project-a");
 const PROJECT_B = ProjectId.make("project-b");
 
-const provider = (instanceId: string, driver: string, enabled = true) =>
+const provider = (
+  instanceId: string,
+  driver: string,
+  enabled = true,
+  extra: Partial<Record<keyof ServerProvider, unknown>> = {},
+) =>
   ({
     instanceId: ProviderInstanceId.make(instanceId),
     driver,
@@ -40,15 +45,35 @@ const provider = (instanceId: string, driver: string, enabled = true) =>
     models: [
       {
         slug: "model-1",
-        capabilities: { optionDescriptors: [{ id: "effort", type: "select", options: [] }] },
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              type: "select",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+            { id: "fast", type: "boolean" },
+          ],
+        },
       },
+      { slug: "my-custom", isCustom: true, capabilities: null },
     ],
+    ...extra,
   }) as unknown as ServerProvider;
 
 const PROVIDERS = [
   provider("codex", "codex"),
   provider("claude-home", "claudeAgent"),
   provider("claudeAgent", "claudeAgent"),
+  provider("claude-off", "claudeAgent", false),
+  provider("opencode", "opencode", true, { modelsIncomplete: true }),
+  provider("pi", "pi", true, {
+    workspaceSnapshots: [{ cwd: "/work", models: [{ slug: "folder-model" }] }],
+  }),
 ];
 
 function makeBot(id: string, overrides: Partial<UltraBot> = {}): UltraBot {
@@ -378,6 +403,106 @@ it.layer(layer)("BotFleet patch", (it) => {
     }),
   );
 
+  it.effect("checks option values and models against what the destination offers", () =>
+    Effect.gen(function* () {
+      const { bots, save, patch } = yield* setup;
+      yield* save(makeBot("options"));
+      const selection = (
+        instanceId: string,
+        model: string,
+        options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }>,
+      ) => ({
+        set: {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make(instanceId),
+            model,
+            ...(options === undefined ? {} : { options }),
+          },
+        },
+      });
+      const rejected = { status: "rejected", reason: "model_unavailable", field: "modelSelection" };
+      for (const options of [
+        [{ id: "effort", value: "extreme" }],
+        [{ id: "effort", value: true }],
+        [{ id: "fast", value: "yes" }],
+        [
+          { id: "fast", value: true },
+          { id: "fast", value: false },
+        ],
+      ]) {
+        expect(
+          yield* patch({
+            botId: "options",
+            expectedRevision: 1,
+            ...selection("codex", "model-1", options),
+          }),
+        ).toMatchObject(rejected);
+      }
+      // A complete catalog restricts its models; custom ones are part of it.
+      expect(
+        yield* patch({ botId: "options", expectedRevision: 1, ...selection("codex", "unknown") }),
+      ).toMatchObject(rejected);
+      expect((yield* bots.load("options")).identity.configRevision).toBe(1);
+
+      let revision = 1;
+      for (const accepted of [
+        selection("codex", "model-1", [
+          { id: "effort", value: "low" },
+          { id: "fast", value: true },
+        ]),
+        selection("codex", "my-custom"),
+        // An incomplete catalog or a folder's own models may lack what the provider still runs.
+        selection("opencode", "gateway-model"),
+        selection("pi", "folder-model"),
+      ]) {
+        applied(yield* patch({ botId: "options", expectedRevision: revision++, ...accepted }));
+      }
+      expect((yield* bots.load("options")).bot.modelSelection).toEqual({
+        instanceId: "pi",
+        model: "folder-model",
+      });
+    }),
+  );
+
+  it.effect("moves a Bot off a disabled instance to an enabled one of the same driver", () =>
+    Effect.gen(function* () {
+      const { bots, save, patch } = yield* setup;
+      yield* save(
+        makeBot("disabled", {
+          modelSelection: { instanceId: ProviderInstanceId.make("claude-off"), model: "model-1" },
+        }),
+      );
+      for (const instanceId of ["claude-elsewhere", "claude-off"]) {
+        const { identity } = yield* bots.load("disabled");
+        applied(
+          yield* patch({
+            botId: "disabled",
+            expectedRevision: identity.configRevision!,
+            set: {
+              modelSelection: {
+                instanceId: ProviderInstanceId.make(instanceId),
+                driver: "claudeAgent" as never,
+                model: "model-1",
+                options: [{ id: "effort", value: instanceId === "claude-off" ? "low" : "high" }],
+              },
+            },
+          }),
+        );
+        expect((yield* bots.load("disabled")).bot.modelSelection.instanceId).toBe("claudeAgent");
+      }
+      // Without a driver the named instance is the only candidate, and it is off.
+      expect(
+        yield* patch({
+          botId: "disabled",
+          expectedRevision: (yield* bots.load("disabled")).identity.configRevision!,
+          set: {
+            modelSelection: { instanceId: ProviderInstanceId.make("claude-off"), model: "model-1" },
+          },
+        }),
+      ).toMatchObject({ status: "rejected", reason: "model_unavailable" });
+    }),
+  );
+
   it.effect("validates on the destination and enforces the caller's grant", () =>
     Effect.gen(function* () {
       const { bots, fleet, save, patch } = yield* setup;
@@ -483,6 +608,13 @@ const terminal = (
     VALUES (${eventId}, 1, ${kind}, ${occurredAt}, ${occurredAt}, ${botId}, ${botId}, 1,
       ${triggerId}, ${eventId}, ${JSON.stringify(payload)})`;
 
+const trigger = (sql: SqlClient.SqlClient, taskId: string, botId: string, enabled = true) =>
+  sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id,
+      workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, created_by,
+      creation_source, created_at, updated_at, last_run_status, run_count, bot_id)
+    VALUES (${taskId}, ${taskId}, '', ${enabled ? 1 : 0}, '{}', ${PROJECT_A}, '{}', '{}',
+      'approval-required', 'plan', 'user', 'user', ${NOW}, ${NOW}, 'idle', 0, ${botId})`;
+
 it.layer(layer)("BotFleet read", (it) => {
   it.effect("counts each execution once per bucket and keeps zero-run Bots", () =>
     Effect.gen(function* () {
@@ -581,6 +713,8 @@ it.layer(layer)("BotFleet read", (it) => {
       const { fleet, save } = yield* setup;
       const sql = yield* SqlClient.SqlClient;
       yield* save(makeBot("multi"));
+      yield* Effect.forEach(["a", "b", "c", "d", "z"], (id) => trigger(sql, id, "multi"));
+      yield* trigger(sql, "off", "multi", false);
       const run = (eventId: string, at: string, outcome: string, triggerId: string | null) =>
         terminal(
           sql,
@@ -607,6 +741,9 @@ it.layer(layer)("BotFleet read", (it) => {
       yield* run("x1", "07:00", "completed", null);
       yield* run("x2", "07:30", "never_started", null);
       yield* run("x3", "11:50", "rolled_back", null);
+      // Disabled and deleted triggers keep their counts but no per-trigger evidence.
+      yield* run("o1", "11:55", "failed", "off");
+      yield* run("g1", "11:56", "failed", "gone");
 
       const result = yield* fleet.read({ version: 1, window: "24h" });
       expect(yield* decodeFleetResult(result)).toEqual(result);
@@ -620,32 +757,63 @@ it.layer(layer)("BotFleet read", (it) => {
         ["c", "c1", "completed"],
         ["d", "d2", "completed"],
       ]);
-      // The per-Bot slots are unchanged for clients that predate per-trigger evidence.
+      expect(multi?.totals.failed).toBe(4);
+      // The per-Bot slots stay for clients that predate per-trigger evidence; a later
+      // interruption never replaces the last problem they fall back to.
       expect(multi).toMatchObject({
-        latest: { executionId: "x3" },
+        latest: { executionId: "g1" },
         lastCompleted: { executionId: "c1" },
-        lastProblem: { executionId: "z1", outcome: "interrupted" },
+        lastProblem: { executionId: "g1", outcome: "failed" },
       });
+
+      // Deleted and disabled triggers never fill the cap.
+      const triggerIds = (count: number) =>
+        Array.from({ length: count }, (_, index) => `trigger-${String(index).padStart(3, "0")}`);
+      const crowd = (botId: string, ids: ReadonlyArray<string>, enabled = true) =>
+        Effect.forEach(ids, (triggerId, index) =>
+          Effect.andThen(
+            triggerId.startsWith("gone")
+              ? Effect.void
+              : trigger(sql, `${botId}-${triggerId}`, botId, enabled),
+            terminal(
+              sql,
+              `${botId}-run-${triggerId}`,
+              botId,
+              `2026-12-20T10:${String(index % 60).padStart(2, "0")}:00.000Z`,
+              { outcome: "failed", origin: "trigger" },
+              "bot.run.terminal",
+              `${botId}-${triggerId}`,
+            ),
+          ),
+        );
+      yield* save(makeBot("full"));
+      yield* crowd("full", triggerIds(MAX_TRIGGER_EVIDENCE));
+      yield* crowd("full", ["paused-1", "paused-2"], false);
+      yield* crowd("full", ["gone-1", "gone-2"]);
 
       // Past the cap the list is omitted, not cut short, so clients fall back to the slots.
       yield* save(makeBot("crowded"));
-      yield* Effect.forEach(
-        Array.from({ length: MAX_TRIGGER_EVIDENCE + 1 }, (_, index) => index),
-        (index) =>
-          terminal(
-            sql,
-            `crowded-${index}`,
-            "crowded",
-            "2026-12-20T10:00:00.000Z",
-            { outcome: "failed", origin: "trigger" },
-            "bot.run.terminal",
-            `trigger-${String(index).padStart(3, "0")}`,
-          ),
+      yield* crowd("crowded", triggerIds(MAX_TRIGGER_EVIDENCE + 1));
+      yield* terminal(
+        sql,
+        "crowded-stopped",
+        "crowded",
+        "2026-12-20T11:30:00.000Z",
+        { outcome: "interrupted", origin: "trigger" },
+        "bot.run.terminal",
+        "crowded-trigger-000",
       );
-      const crowded = (yield* fleet.read({ version: 1, window: "24h" })).bots.find(
-        (bot) => bot.botId === "crowded",
+
+      const capped = yield* fleet.read({ version: 1, window: "24h" });
+      const full = capped.bots.find((bot) => bot.botId === "full");
+      expect(full?.latestByTrigger).toHaveLength(MAX_TRIGGER_EVIDENCE);
+      expect(full?.latestByTrigger?.map((entry) => entry.triggerId)).toEqual(
+        triggerIds(MAX_TRIGGER_EVIDENCE).map((id) => `full-${id}`),
       );
+      expect(full?.totals.failed).toBe(MAX_TRIGGER_EVIDENCE + 4);
+      const crowded = capped.bots.find((bot) => bot.botId === "crowded");
       expect(crowded).not.toHaveProperty("latestByTrigger");
+      expect(crowded?.latest).toMatchObject({ executionId: "crowded-stopped" });
       expect(crowded?.lastProblem).toMatchObject({ outcome: "failed" });
     }),
   );
