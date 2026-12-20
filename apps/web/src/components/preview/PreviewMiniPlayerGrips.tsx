@@ -2,6 +2,7 @@ import { MaximizeIcon, MinimizeIcon } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useEffect, useState } from "react";
 import { useGT } from "gt-react";
 
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "~/components/chat/composerFocusRedirect";
 import { Button } from "~/components/ui/button";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
@@ -14,12 +15,25 @@ export function usePreviewMiniPlayerExpansion(view: Window) {
   useEffect(() => {
     if (!expanded) return;
     const restoreOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        view.document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR)
+      )
+        return;
+      // The focused composer consumes Escape before it bubbles to the window.
+      event.stopPropagation();
       event.preventDefault();
       setExpanded(false);
     };
-    view.addEventListener("keydown", restoreOnEscape);
-    return () => view.removeEventListener("keydown", restoreOnEscape);
+    view.addEventListener("keydown", restoreOnEscape, true);
+    return () => view.removeEventListener("keydown", restoreOnEscape, true);
   }, [expanded, view]);
   return { expanded, toggleExpanded: () => setExpanded((value) => !value) };
 }
