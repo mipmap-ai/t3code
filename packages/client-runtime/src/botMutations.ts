@@ -121,6 +121,8 @@ export interface BotMutationRequest {
   readonly planId: string;
   readonly logicalBotId: string;
   readonly hosts: readonly BotMutationHostRequest[];
+  /** Cloud-any trigger IDs already saved on destinations omitted from this correction. */
+  readonly savedMirrorIds?: ReadonlyMap<string, ScheduledTaskId>;
 }
 
 export type BotMutationPlanIssue =
@@ -228,7 +230,7 @@ export function planBotMutation(
     { botId: string; cloudAny: boolean; steps: DraftStep[] }
   >();
   // Matched cloud-any triggers: an existing mirror id wins, otherwise one new id per key.
-  const matchedIds = new Map<string, ScheduledTaskId>();
+  const matchedIds = new Map(request.savedMirrorIds);
   for (const host of request.hosts)
     if (host.kind === "triggers" && host.cloudMode === "any")
       for (const change of host.changes)
@@ -370,7 +372,10 @@ export function planBotMutation(
     );
     const sameHost =
       new Set(members.map(({ environmentId }) => environmentId)).size < members.length;
-    if (sameHost || new Set(members.map(shape)).size > 1 || secrets.size > 1)
+    const idMismatch = members.some(
+      ({ step }) => step.type === "upsertTrigger" && step.triggerId !== matchedIds.get(match),
+    );
+    if (sameHost || idMismatch || new Set(members.map(shape)).size > 1 || secrets.size > 1)
       issues.push({
         type: "mirror_mismatch",
         match,

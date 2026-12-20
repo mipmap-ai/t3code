@@ -250,6 +250,59 @@ describe("planBotMutation", () => {
     ]);
   });
 
+  it("matches saved cloud IDs by key across reordered hosts and triggers", () => {
+    const savedMirrorIds = new Map([
+      ["first", ScheduledTaskId.make("first-id")],
+      ["second", ScheduledTaskId.make("second-id")],
+    ]);
+    const corrected = plan({
+      savedMirrorIds,
+      hosts: [envC, envB].map((environmentId) => ({
+        kind: "create",
+        environmentId,
+        bot: bot({ cloudMode: "any" }),
+        triggers: (environmentId === envC ? ["second", "first"] : ["first", "second"]).map(
+          (match) => ({ trigger: interval, match }),
+        ),
+      })),
+    });
+    expect(corrected.plan.hosts.map((host) => host.steps.slice(1).map((step) => step.key))).toEqual(
+      [
+        ["trigger:second-id", "trigger:first-id"],
+        ["trigger:first-id", "trigger:second-id"],
+      ],
+    );
+    const mismatch = planBotMutation(
+      {
+        planId: "correct",
+        logicalBotId: "scout",
+        savedMirrorIds,
+        hosts: [
+          {
+            kind: "triggers",
+            environmentId: envB,
+            botId: "scout",
+            cloudMode: "any",
+            changes: [
+              {
+                type: "update",
+                match: "first",
+                triggerId: ScheduledTaskId.make("other"),
+                expectedRevision: 1,
+                trigger: interval,
+              },
+            ],
+          },
+        ],
+      },
+      ids(),
+    );
+    expect(mismatch).toMatchObject({
+      ok: false,
+      issues: [{ type: "mirror_mismatch", match: "first" }],
+    });
+  });
+
   it("adds a host to a cloud-any mirror under the existing trigger id", () => {
     const { plan: added } = plan({
       hosts: [

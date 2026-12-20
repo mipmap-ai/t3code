@@ -413,37 +413,22 @@ export function newBotRequest(
       origins.push({ environmentId: host.environmentId, keys });
     }
   }
-  // A mirror that one destination already saved must keep its id on the others. The planner
-  // mints one id per match key in request order, so hand it the saved ids in that order; the
-  // result is checked afterwards with `newBotMirrorIdsHeld`.
-  const queue: ScheduledTaskId[] = [];
+  const savedMirrorIds = new Map<string, ScheduledTaskId>();
   if (cloudAny) {
-    const seen = new Set<string>();
-    for (const origin of origins)
-      for (const key of origin.keys) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const trigger = draft.triggers.find((entry) => entry.key === key);
-        const savedId = trigger ? Object.values(trigger.saved)[0] : undefined;
-        queue.push(savedId ?? options.newTriggerId());
+    for (const trigger of draft.triggers) {
+      for (const id of Object.values(trigger.saved)) {
+        const existing = savedMirrorIds.get(trigger.key);
+        if (existing !== undefined && existing !== id) return null;
+        savedMirrorIds.set(trigger.key, id);
       }
+    }
   }
   return {
-    request: { planId: options.planId, logicalBotId: draft.logicalBotId, hosts },
+    request: { planId: options.planId, logicalBotId: draft.logicalBotId, hosts, savedMirrorIds },
     origins,
-    ids: {
-      newOperationId: options.newOperationId,
-      newTriggerId: () => queue.shift() ?? options.newTriggerId(),
-    },
+    ids: { newOperationId: options.newOperationId, newTriggerId: options.newTriggerId },
   };
 }
-
-const plannedTriggerIds = (plan: BotMutationPlan, environmentId: EnvironmentId) =>
-  plan.hosts
-    .find((host) => host.environmentId === environmentId)
-    ?.steps.flatMap((planned) =>
-      planned.step.type === "upsertTrigger" ? [planned.step.triggerId] : [],
-    ) ?? [];
 
 /** Trigger keys by operation id, so results can be read back into the draft. */
 export function newBotStepOrigins(
@@ -457,24 +442,10 @@ export function newBotStepOrigins(
       host?.steps.filter((planned) => planned.step.type === "upsertTrigger") ?? [];
     if (triggerSteps.length !== origin.keys.length) return null;
     triggerSteps.forEach((planned, index) =>
-      byOperation.set(planned.operationId, origin.keys[index]!),
+      byOperation.set(planned.operationId, planned.match ?? origin.keys[index]!),
     );
   }
   return byOperation;
-}
-
-/** Every saved cloud-any mirror kept its id in this plan; otherwise the plan must not be sent. */
-export function newBotMirrorIdsHeld(draft: NewBotDraft, plan: BotMutationPlan) {
-  if (draft.cloudMode !== "any") return true;
-  for (const trigger of draft.triggers) {
-    const savedId = Object.values(trigger.saved)[0];
-    if (savedId === undefined) continue;
-    for (const environmentId of trigger.hosts) {
-      if (trigger.saved[environmentId] !== undefined) continue;
-      if (!plannedTriggerIds(plan, environmentId).includes(savedId)) return false;
-    }
-  }
-  return true;
 }
 
 /**

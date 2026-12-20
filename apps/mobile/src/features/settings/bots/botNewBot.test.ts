@@ -19,7 +19,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyNewBotProgress,
   newBotIssues,
-  newBotMirrorIdsHeld,
   newBotRequest,
   newBotStepOrigins,
   putNewBotTrigger,
@@ -248,7 +247,6 @@ describe("New Bot across environments", () => {
     };
     const corrected = applyNewBotProgress(draft, progress, first.origins);
     const second = plan(corrected);
-    expect(newBotMirrorIdsHeld(corrected, second.plan)).toBe(true);
     for (const host of second.plan.hosts)
       expect(host.steps.find((step) => step.step.type === "upsertTrigger")!.step).toMatchObject({
         triggerId: ids[0],

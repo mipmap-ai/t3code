@@ -49,7 +49,6 @@ import {
   NEW_BOT_RUNTIME_MODE,
   newBotHasChanges,
   newBotIssues,
-  newBotMirrorIdsHeld,
   newBotRequest,
   newBotStepOrigins,
   newBotTriggerEditable,
@@ -335,7 +334,7 @@ export function BotNewScreen() {
       return;
     }
     const origins = newBotStepOrigins(planned.plan, built.origins);
-    if (origins === null || !newBotMirrorIdsHeld(current.draft, planned.plan)) {
+    if (origins === null) {
       Dialog.alert(
         gt`Cannot review yet`,
         gt`A cloud-any trigger could not keep the identity it already has on another environment.`,
