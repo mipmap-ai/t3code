@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useSyncExternalStore, useState } from "react";
 import { useMessages, useGT } from "gt-react";
 import {
@@ -70,12 +71,12 @@ export function BotPortal({
   activity,
 }: {
   environmentId: EnvironmentId | null;
-  bot: Pick<UltraBot, "name" | "avatarDescription" | "avatar">;
+  bot: Pick<UltraBot, "id" | "name" | "avatarDescription" | "avatar">;
   activity: PortalActivity;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [large, setLarge] = useState(false);
+  const navigate = useNavigate();
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const foreground = useSyncExternalStore(subscribeVisibility, visible, () => false);
   const pose = portalClip(activity);
@@ -85,18 +86,16 @@ export function BotPortal({
   const stock = animate ? art[pose] : pose === "work" ? art.workStill : art.idleStill;
   const src = generated === undefined ? stock : generated;
   return (
-    <div
-      data-bot-portal=""
-      data-pose={pose}
-      data-expanded={large}
-      data-paused={!foreground || reduced}
-    >
+    <div data-bot-portal="" data-pose={pose} data-paused={!foreground || reduced}>
       <img data-bot-rays="" alt="" src={portalArt.rays} />
       <button
         type="button"
-        aria-expanded={large}
-        aria-label={large ? gt`Shrink avatar` : gt`Enlarge avatar`}
-        onClick={() => setLarge(!large)}
+        aria-label={gt`Configure ${{ name: bot.name }}`}
+        disabled={environmentId === null}
+        onClick={() => {
+          if (environmentId === null) return;
+          void navigate({ to: "/settings/bots", search: { environmentId, botId: bot.id } });
+        }}
       >
         <span data-bot-lens="">
           <img alt="" src={portalArt.room} />
