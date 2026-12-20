@@ -292,6 +292,7 @@ function HealthCard(props: {
                 size="compact"
                 label={gt`Remove from all`}
                 accessibilityHint={gt`Remove this Bot from every environment in view`}
+                disabled={running !== undefined}
                 onPress={removeEverywhere}
               />
             ) : null}
@@ -563,6 +564,8 @@ function InstallationSection(props: {
     ...(cloudMode ? [m(botCloudModeLabels[cloudMode])] : []),
   ].join(" · ");
   const removal = useBotRemoval();
+  const removalTarget = removal.target(host.environmentId, liveBot.id);
+  const legacyRemoval = removal.legacy(host.environmentId);
   const removeBot = () =>
     Dialog.alert(
       gt`Remove ${{ name: liveBot.name }} from ${{ host: host.label }}?`,
@@ -573,10 +576,11 @@ function InstallationSection(props: {
           text: gt`Remove`,
           style: "destructive",
           onPress: () => {
-            // A host that takes reviewed removals refuses a stale one; others keep the old command.
-            const target = removal.target(host.environmentId, liveBot.id);
-            if (target !== null && removal.start(props.logicalBotId, [target])) return;
-            void act({ type: "delete", id: liveBot.id }, gt`Could not remove Bot`);
+            if (removalTarget !== null) {
+              removal.start(props.logicalBotId, [removalTarget]);
+            } else if (legacyRemoval) {
+              void act({ type: "delete", id: liveBot.id }, gt`Could not remove Bot`);
+            }
           },
         },
       ],
@@ -717,7 +721,12 @@ function InstallationSection(props: {
           tone="danger"
           label={gt`Remove`}
           accessibilityLabel={gt`Remove ${{ name: liveBot.name }} from ${{ host: host.label }}`}
-          disabled={!actions.changeBot || busy}
+          disabled={
+            !actions.changeBot ||
+            busy ||
+            installation.runs.active > 0 ||
+            (removalTarget === null && !legacyRemoval)
+          }
           onPress={removeBot}
         />
       </View>

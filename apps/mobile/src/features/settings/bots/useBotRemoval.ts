@@ -24,7 +24,7 @@ export interface BotRemovalTarget {
 
 /**
  * The revision a reviewed removal would expect on this installation, or null when the host cannot
- * take one now (offline, no grant, older server, no identity) and the exact-host path applies.
+ * take one now (offline, no grant, older server or no identity).
  */
 export function botRemovalRevision(
   destination: BotMutationDestination | undefined,
@@ -49,6 +49,9 @@ export function useBotRemoval() {
   const send = useBotMutationSend();
   const byId = new Map(destinations.map((destination) => [destination.environmentId, destination]));
   return {
+    legacy(environmentId: EnvironmentId) {
+      return byId.get(environmentId)?.legacy === true;
+    },
     target(environmentId: EnvironmentId, botId: string): BotRemovalTarget | null {
       const expectedRevision = botRemovalRevision(
         byId.get(environmentId),

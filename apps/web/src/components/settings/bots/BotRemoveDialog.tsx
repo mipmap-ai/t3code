@@ -38,6 +38,7 @@ export function removalChoices(row: BotRow, destinations: readonly BotMutationDe
     const host = destinations.find((item) => item.environmentId === entry.health.environmentId);
     return (
       entry.writable &&
+      entry.health.runs.active === 0 &&
       host?.connected &&
       (host.legacy ||
         (host.canMutate &&
@@ -186,6 +187,11 @@ export function BotRemoveDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-3">
+            {kept.some((entry) => entry.health.runs.active > 0) ? (
+              <p className="text-sm text-muted-foreground">
+                <T>Wait for the current run to finish before removing a running installation.</T>
+              </p>
+            ) : null}
             <RadioGroup
               aria-label={gt`Remove from`}
               value={choice}
