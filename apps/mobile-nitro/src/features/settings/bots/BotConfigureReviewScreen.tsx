@@ -1,0 +1,296 @@
+import {
+  botHostKey,
+  type BotConfigurationReview,
+  type SharedBotField,
+} from "@t3tools/client-runtime/bot-configuration";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { msg, part, plural } from "gt-i18n";
+import { useNavigation, useRoute } from "nitro-ui-navigation";
+import { View } from "nitro-ui-renderer";
+
+import { useMessages } from "../../../i18n/messages.ts";
+import type { SettingsRoutes } from "../../../routes.ts";
+import { appAtomRegistry } from "../../../state/registry.ts";
+import { serverEnvironment } from "../../../state/server.ts";
+import { Button } from "../../../ui/Button.tsx";
+import { GroupedSection } from "../../../ui/Grouped.tsx";
+import { ActionRow, ConfirmRow, Note, SettingsPage } from "../controls.tsx";
+import {
+  botFieldLabel,
+  botFieldValueText,
+  botReviewIssueText,
+  botSaveStates,
+  botSaveStateText,
+  botScopeIssueText,
+  freezeBotReview,
+  isBotReviewOutdated,
+  rebaseBotConfigurationDraft,
+} from "./botConfigure.logic.ts";
+import { BotValueRow, botConfigureIds } from "./BotConfigureParts.tsx";
+import {
+  runBotConfigureSave,
+  setBotConfigureSession,
+  useBotConfigureSession,
+  type BotConfigureSend,
+} from "./botConfigureSession.ts";
+import { useBotConfiguration } from "./botConfigureState.ts";
+import type { BotsNavigation } from "./botNavigation.ts";
+
+const send: BotConfigureSend = async (patch) => {
+  const result = await runAtomCommand(appAtomRegistry, serverEnvironment.patchBotConfig, {
+    environmentId: patch.environmentId,
+    input: patch.input,
+  });
+  if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  return result.value;
+};
+
+/** Labels of every installation sharing `group` on `field` once the review is applied. */
+function linkPeers(
+  review: BotConfigurationReview,
+  key: string,
+  field: SharedBotField,
+  group: string,
+): string[] {
+  const reviewed = new Map(review.hosts.map((host) => [host.key, host]));
+  return [...review.baseLinks].flatMap(([other, links]) => {
+    if (other === key) return [];
+    const change = reviewed.get(other)?.links.find((link) => link.field === field);
+    const after = change === undefined ? links[field] : (change.to ?? undefined);
+    return after === group ? [other] : [];
+  });
+}
+
+/**
+ * Every installation the save writes, value by value and link by link, including those outside
+ * the selection. Save sends exactly this plan; Retry resends only what has not been answered.
+ */
+export function BotConfigureReviewScreen() {
+  const m = useMessages();
+  const navigation = useNavigation<BotsNavigation>();
+  const { logicalBotId } = useRoute().params as SettingsRoutes["BotConfigureReview"];
+  const { hosts, labelOf, labelOfEnvironment, list, modelLabel, scopeIssues } =
+    useBotConfiguration(logicalBotId);
+  const session = useBotConfigureSession(logicalBotId);
+
+  if (session?.frozen == null) {
+    return (
+      <SettingsPage>
+        <Note>{m(msg("There are no changes to review."))}</Note>
+      </SettingsPage>
+    );
+  }
+  const { frozen, progress, saving, failure, draft } = session;
+  const review = frozen.review;
+  const outdated = progress === null && !saving && isBotReviewOutdated(frozen, draft, hosts);
+  const hidden = scopeIssues(draft);
+  const states = progress === null ? null : botSaveStates(review, progress);
+  const needsReview = (progress?.needsReview.length ?? 0) > 0;
+  // Values or links moved since editing began; only a fresh plan from current values can be sent.
+  const drifted = progress === null && review.issues.some((issue) => issue.kind === "drift");
+  const hostOf = (key: string) => hosts.find((host) => botHostKey(host) === key);
+  const deferredKeys = new Set(
+    review.deferred.map(
+      (repair) =>
+        review.hosts.find(
+          (host) => host.environmentId === repair.environmentId && host.botId === repair.botId,
+        )?.key,
+    ),
+  );
+  const canSend =
+    review.ready && review.hosts.length > 0 && !outdated && hidden.length === 0 && !saving;
+
+  const save = async () => {
+    const outcome = await runBotConfigureSave(
+      logicalBotId,
+      hosts,
+      send,
+      botConfigureIds,
+      (error) =>
+        error instanceof Error && error.message.trim() !== ""
+          ? error.message
+          : m(msg("Could not save Bot settings.")),
+      hidden.length > 0,
+    );
+    if (outcome === "complete") navigation.goBack();
+  };
+  const refresh = (rebase: boolean) => {
+    const next = rebase ? rebaseBotConfigurationDraft(draft, hosts) : draft;
+    setBotConfigureSession(logicalBotId, {
+      draft: next,
+      frozen: freezeBotReview(next, hosts, botConfigureIds),
+      progress: null,
+      saving: false,
+      failure: null,
+    });
+  };
+
+  const outsideKeys = review.hosts.filter((host) => host.outsideSelection).map((host) => host.key);
+
+  return (
+    <SettingsPage>
+      <Note>
+        {review.hosts.length === 0
+          ? m(msg("Nothing would change. Your staged values already match."))
+          : m(
+              msg`${plural(
+                { count: review.hosts.length },
+                {
+                  one: part`${{ count: review.hosts.length }} environment changes.`,
+                  other: part`${{ count: review.hosts.length }} environments change.`,
+                },
+              )} Check each value and link before saving.`,
+            )}
+      </Note>
+      {outsideKeys.length > 0 ? (
+        <Note tone="danger">
+          {m(
+            msg`This also changes ${{ hosts: list(outsideKeys.map(labelOf)) }}, outside your selection.`,
+          )}
+        </Note>
+      ) : null}
+      {review.issues.map((issue) => (
+        <Note key={JSON.stringify(issue)} tone="danger">
+          {botReviewIssueText(issue, labelOf, m)}
+        </Note>
+      ))}
+      {hidden.map((issue) => (
+        <Note key={JSON.stringify(issue)} tone="danger">
+          {botScopeIssueText(issue, labelOfEnvironment, m)}
+        </Note>
+      ))}
+      {outdated ? (
+        <Note tone="danger">
+          {m(
+            msg(
+              "Settings changed on an environment since this review. Refresh it to see what would be saved now.",
+            ),
+          )}
+        </Note>
+      ) : null}
+
+      {review.hosts.map((host) => {
+        const state = states?.get(host.key);
+        const live = hostOf(host.key);
+        return (
+          <GroupedSection
+            key={host.key}
+            title={
+              host.outsideSelection
+                ? m(msg`${{ host: labelOf(host.key) }} · outside your selection`)
+                : labelOf(host.key)
+            }
+            {...(host.linkOnly
+              ? { footer: m(msg("Link only. The value stays the same.")) }
+              : deferredKeys.has(host.key)
+                ? {
+                    footer: m(
+                      msg("Offline. Its link ends when it reconnects; it keeps its value."),
+                    ),
+                  }
+                : {})}
+          >
+            {host.values.map(({ field, from, to }) => (
+              <BotValueRow
+                key={`value:${field}`}
+                title={botFieldLabel(field, m)}
+                value={`${botFieldValueText(field, from, m, (model) => modelLabel(live, model))} → ${botFieldValueText(field, to, m, (model) => modelLabel(live, model))}`}
+              />
+            ))}
+            {host.links.map(({ field, to }) => {
+              const peers = to === null ? [] : linkPeers(review, host.key, field, to);
+              return (
+                <BotValueRow
+                  key={`link:${field}`}
+                  title={botFieldLabel(field, m)}
+                  value={
+                    to === null || peers.length === 0
+                      ? m(msg("Link ends"))
+                      : m(msg`Linked with ${{ hosts: list(peers.map(labelOf)) }}`)
+                  }
+                />
+              );
+            })}
+            {state === undefined ? null : (
+              <BotValueRow
+                key="state"
+                title={m(msg({ context: "Bot configuration save state heading" })`Status`)}
+                value={botSaveStateText(state, m)}
+              />
+            )}
+          </GroupedSection>
+        );
+      })}
+
+      {failure === null ? null : <Note tone="danger">{failure}</Note>}
+      {needsReview ? (
+        <Note tone="danger">
+          {m(
+            msg(
+              "An environment changed elsewhere, so nothing more was sent. Review again to see its current values.",
+            ),
+          )}
+        </Note>
+      ) : progress !== null ? (
+        <Note>
+          {m(
+            msg("Save interrupted. Only the unsaved steps will be retried; your changes are kept."),
+          )}
+        </Note>
+      ) : null}
+
+      <GroupedSection>
+        <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
+          {needsReview || drifted ? (
+            <Button
+              label={m(msg("Review again"))}
+              tone="primary"
+              fullWidth
+              onPress={() => refresh(true)}
+            />
+          ) : outdated ? (
+            <Button
+              label={m(msg("Refresh review"))}
+              tone="primary"
+              fullWidth
+              onPress={() => refresh(false)}
+            />
+          ) : (
+            <Button
+              label={
+                saving
+                  ? m(msg("Saving…"))
+                  : progress !== null
+                    ? m(msg({ context: "retry an interrupted Bot settings save" })`Retry`)
+                    : m(msg("Save changes"))
+              }
+              tone="primary"
+              fullWidth
+              disabled={!canSend}
+              onPress={() => void save()}
+            />
+          )}
+        </View>
+        {progress === null && !saving ? (
+          <ActionRow
+            icon="pencil"
+            title={m(msg("Keep editing"))}
+            onPress={() => navigation.goBack()}
+          />
+        ) : null}
+        {saving ? null : (
+          <ConfirmRow
+            icon="xmark"
+            title={m(msg("Discard changes"))}
+            confirmTitle={m(msg("Discard all staged changes?"))}
+            destructive
+            onConfirm={() => {
+              setBotConfigureSession(logicalBotId, null);
+              navigation.goBack();
+            }}
+          />
+        )}
+      </GroupedSection>
+    </SettingsPage>
+  );
+}

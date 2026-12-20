@@ -1,12 +1,12 @@
 import { needsBotHostUpdate, botHostWarning } from "@t3tools/client-runtime/bot-editor";
 import { msg } from "gt-i18n";
 import { useEffect, useState } from "react";
-import { useRoute } from "nitro-ui-navigation";
+import { useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useLocale, useMessages } from "../../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../../routes.ts";
-import { GroupedSection } from "../../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../../ui/Grouped.tsx";
 import { Icon } from "../../../ui/Icon.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { Note, SettingsPage, TextBlock } from "../controls.tsx";
@@ -32,14 +32,18 @@ import {
   installationRowState,
   loadingBotFleetHosts,
 } from "./botFleetPresentation.logic.ts";
+import { isBotConfigureSessionDirty, useBotConfigureSession } from "./botConfigureSession.ts";
 import { useBotFleet } from "./botFleetState.ts";
+import type { BotsNavigation } from "./botNavigation.ts";
 
 /** One logical Bot: compact health, its run activity, then each host with the existing actions. */
 export function BotOverviewScreen() {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
+  const navigation = useNavigation<BotsNavigation>();
   const { logicalBotId } = useRoute().params as SettingsRoutes["BotOverview"];
+  const configureDirty = isBotConfigureSessionDirty(useBotConfigureSession(logicalBotId));
   const { environments, window, view, rows } = useBotFleet();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -116,6 +120,20 @@ export function BotOverviewScreen() {
             </Text>
           ) : null}
         </CardBody>
+      </GroupedSection>
+
+      <GroupedSection>
+        <GroupedRow
+          icon="slider.horizontal.3"
+          title={m(msg({ context: "configure a Bot across environments" })`Configure`)}
+          subtitle={
+            configureDirty
+              ? m(msg("Unsaved changes"))
+              : m(msg("Edit shared settings and links across environments"))
+          }
+          chevron
+          onPress={() => navigation.push("BotConfigure", { logicalBotId, name: row.name })}
+        />
       </GroupedSection>
 
       <FleetWindowPicker window={window} />

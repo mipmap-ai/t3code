@@ -41,6 +41,10 @@ import { ScheduledTaskTriggerScreen } from "./BotTriggerScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
 import { BotsScreen } from "./bots/BotFleetScreen.tsx";
 import { BotsManageScreen } from "./bots/BotManageScreen.tsx";
+import { BotConfigureFieldScreen } from "./bots/BotConfigureFieldScreen.tsx";
+import { BotConfigureReviewScreen } from "./bots/BotConfigureReviewScreen.tsx";
+import { BotConfigureScreen } from "./bots/BotConfigureScreen.tsx";
+import { botFieldLabel } from "./bots/botConfigure.logic.ts";
 import { BotOverviewScreen } from "./bots/BotOverviewScreen.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
@@ -89,6 +93,9 @@ const StandardProvidersScreen = standardSettings(ProvidersScreen);
 const StandardSourceControlProviderScreen = standardSettings(SourceControlProviderScreen);
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
 const StandardBotOverviewScreen = standardSettings(BotOverviewScreen);
+const StandardBotConfigureScreen = standardSettings(BotConfigureScreen);
+const StandardBotConfigureFieldScreen = standardSettings(BotConfigureFieldScreen);
+const StandardBotConfigureReviewScreen = standardSettings(BotConfigureReviewScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
@@ -257,6 +264,28 @@ export function SettingsTab() {
         component={StandardBotOverviewScreen}
         getId={({ params }) => params.logicalBotId}
         options={({ route }) => ({ title: route.params.name ?? m(msg("Bot")) })}
+      />
+      <SettingsStack.Screen
+        name="BotConfigure"
+        component={StandardBotConfigureScreen}
+        getId={({ params }) => `configure:${params.logicalBotId}`}
+        options={({ route }) => ({
+          title:
+            route.params.name ??
+            m(msg({ context: "configure a Bot across environments" })`Configure`),
+        })}
+      />
+      <SettingsStack.Screen
+        name="BotConfigureField"
+        component={StandardBotConfigureFieldScreen}
+        getId={({ params }) => `configure:${params.logicalBotId}:${params.field}`}
+        options={({ route }) => ({ title: botFieldLabel(route.params.field, m) })}
+      />
+      <SettingsStack.Screen
+        name="BotConfigureReview"
+        component={StandardBotConfigureReviewScreen}
+        getId={({ params }) => `configure-review:${params.logicalBotId}`}
+        options={{ title: m(msg("Review changes")) }}
       />
       <SettingsStack.Screen
         name="ScheduledTasks"

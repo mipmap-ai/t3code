@@ -133,6 +133,22 @@ export function BotsManageScreen() {
                 onPress={() =>
                   navigation.push("BotOverview", { logicalBotId: row.logicalBotId, name: row.name })
                 }
+                menu={{
+                  items: [
+                    {
+                      id: "configure",
+                      title: m(msg({ context: "configure a Bot across environments" })`Configure`),
+                      group: "actions",
+                      on: false,
+                      systemImage: "slider.horizontal.3",
+                    },
+                  ],
+                  onSelect: () =>
+                    navigation.push("BotConfigure", {
+                      logicalBotId: row.logicalBotId,
+                      name: row.name,
+                    }),
+                }}
               />
             ))}
           </GroupedSection>

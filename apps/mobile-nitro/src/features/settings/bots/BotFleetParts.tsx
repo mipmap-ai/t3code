@@ -6,6 +6,7 @@ import { type ColorValue, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../../i18n/messages.ts";
 import { Icon } from "../../../ui/Icon.tsx";
+import { MenuOverlay, type MenuItem } from "../../../ui/MenuButton.tsx";
 import { Pressable } from "../../../ui/Pressable.tsx";
 import { SegmentedControl } from "../../../ui/SegmentedControl.tsx";
 import { type Theme, useTheme } from "../../../ui/theme.ts";
@@ -235,50 +236,67 @@ export function BotRowLine(props: {
   readonly environments: readonly BotFleetEnvironmentInfo[];
   readonly detail: string | null;
   readonly onPress: () => void;
+  /** A long-press menu; a tap still calls `onPress`. */
+  readonly menu?: {
+    readonly items: readonly MenuItem[];
+    readonly onSelect: (id: string) => void;
+  };
 }) {
   const theme = useTheme();
   const m = useMessages();
   const byId = new Map(props.environments.map((entry) => [entry.environmentId, entry]));
-  return (
-    <Pressable onPress={props.onPress}>
-      <View
-        layout={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 12,
-          minHeight: 60,
-          paddingLeft: 18,
-          paddingRight: 18,
-          paddingTop: 11,
-          paddingBottom: 11,
-        }}
-      >
-        <View layout={{ flex: 1, gap: 3 }}>
-          <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <EnvironmentIcons environments={props.row.environmentIds.map((id) => byId.get(id))} />
-            <Text
-              fontSize={17}
-              fontWeight="medium"
-              color={theme.foreground}
-              numberOfLines={1}
-              layout={{ flex: 1 }}
-            >
-              {props.row.name}
-            </Text>
-          </View>
-          <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-            <Text fontSize={14} color={botStateColor(theme, props.row.state)}>
-              {botRowStateLabel(props.row.state, m)}
-            </Text>
-            {props.detail === null ? null : (
-              <Text fontSize={14} color={theme.secondary} numberOfLines={2} layout={{ flex: 1 }}>
-                {`· ${props.detail}`}
-              </Text>
-            )}
-          </View>
+  const content = (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        minHeight: 60,
+        paddingLeft: 18,
+        paddingRight: 18,
+        paddingTop: 11,
+        paddingBottom: 11,
+      }}
+    >
+      <View layout={{ flex: 1, gap: 3 }}>
+        <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <EnvironmentIcons environments={props.row.environmentIds.map((id) => byId.get(id))} />
+          <Text
+            fontSize={17}
+            fontWeight="medium"
+            color={theme.foreground}
+            numberOfLines={1}
+            layout={{ flex: 1 }}
+          >
+            {props.row.name}
+          </Text>
         </View>
-        <Icon name="chevron.right" size={14} color={theme.chevron} />
+        <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+          <Text fontSize={14} color={botStateColor(theme, props.row.state)}>
+            {botRowStateLabel(props.row.state, m)}
+          </Text>
+          {props.detail === null ? null : (
+            <Text fontSize={14} color={theme.secondary} numberOfLines={2} layout={{ flex: 1 }}>
+              {`· ${props.detail}`}
+            </Text>
+          )}
+        </View>
       </View>
-    </Pressable>
+      <Icon name="chevron.right" size={14} color={theme.chevron} />
+      {props.menu === undefined ? null : (
+        <MenuOverlay
+          items={props.menu.items}
+          onSelect={props.menu.onSelect}
+          onPress={props.onPress}
+          accessibilityTitle={props.row.name}
+        />
+      )}
+    </View>
+  );
+  // The menu's overlay takes the tap itself, so the row must not also be pressable.
+  return props.menu === undefined ? (
+    <Pressable onPress={props.onPress}>{content}</Pressable>
+  ) : (
+    content
   );
 }

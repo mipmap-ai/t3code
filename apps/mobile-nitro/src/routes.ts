@@ -11,6 +11,7 @@ import type {
   SourceControlProviderKind,
   ThreadId,
   TurnItemId,
+  UltraBotLinkableField,
 } from "@t3tools/contracts";
 
 /** The root stack: just the tabs. `Tabs` params open a screen in a tab's stack. */
@@ -352,6 +353,14 @@ export type SettingsRoutes = {
   BotsManage: undefined;
   /** One logical Bot across its hosts, by the Fleet's `logicalBotId`. */
   BotOverview: { readonly logicalBotId: string; readonly name?: string };
+  /** One logical Bot's shared settings across its installations; `environmentId` preselects one. */
+  BotConfigure: {
+    readonly logicalBotId: string;
+    readonly name?: string;
+    readonly environmentId?: EnvironmentId;
+  };
+  BotConfigureField: { readonly logicalBotId: string; readonly field: UltraBotLinkableField };
+  BotConfigureReview: { readonly logicalBotId: string };
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;

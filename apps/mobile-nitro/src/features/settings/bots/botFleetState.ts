@@ -51,12 +51,16 @@ export interface BotFleetEnvironmentInfo extends BotFleetEnvironment {
 /**
  * The Fleet for enabled saved environments in the Settings scope, connected or not, so a host that
  * dropped stays visible as a gap instead of vanishing. A chosen project keeps only its hosts and
- * their Bots in that project.
+ * their Bots in that project. `scoped: false` ignores the Settings scope, for edits that must see
+ * every linked installation.
  */
-export function useBotFleet() {
+export function useBotFleet(options: { readonly scoped?: boolean } = {}) {
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const { selectedIds, selectedTargets, selectedProjectKey, projectGroups } =
-    useSettingsScopeFilter();
+  const scope = useSettingsScopeFilter();
+  const unscoped = options.scoped === false;
+  const selectedIds = unscoped ? null : scope.selectedIds;
+  const selectedProjectKey = unscoped ? null : scope.selectedProjectKey;
+  const { selectedTargets, projectGroups } = scope;
   const window = useBotFleetWindow();
   const locale = useLocale();
   const project =

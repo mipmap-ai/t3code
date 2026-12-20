@@ -263,6 +263,9 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
     expect(selectedSettingsRowId({ name: "BotOverview", params: { logicalBotId: "l" } })).toBe(
       "bots",
     );
+    expect(
+      selectedSettingsRowId({ name: "BotConfigureReview", params: { logicalBotId: "l" } }),
+    ).toBe("bots");
     const targetEnv = EnvironmentId.make("env-remote");
     const target = parseBotSettingsTarget({ environmentId: targetEnv, botId: "bot-joker" })!;
     const editor = (botId: string) => ({
@@ -273,6 +276,7 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
     const plan = (
       routes: { key: string; name: string; params?: Record<string, unknown> }[],
       dirty: boolean,
+      unsavedConfiguration = false,
     ) =>
       planNitroBotSettingsNavigation({
         target,
@@ -286,6 +290,7 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
           ],
         },
         hasDirtyScheduledTaskEditor: dirty,
+        hasUnsavedBotConfiguration: unsavedConfiguration,
       });
     const params = { environmentId: targetEnv, botId: "bot-joker", requestId: "req" };
     const overview = { key: "r-overview", name: "BotOverview", params: { logicalBotId: "l" } };
@@ -309,6 +314,30 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
     });
     // The exact host's editor is already open: focus it rather than reopening.
     expect(plan([overview, editor("bot-joker")], true)).toEqual({ kind: "focus-tab" });
+    // A multi-host Configure draft or unfinished save stays mounted; a clean one pops.
+    const configure = { key: "r-configure", name: "BotConfigure", params: { logicalBotId: "l" } };
+    const review = { key: "r-review", name: "BotConfigureReview", params: { logicalBotId: "l" } };
+    expect(plan([overview, configure, review], false, true)).toEqual({
+      kind: "push-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    expect(plan([overview, configure, review], false, false)).toEqual({
+      kind: "pop-clean-editor-to-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    // A field screen may hold typed text that is not staged, so it never pops.
+    const field = {
+      key: "r-field",
+      name: "BotConfigureField",
+      params: { logicalBotId: "l", field: "name" },
+    };
+    expect(plan([overview, configure, field], false, false)).toEqual({
+      kind: "push-bots",
+      stackKey: "settings-stack",
+      params,
+    });
     // A non-Bot page between keeps its state.
     expect(
       plan([overview, { key: "r-task", name: "ScheduledTask", params: { taskId: "t" } }], false),
