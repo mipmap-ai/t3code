@@ -28,7 +28,7 @@ import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../component
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentServerConfigsAtom } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
@@ -355,6 +355,9 @@ export function useThreadActions() {
   });
   const stopThreadSession = useOrchestrationCommand(threadEnvironment.stopSession);
   const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, {
+    reportFailure: false,
+  });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
@@ -982,7 +985,17 @@ export function useThreadActions() {
     const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
     // The server holds this settle until the active run ends.
     const settlesWhenDone = resolved?.thread.runtime?.activeRunId != null;
-    const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
+    const isFavorite =
+      appAtomRegistry.get(environmentServerConfigsAtom).get(target.environmentId)?.settings
+        ?.favoriteThreads?.[target.threadId] === true;
+    const undoPlan = ThreadUndo.planThreadUndo(
+      "settle",
+      resolved?.thread
+        ? { ...resolved.thread, isFavorite }
+        : isFavorite
+          ? { isFavorite }
+          : undefined,
+    );
     // An older unpin/snooze Undo would re-pin or re-snooze, and the server
     // treats either as a promotion that un-settles; settling supersedes them.
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
@@ -1172,6 +1185,11 @@ export function useThreadActions() {
             return snoozeThreadMutation({
               environmentId: target.environmentId,
               input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
+            });
+          case "favorite":
+            return updateServerSettings({
+              environmentId: target.environmentId,
+              input: { patch: { favoriteThreads: { [target.threadId]: true } } },
             });
         }
       },
