@@ -382,3 +382,28 @@ export function reconcileBotDeepLinkModal(input: {
   }
   return { type: "none" };
 }
+
+interface ConfigurableInstallation {
+  readonly writable: boolean;
+  readonly health: { readonly environmentId: EnvironmentId };
+}
+
+/**
+ * Configure edits exactly one installation until a scoped multi-host editor exists: a legacy save
+ * replaces the whole Bot (name, models, MCP), so it must never fan out across mirrors.
+ */
+export function configureDestinations<Installation extends ConfigurableInstallation>(
+  installations: readonly Installation[],
+): readonly Installation[] {
+  return installations.filter((entry) => entry.writable);
+}
+
+/** The chosen host only; a host that vanished or lost access resolves to nothing, never a peer. */
+export function resolveConfigureDestination<Installation extends ConfigurableInstallation>(
+  installations: readonly Installation[],
+  environmentId: EnvironmentId,
+): Installation | undefined {
+  return configureDestinations(installations).find(
+    (entry) => entry.health.environmentId === environmentId,
+  );
+}

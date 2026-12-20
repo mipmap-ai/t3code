@@ -1788,32 +1788,35 @@ describe("BotsSettings", () => {
         .toBeVisible();
     });
 
-    it("configures only the installations of the chosen identity, never a same-name Bot", async () => {
+    it("configures one chosen installation of the identity, leaving its mirror and same-name Bots untouched", async () => {
       setupIdentities();
       await using routed = await renderRoutedBots("/settings/bots?view=bot&logicalBotId=1");
       const { screen } = routed;
       await screen.getByRole("button", { name: "Configure", exact: true }).click();
+      // Two writable hosts run this identity, so Configure asks which instead of saving to both.
+      await expect.element(page.getByRole("menuitem", { name: "Laptop" })).toBeVisible();
+      await page.getByRole("menuitem", { name: "Secondary" }).click();
+      await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
       const instructions = page.getByRole("textbox", { name: "Standing instructions" });
-      await expect.element(instructions).toHaveValue("Scout instructions");
-      await userEvent.fill(instructions, "Shared instructions");
+      await expect.element(instructions).toHaveValue("Ranger instructions");
+      await userEvent.fill(instructions, "Secondary-only instructions");
       await page.getByRole("button", { name: "Save Bot" }).click();
       const saves = () =>
         state.bot.mock.calls.flatMap((call) => {
           const request = call[1] as {
             readonly environmentId: EnvironmentId;
-            readonly input: { readonly type: string; readonly bot?: { readonly id: string } };
+            readonly input: {
+              readonly type: string;
+              readonly bot?: { readonly id: string; readonly name: string };
+            };
           };
           return request.input.type === "save" && request.input.bot
-            ? [[request.environmentId, request.input.bot.id]]
+            ? [[request.environmentId, request.input.bot.id, request.input.bot.name]]
             : [];
         });
-      await vi.waitFor(() => expect(saves()).toHaveLength(2));
-      expect(saves()).toEqual(
-        expect.arrayContaining([
-          [environmentId, "1"],
-          [secondaryId, "1"],
-        ]),
-      );
+      await vi.waitFor(() => expect(saves()).toHaveLength(1));
+      expect(saves()).toEqual([[secondaryId, "1", "Ranger"]]);
+      expect(state.bot).toHaveBeenCalledTimes(1);
     });
 
     it("opens an exact Bot link without narrowing the Fleet, then lands on that Bot's overview", async () => {

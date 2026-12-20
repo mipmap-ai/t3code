@@ -1,9 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  botHostWarning,
-  needsBotHostUpdate,
-  type BotSaveTarget,
-} from "@t3tools/client-runtime/bot-editor";
+import { botHostWarning, needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import {
   AuthOrchestrationOperateScope,
   resolveEnvironmentMachineKind,
@@ -27,6 +23,7 @@ import { useEnvironmentScopeDenied } from "../../state/session";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import { BotOverview } from "./bots/BotOverview";
@@ -48,8 +45,10 @@ import { BotsManage } from "./bots/BotsManage";
 import { BotsHeader, type BotsCrumb } from "./bots/BotsParts";
 import { SettingsGroup } from "./SettingsGroup";
 import {
+  configureDestinations,
   reconcileBotDeepLinkModal,
   resolveBotDeepLink,
+  resolveConfigureDestination,
   resolveTriggerDeepLink,
 } from "./botsSettings.logic";
 import { ScheduledTaskRow } from "./ScheduledTasksSettings";
@@ -87,7 +86,6 @@ export function BotsSettings(target: {
         readonly kind: "bot";
         readonly environmentId: EnvironmentId;
         readonly bot: UltraBot | null;
-        readonly targets?: ReadonlyArray<BotSaveTarget> | undefined;
         readonly triggers: ReadonlyArray<ScheduledTask>;
         readonly deepLinkKey: string | null;
         readonly snapshotKey: string | null;
@@ -504,28 +502,11 @@ export function BotsSettings(target: {
       revision: 0,
       dirty: false,
     });
-  // The editor saves to every installation of this one identity the user can edit; names never add one.
-  const configure = (row: BotRow) => {
-    const writable = row.installations.filter((entry) => entry.writable);
-    const lead = writable.includes(row.representative) ? row.representative : writable[0];
-    if (!lead) return;
-    setBotModal({
-      kind: "bot",
-      environmentId: lead.health.environmentId,
-      bot: lead.health.bot,
-      targets:
-        writable.length > 1
-          ? writable.map((entry) => ({
-              environmentId: entry.health.environmentId,
-              bot: entry.health.bot,
-            }))
-          : undefined,
-      triggers: lead.triggers ?? [],
-      deepLinkKey: null,
-      snapshotKey: null,
-      revision: 0,
-      dirty: false,
-    });
+  // One writable host edits directly; several send the row to its Overview, where Configure asks which.
+  const configureFromManage = (row: BotRow) => {
+    const destinations = configureDestinations(row.installations);
+    if (destinations.length === 1) editInstallation(destinations[0]!);
+    else if (destinations.length > 1) openView({ kind: "bot", logicalBotId: row.logicalBotId });
   };
   const editTrigger = (environmentId: EnvironmentId, owner: UltraBot, task: ScheduledTask | null) =>
     setBotModal({
@@ -567,14 +548,13 @@ export function BotsSettings(target: {
     ) : pageView.kind === "manage" ? (
       newBotButton
     ) : overviewRow ? (
-      <Button
-        size="xs"
-        variant="default"
-        disabled={!overviewRow.installations.some((entry) => entry.writable)}
-        onClick={() => configure(overviewRow)}
-      >
-        <T>Configure</T>
-      </Button>
+      <ConfigureButton
+        destinations={configureDestinations(overviewRow.installations)}
+        onChoose={(environmentId) => {
+          const destination = resolveConfigureDestination(overviewRow.installations, environmentId);
+          if (destination) editInstallation(destination);
+        }}
+      />
     ) : null;
 
   const anyOutdated = connectedEnvironments.some((entry) =>
@@ -688,7 +668,7 @@ export function BotsSettings(target: {
                   filter={manageFilter}
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
-                  onConfigure={configure}
+                  onConfigure={configureFromManage}
                   loading={loadingHosts.size > 0}
                   notices={notices}
                   nameMatchCount={fleet.nameMatches.flat().length}
@@ -779,7 +759,6 @@ export function BotsSettings(target: {
           key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}:${botModal.revision}`}
           initialEnvironmentId={botModal.environmentId}
           bot={botModal.bot}
-          targets={botModal.targets}
           initialTriggers={botModal.triggers}
           unavailableNotice={modalUnavailableNotice}
           onUnsavedChangesChange={reportLinkedModalDirty}
@@ -797,5 +776,49 @@ export function BotsSettings(target: {
         />
       ) : null}
     </SettingsPageContainer>
+  );
+}
+
+function ConfigureButton({
+  destinations,
+  onChoose,
+}: {
+  readonly destinations: readonly BotRowInstallation[];
+  readonly onChoose: (environmentId: EnvironmentId) => void;
+}) {
+  const only = destinations.length === 1 ? destinations[0] : undefined;
+  if (destinations.length <= 1) {
+    return (
+      <Button
+        size="xs"
+        variant="default"
+        disabled={!only}
+        onClick={only ? () => onChoose(only.health.environmentId) : undefined}
+      >
+        <T>Configure</T>
+      </Button>
+    );
+  }
+  return (
+    <Menu>
+      <MenuTrigger render={<Button size="xs" variant="default" />}>
+        <T>Configure</T>
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuGroup>
+          <MenuGroupLabel>
+            <T>Edit on</T>
+          </MenuGroupLabel>
+          {destinations.map((entry) => (
+            <MenuItem
+              key={entry.health.environmentId}
+              onClick={() => onChoose(entry.health.environmentId)}
+            >
+              {entry.label}
+            </MenuItem>
+          ))}
+        </MenuGroup>
+      </MenuPopup>
+    </Menu>
   );
 }
