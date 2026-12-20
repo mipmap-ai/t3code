@@ -123,11 +123,10 @@ import {
   toggleBotSkill,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers.ts";
-import { selectAutomationPageData, type AutomationListMode } from "./automationPages.ts";
+import { selectAutomationPageData } from "./automationPages.ts";
 import {
   botSettingsStatusNotice,
   isBotSettingsTargetSettled,
-  parseBotSettingsTarget,
   resolveBotSettingsTarget,
   shouldOpenBotSettingsTarget,
   type BotSettingsTargetSettlement,
@@ -204,7 +203,7 @@ function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>
   }
 }
 
-function BotSettingsTargetCoordinator(props: {
+export function BotSettingsTargetCoordinator(props: {
   readonly target: ParsedBotSettingsTarget;
   readonly settled: BotSettingsTargetSettlement | null;
   readonly onSettle: (settled: BotSettingsTargetSettlement) => void;
@@ -328,36 +327,7 @@ function BotSettingsTargetCoordinator(props: {
   );
 }
 
-export function BotsScreen() {
-  const route = useRoute();
-  const target = parseBotSettingsTarget(route.params as SettingsRoutes["Bots"], route.key);
-  const [settled, setSettled] = useState<BotSettingsTargetSettlement | null>(null);
-  return (
-    <AutomationListScreen
-      mode="bots"
-      targetBanner={
-        target ? (
-          <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />
-        ) : null
-      }
-      onUserOpenEditor={
-        target
-          ? () => setSettled({ requestKey: target.requestKey, outcome: "dismissed" })
-          : undefined
-      }
-    />
-  );
-}
-
 export function ScheduledTasksScreen() {
-  return <AutomationListScreen mode="scheduledTasks" />;
-}
-
-function AutomationListScreen(props: {
-  readonly mode: AutomationListMode;
-  readonly targetBanner?: ReactNode;
-  readonly onUserOpenEditor?: () => void;
-}) {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
   const [now, setNow] = useState(Date.now);
@@ -367,22 +337,11 @@ function AutomationListScreen(props: {
   }, []);
   return (
     <SettingsPage>
-      {props.targetBanner}
       {targets.length === 0 ? (
-        <Note>
-          {props.mode === "bots"
-            ? m(msg("Connect an environment to view and create Bots."))
-            : m(msg("Connect an environment to view and create scheduled tasks."))}
-        </Note>
+        <Note>{m(msg("Connect an environment to view and create scheduled tasks."))}</Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks
-          key={target.environmentId}
-          mode={props.mode}
-          target={target}
-          now={now}
-          onUserOpenEditor={props.onUserOpenEditor}
-        />
+        <EnvironmentTasks key={target.environmentId} target={target} now={now} />
       ))}
     </SettingsPage>
   );
@@ -577,54 +536,20 @@ function MobileBot({
     </View>
   );
 }
-function EnvironmentTasks(props: {
-  readonly mode: AutomationListMode;
-  readonly target: SettingsTarget;
+function TaskRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly task: ScheduledTask;
+  readonly timeZone: string | undefined;
   readonly now: number;
-  readonly onUserOpenEditor?: () => void;
+  readonly ownerPaused?: boolean;
+  readonly canOperate: boolean;
+  readonly onEdit: () => void;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
-  const navigation = useNavigation<Navigation>();
-  const environmentId = props.target.environmentId;
-  const outdated = needsBotHostUpdate(props.target.serverConfig?.environment.databaseMigration);
-  const result = useAtomValue(tasksAtom(environmentId));
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
-  const data =
-    props.mode === "bots" && result._tag !== "Success"
-      ? null
-      : AsyncResult.getOrElse(result, () => null);
-  const {
-    bots,
-    triggersByBotId: triggers,
-    standaloneTasks: tasks,
-  } = selectAutomationPageData(props.mode, data);
-  const loadError =
-    result._tag === "Failure"
-      ? Cause.hasInterruptsOnly(result.cause)
-        ? m(msg("The connection dropped before the tasks loaded."))
-        : m(msg("Could not load scheduled tasks."))
-      : null;
-  const status =
-    loadError !== null
-      ? loadError
-      : data === null
-        ? m(msg("Loading tasks…"))
-        : tasks.length === 0
-          ? m(msg("No scheduled tasks yet."))
-          : null;
-  const botStatus =
-    loadError !== null
-      ? loadError
-      : data === null
-        ? m(msg("Loading…"))
-        : !outdated && bots.length === 0
-          ? m(msg("No Bots found"))
-          : null;
-
-  const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
+  const { environmentId, task, canOperate } = props;
+  const act = async (action: "run" | "toggle" | "delete") => {
     const input = { id: task.id };
     const outcome =
       action === "run"
@@ -650,18 +575,8 @@ function EnvironmentTasks(props: {
       outcome,
     );
   };
-  const edit = (task: ScheduledTask) => {
-    props.onUserOpenEditor?.();
-    navigation.push("ScheduledTask", {
-      environmentId,
-      taskId: task.id,
-      ...(task.botId ? { botId: task.botId } : {}),
-    });
-  };
-
-  const renderTask = (task: ScheduledTask, ownerPaused = false) => (
+  return (
     <View
-      key={task.id}
       layout={{
         flexDirection: "row",
         alignItems: "flex-start",
@@ -672,13 +587,13 @@ function EnvironmentTasks(props: {
         paddingBottom: 12,
       }}
     >
-      <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
+      <Pressable onPress={props.onEdit} layout={{ flex: 1, gap: 4 }}>
         <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
           {task.botId ? m(msg("Trigger")) + " · " : ""}
           {task.title}
         </Text>
         <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-          {taskSummary(task, data?.timeZone, props.now, m, locale, ownerPaused)}
+          {taskSummary(task, props.timeZone, props.now, m, locale, props.ownerPaused === true)}
         </Text>
         {task.blockedByPolicy ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
@@ -706,72 +621,125 @@ function EnvironmentTasks(props: {
           { id: "delete", title: m(msg("Delete")), destructive: true, disabled: !canOperate },
         ]}
         onSelect={(id) => {
-          if (id === "edit") edit(task);
+          if (id === "edit") props.onEdit();
           else if (id === "delete") {
             void showAlert(m(msg("Delete task?")), task.title, [
               { title: m(msg("Cancel")), style: "cancel" },
               { title: m(msg("Delete")), style: "destructive" },
             ]).then((choice) => {
-              if (choice === 1) void act(task, "delete");
+              if (choice === 1) void act("delete");
             });
-          } else if (id === "toggle" || id === "run") void act(task, id);
+          } else if (id === "toggle" || id === "run") void act(id);
         }}
       />
     </View>
   );
-  if (props.mode === "bots") {
+}
+
+/**
+ * One Bot on one host, with its existing actions, run history and triggers. Every action and the
+ * editor address this exact installation.
+ */
+export function BotInstallationActions(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly now: number;
+}) {
+  const m = useMessages();
+  const navigation = useNavigation<Navigation>();
+  const { environmentId } = props;
+  const result = useAtomValue(tasksAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
+  const data = result._tag === "Success" ? result.value : null;
+  if (data === null) {
     return (
-      <GroupedSection title={props.target.label}>
-        {outdated ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
-        <ActionRow
-          icon="plus"
-          title={m(msg("New Bot"))}
-          disabled={!canOperate || outdated}
-          onPress={() => {
-            props.onUserOpenEditor?.();
-            navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" });
-          }}
-        />
-        {botStatus === null ? null : (
-          <TextBlock
-            key="status"
-            lines={[botStatus]}
-            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
-          />
-        )}
-        {bots.map((bot) => (
-          <View key={bot.id}>
-            <MobileBot
-              bot={bot}
-              environmentId={environmentId}
-              allowed={canOperate}
-              onEdit={() => {
-                props.onUserOpenEditor?.();
-                navigation.push("ScheduledTask", {
-                  environmentId,
-                  taskId: null,
-                  botAction: "edit",
-                  botId: bot.id,
-                });
-              }}
-              onTrigger={() => {
-                props.onUserOpenEditor?.();
-                navigation.push("ScheduledTask", {
-                  environmentId,
-                  taskId: null,
-                  botAction: "trigger",
-                  botId: bot.id,
-                });
-              }}
-            />
-            <View layout={{ paddingLeft: 18 }}>
-              {triggers.get(bot.id)?.map((task) => renderTask(task, !bot.enabled))}
-            </View>
-          </View>
-        ))}
-      </GroupedSection>
+      <TextBlock
+        lines={[
+          result._tag === "Failure"
+            ? Cause.hasInterruptsOnly(result.cause)
+              ? m(msg("The connection dropped before the tasks loaded."))
+              : m(msg("Could not load Bots"))
+            : m(msg("Loading…")),
+        ]}
+        {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+      />
     );
   }
+  const bot = data.bots?.find((entry) => entry.id === props.botId);
+  if (bot === undefined) {
+    return (
+      <TextBlock
+        lines={[m(msg("This Bot was deleted or is not available in this environment."))]}
+      />
+    );
+  }
+  const triggers = data.tasks.filter((task) => task.botId === bot.id);
+  return (
+    <View>
+      <MobileBot
+        bot={bot}
+        environmentId={environmentId}
+        allowed={canOperate}
+        onEdit={() =>
+          navigation.push("ScheduledTask", {
+            environmentId,
+            taskId: null,
+            botAction: "edit",
+            botId: bot.id,
+          })
+        }
+        onTrigger={() =>
+          navigation.push("ScheduledTask", {
+            environmentId,
+            taskId: null,
+            botAction: "trigger",
+            botId: bot.id,
+          })
+        }
+      />
+      <View layout={{ paddingLeft: 18 }}>
+        {triggers.map((task) => (
+          <TaskRow
+            key={task.id}
+            environmentId={environmentId}
+            task={task}
+            timeZone={data.timeZone}
+            now={props.now}
+            ownerPaused={!bot.enabled}
+            canOperate={canOperate}
+            onEdit={() =>
+              navigation.push("ScheduledTask", { environmentId, taskId: task.id, botId: bot.id })
+            }
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
+  const m = useMessages();
+  const navigation = useNavigation<Navigation>();
+  const environmentId = props.target.environmentId;
+  const result = useAtomValue(tasksAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const data = AsyncResult.getOrElse(result, () => null);
+  const { standaloneTasks: tasks } = selectAutomationPageData("scheduledTasks", data);
+  const loadError =
+    result._tag === "Failure"
+      ? Cause.hasInterruptsOnly(result.cause)
+        ? m(msg("The connection dropped before the tasks loaded."))
+        : m(msg("Could not load scheduled tasks."))
+      : null;
+  const status =
+    loadError !== null
+      ? loadError
+      : data === null
+        ? m(msg("Loading tasks…"))
+        : tasks.length === 0
+          ? m(msg("No scheduled tasks yet."))
+          : null;
   return (
     <GroupedSection title={props.target.label}>
       {status === null ? null : (
@@ -781,7 +749,17 @@ function EnvironmentTasks(props: {
           {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
         />
       )}
-      {tasks.map((task) => renderTask(task))}
+      {tasks.map((task) => (
+        <TaskRow
+          key={task.id}
+          environmentId={environmentId}
+          task={task}
+          timeZone={data?.timeZone}
+          now={props.now}
+          canOperate={canOperate}
+          onEdit={() => navigation.push("ScheduledTask", { environmentId, taskId: task.id })}
+        />
+      ))}
       {canOperate ? (
         <ActionRow
           key="new"

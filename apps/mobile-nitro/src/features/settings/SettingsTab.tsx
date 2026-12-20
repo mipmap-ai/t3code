@@ -39,7 +39,10 @@ import { ProjectScreen, ProjectsScreen } from "./ProjectsScreen.tsx";
 import { ProvidersScreen } from "./ProvidersScreen.tsx";
 import { ScheduledTaskTriggerScreen } from "./BotTriggerScreen.tsx";
 import { ScheduledTaskBranchScreen, ScheduledTaskThreadScreen } from "./ScheduledTaskPickers.tsx";
-import { BotsScreen, ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
+import { BotsScreen } from "./bots/BotFleetScreen.tsx";
+import { BotsManageScreen } from "./bots/BotManageScreen.tsx";
+import { BotOverviewScreen } from "./bots/BotOverviewScreen.tsx";
+import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
@@ -85,7 +88,7 @@ const StandardCloudVoiceScreen = standardSettings(CloudVoiceScreen);
 const StandardProvidersScreen = standardSettings(ProvidersScreen);
 const StandardSourceControlProviderScreen = standardSettings(SourceControlProviderScreen);
 const StandardIssueTrackerScreen = standardSettings(IssueTrackerScreen);
-const StandardBotsScreen = standardSettings(BotsScreen);
+const StandardBotOverviewScreen = standardSettings(BotOverviewScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
@@ -239,9 +242,21 @@ export function SettingsTab() {
       />
       <SettingsStack.Screen
         name="Bots"
-        component={StandardBotsScreen}
+        component={BotsScreen}
         getId={() => "Bots"}
         options={{ title: m(msg("Bots")) }}
+      />
+      <SettingsStack.Screen
+        name="BotsManage"
+        component={BotsManageScreen}
+        getId={() => "BotsManage"}
+        options={{ title: m(msg({ context: "Bot directory title" })`Manage Bots`) }}
+      />
+      <SettingsStack.Screen
+        name="BotOverview"
+        component={StandardBotOverviewScreen}
+        getId={({ params }) => params.logicalBotId}
+        options={({ route }) => ({ title: route.params.name ?? m(msg("Bot")) })}
       />
       <SettingsStack.Screen
         name="ScheduledTasks"

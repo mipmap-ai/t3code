@@ -105,6 +105,7 @@ export type SettingsLinkScreen =
         | "VoiceModels"
         | "CloudVoice"
         | "Bots"
+        | "BotOverview"
         | "ScheduledTask"
         | "ScheduledTaskBranch"
         | "ScheduledTaskThread"

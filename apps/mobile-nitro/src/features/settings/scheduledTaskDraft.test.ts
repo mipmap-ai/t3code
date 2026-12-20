@@ -213,6 +213,59 @@ describe("scheduledTaskDraft", () => {
     expect(toggleBotSkill(["review"], "REVIEW")).toEqual([]);
   });
 
+  it("keeps event trigger data through Bot-only saves and marks each event-only edit dirty", () => {
+    const eventTask: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-event"),
+      botId: "bot-1",
+      title: "On push",
+      prompt: "Review the push",
+      enabled: true,
+      schedule: {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "refs/heads/main",
+        delaySeconds: 120,
+        cooldownSeconds: 900,
+      },
+      projectId: projectA,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdBy: "user",
+      creationSource: "web",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+    };
+    const loaded = taskToBotTriggerDraft(eventTask);
+    // A Bot-only save sends only dirty triggers; reopening and applying unchanged stays clean.
+    const untouched = commitBotTriggerList([loaded], 0, { ...loaded });
+    expect(untouched.filter((trigger) => trigger.dirty)).toEqual([]);
+    expect(botTriggerScheduleFromDraft(untouched[0]!)).toEqual(eventTask.schedule);
+    // Renaming in the legacy editor keeps the event, ref, delay and cooldown.
+    const renamed = commitBotTriggerList([loaded], 0, { ...loaded, name: "On main push" })[0]!;
+    expect(renamed.dirty).toBe(true);
+    expect(botTriggerScheduleFromDraft(renamed)).toEqual(eventTask.schedule);
+
+    for (const edit of [
+      { eventName: "host.disk.low" as const },
+      { eventRef: "" },
+      { eventRef: "refs/heads/ultra" },
+      { eventDelayAmount: "" },
+      { eventDelayAmount: "0" },
+      { eventDelayUnit: "hours" as const },
+      { eventCooldownSeconds: "60" },
+    ]) {
+      expect(commitBotTriggerList([loaded], 0, { ...loaded, ...edit })[0]?.dirty).toBe(true);
+    }
+  });
+
   it("tracks Bot triggers, explicit removals, and partial-save retry state cleanly", () => {
     const base = createDraft(projectA, selection);
     const persisted = taskToBotTriggerDraft({

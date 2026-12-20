@@ -391,6 +391,10 @@ export function BotTriggerForm(props: {
     ...(props.webhookDenial === undefined || working.mode === "webhook"
       ? [{ value: "webhook" as const, label: m(msg("Webhook")) }]
       : []),
+    // Event fields have no editor here yet; offering the mode keeps them reachable and intact.
+    ...(props.initialDraft.mode === "event" || working.mode === "event"
+      ? [{ value: "event" as const, label: m(msg({ context: "Bot trigger type" })`Event`) }]
+      : []),
   ];
 
   const stepInterval = (delta: number) => {
@@ -839,6 +843,12 @@ export function BotTriggerForm(props: {
               });
             }}
           />
+        ) : working.mode === "event" ? (
+          <Caption key="event-body">
+            {m(
+              msg`${{ summary: forecast.summary }}. Edit the event on desktop or web. Changes here keep its event, filter, delay and cooldown.`,
+            )}
+          </Caption>
         ) : props.webhookDenial !== undefined && working.enabled ? (
           <Caption key="webhook-denied" tone="danger">
             {m(
@@ -996,6 +1006,17 @@ export function BotTriggerForm(props: {
             <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
               {preview.pausedMessage}
             </Text>
+          ) : preview.kind === "webhook" && working.mode === "event" ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+                {forecast.summary}
+              </Text>
+              {forecast.cadenceHint ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+                  {forecast.cadenceHint}
+                </Text>
+              ) : null}
+            </View>
           ) : preview.kind === "webhook" ? (
             <View layout={{ gap: 4 }}>
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

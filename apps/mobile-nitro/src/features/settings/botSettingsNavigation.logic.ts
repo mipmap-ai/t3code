@@ -106,13 +106,20 @@ export function planNitroBotSettingsNavigation(input: {
       params: botParams,
     };
   }
-  const below = topIndex > 0 ? stack.routes[topIndex - 1] : undefined;
-  if (
-    top?.name === "ScheduledTask" &&
-    top.params?.botAction === "edit" &&
-    below?.name === "Bots" &&
-    !input.hasDirtyScheduledTaskEditor
-  ) {
+  // Fleet pages above Bots hold no drafts, and a clean Bot editor loses nothing, so they pop.
+  const botsIndex = stack.routes.slice(0, topIndex).findLastIndex((route) => route.name === "Bots");
+  const above = botsIndex < 0 ? [] : stack.routes.slice(botsIndex + 1, topIndex + 1);
+  const poppable =
+    above.length > 0 &&
+    above.every(
+      (route) =>
+        route.name === "BotOverview" ||
+        route.name === "BotsManage" ||
+        (route.name === "ScheduledTask" &&
+          route.params?.botAction === "edit" &&
+          !input.hasDirtyScheduledTaskEditor),
+    );
+  if (poppable) {
     return {
       kind: "pop-clean-editor-to-bots",
       stackKey: stack.key,

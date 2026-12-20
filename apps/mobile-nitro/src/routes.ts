@@ -349,6 +349,9 @@ export type SettingsRoutes = {
         readonly requestId?: string;
       }
     | undefined;
+  BotsManage: undefined;
+  /** One logical Bot across its hosts, by the Fleet's `logicalBotId`. */
+  BotOverview: { readonly logicalBotId: string; readonly name?: string };
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;

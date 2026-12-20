@@ -64,6 +64,11 @@ export function botTriggerDraftSignature(trigger: BotTriggerDraft): string {
     trigger.coalesceKey,
     trigger.coalesceWindowSeconds,
     trigger.filters.map(({ path, op, value }) => [path, op, value]),
+    trigger.eventName ?? null,
+    trigger.eventRef ?? null,
+    trigger.eventDelayAmount ?? null,
+    trigger.eventDelayUnit ?? null,
+    trigger.eventCooldownSeconds ?? null,
   ]);
 }
 
