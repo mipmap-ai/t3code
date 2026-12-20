@@ -32,6 +32,7 @@ import {
   buildBotRows,
   EMPTY_MANAGE_FILTER,
   loadingHostIds,
+  overviewFallback,
   resolveBotsView,
   summarizeRuns,
   type BotRow,
@@ -526,16 +527,20 @@ export function BotsSettings(target: {
       : undefined;
   const crumbs: BotsCrumb[] =
     pageView.kind === "fleet"
-      ? [{ label: gt`Bots` }]
+      ? [{ key: "fleet", label: gt`Bots` }]
       : pageView.kind === "manage"
         ? [
-            { label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
-            { label: gt`Manage Bots` },
+            { key: "fleet", label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
+            { key: "manage", label: gt`Manage Bots` },
           ]
         : [
-            { label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
-            { label: gt`Manage Bots`, onSelect: () => openView({ kind: "manage" }) },
-            { label: overviewRow?.name ?? gt`Bot` },
+            { key: "fleet", label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
+            {
+              key: "manage",
+              label: gt`Manage Bots`,
+              onSelect: () => openView({ kind: "manage" }),
+            },
+            { key: "bot", label: overviewRow?.name ?? gt`Bot` },
           ];
   const headerActions =
     scope.kind === "unavailable" ? null : pageView.kind === "fleet" ? (
@@ -713,7 +718,7 @@ export function BotsSettings(target: {
                     />
                   ) : (
                     <SettingsGroup>
-                      {loadingHosts.size > 0 || !loadedAny ? (
+                      {overviewFallback(fleet) === "loading" ? (
                         <SettingsRow role="status" title={gt`Loading Bots…`} />
                       ) : (
                         <SettingsRow

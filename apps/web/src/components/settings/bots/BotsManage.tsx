@@ -11,6 +11,7 @@ import { SettingsGroup } from "../SettingsGroup";
 import {
   BOT_STATUS_LABELS,
   BOT_STATUS_ORDER,
+  effectiveManageFilter,
   isManageFilterActive,
   matchesManageFilter,
   runningInstallations,
@@ -28,7 +29,7 @@ const ALL = "all";
 export function BotsManage({
   rows,
   hosts,
-  filter,
+  filter: storedFilter,
   onFilterChange,
   onOpenBot,
   onConfigure,
@@ -50,6 +51,7 @@ export function BotsManage({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const filter = effectiveManageFilter(storedFilter, hosts);
   const matches = rows.filter((row) => matchesManageFilter(row, filter));
   const filtered = isManageFilterActive(filter);
   const environmentFilter = hosts.find((host) => host.environmentId === filter.environmentId);

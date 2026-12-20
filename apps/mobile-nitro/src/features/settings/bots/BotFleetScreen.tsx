@@ -53,6 +53,10 @@ export function BotsScreen() {
   const [settled, setSettled] = useState<BotSettingsTargetSettlement | null>(null);
   return (
     <BotFleet
+      onUserOpenEditor={() => {
+        if (target && settled?.requestKey !== target.requestKey)
+          setSettled({ requestKey: target.requestKey, outcome: "dismissed" });
+      }}
       banner={
         target ? (
           <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />
@@ -62,7 +66,7 @@ export function BotsScreen() {
   );
 }
 
-function BotFleet(props: { readonly banner: ReactNode }) {
+function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor: () => void }) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
@@ -146,7 +150,10 @@ function BotFleet(props: { readonly banner: ReactNode }) {
               <ActionRow
                 icon="plus"
                 title={m(msg("New Bot"))}
-                onPress={() => chooseNewBotHost(navigation, creatable, m)}
+                onPress={() => {
+                  props.onUserOpenEditor();
+                  chooseNewBotHost(navigation, creatable, m);
+                }}
               />
             ) : null}
           </GroupedSection>

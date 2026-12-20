@@ -12,11 +12,15 @@ import {
   attentionBots,
   BOT_STATUS_LABELS,
   BOT_STATUS_ORDER,
+  fleetNeedsUpdate,
   isHostLoading,
   issueSummary,
+  loadingHostIds,
   primaryIssue,
   runningInstallations,
   runOutcomeLabel,
+  runsPartial,
+  settledCount,
   statusCounts,
   upcomingRuns,
   type BotRow,
@@ -70,6 +74,7 @@ export function BotsFleet({
     gt`Unavailable environment`;
   const loadingHosts = view.hosts.filter(isHostLoading);
   const anyLoading = loadingHosts.length > 0;
+  const loadingIds = loadingHostIds(view);
 
   if (rows.length === 0 && !anyLoading) {
     return (
@@ -82,7 +87,7 @@ export function BotsFleet({
             <T>No Bots yet</T>
           </EmptyTitle>
           <EmptyDescription>
-            <T>Bots in this filter appear here with their run activity after their first run.</T>
+            <T>No Bots match the selected environments and project.</T>
           </EmptyDescription>
         </EmptyHeader>
       </Empty>
@@ -132,7 +137,10 @@ export function BotsFleet({
         return host.fleetVersion === null ? [gt`${{ label }} needs an update to report runs`] : [];
     }
   });
-  const partialRuns = !summary.complete && summary.total + rows.length > 0;
+  const partialRuns = runsPartial(summary, rows.length, anyLoading);
+  const runTotal = settledCount(summary.total, anyLoading);
+  const botTotal = settledCount(rows.length, anyLoading);
+  const affected = settledCount(attention.length, anyLoading);
 
   return (
     <div className="grid gap-3 lg:grid-cols-[1.25fr_1fr]">
@@ -143,14 +151,16 @@ export function BotsFleet({
           action={<BotFleetWindowSelect value={window} onChange={onWindowChange} />}
         />
         <div className="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <span className="flex items-baseline gap-1.5">
-            <span className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
-              {summary.total.toLocaleString()}
+          {runTotal !== null ? (
+            <span className="flex items-baseline gap-1.5">
+              <span className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+                {runTotal.toLocaleString()}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {gt`${plural({ count: runTotal }, { "=1": "run", other: "runs" })}`}
+              </span>
             </span>
-            <span className="text-xs text-muted-foreground">
-              {gt`${plural({ count: summary.total }, { "=1": "run", other: "runs" })}`}
-            </span>
-          </span>
+          ) : null}
           {summary.completionRate !== null ? (
             <span className="text-xs text-success-foreground tabular-nums">
               {gt`${{ rate: (summary.completionRate * 100).toFixed(1) }}% completed`}
@@ -166,7 +176,7 @@ export function BotsFleet({
           timeline={view.timeline}
           loading={anyLoading}
           empty={
-            view.hosts.length > 0 && view.hosts.every((host) => host.fleetVersion === null) ? (
+            fleetNeedsUpdate(view.hosts) ? (
               <T>Update your environments to see run activity.</T>
             ) : (
               <T>No run activity for this window.</T>
@@ -190,14 +200,20 @@ export function BotsFleet({
             counts={counts}
             total={rows.length}
             label={
-              <>
-                <span className="text-2xl font-semibold tabular-nums text-foreground">
-                  {rows.length}
-                </span>
+              botTotal === null ? (
                 <span className="text-xs text-muted-foreground">
-                  {gt`${plural({ count: rows.length }, { "=1": "Bot", other: "Bots" })}`}
+                  <T>Checking…</T>
                 </span>
-              </>
+              ) : (
+                <>
+                  <span className="text-2xl font-semibold tabular-nums text-foreground">
+                    {botTotal}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {gt`${plural({ count: botTotal }, { "=1": "Bot", other: "Bots" })}`}
+                  </span>
+                </>
+              )
             }
           />
           <div className="min-w-0 flex-1" role="group" aria-label={gt`Filter by health`}>
@@ -217,7 +233,9 @@ export function BotsFleet({
                   <span className="min-w-0 flex-1 truncate">
                     {messages(BOT_STATUS_LABELS[status])}
                   </span>
-                  <span className="tabular-nums text-foreground">{counts[status]}</span>
+                  <span className="tabular-nums text-foreground">
+                    {botTotal === null ? null : counts[status]}
+                  </span>
                 </button>
               ),
             )}
@@ -268,9 +286,11 @@ export function BotsFleet({
           title={filter === null ? <T>Needs attention</T> : messages(BOT_STATUS_LABELS[filter])}
           action={
             filter === null ? (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {gt`${{ count: attention.length }} affected`}
-              </span>
+              affected === null ? null : (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {gt`${{ count: affected }} affected`}
+                </span>
+              )
             ) : (
               <InlineButton tone="muted" onClick={() => setFilter(null)}>
                 <T>Clear filter</T>
@@ -280,12 +300,18 @@ export function BotsFleet({
         />
         {shownAttention.length === 0 ? (
           <p className="py-2 text-xs text-muted-foreground">
-            {filter === null ? <T>Nothing needs attention.</T> : <T>No Bots in this group.</T>}
+            {anyLoading ? (
+              <T>Checking environments…</T>
+            ) : filter === null ? (
+              <T>Nothing needs attention.</T>
+            ) : (
+              <T>No Bots in this group.</T>
+            )}
           </p>
         ) : (
           <ul className="mt-1 divide-y divide-border/50">
             {shownAttention.map((row) => {
-              const issue = primaryIssue(row.health.issues);
+              const issue = primaryIssue(row.health.issues, loadingIds);
               return (
                 <li key={row.logicalBotId}>
                   <button

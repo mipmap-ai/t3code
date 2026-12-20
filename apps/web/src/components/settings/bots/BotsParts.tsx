@@ -45,6 +45,8 @@ export function BotsPaneHeader({
 }
 
 export interface BotsCrumb {
+  /** The page it stands for; a Bot may be named like a page. */
+  readonly key: "fleet" | "manage" | "bot";
   readonly label: string;
   readonly onSelect?: (() => void) | undefined;
 }
@@ -65,7 +67,7 @@ export function BotsHeader({
           {crumbs.map((crumb, index) => {
             const last = index === crumbs.length - 1;
             return (
-              <li key={crumb.label} className="flex min-w-0 items-center gap-1">
+              <li key={crumb.key} className="flex min-w-0 items-center gap-1">
                 {last ? (
                   <h2
                     aria-current="page"

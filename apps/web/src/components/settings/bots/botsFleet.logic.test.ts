@@ -10,8 +10,15 @@ import {
   botRunTarget,
   botRunTargets,
   buildBotRows,
+  effectiveManageFilter,
+  fleetNeedsUpdate,
+  loadingHostIds,
   matchesManageFilter,
+  overviewFallback,
+  primaryIssue,
   resolveBotsView,
+  runsPartial,
+  settledCount,
   summarizeRuns,
   upcomingRuns,
   type BotsHost,
@@ -433,5 +440,98 @@ describe("Bots navigation state", () => {
     expect(matchesManageFilter(row, { ...filter, environmentId: hostC })).toBe(false);
     expect(matchesManageFilter(row, { ...filter, environmentId: hostB })).toBe(true);
     expect(matchesManageFilter(row, { ...filter, status: "paused" })).toBe(false);
+  });
+});
+
+describe("Fleet while hosts load", () => {
+  const loaded = AsyncResult.success(catalog([bot("1", "Scout")], [], 1));
+
+  it("waits for a pending host before counting zeros, partial runs or an unanswered read", () => {
+    const { rows, view } = rowsFor([
+      source({ environmentId: hostA, catalog: loaded, fleet: AsyncResult.initial() }),
+    ]);
+    const loading = loadingHostIds(view);
+    const summary = summarizeRuns(
+      rows.map((row) => row.health.runs),
+      view.timeline,
+      view.totals.runs.gaps,
+    );
+    expect(summary.complete).toBe(false);
+    expect(runsPartial(summary, rows.length, loading.size > 0)).toBe(false);
+    expect(runsPartial(summary, rows.length, false)).toBe(true);
+    expect(settledCount(summary.total, loading.size > 0)).toBeNull();
+    expect(settledCount(0, false)).toBe(0);
+    expect(settledCount(2, true)).toBe(2);
+    // Without the pending set, the unanswered read would lead as "did not answer".
+    expect(primaryIssue(rows[0]!.health.issues)).not.toBeNull();
+    expect(primaryIssue(rows[0]!.health.issues, loading)).toBeNull();
+  });
+
+  it("asks for an update only when every live host predates run reports", () => {
+    const old = AsyncResult.success(catalog([bot("1", "Scout")]));
+    // Neither host reports a version, but neither is live to prove it needs one.
+    const disconnected = rowsFor([
+      source({ environmentId: hostA, connected: false, catalog: AsyncResult.initial() }),
+      source({ environmentId: hostB, connected: false, catalog: old }),
+    ]).view;
+    expect(disconnected.hosts.every((entry) => entry.fleetVersion === null)).toBe(true);
+    expect(fleetNeedsUpdate(disconnected.hosts)).toBe(false);
+
+    const liveOld = rowsFor([
+      source({ environmentId: hostA, catalog: old }),
+      source({ environmentId: hostB, connected: false, catalog: AsyncResult.initial() }),
+    ]).view;
+    expect(fleetNeedsUpdate(liveOld.hosts)).toBe(true);
+
+    const mixed = rowsFor([
+      source({ environmentId: hostA, catalog: old }),
+      source({
+        environmentId: hostB,
+        catalog: loaded,
+        fleet: AsyncResult.success(fleetRead(["1"])),
+      }),
+    ]).view;
+    expect(fleetNeedsUpdate(mixed.hosts)).toBe(false);
+  });
+
+  it("shows an Overview as unavailable once every host is disconnected and none is pending", () => {
+    const offline = rowsFor([
+      source({ environmentId: hostA, connected: false, catalog: AsyncResult.initial() }),
+      source({ environmentId: hostB, connected: false, catalog: AsyncResult.initial() }),
+    ]);
+    expect(offline.rows).toEqual([]);
+    expect(overviewFallback(offline.view)).toBe("unavailable");
+
+    const pending = rowsFor([source({ environmentId: hostA, catalog: AsyncResult.initial() })]);
+    expect(overviewFallback(pending.view)).toBe("loading");
+  });
+});
+
+describe("Manage filter across scope changes", () => {
+  it("drops an environment that left the scope, or the only one left, so controls and rows agree", () => {
+    const { rows } = rowsFor([
+      source({ environmentId: hostA, catalog: AsyncResult.success(catalog([bot("1", "Scout")])) }),
+      source({ environmentId: hostB, catalog: AsyncResult.success(catalog([bot("2", "Ranger")])) }),
+    ]);
+    const stored = { query: "", status: "all", environmentId: hostC } as const;
+    const shown = (hosts: readonly BotsHost[]) => {
+      const filter = effectiveManageFilter(stored, hosts);
+      return {
+        environmentId: filter.environmentId,
+        rows: rows.filter((row) => matchesManageFilter(row, filter)).map((row) => row.name),
+      };
+    };
+
+    expect(shown([host(hostA, "A"), host(hostB, "B")])).toEqual({
+      environmentId: null,
+      rows: ["Ranger", "Scout"],
+    });
+    expect(shown([host(hostA, "A"), host(hostB, "B"), host(hostC, "C")])).toEqual({
+      environmentId: hostC,
+      rows: [],
+    });
+    const onlyB = { ...stored, environmentId: hostB };
+    expect(effectiveManageFilter(onlyB, [host(hostB, "B")]).environmentId).toBeNull();
+    expect(effectiveManageFilter(onlyB, [host(hostA, "A"), host(hostB, "B")])).toBe(onlyB);
   });
 });

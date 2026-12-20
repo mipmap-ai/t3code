@@ -72,8 +72,35 @@ export function isHostLoading(host: BotFleetHost): boolean {
   return host.loading;
 }
 
-export function loadingHostIds(view: BotFleetView): ReadonlySet<EnvironmentId> {
+export function loadingHostIds(view: Pick<BotFleetView, "hosts">): ReadonlySet<EnvironmentId> {
   return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
+}
+
+/** A zero while a host's first answer is pending is not a count yet. */
+export function settledCount(count: number, loading: boolean): number | null {
+  return loading && count === 0 ? null : count;
+}
+
+/** Run counts read as partial only once no host still owes its first answer. */
+export function runsPartial(
+  summary: Pick<RunSummary, "complete" | "total">,
+  botCount: number,
+  loading: boolean,
+): boolean {
+  return !loading && !summary.complete && summary.total + botCount > 0;
+}
+
+/** Only a live host proves its version; a disconnected or unseen one says nothing about updates. */
+export function fleetNeedsUpdate(
+  hosts: readonly Pick<BotFleetHost, "reach" | "fleetVersion">[],
+): boolean {
+  const live = hosts.filter((host) => host.reach === "live");
+  return live.length > 0 && live.every((host) => host.fleetVersion === null);
+}
+
+/** An Overview whose Bot is not in the rows waits only while a host still owes its first answer. */
+export function overviewFallback(view: Pick<BotFleetView, "hosts">): "loading" | "unavailable" {
+  return view.hosts.some((host) => host.loading) ? "loading" : "unavailable";
 }
 
 export function botStatus(
@@ -406,6 +433,20 @@ export interface ManageFilter {
 }
 
 export const EMPTY_MANAGE_FILTER: ManageFilter = { query: "", status: "all", environmentId: null };
+
+/**
+ * The filter as shown: an environment that left the scope, or the only one left (whose picker is
+ * hidden), filters nothing, so the visible controls and the rows always agree.
+ */
+export function effectiveManageFilter(
+  filter: ManageFilter,
+  hosts: readonly Pick<BotsHost, "environmentId">[],
+): ManageFilter {
+  if (filter.environmentId === null) return filter;
+  return hosts.length > 1 && hosts.some((host) => host.environmentId === filter.environmentId)
+    ? filter
+    : { ...filter, environmentId: null };
+}
 
 export function isManageFilterActive(filter: ManageFilter): boolean {
   return filter.query.trim() !== "" || filter.status !== "all" || filter.environmentId !== null;
