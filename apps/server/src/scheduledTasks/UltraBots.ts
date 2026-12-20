@@ -1,6 +1,15 @@
 import {
+  BOT_CONFIG_PATCH_VERSION,
+  BotConfigPatchApplied,
+  BotConfigPatchRejection,
+  type BotConfigLinkChange,
+  type BotConfigPatchResult,
   CommandId,
+  ForwardCompatibleArray,
   MessageId,
+  type UltraBotClearableField,
+  UltraBotFieldLink,
+  type UltraBotLinkableField,
   type ProviderInteractionMode,
   type RuntimeMode,
   ScheduledTaskError,
@@ -33,6 +42,7 @@ import {
   type BotRunOrigin,
   type BotTelemetryIdentity,
   botRunOccurrence,
+  changedBotFields,
   makeBotTelemetry,
 } from "../bots/BotTelemetry.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
@@ -42,6 +52,14 @@ const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
 const isTaskError = Schema.is(ScheduledTaskError);
 const encodeBot = Schema.encodeEffect(Schema.fromJsonString(UltraBot));
 const encodeModel = Schema.encodeEffect(Schema.fromJsonString(UltraBot.fields.modelSelection));
+const decodeFieldLinks = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ForwardCompatibleArray(UltraBotFieldLink)),
+);
+const encodeReceipt = Schema.encodeEffect(Schema.fromJsonString(BotConfigPatchApplied));
+const decodeReceipt = Schema.decodeUnknownEffect(Schema.fromJsonString(BotConfigPatchApplied));
+/** Long enough to cover a client that retries after a reconnect or restart. */
+const PATCH_RECEIPT_RETENTION_DAYS = 30;
+const PATCH_RECEIPT_PRUNE_LIMIT = 100;
 const wrap = (cause: unknown) =>
   isTaskError(cause)
     ? cause
@@ -92,6 +110,55 @@ function applyBotPatch(
     ...(nextNotifications === undefined ? {} : { notifications: nextNotifications }),
     ...(nextMcpTool === undefined ? {} : { mcpTool: nextMcpTool }),
   });
+}
+
+/** A patch the destination refuses. Raised inside the transaction, so nothing it wrote is kept. */
+export class BotPatchRejected extends Schema.TaggedError<BotPatchRejected>()("BotPatchRejected", {
+  reason: BotConfigPatchRejection,
+  message: Schema.String,
+  field: Schema.optional(Schema.String),
+}) {}
+
+const isPatchRejected = Schema.is(BotPatchRejected);
+
+/** Refusals from the save path carry no cause; a failure with one is unexpected, not a refusal. */
+const deny = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catchIf(
+      (cause: E): cause is E & ScheduledTaskError =>
+        isTaskError(cause) && cause.cause === undefined,
+      (refusal) =>
+        Effect.fail(new BotPatchRejected({ reason: "denied", message: refusal.message })),
+    ),
+  );
+
+export interface BotConfigPatchRequest {
+  readonly operationId: string;
+  readonly botId: string;
+  readonly expectedRevision: number;
+  /** Digest of the client's request: a retried operation id must repeat it exactly. */
+  readonly requestDigest: string;
+  readonly clear: ReadonlyArray<UltraBotClearableField>;
+  readonly links: ReadonlyArray<BotConfigLinkChange>;
+  readonly grant?: BotCallerGrant;
+}
+
+/** Explicit sets after destination checks. Pause and cloud state are never patched. */
+export type BotPatchSet = Partial<Omit<UltraBot, "id" | "enabled" | "cloudMode">>;
+
+/** Resolves the explicit sets against the live Bot, under its lock, at the expected revision. */
+export type BotPatchResolver = (live: UltraBot) => Effect.Effect<BotPatchSet, BotPatchRejected>;
+
+function withCleared(bot: UltraBot, clear: ReadonlySet<UltraBotClearableField>): UltraBot {
+  const { autoSettle, skills, notifications, mcpTool, ...rest } = bot;
+  return {
+    ...rest,
+    limitMinutes: clear.has("limitMinutes") ? null : bot.limitMinutes,
+    ...(clear.has("autoSettle") || autoSettle === undefined ? {} : { autoSettle }),
+    ...(clear.has("skills") || skills === undefined ? {} : { skills }),
+    ...(clear.has("notifications") || notifications === undefined ? {} : { notifications }),
+    ...(clear.has("mcpTool") || mcpTool === undefined ? {} : { mcpTool }),
+  };
 }
 
 export interface BotCallerGrant {
@@ -287,14 +354,26 @@ export const makeBots = Effect.gen(function* () {
       botId: string;
       logicalBotId: string | null;
       revision: number | null;
+      fieldLinks: string | null;
     }>`
-      SELECT b.definition, b.id AS botId, i.logical_bot_id AS logicalBotId, i.revision
+      SELECT b.definition, b.id AS botId, i.logical_bot_id AS logicalBotId, i.revision,
+        (SELECT json_group_array(json_object('field', l.field, 'linkGroupId', l.link_group_id))
+          FROM ultra_bot_field_links l WHERE l.bot_id = b.id) AS fieldLinks
       FROM ultra_bots b LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id ORDER BY b.id`;
+    const identities = [];
+    for (const { botId, logicalBotId, revision, fieldLinks } of rows) {
+      if (logicalBotId === null || revision === null) continue;
+      const links = fieldLinks === null ? [] : yield* decodeFieldLinks(fieldLinks);
+      identities.push({
+        botId,
+        logicalBotId,
+        revision,
+        ...(links.length > 0 ? { fieldLinks: links } : {}),
+      });
+    }
     return {
       bots: yield* Effect.forEach(rows, (row) => decode(row.definition)),
-      identities: rows.flatMap(({ botId, logicalBotId, revision }) =>
-        logicalBotId === null || revision === null ? [] : [{ botId, logicalBotId, revision }],
-      ),
+      identities,
     };
   });
   const list = Effect.fn("UltraBots.list")(function* () {
@@ -890,6 +969,183 @@ export const makeBots = Effect.gen(function* () {
     }
   });
 
+  /**
+   * Saves over an existing Bot inside the caller's lock and transaction. Every refusal fails with
+   * a cause-less `ScheduledTaskError` before anything is written.
+   */
+  const saveExisting = Effect.fn("UltraBots.saveExisting")(function* <E>(
+    old: { readonly bot: UltraBot; readonly threadId: ThreadId | null },
+    bot: UltraBot,
+    patchFields: ReadonlySet<BotSavePatchField> | undefined,
+    grant: BotCallerGrant | undefined,
+    resume: (bot: UltraBot) => Effect.Effect<void, E>,
+  ) {
+    const effectiveBot = applyBotPatch(old.bot, bot, patchFields, grant?.preserveEnabled === true);
+    if (grant) {
+      yield* assertGrant(old.bot, grant);
+      yield* assertGrant(effectiveBot, grant, { checkTriggers: false });
+    }
+    const denial = managedRuntimeModeDenial(policy.summary, effectiveBot.runtimeMode);
+    if (denial) return yield* error(denial);
+    if (
+      effectiveBot.cloudMode !== undefined &&
+      (effectiveBot.enabled || old.bot.cloudMode === undefined)
+    ) {
+      if (!cloudConfigured) {
+        return yield* error("Cloud Bots are not configured on this host.");
+      }
+      const cloudBotError = UltraBotCloud.validateCloudSyncBot({
+        botId: effectiveBot.id,
+        name: effectiveBot.name,
+        cloudMode: effectiveBot.cloudMode,
+      });
+      if (cloudBotError !== null) return yield* error(cloudBotError);
+    }
+    const definition = yield* encodeBot(effectiveBot);
+    const encodedModel = yield* encodeModel(effectiveBot.modelSelection);
+    const binding =
+      effectiveBot.threadMode === "new_thread" || effectiveBot.projectId !== old.bot.projectId
+        ? null
+        : old.threadId;
+    if (!old.bot.enabled && effectiveBot.enabled) yield* resume(effectiveBot);
+    yield* sql`UPDATE ultra_bots SET definition=${definition},thread_id=${binding} WHERE id=${effectiveBot.id}`;
+    yield* sql`UPDATE scheduled_tasks SET project_id=${effectiveBot.projectId},model_selection_json=${encodedModel},runtime_mode=${effectiveBot.runtimeMode},interaction_mode=${effectiveBot.interactionMode} WHERE bot_id=${effectiveBot.id}`;
+    return effectiveBot;
+  });
+
+  /**
+   * One installation's revision-guarded change: values and link membership commit together under
+   * the Bot's lock, with a durable receipt so a retried operation id never writes twice.
+   */
+  const patch = Effect.fn("UltraBots.patch")(function* <E>(
+    request: BotConfigPatchRequest,
+    resolve: BotPatchResolver,
+    resume: (bot: UltraBot) => Effect.Effect<void, E>,
+  ): Effect.fn.Return<BotConfigPatchResult, ScheduledTaskError> {
+    const base = {
+      version: BOT_CONFIG_PATCH_VERSION,
+      operationId: request.operationId,
+      botId: request.botId,
+    };
+    const applied = sql.withTransaction(
+      Effect.gen(function* () {
+        const [receipt] = yield* sql<{
+          bot_id: string;
+          request_digest: string;
+          result_json: string;
+        }>`SELECT bot_id, request_digest, result_json FROM ultra_bot_patch_receipts
+          WHERE operation_id = ${request.operationId}`;
+        if (receipt !== undefined) {
+          if (receipt.bot_id !== request.botId || receipt.request_digest !== request.requestDigest)
+            return yield* new BotPatchRejected({
+              reason: "operation_reused",
+              message: "This operation id was already used for a different change.",
+            });
+          return { ...(yield* decodeReceipt(receipt.result_json)), replayed: true };
+        }
+        if ((yield* sql`SELECT 1 FROM ultra_bots WHERE id = ${request.botId}`).length === 0)
+          return yield* new BotPatchRejected({
+            reason: "not_found",
+            message: "Bot no longer exists.",
+          });
+        const old = yield* load(request.botId);
+        const currentRevision = old.identity.configRevision ?? 1;
+        if (currentRevision !== request.expectedRevision)
+          return {
+            status: "conflict" as const,
+            ...base,
+            expectedRevision: request.expectedRevision,
+            currentRevision,
+          };
+
+        // A link-only change writes no definition, so the caller's grant is checked here too.
+        if (request.grant) yield* assertGrant(old.bot, request.grant).pipe(deny);
+        const set = yield* resolve(old.bot);
+        const clear = new Set(request.clear);
+        const patchFields = new Set<BotSavePatchField>([
+          ...(Object.keys(set) as BotSavePatchField[]),
+          ...clear,
+        ]);
+        const after =
+          patchFields.size === 0
+            ? old.bot
+            : yield* saveExisting(
+                old,
+                { ...withCleared(old.bot, clear), ...set },
+                patchFields,
+                request.grant,
+                resume,
+              ).pipe(deny);
+
+        const currentLinks = new Map(
+          (yield* sql<{ field: string; link_group_id: string }>`
+            SELECT field, link_group_id FROM ultra_bot_field_links WHERE bot_id = ${request.botId}`).map(
+            (row) => [row.field, row.link_group_id] as const,
+          ),
+        );
+        const linkChangedFields: UltraBotLinkableField[] = [];
+        for (const change of request.links) {
+          if ((currentLinks.get(change.field) ?? null) === change.linkGroupId) continue;
+          linkChangedFields.push(change.field);
+          if (change.linkGroupId === null)
+            yield* sql`DELETE FROM ultra_bot_field_links
+              WHERE bot_id = ${request.botId} AND field = ${change.field}`;
+          else
+            yield* sql`INSERT INTO ultra_bot_field_links (bot_id, field, link_group_id)
+              VALUES (${request.botId}, ${change.field}, ${change.linkGroupId})
+              ON CONFLICT (bot_id, field) DO UPDATE SET link_group_id = excluded.link_group_id`;
+        }
+        linkChangedFields.sort();
+
+        // The definition trigger raises the revision for a value change; a link-only change
+        // raises it here, so a concurrent editor of either sees one stale revision.
+        const readRevision = sql<{ revision: number }>`
+          SELECT revision FROM ultra_bot_identities WHERE bot_id = ${request.botId}`.pipe(
+          Effect.map(([row]) => row?.revision ?? currentRevision),
+        );
+        if ((yield* readRevision) === currentRevision && linkChangedFields.length > 0)
+          yield* sql`UPDATE ultra_bot_identities SET revision = revision + 1
+            WHERE bot_id = ${request.botId}`;
+        const revision = yield* readRevision;
+        yield* telemetry.configChanged(old.bot, after, linkChangedFields);
+
+        const now = yield* DateTime.now;
+        const result = {
+          status: "applied" as const,
+          ...base,
+          revision,
+          changedFields: changedBotFields(old.bot, after),
+          linkChangedFields,
+          appliedAt: DateTime.formatIso(now),
+          replayed: false,
+        };
+        yield* sql`INSERT INTO ultra_bot_patch_receipts
+          (operation_id, bot_id, request_digest, result_json, applied_at)
+          VALUES (${request.operationId}, ${request.botId}, ${request.requestDigest},
+            ${yield* encodeReceipt(result)}, ${result.appliedAt})`;
+        const cutoff = DateTime.formatIso(
+          DateTime.subtract(now, { days: PATCH_RECEIPT_RETENTION_DAYS }),
+        );
+        yield* sql`DELETE FROM ultra_bot_patch_receipts WHERE operation_id IN (
+          SELECT operation_id FROM ultra_bot_patch_receipts WHERE applied_at < ${cutoff}
+          LIMIT ${PATCH_RECEIPT_PRUNE_LIMIT})`;
+        return result;
+      }),
+    );
+    return yield* serialized(request.botId, applied).pipe(
+      Effect.catchIf(isPatchRejected, (rejection) =>
+        Effect.succeed({
+          status: "rejected" as const,
+          ...base,
+          reason: rejection.reason,
+          message: rejection.message,
+          ...(rejection.field === undefined ? {} : { field: rejection.field }),
+        }),
+      ),
+      Effect.mapError(wrap),
+    );
+  });
+
   const command = Effect.fn("UltraBots.command")(function* <E>(
     input: BotCommand,
     resume: (bot: UltraBot) => Effect.Effect<void, E>,
@@ -992,42 +1248,13 @@ export const makeBots = Effect.gen(function* () {
             yield* telemetry.configChanged(undefined, bot);
           } else {
             const old = yield* load(bot.id);
-            const effectiveBot = applyBotPatch(
-              old.bot,
+            const effectiveBot = yield* saveExisting(
+              old,
               bot,
               options?.patchFields,
-              options?.grant?.preserveEnabled === true,
+              options?.grant,
+              resume,
             );
-            if (options?.grant) {
-              yield* assertGrant(old.bot, options.grant);
-              yield* assertGrant(effectiveBot, options.grant, { checkTriggers: false });
-            }
-            const denial = managedRuntimeModeDenial(policy.summary, effectiveBot.runtimeMode);
-            if (denial) return yield* error(denial);
-            if (
-              effectiveBot.cloudMode !== undefined &&
-              (effectiveBot.enabled || old.bot.cloudMode === undefined)
-            ) {
-              if (!cloudConfigured) {
-                return yield* error("Cloud Bots are not configured on this host.");
-              }
-              const cloudBotError = UltraBotCloud.validateCloudSyncBot({
-                botId: effectiveBot.id,
-                name: effectiveBot.name,
-                cloudMode: effectiveBot.cloudMode,
-              });
-              if (cloudBotError !== null) return yield* error(cloudBotError);
-            }
-            const definition = yield* encodeBot(effectiveBot);
-            const encodedModel = yield* encodeModel(effectiveBot.modelSelection);
-            const binding =
-              effectiveBot.threadMode === "new_thread" ||
-              effectiveBot.projectId !== old.bot.projectId
-                ? null
-                : old.threadId;
-            if (!old.bot.enabled && effectiveBot.enabled) yield* resume(effectiveBot);
-            yield* sql`UPDATE ultra_bots SET definition=${definition},thread_id=${binding} WHERE id=${effectiveBot.id}`;
-            yield* sql`UPDATE scheduled_tasks SET project_id=${effectiveBot.projectId},model_selection_json=${encodedModel},runtime_mode=${effectiveBot.runtimeMode},interaction_mode=${effectiveBot.interactionMode} WHERE bot_id=${effectiveBot.id}`;
             yield* telemetry.configChanged(old.bot, effectiveBot);
           }
         }),
@@ -1037,6 +1264,7 @@ export const makeBots = Effect.gen(function* () {
   }, Effect.mapError(wrap));
   return {
     command,
+    patch,
     load,
     list,
     authority,

@@ -9,7 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 // joined by run and attempt id, so request and turn totals are never stored twice.
 const BOT_TELEMETRY_SCHEMA_VERSION = 1;
 
-const RETENTION_DAYS = 90;
+export const BOT_TELEMETRY_RETENTION_DAYS = 90;
 const SWEEP_LIMIT = 100;
 const PRUNE_LIMIT = 1_000;
 /** A run row that never reached a provider run after this long is recorded as never started. */
@@ -68,7 +68,7 @@ export function botRunOccurrence(
 }
 
 /** Names of the definition fields that differ. Values are never recorded. */
-function changedBotFields(before: UltraBot | undefined, after: UltraBot): string[] {
+export function changedBotFields(before: UltraBot | undefined, after: UltraBot): string[] {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after)]);
   keys.delete("id");
   const record = (bot: UltraBot | undefined) => (bot ?? {}) as Readonly<Record<string, unknown>>;
@@ -142,10 +142,12 @@ export const makeBotTelemetry = Effect.gen(function* () {
   const configChanged = Effect.fn("BotTelemetry.configChanged")(function* (
     before: UltraBot | undefined,
     after: UltraBot,
+    linkChangedFields: ReadonlyArray<string> = [],
   ) {
     const changedFields = changedBotFields(before, after);
     // A save or toggle that changes nothing is not a revision, even when no earlier fact exists.
-    if (before !== undefined && changedFields.length === 0) return;
+    if (before !== undefined && changedFields.length === 0 && linkChangedFields.length === 0)
+      return;
     const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
       SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${after.id}`;
     if (identity === undefined) return;
@@ -156,7 +158,11 @@ export const makeBotTelemetry = Effect.gen(function* () {
       botId: after.id,
       logicalBotId: identity.logical_bot_id,
       configRevision: identity.revision,
-      payload: { changedFields, enabled: after.enabled },
+      payload: {
+        changedFields,
+        enabled: after.enabled,
+        ...(linkChangedFields.length === 0 ? {} : { linkChangedFields }),
+      },
     });
   });
 
@@ -296,7 +302,9 @@ export const makeBotTelemetry = Effect.gen(function* () {
         }),
       );
     }
-    const cutoff = DateTime.formatIso(DateTime.subtract(now, { days: RETENTION_DAYS }));
+    const cutoff = DateTime.formatIso(
+      DateTime.subtract(now, { days: BOT_TELEMETRY_RETENTION_DAYS }),
+    );
     yield* sql`
       DELETE FROM ultra_bot_telemetry_events WHERE event_id IN (
         SELECT event_id FROM ultra_bot_telemetry_events WHERE occurred_at < ${cutoff} LIMIT ${PRUNE_LIMIT}

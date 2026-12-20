@@ -153,6 +153,7 @@ import Migration0139 from "./Migrations/139_UltraBotConversations.ts";
 import Migration0140 from "./Migrations/140_UltraBotAutoSettle.ts";
 import Migration0141 from "./Migrations/141_UltraBotMcpInvocations.ts";
 import Migration0142 from "./Migrations/142_UltraBotIdentityTelemetry.ts";
+import Migration0143 from "./Migrations/143_UltraBotFieldLinks.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -298,6 +299,7 @@ const migrationEntries = [
   [140, "UltraBotAutoSettle", Migration0140],
   [141, "UltraBotMcpInvocations", Migration0141],
   [142, "UltraBotIdentityTelemetry", Migration0142],
+  [143, "UltraBotFieldLinks", Migration0143],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

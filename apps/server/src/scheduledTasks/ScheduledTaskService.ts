@@ -1,5 +1,8 @@
 import {
+  BOT_CONFIG_PATCH_VERSION,
+  BOT_FLEET_VERSION,
   type BotCommand,
+  type BotConfigPatchResult,
   type BotResult,
   type UltraBot,
   CommandId,
@@ -38,6 +41,8 @@ import {
   taskGrantDenial,
   type BotCallerGrant,
   type BotCommandOptions,
+  type BotConfigPatchRequest,
+  type BotPatchResolver,
   type BotRunGrant,
   type BotWakeReceipt,
   type ScheduledTaskDeleteOptions,
@@ -359,6 +364,11 @@ export class ScheduledTaskService extends Context.Service<
       input: BotCommand,
       options?: BotCommandOptions,
     ) => Effect.Effect<BotResult & { readonly receipt?: BotWakeReceipt }, ScheduledTaskError>;
+    /** A revision-guarded patch of one Bot; see `UltraBots.patch`. */
+    readonly patchBot: (
+      request: BotConfigPatchRequest,
+      resolve: BotPatchResolver,
+    ) => Effect.Effect<BotConfigPatchResult, ScheduledTaskError>;
     readonly botAuthority: (
       threadId: ThreadId,
       task?: ScheduledTask,
@@ -2162,7 +2172,12 @@ export const layer = Layer.effect(
         Effect.map(([tasks, { bots: definitions, identities }]) => ({
           tasks,
           ...(definitions.length ? { bots: definitions, botIdentities: identities } : {}),
-          botFeatures: { skills: true, cloud: cloud !== null },
+          botFeatures: {
+            skills: true,
+            cloud: cloud !== null,
+            fleetVersion: BOT_FLEET_VERSION,
+            configPatchVersion: BOT_CONFIG_PATCH_VERSION,
+          },
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -5856,6 +5871,19 @@ export const layer = Layer.effect(
       return result;
     });
 
+    const patchBot: ScheduledTaskService["Service"]["patchBot"] = Effect.fn(
+      "ScheduledTaskService.patchBot",
+    )(function* (request, resolve) {
+      const result = yield* bots.patch(request, resolve, resumeTriggers);
+      if (result.status !== "applied" || result.replayed) return result;
+      if (result.changedFields.length > 0) {
+        const saved = yield* bots.load(request.botId).pipe(Effect.orElseSucceed(() => null));
+        if (saved?.bot.cloudMode !== undefined) yield* wakeCloudSync();
+      }
+      if (result.revision !== request.expectedRevision) yield* notifyChanged;
+      return result;
+    });
+
     const triggerEvent: ScheduledTaskService["Service"]["triggerEvent"] = Effect.fn(
       "ScheduledTaskService.triggerEvent",
     )(function* (dispatch) {
@@ -5966,6 +5994,7 @@ export const layer = Layer.effect(
 
     return ScheduledTaskService.of({
       botCommand,
+      patchBot,
       botAuthority: bots.authority,
       list,
       find: findTask,

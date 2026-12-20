@@ -193,6 +193,7 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
   ScheduledTaskService.ScheduledTaskService.of({
     botAuthority: () => Effect.undefined,
     botCommand: () => Effect.die("unused in this test"),
+    patchBot: () => Effect.die("unused in this test"),
     list: () => Effect.succeed({ tasks: [] }),
     find: () => Effect.succeed(null),
     findSettled: () => Effect.succeed(null),

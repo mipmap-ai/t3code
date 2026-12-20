@@ -414,7 +414,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
         const listBefore = yield* service.list();
-        expect(listBefore.botFeatures).toEqual({ skills: true, cloud: false });
+        expect(listBefore.botFeatures).toMatchObject({ skills: true, cloud: false });
 
         const bot = yield* decodeBot({
           id: "bot:skills",
@@ -474,7 +474,7 @@ it.effect(
 
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        expect((yield* service.list()).botFeatures).toEqual({ skills: true, cloud: true });
+        expect((yield* service.list()).botFeatures).toMatchObject({ skills: true, cloud: true });
 
         const localBot = yield* decodeBot({
           id: "bot:local",
