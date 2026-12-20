@@ -20,6 +20,10 @@ export interface BotsSettingsSearch {
   environmentId?: EnvironmentId | undefined;
   taskId?: ScheduledTaskId | undefined;
   botId?: string | undefined;
+  /** The page under Fleet; absent is the Fleet itself. */
+  view?: "manage" | "bot" | undefined;
+  /** The logical Bot `view: "bot"` shows; it names an identity, never one installation. */
+  logicalBotId?: string | undefined;
 }
 
 export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSettingsSearch {
@@ -28,6 +32,8 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   const hasEnvironmentId = Object.hasOwn(raw, "environmentId");
   const hasTaskId = Object.hasOwn(raw, "taskId");
   const hasBotId = Object.hasOwn(raw, "botId");
+  const hasView = Object.hasOwn(raw, "view");
+  const hasLogicalBotId = Object.hasOwn(raw, "logicalBotId");
   const environmentId = hasEnvironmentId
     ? Option.getOrUndefined(decodeEnvironmentId(raw.environmentId))
     : undefined;
@@ -35,10 +41,16 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   const decodedBotId = hasBotId ? Option.getOrUndefined(decodeBotId(raw.botId)) : undefined;
   // A Bot deep link requires the exact (environmentId, botId) pair and never competes with taskId.
   const botId = environmentId !== undefined && taskId === undefined ? decodedBotId : undefined;
+  const view = raw.view === "manage" || raw.view === "bot" ? raw.view : undefined;
+  const logicalBotId = hasLogicalBotId
+    ? Option.getOrUndefined(decodeBotId(raw.logicalBotId))
+    : undefined;
   return {
     ...(hasEnvironmentId ? { environmentId } : {}),
     ...(hasTaskId ? { taskId } : {}),
     ...(hasBotId ? { botId } : {}),
+    ...(hasView ? { view } : {}),
+    ...(hasLogicalBotId ? { logicalBotId } : {}),
   };
 }
 

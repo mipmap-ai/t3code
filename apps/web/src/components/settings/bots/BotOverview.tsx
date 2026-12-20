@@ -1,0 +1,752 @@
+import type { BotFleetTimeline } from "@t3tools/client-runtime/bot-fleet-health";
+import { botRunLabels } from "@t3tools/client-runtime/bot-editor";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type {
+  BotCommand,
+  BotFleetWindow,
+  BotRun,
+  EnvironmentId,
+  ScheduledTask,
+  UltraBot,
+} from "@t3tools/contracts";
+import { T, useGT, useMessages } from "gt-react";
+import { ChevronRightIcon, PlayIcon, PlusIcon } from "lucide-react";
+import { type ReactNode, useId, useState } from "react";
+
+import { cn } from "../../../lib/utils";
+import { serverEnvironment } from "../../../state/server";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import { EnvironmentMachineIcon } from "../../EnvironmentMachineIcon";
+import { Button, InlineButton } from "../../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
+import { Textarea } from "../../ui/textarea";
+import { stackedThreadToast, toastManager } from "../../ui/toast";
+import { ScheduledTaskThreadLink } from "../BotDirectory";
+import { ScheduledRelativeLabel } from "../ScheduledRelativeLabel";
+import { SettingsGroup } from "../SettingsGroup";
+import { BotFleetWindowSelect } from "./BotFleetChart";
+import {
+  bucketLabels,
+  FLEET_WINDOW_LABELS,
+  issueSummary,
+  primaryIssue,
+  problemRuns,
+  runningInstallations,
+  runOutcomeLabel,
+  runsIn,
+  type BotRow,
+  type BotRowInstallation,
+} from "./botsFleet.logic";
+import { BotsPane, BotsPaneHeader, BotStatusText } from "./BotsParts";
+import { useLocale } from "gt-react";
+
+type ScopedBotRun = BotRun & { readonly environmentId: EnvironmentId };
+
+/** One logical Bot: why it is in its state, how reliably it runs, and where it is installed. */
+export function BotOverview({
+  row,
+  timeline,
+  window,
+  onWindowChange,
+  loadingHosts,
+  renderTrigger,
+  onEditInstallation,
+  onAddTrigger,
+  onEditTrigger,
+  onDeleted,
+}: {
+  readonly row: BotRow;
+  readonly timeline: BotFleetTimeline | null;
+  readonly window: BotFleetWindow;
+  readonly onWindowChange: (window: BotFleetWindow) => void;
+  readonly loadingHosts: ReadonlySet<EnvironmentId>;
+  readonly renderTrigger: (
+    environmentId: EnvironmentId,
+    task: ScheduledTask,
+    owner: UltraBot,
+    timeZone: string | undefined,
+  ) => ReactNode;
+  readonly onEditInstallation: (installation: BotRowInstallation) => void;
+  readonly onAddTrigger: (installation: BotRowInstallation) => void;
+  readonly onEditTrigger: (installation: BotRowInstallation, task: ScheduledTask) => void;
+  readonly onDeleted: () => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const locale = useLocale();
+  const command = useAtomCommand(serverEnvironment.botCommand);
+  const reliabilityId = useId();
+  const environmentsId = useId();
+  const triggersId = useId();
+  const [runOpen, setRunOpen] = useState(false);
+  const [assignment, setAssignment] = useState("");
+  const [runTarget, setRunTarget] = useState<EnvironmentId | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [runs, setRuns] = useState<readonly ScopedBotRun[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const { health, installations } = row;
+  const labelFor = (environmentId: EnvironmentId) =>
+    installations.find((entry) => entry.health.environmentId === environmentId)?.label ??
+    gt`Unavailable environment`;
+  const writable = installations.filter((entry) => entry.writable);
+  const runnable = writable.filter((entry) => entry.health.bot.enabled);
+  const readable = installations.filter((entry) => entry.host?.connected === true);
+  const allEnabled = installations.every((entry) => entry.health.bot.enabled);
+  const running = runningInstallations(health);
+  const issues = health.issues.filter(
+    (issue) => !(issue.state === "unknown" && loadingHosts.has(issue.environmentId)),
+  );
+  const lead = primaryIssue(issues);
+  const stillAvailable =
+    lead?.state === "degraded"
+      ? runnable.filter(
+          (entry) => !issues.some((issue) => issue.environmentId === entry.health.environmentId),
+        )
+      : [];
+  const chosenRunTarget =
+    runnable.find((entry) => entry.health.environmentId === runTarget) ?? runnable[0];
+
+  const reportError = (result: { readonly _tag: "Failure"; readonly cause: unknown }) => {
+    if (!isAtomCommandInterrupted(result as never))
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Bots`,
+          description: String(squashAtomCommandFailure(result as never)),
+        }),
+      );
+  };
+
+  const loadHistory = async (offset: number) => {
+    // History is per installation and read only on request, never as part of the Fleet.
+    const targets = offset > 0 ? [row.representative] : readable;
+    setBusy(true);
+    const results = await Promise.all(
+      targets.map(async (entry) => ({
+        environmentId: entry.health.environmentId,
+        result: await command({
+          environmentId: entry.health.environmentId,
+          input: { type: "history", id: entry.health.botId, offset },
+        }),
+      })),
+    );
+    setBusy(false);
+    const next: ScopedBotRun[] = [];
+    let failed = false;
+    for (const { environmentId, result } of results) {
+      if (result._tag === "Failure") {
+        if (!failed) reportError(result);
+        failed = true;
+        continue;
+      }
+      for (const run of result.value.runs) next.push({ ...run, environmentId });
+    }
+    next.sort((left, right) => Date.parse(right.requestedAt) - Date.parse(left.requestedAt));
+    setRuns((current) => (offset > 0 && current ? [...current, ...next] : next));
+  };
+
+  const fanOut = async (input: (botId: string) => BotCommand) => {
+    setBusy(true);
+    const results = await Promise.all(
+      writable.map((entry) =>
+        command({ environmentId: entry.health.environmentId, input: input(entry.health.botId) }),
+      ),
+    );
+    setBusy(false);
+    const failure = results.find((result) => result._tag === "Failure");
+    if (failure) reportError(failure);
+    return failure === undefined;
+  };
+
+  const runOnce = async () => {
+    if (!chosenRunTarget) return;
+    setBusy(true);
+    const result = await command({
+      environmentId: chosenRunTarget.health.environmentId,
+      input: { type: "run", id: chosenRunTarget.health.botId, assignment },
+    });
+    setBusy(false);
+    if (result._tag === "Failure") {
+      reportError(result);
+      return;
+    }
+    setAssignment("");
+    setRunOpen(false);
+    setHistoryOpen(true);
+    await loadHistory(0);
+  };
+
+  const toggleHistory = () => {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (next && runs === null) void loadHistory(0);
+  };
+
+  const buckets = timeline
+    ? Array.from({ length: timeline.bucketStarts.length }, (_, index) =>
+        health.runs.buckets.find((bucket) => bucket.index === index),
+      )
+    : [];
+  const labels = timeline ? bucketLabels(timeline, locale) : [];
+  const decided = health.runs.completed + health.runs.failed + health.runs.timedOut;
+  const latest = health.evidence.latest;
+
+  return (
+    <div className="space-y-3">
+      <BotsPane>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <span className="font-medium text-info-foreground">
+            {running.length > 0 ? <T>Running</T> : health.paused ? <T>Paused</T> : <T>Idle</T>}
+          </span>
+          <span aria-hidden className="text-muted-foreground">
+            ·
+          </span>
+          <BotStatusText status={row.status} className="font-medium" />
+          {running.length > 0 ? (
+            <span className="text-muted-foreground">
+              {gt`on ${{ hosts: running.map((entry) => labelFor(entry.environmentId)).join(", ") }}`}
+            </span>
+          ) : null}
+          <InlineButton
+            className="ms-auto"
+            aria-expanded={runOpen}
+            disabled={runnable.length === 0 || busy}
+            onClick={() => setRunOpen(!runOpen)}
+          >
+            <PlayIcon aria-hidden className="size-3.5" />
+            <T>Run once</T>
+          </InlineButton>
+        </div>
+        {lead && (lead.state !== "unknown" || row.status === "unknown") ? (
+          <details className="mt-2 text-xs">
+            <summary className="cursor-pointer text-muted-foreground marker:text-warning">
+              {issueSummary(lead, labelFor(lead.environmentId), messages)}
+              {stillAvailable.length > 0
+                ? ` · ${gt`still available on ${{ hosts: stillAvailable.map((entry) => entry.label).join(", ") }}`}`
+                : ""}
+            </summary>
+            <ul className="mt-2 space-y-2">
+              {issues.map((issue) => {
+                const installation = installations.find(
+                  (entry) => entry.health.environmentId === issue.environmentId,
+                );
+                const task =
+                  issue.taskId === null
+                    ? undefined
+                    : installation?.triggers?.find((entry) => entry.id === issue.taskId);
+                return (
+                  <li
+                    key={`${issue.environmentId}:${issue.cause}:${issue.taskId ?? ""}`}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1"
+                  >
+                    <span className="text-foreground">
+                      {issueSummary(issue, labelFor(issue.environmentId), messages)}
+                      {task ? ` · ${task.title}` : ""}
+                    </span>
+                    {installation?.writable && task ? (
+                      <InlineButton tone="muted" onClick={() => onEditTrigger(installation, task)}>
+                        <T>Edit trigger</T>
+                      </InlineButton>
+                    ) : installation?.writable ? (
+                      <InlineButton tone="muted" onClick={() => onEditInstallation(installation)}>
+                        <T>Open settings</T>
+                      </InlineButton>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        ) : null}
+        {runOpen ? (
+          <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+            {runnable.length > 1 ? (
+              <Select
+                value={chosenRunTarget?.health.environmentId ?? null}
+                onValueChange={(value) => setRunTarget(value)}
+              >
+                <SelectTrigger size="sm" className="w-auto min-w-40" aria-label={gt`Run on`}>
+                  <SelectValue>{chosenRunTarget?.label}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {runnable.map((entry) => (
+                    <SelectItem
+                      key={entry.health.environmentId}
+                      value={entry.health.environmentId}
+                      label={entry.label}
+                    >
+                      {entry.label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : null}
+            <Textarea
+              value={assignment}
+              aria-label={gt`Optional assignment and context`}
+              placeholder={gt`Optional assignment and context`}
+              onChange={(event) => setAssignment(event.target.value)}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="xs" disabled={busy || !chosenRunTarget} onClick={() => void runOnce()}>
+                <PlayIcon className="size-3" />
+                {chosenRunTarget && runnable.length > 1
+                  ? gt`Run on ${{ host: chosenRunTarget.label }}`
+                  : gt`Run Bot`}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setRunOpen(false)}>
+                <T>Close</T>
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </BotsPane>
+
+      <BotsPane aria-labelledby={reliabilityId}>
+        <BotsPaneHeader
+          id={reliabilityId}
+          title={<T>Run reliability</T>}
+          action={
+            <>
+              <BotFleetWindowSelect value={window} onChange={onWindowChange} />
+              <Button
+                size="xs"
+                variant={historyOpen ? "secondary" : "outline"}
+                aria-expanded={historyOpen}
+                disabled={readable.length === 0}
+                onClick={toggleHistory}
+              >
+                <T>History</T>
+              </Button>
+            </>
+          }
+        />
+        {decided > 0 ? (
+          <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+            {health.runs.completionRate !== null ? (
+              <span className="text-xl font-semibold tabular-nums text-foreground">
+                {Math.round(health.runs.completionRate * 100)}%
+              </span>
+            ) : null}
+            <span className="tabular-nums">
+              {gt`${{ completed: health.runs.completed }} of ${{ decided }} finished runs completed · ${{ window: messages(FLEET_WINDOW_LABELS[window]) }}`}
+            </span>
+            {!health.runs.complete ? (
+              <span className="text-warning-foreground">
+                <T>Partial data</T>
+              </span>
+            ) : null}
+          </p>
+        ) : (
+          <p className="mt-2 text-xs text-muted-foreground">
+            {health.runs.complete ? (
+              <T>No finished runs in this window. Reliability appears after the first run.</T>
+            ) : (
+              <T>Run data for this Bot is incomplete, so no reliability is shown.</T>
+            )}
+          </p>
+        )}
+        {buckets.length > 0 ? (
+          <div
+            className="mt-2 flex h-2.5 gap-0.5"
+            role="img"
+            aria-label={gt`Runs per period, oldest first: ${{
+              summary: buckets
+                .map((bucket, index) =>
+                  bucket
+                    ? `${labels[index]?.short ?? ""} ${runsIn(bucket)}/${problemRuns(bucket)}`
+                    : `${labels[index]?.short ?? ""} 0`,
+                )
+                .join(", "),
+            }}`}
+          >
+            {buckets.map((bucket, index) => (
+              <span
+                key={timeline?.bucketStarts[index]}
+                className={cn(
+                  "flex-1 rounded-xs",
+                  bucket === undefined || runsIn(bucket) === 0
+                    ? "bg-border/70"
+                    : problemRuns(bucket) > 0
+                      ? "bg-destructive"
+                      : "bg-success",
+                )}
+              />
+            ))}
+          </div>
+        ) : null}
+        {latest ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            <T>Latest</T>
+            {` · ${runOutcomeLabel(latest.outcome, messages)} · `}
+            <ScheduledRelativeLabel value={latest.occurredAt} />
+            {` · ${labelFor(latest.environmentId)}`}
+          </p>
+        ) : null}
+        {historyOpen ? (
+          <BotRunHistory
+            runs={runs}
+            busy={busy}
+            onRefresh={() => void loadHistory(0)}
+            onMore={(offset) => void loadHistory(offset)}
+          />
+        ) : null}
+      </BotsPane>
+
+      <section aria-labelledby={environmentsId} className="space-y-2">
+        <h3 id={environmentsId} className="px-3 text-sm font-semibold text-foreground sm:px-4">
+          <T>Environments</T>
+        </h3>
+        <SettingsGroup>
+          {installations.map((entry) => (
+            <InstallationRow
+              key={entry.health.environmentId}
+              entry={entry}
+              issues={issues.filter((issue) => issue.environmentId === entry.health.environmentId)}
+              onOpen={() => onEditInstallation(entry)}
+            />
+          ))}
+        </SettingsGroup>
+      </section>
+
+      <section aria-labelledby={triggersId} className="space-y-2">
+        <div className="flex items-center justify-between gap-3 px-3 sm:px-4">
+          <h3 id={triggersId} className="text-sm font-semibold text-foreground">
+            <T>Automatic runs</T>
+          </h3>
+          {writable.length > 0 ? (
+            <AddTriggerButton installations={writable} onAdd={onAddTrigger} />
+          ) : null}
+        </div>
+        <SettingsGroup>
+          {installations.map((entry) =>
+            entry.triggers === undefined ? (
+              <p
+                key={entry.health.environmentId}
+                className="px-4 py-3 text-xs text-muted-foreground"
+              >
+                {gt`Reconnect ${{ label: entry.label }} to see its triggers.`}
+              </p>
+            ) : entry.triggers.length === 0 ? (
+              installations.length > 1 ? (
+                <p
+                  key={entry.health.environmentId}
+                  className="px-4 py-3 text-xs text-muted-foreground"
+                >
+                  {gt`${{ label: entry.label }} · On demand only`}
+                </p>
+              ) : (
+                <p
+                  key={entry.health.environmentId}
+                  className="px-4 py-3 text-xs text-muted-foreground"
+                >
+                  <T>On demand only. Add a trigger to run this Bot automatically.</T>
+                </p>
+              )
+            ) : (
+              <div key={entry.health.environmentId} className="min-w-0">
+                {installations.length > 1 ? (
+                  <p className="flex items-center gap-1.5 px-4 pt-2.5 text-xs font-medium text-muted-foreground">
+                    <EnvironmentMachineIcon
+                      kind={entry.host?.machine ?? "server"}
+                      className="size-3.5"
+                    />
+                    {entry.label}
+                  </p>
+                ) : null}
+                <div className="divide-y divide-border/50">
+                  {entry.triggers.map((task) => (
+                    <div key={`${entry.health.environmentId}:${task.id}`}>
+                      {renderTrigger(
+                        entry.health.environmentId,
+                        task,
+                        entry.health.bot,
+                        entry.timeZone,
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ),
+          )}
+        </SettingsGroup>
+      </section>
+
+      <div className="flex flex-wrap items-center gap-2 px-3 sm:px-4">
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={busy || writable.length === 0}
+          onClick={() => void fanOut((id) => ({ type: "setEnabled", id, enabled: !allEnabled }))}
+        >
+          {allEnabled
+            ? writable.length > 1
+              ? gt`Pause on ${{ count: writable.length }} environments`
+              : gt`Pause`
+            : writable.length > 1
+              ? gt`Enable on ${{ count: writable.length }} environments`
+              : gt`Enable`}
+        </Button>
+        <Button
+          size="xs"
+          variant={confirmRemove ? "destructive" : "ghost"}
+          disabled={busy || writable.length === 0}
+          onClick={() => {
+            if (!confirmRemove) {
+              setConfirmRemove(true);
+              return;
+            }
+            void fanOut((id) => ({ type: "delete", id })).then((ok) => {
+              setConfirmRemove(false);
+              if (ok && writable.length === installations.length) onDeleted();
+            });
+          }}
+        >
+          {confirmRemove
+            ? writable.length > 1
+              ? gt`Remove from ${{ count: writable.length }} environments`
+              : gt`Remove Bot and triggers`
+            : gt`Remove`}
+        </Button>
+        {confirmRemove ? (
+          <Button size="xs" variant="outline" onClick={() => setConfirmRemove(false)}>
+            <T>Cancel</T>
+          </Button>
+        ) : null}
+        {writable.length < installations.length ? (
+          <span className="text-xs text-muted-foreground">
+            {writable.length === 0
+              ? gt`No connected environment lets you edit this Bot.`
+              : gt`Changes apply only where you can edit: ${{ hosts: writable.map((entry) => entry.label).join(", ") }}`}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function AddTriggerButton({
+  installations,
+  onAdd,
+}: {
+  readonly installations: readonly BotRowInstallation[];
+  readonly onAdd: (installation: BotRowInstallation) => void;
+}) {
+  const gt = useGT();
+  if (installations.length === 1) {
+    return (
+      <Button size="xs" variant="outline" onClick={() => onAdd(installations[0]!)}>
+        <PlusIcon className="size-3" />
+        <T>Add trigger</T>
+      </Button>
+    );
+  }
+  return (
+    <Select<EnvironmentId>
+      value={null}
+      onValueChange={(value) => {
+        const target = installations.find((entry) => entry.health.environmentId === value);
+        if (target) onAdd(target);
+      }}
+    >
+      <SelectTrigger size="xs" className="w-auto min-w-0" aria-label={gt`Add trigger on`}>
+        <SelectValue>
+          <span className="flex items-center gap-1">
+            <PlusIcon aria-hidden className="size-3" />
+            <T>Add trigger</T>
+          </span>
+        </SelectValue>
+      </SelectTrigger>
+      <SelectPopup>
+        {installations.map((entry) => (
+          <SelectItem
+            key={entry.health.environmentId}
+            value={entry.health.environmentId}
+            label={entry.label}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <EnvironmentMachineIcon kind={entry.host?.machine ?? "server"} className="size-4" />
+              <span className="truncate">{entry.label}</span>
+            </span>
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
+function installationState(
+  entry: BotRowInstallation,
+  issues: readonly { readonly cause: string; readonly state: string }[],
+): {
+  readonly label:
+    | "offline"
+    | "disconnected"
+    | "denied"
+    | "unseen"
+    | "outdated"
+    | "paused"
+    | "blocked"
+    | "failing"
+    | "available"
+    | "manual"
+    | "unknown";
+  readonly tone: string;
+} {
+  const has = (cause: string) => issues.some((issue) => issue.cause === cause);
+  if (has("host_offline")) return { label: "offline", tone: "text-muted-foreground" };
+  if (has("host_stale")) return { label: "disconnected", tone: "text-muted-foreground" };
+  if (has("host_denied")) return { label: "denied", tone: "text-muted-foreground" };
+  if (has("host_unseen")) return { label: "unseen", tone: "text-muted-foreground" };
+  if (entry.host?.outdated) return { label: "outdated", tone: "text-warning-foreground" };
+  if (!entry.health.bot.enabled) return { label: "paused", tone: "text-info-foreground" };
+  if (has("policy_blocked")) return { label: "blocked", tone: "text-warning-foreground" };
+  if (has("run_failed") || has("dispatch_failed"))
+    return { label: "failing", tone: "text-warning-foreground" };
+  if (has("data_unreported")) return { label: "unknown", tone: "text-muted-foreground" };
+  return (entry.triggers ?? []).some((task) => task.enabled)
+    ? { label: "available", tone: "text-success-foreground" }
+    : { label: "manual", tone: "text-muted-foreground" };
+}
+
+function InstallationRow({
+  entry,
+  issues,
+  onOpen,
+}: {
+  readonly entry: BotRowInstallation;
+  readonly issues: readonly { readonly cause: string; readonly state: string }[];
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const state = installationState(entry, issues);
+  const label = {
+    offline: gt`Offline`,
+    disconnected: gt`Disconnected · last-known settings`,
+    denied: gt`No access`,
+    unseen: gt`No data yet`,
+    outdated: gt`Needs update`,
+    paused: gt({ context: "Bot installation state" })`Paused`,
+    blocked: gt`Blocked by policy`,
+    failing: gt`Last run failed`,
+    unknown: gt`No run data yet`,
+    available: gt`Available`,
+    manual: gt`On demand`,
+  }[state.label];
+  const detail = [entry.health.bot.modelSelection.model, entry.timeZone]
+    .filter(Boolean)
+    .join(" · ");
+  const content = (
+    <>
+      <EnvironmentMachineIcon
+        kind={entry.host?.machine ?? "server"}
+        aria-hidden
+        className="size-4 shrink-0 text-muted-foreground"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">{entry.label}</span>
+        {detail ? (
+          <span className="block truncate text-xs text-muted-foreground">{detail}</span>
+        ) : null}
+      </span>
+      <span className={cn("shrink-0 text-xs", state.tone)}>
+        {label}
+        {!entry.writable && entry.host?.connected && !entry.host.outdated
+          ? ` · ${gt`View only`}`
+          : ""}
+      </span>
+    </>
+  );
+  return entry.writable ? (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={gt`Edit ${{ name: entry.health.bot.name }} on ${{ host: entry.label }}`}
+      className="flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left outline-none hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+    >
+      {content}
+      <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  ) : (
+    <div className="flex min-w-0 items-center gap-3 px-4 py-2.5">{content}</div>
+  );
+}
+
+function BotRunHistory({
+  runs,
+  busy,
+  onRefresh,
+  onMore,
+}: {
+  readonly runs: readonly ScopedBotRun[] | null;
+  readonly busy: boolean;
+  readonly onRefresh: () => void;
+  readonly onMore: (offset: number) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  return (
+    <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-medium text-foreground">
+          <T>Run history</T>
+        </p>
+        <Button size="xs" variant="ghost" disabled={busy} onClick={onRefresh}>
+          <T>Refresh</T>
+        </Button>
+      </div>
+      {runs === null ? (
+        <p className="text-xs text-muted-foreground" role="status">
+          <T>Loading run history…</T>
+        </p>
+      ) : runs.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          <T>No runs yet.</T>
+        </p>
+      ) : (
+        <div className="divide-y divide-border/60">
+          {runs.map((run) => (
+            <div
+              className="space-y-1 py-2 text-xs first:pt-0 last:pb-0"
+              key={`${run.environmentId}:${run.messageId}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-muted-foreground">
+                  {new Date(run.requestedAt).toLocaleString()} · {run.triggerName ?? gt`Manual`} ·{" "}
+                  {run.timedOut
+                    ? gt`Timed out`
+                    : run.status
+                      ? messages(botRunLabels[run.status])
+                      : gt`Unavailable`}
+                </p>
+                <ScheduledTaskThreadLink
+                  environmentId={run.environmentId}
+                  threadId={run.threadId}
+                  messageId={run.messageId}
+                />
+              </div>
+              {run.assignment ? (
+                <p className="line-clamp-3 break-words text-foreground">{run.assignment}</p>
+              ) : null}
+              {run.mode === "fresh_session" ? (
+                <p className="text-muted-foreground">
+                  <T>Replies go to the current session.</T>
+                </p>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+      {runs && runs.length > 0 && runs.length % 50 === 0 ? (
+        <Button size="xs" variant="outline" disabled={busy} onClick={() => onMore(runs.length)}>
+          <T>Load more</T>
+        </Button>
+      ) : null}
+    </div>
+  );
+}

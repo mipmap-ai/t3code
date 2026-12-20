@@ -165,10 +165,13 @@ export function ThreadAutomationsPanel(props: {
               part="icon"
               aria-label={allBotOwned ? gt`Manage Bots` : gt`Manage scheduled tasks`}
               onClick={() =>
-                void navigate({
-                  to: allBotOwned ? "/settings/bots" : "/settings/scheduled-tasks",
-                  search: { environmentId: props.environmentId },
-                })
+                // Bots on one host belong to the whole Fleet; the thread's host is not a filter.
+                void (allBotOwned
+                  ? navigate({ to: "/settings/bots", search: { view: "manage" } })
+                  : navigate({
+                      to: "/settings/scheduled-tasks",
+                      search: { environmentId: props.environmentId },
+                    }))
               }
             >
               <Settings2Icon className="size-3.5" />

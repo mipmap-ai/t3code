@@ -6,7 +6,14 @@ import { movedSettingsPath } from "./settingsSearch";
 export function validateSettingsRouteSearch(raw: Record<string, unknown>) {
   const scope = validateSettingsScopeSearch(raw);
   const environmentId = typeof raw.environmentId === "string" ? raw.environmentId.trim() : "";
-  if (environmentId.length > 0 && scope.machine === undefined && scope.project === undefined) {
+  // A Bot or task link names its host only to find that one item; it never narrows the scope.
+  const itemLink = Object.hasOwn(raw, "botId") || Object.hasOwn(raw, "taskId");
+  if (
+    environmentId.length > 0 &&
+    !itemLink &&
+    scope.machine === undefined &&
+    scope.project === undefined
+  ) {
     return { ...scope, machine: environmentId };
   }
   return scope;

@@ -1,0 +1,372 @@
+import { buildBotFleet, type BotFleetSource } from "@t3tools/client-runtime/bot-fleet";
+import { BotFleetResult, EnvironmentId, ScheduledTaskListResult } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/reactivity";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildBotRows,
+  matchesManageFilter,
+  resolveBotsView,
+  summarizeRuns,
+  upcomingRuns,
+  type BotsHost,
+  type BotsHostCatalog,
+} from "./botsFleet.logic";
+
+const hostA = EnvironmentId.make("env-a");
+const hostB = EnvironmentId.make("env-b");
+const hostC = EnvironmentId.make("env-c");
+const AT = "2026-12-20T12:00:00.000Z";
+const decodeCatalog = Schema.decodeUnknownSync(ScheduledTaskListResult);
+const decodeFleet = Schema.decodeUnknownSync(BotFleetResult);
+
+const bot = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name,
+  description: "",
+  instructions: "Look around",
+  enabled: true,
+  projectId: "project",
+  modelSelection: { instanceId: "codex", model: "gpt-test" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  threadMode: "new_thread",
+  scheduling: "disabled",
+  limitMinutes: null,
+  ...overrides,
+});
+
+const trigger = (id: string, botId: string, overrides: Record<string, unknown> = {}) => ({
+  botId,
+  id,
+  title: id,
+  prompt: "",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 3_600_000 },
+  projectId: "project",
+  threadId: null,
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: "codex", model: "gpt-test" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: AT,
+  updatedAt: AT,
+  nextRunAt: "2026-12-20T13:00:00.000Z",
+  lastRunAt: null,
+  lastRunStatus: "never",
+  lastRunError: null,
+  runCount: 0,
+  ...overrides,
+});
+
+const catalog = (
+  bots: readonly ReturnType<typeof bot>[],
+  tasks: readonly ReturnType<typeof trigger>[] = [],
+  fleetVersion?: number,
+) =>
+  decodeCatalog({
+    bots,
+    tasks,
+    ...(fleetVersion === undefined
+      ? {}
+      : {
+          botIdentities: bots.map((entry) => ({
+            botId: entry.id,
+            logicalBotId: entry.id,
+            revision: 1,
+            fieldLinks: [],
+          })),
+          botFeatures: { skills: true, cloud: true, fleetVersion },
+        }),
+  });
+
+const fleetRead = (botIds: readonly string[], gaps: readonly string[] = []) =>
+  decodeFleet({
+    version: 1,
+    generatedAt: AT,
+    window: "24h",
+    timeZone: "UTC",
+    windowStart: "2026-12-19T12:00:00.000Z",
+    windowEnd: AT,
+    bucketStarts: Array.from(
+      { length: 24 },
+      (_, hour) => `2026-12-19T${String((12 + hour) % 24).padStart(2, "0")}:00:00.000Z`,
+    ),
+    coverage: {
+      complete: gaps.length === 0,
+      since: AT,
+      pendingRecords: 0,
+      truncatedBots: 0,
+      gaps,
+    },
+    bots: botIds.map((botId) => ({
+      botId,
+      logicalBotId: botId,
+      revision: 1,
+      enabled: true,
+      active: 0,
+      queued: 0,
+      totals: {
+        completed: 3,
+        failed: 1,
+        timedOut: 0,
+        interrupted: 0,
+        cancelled: 0,
+        neverStarted: 0,
+        refused: 0,
+        dispatchFailed: 0,
+      },
+      buckets: [
+        {
+          index: 23,
+          completed: 3,
+          failed: 1,
+          timedOut: 0,
+          interrupted: 0,
+          cancelled: 0,
+          neverStarted: 0,
+          refused: 0,
+          dispatchFailed: 0,
+        },
+      ],
+      latest: null,
+      lastCompleted: null,
+      lastProblem: null,
+      lastDispatchProblem: null,
+      fieldLinks: [],
+    })),
+  });
+
+const source = (overrides: Partial<BotFleetSource> & Pick<BotFleetSource, "environmentId">) =>
+  ({
+    connected: true,
+    catalog: AsyncResult.initial(),
+    fleet: null,
+    canPatch: false,
+    ...overrides,
+  }) satisfies BotFleetSource;
+const query = { window: "24h", timeZone: "UTC" } as const;
+
+const host = (environmentId: EnvironmentId, label: string, connected = true): BotsHost => ({
+  environmentId,
+  label,
+  connected,
+  outdated: false,
+  machine: "server",
+});
+
+function rowsFor(
+  sources: readonly BotFleetSource[],
+  options: {
+    readonly hosts?: readonly BotsHost[];
+    readonly writable?: (environmentId: EnvironmentId) => boolean;
+  } = {},
+) {
+  const view = buildBotFleet(sources, query);
+  const catalogs = new Map<EnvironmentId, BotsHostCatalog>();
+  for (const entry of sources) {
+    if (AsyncResult.isSuccess(entry.catalog))
+      catalogs.set(entry.environmentId, entry.catalog.value);
+  }
+  return {
+    view,
+    rows: buildBotRows({
+      view,
+      hosts: options.hosts ?? [host(hostA, "A"), host(hostB, "B"), host(hostC, "C")],
+      catalogs,
+      writable: options.writable ?? (() => true),
+      primaryEnvironmentId: hostA,
+      unknownHostLabel: "Unavailable environment",
+    }),
+  };
+}
+
+describe("buildBotRows", () => {
+  it("lists one row per identity: a shared id joins across hosts and a shared name never does", () => {
+    const { rows, view } = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout")], [trigger("t-a", "1")])),
+      }),
+      source({ environmentId: hostB, catalog: AsyncResult.success(catalog([bot("1", "Ranger")])) }),
+      source({ environmentId: hostC, catalog: AsyncResult.success(catalog([bot("2", "Scout")])) }),
+    ]);
+
+    expect(rows.map((row) => [row.name, row.installations.map((entry) => entry.label)])).toEqual([
+      ["Scout", ["A", "B"]],
+      ["Scout", ["C"]],
+    ]);
+    // The representative is the primary host's installation, so its name leads.
+    expect(rows[0]!.representative.label).toBe("A");
+    expect(rows[0]!.installations[0]!.triggers?.map((task) => task.id)).toEqual(["t-a"]);
+    expect(rows[0]!.searchText).toContain("Ranger");
+    expect(view.nameMatches).toEqual([["1", "2"]]);
+  });
+
+  it("only lets a connected, permitted host take writes, and never offers a disconnected catalog's triggers", () => {
+    const { rows } = rowsFor(
+      [
+        source({
+          environmentId: hostA,
+          catalog: AsyncResult.success(catalog([bot("1", "Scout")], [trigger("t-a", "1")])),
+        }),
+        source({
+          environmentId: hostB,
+          connected: false,
+          catalog: AsyncResult.success(catalog([bot("1", "Scout")], [trigger("t-b", "1")])),
+        }),
+      ],
+      {
+        hosts: [host(hostA, "A"), host(hostB, "B", false)],
+        writable: (environmentId) => environmentId === hostA,
+      },
+    );
+    const [a, b] = rows[0]!.installations;
+    expect([a!.writable, b!.writable]).toEqual([true, false]);
+    expect(b!.triggers).toBeUndefined();
+    expect(
+      rows[0]!.health.issues.map((issue) => [issue.environmentId, issue.cause]),
+    ).toContainEqual([hostB, "host_stale"]);
+  });
+
+  it("reports a host still loading its first read as checking, and a failed one as unknown", () => {
+    const loaded = AsyncResult.success(catalog([bot("1", "Scout")], [], 1));
+    const pending = rowsFor([
+      source({ environmentId: hostA, catalog: loaded, fleet: AsyncResult.initial() }),
+    ]);
+    expect(pending.view.hosts[0]).toMatchObject({ loading: true });
+    expect(pending.rows[0]!.status).toBe("checking");
+
+    const failed = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: loaded,
+        fleet: AsyncResult.failure(Cause.fail("timeout")),
+      }),
+    ]);
+    expect(failed.view.hosts[0]).toMatchObject({ loading: false });
+    expect(failed.rows[0]!.status).toBe("unknown");
+  });
+
+  it("reports a paused Bot as paused rather than a health problem", () => {
+    const { rows } = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout", { enabled: false })], [], 1)),
+        fleet: AsyncResult.success(fleetRead(["1"])),
+      }),
+    ]);
+    expect(rows[0]!.status).toBe("paused");
+    expect(rows[0]!.health.issues).toEqual([]);
+  });
+});
+
+describe("summarizeRuns", () => {
+  it("sums real buckets and never calls a narrowed view complete while the Fleet has gaps", () => {
+    const { rows, view } = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout")], [], 1)),
+        fleet: AsyncResult.success(fleetRead(["1"])),
+      }),
+      source({ environmentId: hostB, catalog: AsyncResult.success(catalog([bot("9", "Old")])) }),
+    ]);
+    const scout = rows.filter((row) => row.logicalBotId === "1");
+    expect(scout[0]!.health.runs.complete).toBe(true);
+
+    const summary = summarizeRuns(
+      scout.map((row) => row.health.runs),
+      view.timeline,
+      view.totals.runs.gaps,
+    );
+    expect(summary).toMatchObject({ total: 4, completed: 3, problems: 1, complete: false });
+    expect(summary.completionRate).toBeNull();
+    expect(summary.buckets).toHaveLength(24);
+    expect(summary.buckets[23]).toMatchObject({ completed: 3, failed: 1 });
+
+    const whole = summarizeRuns(
+      scout.map((row) => row.health.runs),
+      view.timeline,
+      [],
+    );
+    expect(whole).toMatchObject({ complete: true, completionRate: 0.75 });
+  });
+});
+
+describe("upcomingRuns", () => {
+  it("lists enabled triggers soonest first, once per shared job, and skips paused installations", () => {
+    const { rows } = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(
+          catalog(
+            [bot("1", "Scout"), bot("2", "Idle", { enabled: false })],
+            [
+              trigger("late", "1", { nextRunAt: "2026-12-20T15:00:00.000Z" }),
+              trigger("soon", "1", { nextRunAt: "2026-12-20T12:30:00.000Z" }),
+              trigger("off", "1", { enabled: false }),
+              trigger("paused-bot", "2"),
+            ],
+          ),
+        ),
+      }),
+      source({
+        environmentId: hostB,
+        catalog: AsyncResult.success(
+          catalog(
+            [bot("1", "Scout")],
+            [trigger("soon", "1", { nextRunAt: "2026-12-20T12:30:00.000Z" })],
+          ),
+        ),
+      }),
+    ]);
+    const triggersFor = (environmentId: EnvironmentId, botId: string) =>
+      rows
+        .flatMap((row) => row.installations)
+        .find(
+          (entry) => entry.health.environmentId === environmentId && entry.health.botId === botId,
+        )?.triggers;
+    expect(
+      upcomingRuns(
+        rows.map((row) => row.health),
+        triggersFor,
+      ).map((entry) => [entry.task.id, entry.environmentId]),
+    ).toEqual([
+      ["soon", hostA],
+      ["late", hostA],
+    ]);
+  });
+});
+
+describe("Bots navigation state", () => {
+  it("opens an Overview only with an identity, and treats anything else as the Fleet", () => {
+    expect(resolveBotsView({})).toEqual({ kind: "fleet" });
+    expect(resolveBotsView({ view: "manage" })).toEqual({ kind: "manage" });
+    expect(resolveBotsView({ view: "bot" })).toEqual({ kind: "fleet" });
+    expect(resolveBotsView({ view: "bot", logicalBotId: "1" })).toEqual({
+      kind: "bot",
+      logicalBotId: "1",
+    });
+  });
+
+  it("filters Manage by status, environment and any installation's name or trigger", () => {
+    const { rows } = rowsFor([
+      source({
+        environmentId: hostA,
+        catalog: AsyncResult.success(catalog([bot("1", "Scout")], [trigger("Nightly", "1")])),
+      }),
+      source({ environmentId: hostB, catalog: AsyncResult.success(catalog([bot("1", "Ranger")])) }),
+    ]);
+    const row = rows[0]!;
+    const filter = { query: "", status: "all", environmentId: null } as const;
+    expect(matchesManageFilter(row, { ...filter, query: "ranger" })).toBe(true);
+    expect(matchesManageFilter(row, { ...filter, query: "nightly" })).toBe(true);
+    expect(matchesManageFilter(row, { ...filter, environmentId: hostC })).toBe(false);
+    expect(matchesManageFilter(row, { ...filter, environmentId: hostB })).toBe(true);
+    expect(matchesManageFilter(row, { ...filter, status: "paused" })).toBe(false);
+  });
+});

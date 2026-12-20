@@ -111,9 +111,10 @@ it("routes standalone automation clicks to Scheduled tasks and Bot-owned trigger
 
   await using botOnly = await setup([botTrigger]);
   await botOnly.renderPanel();
+  // The thread's host is not a Fleet filter: Manage Bots opens the list across every host.
   await act(async () => botOnly.byLabel("Manage Bots").click());
   expect(state.navigate).toHaveBeenLastCalledWith({
     to: "/settings/bots",
-    search: { environmentId },
+    search: { view: "manage" },
   });
 });

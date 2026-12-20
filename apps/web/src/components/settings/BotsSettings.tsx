@@ -6,6 +6,8 @@ import {
 } from "@t3tools/client-runtime/bot-editor";
 import {
   AuthOrchestrationOperateScope,
+  resolveEnvironmentMachineKind,
+  type BotFleetWindow,
   type EnvironmentId,
   type ScheduledTask,
   type ScheduledTaskId,
@@ -16,15 +18,35 @@ import { T, useGT, useMessages } from "gt-react";
 import { BotIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useBotFleet } from "../../state/botFleet";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironment, useEnvironments } from "../../state/environments";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentQueryList } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { BotDirectory, botDirectoryPermissionsAtom } from "./BotDirectory";
+import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
+import { BotOverview } from "./bots/BotOverview";
+import { BotsFleet } from "./bots/BotsFleet";
+import {
+  buildBotRows,
+  EMPTY_MANAGE_FILTER,
+  loadingHostIds,
+  resolveBotsView,
+  summarizeRuns,
+  type BotRow,
+  type BotRowInstallation,
+  type BotsHost,
+  type BotsHostCatalog,
+  type BotsView,
+  type ManageFilter,
+} from "./bots/botsFleet.logic";
+import { BotsManage } from "./bots/BotsManage";
+import { BotsHeader, type BotsCrumb } from "./bots/BotsParts";
+import { SettingsGroup } from "./SettingsGroup";
 import {
   reconcileBotDeepLinkModal,
   resolveBotDeepLink,
@@ -32,14 +54,28 @@ import {
 } from "./botsSettings.logic";
 import { ScheduledTaskRow } from "./ScheduledTasksSettings";
 import { matchesScheduledTaskScope } from "./scheduledTasksSettings.logic";
-import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import {
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSearchTarget,
+  SettingsSection,
+} from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
+
+const VIEWER_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const isConnected = (environment: {
+  readonly connection: { readonly phase: string };
+  readonly serverConfig: unknown;
+}) => environment.connection.phase === "connected" && environment.serverConfig !== null;
 
 export function BotsSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
   readonly botId?: string | undefined;
+  readonly view?: "manage" | "bot" | undefined;
+  readonly logicalBotId?: string | undefined;
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -225,12 +261,111 @@ export function BotsSettings(target: {
     }));
   }
 
+  const [fleetWindow, setFleetWindow] = useState<BotFleetWindow>("7d");
+  const [manageFilter, setManageFilter] = useState<ManageFilter>(EMPTY_MANAGE_FILTER);
+  const connectedIds = connectedEnvironments.map((entry) => entry.environmentId);
+  const connectedKey = environmentIdsKey(connectedIds);
+  const taskQueries = useEnvironmentQueryList(
+    botDirectoryTasksAtom(connectedKey),
+    connectedIds.map((environmentId) =>
+      serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+    ),
+    messages,
+  );
+  const botPermissions = useAtomValue(botDirectoryPermissionsAtom(connectedKey));
+  const projectMembers =
+    scope.kind === "project" || scope.kind === "checkout" ? scope.members : undefined;
+  // Every host in the explicit scope, connected or not, so a lost host shows as a gap.
+  const fleet = useBotFleet({
+    environments: environments.map((entry) => ({
+      environmentId: entry.environmentId,
+      connected: isConnected(entry),
+      projectIds: projectMembers
+        ?.filter((member) => member.environmentId === entry.environmentId)
+        .map((member) => member.id),
+    })),
+    window: fleetWindow,
+    timeZone: VIEWER_TIME_ZONE,
+  });
+  const hosts: BotsHost[] = environments.map((entry) => ({
+    environmentId: entry.environmentId,
+    label: entry.label,
+    connected: isConnected(entry),
+    outdated: needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+    machine: resolveEnvironmentMachineKind(entry.serverConfig),
+  }));
+  const catalogs = new Map<EnvironmentId, BotsHostCatalog>();
+  const loadErrors: {
+    readonly label: string;
+    readonly error: string;
+    readonly refresh: () => void;
+  }[] = [];
+  connectedEnvironments.forEach((entry, index) => {
+    const query = taskQueries[index];
+    if (query?.error)
+      loadErrors.push({ label: entry.label, error: query.error, refresh: query.refresh });
+    else if (query?.data) catalogs.set(entry.environmentId, query.data);
+  });
+  const rows = buildBotRows({
+    view: fleet,
+    hosts,
+    catalogs,
+    writable: (environmentId) => botPermissions[connectedIds.indexOf(environmentId)] === true,
+    primaryEnvironmentId: environment?.environmentId,
+    unknownHostLabel: gt`Unavailable environment`,
+  });
+  const loadingHosts = loadingHostIds(fleet);
+  const runSummary = summarizeRuns(
+    rows.map((row) => row.health.runs),
+    fleet.timeline,
+    fleet.totals.runs.gaps,
+  );
+  const rowOf = (environmentId: EnvironmentId, botId: string) =>
+    rows.find((row) =>
+      row.installations.some(
+        (entry) => entry.health.environmentId === environmentId && entry.health.botId === botId,
+      ),
+    );
+  // While an exact link is open, the page behind it is that Bot's Overview; the link filters nothing.
+  const linkedRow =
+    botResolution.kind === "ready"
+      ? rowOf(botResolution.environmentId, botResolution.bot.id)
+      : triggerResolution.kind === "trigger-ready"
+        ? rowOf(triggerResolution.environmentId, triggerResolution.bot.id)
+        : undefined;
+  const linkedLogicalBotId =
+    activeLinkKey !== effectiveDismissedKey ? linkedRow?.logicalBotId : undefined;
+  const pageView: BotsView =
+    linkedLogicalBotId !== undefined
+      ? { kind: "bot", logicalBotId: linkedLogicalBotId }
+      : resolveBotsView(target);
+
+  const openView = (next: BotsView) => {
+    void navigate({
+      to: "/settings/bots",
+      search: ({
+        taskId: _task,
+        botId: _bot,
+        environmentId: _environment,
+        view: _view,
+        logicalBotId: _logical,
+        ...rest
+      }) =>
+        next.kind === "fleet"
+          ? rest
+          : next.kind === "manage"
+            ? { ...rest, view: "manage" as const }
+            : { ...rest, view: "bot" as const, logicalBotId: next.logicalBotId },
+    });
+  };
+
   const closeModal = () => {
     setBotModal(null);
     if (activeLinkKey !== undefined) {
       setDismissedLinkKey(activeLinkKey);
     }
     if (target.taskId === undefined && target.botId === undefined) return;
+    const landing = linkedRow?.logicalBotId;
     void navigate({
       to: "/settings/bots",
       search: ({
@@ -238,7 +373,8 @@ export function BotsSettings(target: {
         botId: _closedBot,
         environmentId: _closedEnvironment,
         ...rest
-      }) => rest,
+      }) =>
+        landing === undefined ? rest : { ...rest, view: "bot" as const, logicalBotId: landing },
       replace: true,
     });
   };
@@ -284,7 +420,7 @@ export function BotsSettings(target: {
       ? null
       : botResolution.kind === "loading" && (!botTargetShownInScope || linkedBotQuery.data !== null)
         ? {
-            sectionTitle: gt`Bots`,
+            sectionTitle: gt`Linked Bot`,
             title: gt`Loading Bots…`,
             description: undefined,
             role: "status" as const,
@@ -322,8 +458,6 @@ export function BotsSettings(target: {
         }
       : undefined;
 
-  const connectedIds = connectedEnvironments.map((entry) => entry.environmentId);
-  const botPermissions = useAtomValue(botDirectoryPermissionsAtom(environmentIdsKey(connectedIds)));
   const primaryConnectedIndex = environment ? connectedIds.indexOf(environment.environmentId) : -1;
   const isCreatableEnvironment = (index: number) => {
     const entry = connectedEnvironments[index];
@@ -337,142 +471,309 @@ export function BotsSettings(target: {
     (primaryConnectedIndex >= 0 && isCreatableEnvironment(primaryConnectedIndex)
       ? environment
       : undefined) ?? connectedEnvironments.find((_entry, index) => isCreatableEnvironment(index));
+  const startCreate =
+    scope.kind !== "unavailable" && creationEnvironment
+      ? () =>
+          setBotModal({
+            kind: "bot",
+            environmentId: creationEnvironment.environmentId,
+            bot: null,
+            triggers: [],
+            deepLinkKey: null,
+            snapshotKey: null,
+            revision: 0,
+            dirty: false,
+          })
+      : undefined;
+  const newBotButton =
+    scope.kind !== "unavailable" && connectedEnvironments.length > 0 ? (
+      <Button size="xs" variant="default" disabled={!startCreate} onClick={startCreate}>
+        <PlusIcon className="size-3" />
+        <T>New Bot</T>
+      </Button>
+    ) : null;
+
+  const editInstallation = (installation: BotRowInstallation) =>
+    setBotModal({
+      kind: "bot",
+      environmentId: installation.health.environmentId,
+      bot: installation.health.bot,
+      triggers: installation.triggers ?? [],
+      deepLinkKey: null,
+      snapshotKey: null,
+      revision: 0,
+      dirty: false,
+    });
+  // The editor saves to every installation of this one identity the user can edit; names never add one.
+  const configure = (row: BotRow) => {
+    const writable = row.installations.filter((entry) => entry.writable);
+    const lead = writable.includes(row.representative) ? row.representative : writable[0];
+    if (!lead) return;
+    setBotModal({
+      kind: "bot",
+      environmentId: lead.health.environmentId,
+      bot: lead.health.bot,
+      targets:
+        writable.length > 1
+          ? writable.map((entry) => ({
+              environmentId: entry.health.environmentId,
+              bot: entry.health.bot,
+            }))
+          : undefined,
+      triggers: lead.triggers ?? [],
+      deepLinkKey: null,
+      snapshotKey: null,
+      revision: 0,
+      dirty: false,
+    });
+  };
+  const editTrigger = (environmentId: EnvironmentId, owner: UltraBot, task: ScheduledTask | null) =>
+    setBotModal({
+      kind: "trigger",
+      environmentId,
+      bot: owner,
+      task,
+      deepLinkKey: null,
+      snapshotKey: null,
+      revision: 0,
+      dirty: false,
+    });
+
+  const overviewRow =
+    pageView.kind === "bot"
+      ? rows.find((row) => row.logicalBotId === pageView.logicalBotId)
+      : undefined;
+  const crumbs: BotsCrumb[] =
+    pageView.kind === "fleet"
+      ? [{ label: gt`Bots` }]
+      : pageView.kind === "manage"
+        ? [
+            { label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
+            { label: gt`Manage Bots` },
+          ]
+        : [
+            { label: gt`Bots`, onSelect: () => openView({ kind: "fleet" }) },
+            { label: gt`Manage Bots`, onSelect: () => openView({ kind: "manage" }) },
+            { label: overviewRow?.name ?? gt`Bot` },
+          ];
+  const headerActions =
+    scope.kind === "unavailable" ? null : pageView.kind === "fleet" ? (
+      <>
+        <Button size="xs" variant="outline" onClick={() => openView({ kind: "manage" })}>
+          <T>Manage Bots</T>
+        </Button>
+        {newBotButton}
+      </>
+    ) : pageView.kind === "manage" ? (
+      newBotButton
+    ) : overviewRow ? (
+      <Button
+        size="xs"
+        variant="default"
+        disabled={!overviewRow.installations.some((entry) => entry.writable)}
+        onClick={() => configure(overviewRow)}
+      >
+        <T>Configure</T>
+      </Button>
+    ) : null;
+
+  const anyOutdated = connectedEnvironments.some((entry) =>
+    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+  );
+  const disconnectedLabels = environments
+    .filter((entry) => !isConnected(entry))
+    .map((entry) => entry.label);
+  const loadedAny = catalogs.size > 0 || rows.length > 0;
+  const notices = (
+    <>
+      {anyOutdated ? (
+        <Alert variant="warning" size="compact">
+          <AlertDescription>{messages(botHostWarning)}</AlertDescription>
+        </Alert>
+      ) : null}
+      {loadErrors.length > 0 ? (
+        <SettingsGroup>
+          <SettingsRow
+            role="alert"
+            title={gt`Could not load Bots`}
+            description={
+              loadedAny
+                ? loadErrors.map((entry) => `${entry.label}: ${entry.error}`).join(" · ")
+                : loadErrors.map((entry) => entry.error).join(" · ")
+            }
+            control={
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  for (const entry of loadErrors) entry.refresh();
+                }}
+              >
+                <T>Try again</T>
+              </Button>
+            }
+          />
+        </SettingsGroup>
+      ) : null}
+      {disconnectedLabels.length > 0 ? (
+        <p className="truncate px-3 text-xs text-muted-foreground sm:px-4" role="status">
+          {gt`Reconnect ${{ label: disconnectedLabels.join(", ") }} to view its Bots.`}
+        </p>
+      ) : null}
+    </>
+  );
 
   return (
     <SettingsPageContainer>
-      <SettingsSection
-        {...setting("bots")}
-        variant="plain"
-        headerAction={
-          scope.kind !== "unavailable" && connectedEnvironments.length > 0 ? (
-            <Button
-              size="xs"
-              variant="default"
-              disabled={!creationEnvironment}
-              onClick={() =>
-                creationEnvironment &&
-                setBotModal({
-                  kind: "bot",
-                  environmentId: creationEnvironment.environmentId,
-                  bot: null,
-                  triggers: [],
-                  deepLinkKey: null,
-                  snapshotKey: null,
-                  revision: 0,
-                  dirty: false,
-                })
-              }
-            >
-              <PlusIcon className="size-3" />
-              <T>New Bot</T>
-            </Button>
-          ) : undefined
-        }
-      >
-        {scope.kind === "unavailable" ? (
-          <SettingsSection title={gt`Unavailable selection`}>
-            <SettingsRow title={scope.message} />
-          </SettingsSection>
-        ) : environments.length === 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <BotIcon />
-              </EmptyMedia>
-              <EmptyTitle>
-                <T>No environments available</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                <T>Connect an environment to manage Bots.</T>
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : (
-          <div className="space-y-6">
-            {missingLinkedTrigger ? (
-              <SettingsSection title={gt`Unavailable selection`} hideTitle>
-                <SettingsRow
-                  title={gt`Trigger unavailable`}
-                  description={gt`This trigger was deleted or belongs to a different project. Check your project filter.`}
-                  role="status"
+      <SettingsSearchTarget {...setting("bots")}>
+        <div className="space-y-4">
+          <BotsHeader crumbs={crumbs} actions={headerActions} />
+          {scope.kind === "unavailable" ? (
+            <SettingsSection title={gt`Unavailable selection`}>
+              <SettingsRow title={scope.message} />
+            </SettingsSection>
+          ) : environments.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <BotIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>No environments available</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>Connect an environment to manage Bots.</T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              {missingLinkedTrigger ? (
+                <SettingsSection title={gt`Unavailable selection`} hideTitle>
+                  <SettingsRow
+                    title={gt`Trigger unavailable`}
+                    description={gt`This trigger was deleted or belongs to a different project. Check your project filter.`}
+                    role="status"
+                  />
+                </SettingsSection>
+              ) : null}
+              {botNotice ? (
+                <SettingsSection title={botNotice.sectionTitle} hideTitle>
+                  <SettingsRow
+                    title={botNotice.title}
+                    {...(botNotice.description !== undefined
+                      ? { description: botNotice.description }
+                      : {})}
+                    {...(botNotice.retryable
+                      ? {
+                          control: (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => linkedBotQuery.refresh()}
+                            >
+                              <T>Try again</T>
+                            </Button>
+                          ),
+                        }
+                      : {})}
+                    role={botNotice.role}
+                  />
+                </SettingsSection>
+              ) : null}
+              {pageView.kind === "manage" ? (
+                <BotsManage
+                  rows={rows}
+                  hosts={hosts}
+                  filter={manageFilter}
+                  onFilterChange={setManageFilter}
+                  onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
+                  onConfigure={configure}
+                  loading={loadingHosts.size > 0}
+                  notices={notices}
+                  nameMatchCount={fleet.nameMatches.flat().length}
                 />
-              </SettingsSection>
-            ) : null}
-            {botNotice ? (
-              <SettingsSection title={botNotice.sectionTitle} hideTitle>
-                <SettingsRow
-                  title={botNotice.title}
-                  {...(botNotice.description !== undefined
-                    ? { description: botNotice.description }
-                    : {})}
-                  {...(botNotice.retryable
-                    ? {
-                        control: (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => linkedBotQuery.refresh()}
-                          >
-                            <T>Try again</T>
-                          </Button>
-                        ),
+              ) : pageView.kind === "bot" ? (
+                <>
+                  {notices}
+                  {overviewRow ? (
+                    <BotOverview
+                      key={overviewRow.logicalBotId}
+                      row={overviewRow}
+                      timeline={fleet.timeline}
+                      window={fleetWindow}
+                      onWindowChange={setFleetWindow}
+                      loadingHosts={loadingHosts}
+                      renderTrigger={(entryEnvironmentId, task, owner, timeZone) => (
+                        <ScheduledTaskRow
+                          key={task.id}
+                          task={task}
+                          timeZone={timeZone}
+                          environmentId={entryEnvironmentId}
+                          ownerPaused={!owner.enabled}
+                          onEdit={() => editTrigger(entryEnvironmentId, owner, task)}
+                        />
+                      )}
+                      onEditInstallation={editInstallation}
+                      onAddTrigger={(installation) =>
+                        editTrigger(
+                          installation.health.environmentId,
+                          installation.health.bot,
+                          null,
+                        )
                       }
-                    : {})}
-                  role={botNotice.role}
-                />
-              </SettingsSection>
-            ) : null}
-            <BotDirectory
-              renderTrigger={(entryEnvironmentId, task, owner, timeZone) => (
-                <ScheduledTaskRow
-                  key={task.id}
-                  task={task}
-                  timeZone={timeZone}
-                  environmentId={entryEnvironmentId}
-                  ownerPaused={!owner.enabled}
-                  onEdit={() =>
-                    setBotModal({
-                      kind: "trigger",
-                      environmentId: entryEnvironmentId,
-                      bot: owner,
-                      task,
-                      deepLinkKey: null,
-                      snapshotKey: null,
-                      revision: 0,
-                      dirty: false,
-                    })
-                  }
-                />
+                      onEditTrigger={(installation, task) =>
+                        editTrigger(
+                          installation.health.environmentId,
+                          installation.health.bot,
+                          task,
+                        )
+                      }
+                      onDeleted={() => openView({ kind: "manage" })}
+                    />
+                  ) : (
+                    <SettingsGroup>
+                      {loadingHosts.size > 0 || !loadedAny ? (
+                        <SettingsRow role="status" title={gt`Loading Bots…`} />
+                      ) : (
+                        <SettingsRow
+                          role="status"
+                          title={gt`Bot unavailable`}
+                          description={gt`This Bot was removed, or no environment in the current filter runs it.`}
+                          control={
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => openView({ kind: "manage" })}
+                            >
+                              <T>Manage Bots</T>
+                            </Button>
+                          }
+                        />
+                      )}
+                    </SettingsGroup>
+                  )}
+                </>
+              ) : (
+                <>
+                  {notices}
+                  {rows.length === 0 && loadErrors.length > 0 ? null : (
+                    <BotsFleet
+                      rows={rows}
+                      view={fleet}
+                      hosts={hosts}
+                      summary={runSummary}
+                      window={fleetWindow}
+                      onWindowChange={setFleetWindow}
+                      onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
+                    />
+                  )}
+                </>
               )}
-              onEditBot={(entryEnvironmentId, bot, triggers, targets) =>
-                setBotModal({
-                  kind: "bot",
-                  environmentId: entryEnvironmentId,
-                  bot,
-                  targets,
-                  triggers,
-                  deepLinkKey: null,
-                  snapshotKey: null,
-                  revision: 0,
-                  dirty: false,
-                })
-              }
-              onAddTrigger={(entryEnvironmentId, bot) =>
-                setBotModal({
-                  kind: "trigger",
-                  environmentId: entryEnvironmentId,
-                  bot,
-                  task: null,
-                  deepLinkKey: null,
-                  snapshotKey: null,
-                  revision: 0,
-                  dirty: false,
-                })
-              }
-            />
-          </div>
-        )}
-      </SettingsSection>
+            </>
+          )}
+        </div>
+      </SettingsSearchTarget>
       {botModal?.kind === "bot" ? (
         <BotEditorDialog
           key={`bot:${botModal.environmentId}:${botModal.bot?.id ?? "new"}:${botModal.revision}`}

@@ -8,6 +8,8 @@ import {
   RouterProvider,
   useSearch,
 } from "@tanstack/react-router";
+import { buildBotFleet, type BotFleetQuery } from "@t3tools/client-runtime/bot-fleet";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
@@ -22,6 +24,7 @@ import {
   ScheduledTaskId,
   ThreadId,
   type ScheduledTask,
+  type ScheduledTaskListResult,
   type UltraBot,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -158,6 +161,37 @@ vi.mock(import("../../state/session"), async (original) => ({
   readEnvironmentScope: () => true,
   useEnvironmentScopeDenied: ((id: string | null) =>
     useAtomValue(deniedScopes.get(id ?? "")!)) as never,
+}));
+
+// The catalog each host streams to the Fleet, from the same state the query mock serves.
+function fleetCatalog(
+  id: string,
+  connected: boolean,
+): AsyncResult.AsyncResult<ScheduledTaskListResult, unknown> {
+  if (!connected) return AsyncResult.initial();
+  const error = state.taskErrorByEnv?.get(id) ?? state.taskError;
+  if (error) return AsyncResult.failure(Cause.fail(error));
+  if (!state.tasksLoaded) return AsyncResult.initial();
+  return AsyncResult.success({
+    tasks: state.tasksByEnv ? (state.tasksByEnv.get(id) ?? []) : state.tasks,
+    bots: state.botsByEnv ? (state.botsByEnv.get(id) ?? []) : state.bots,
+    ...(state.botFeatures ? { botFeatures: state.botFeatures } : {}),
+  } as ScheduledTaskListResult);
+}
+
+vi.mock(import("../../state/botFleet"), () => ({
+  useBotFleet: (query: BotFleetQuery) =>
+    buildBotFleet(
+      query.environments.map((host) => ({
+        environmentId: host.environmentId,
+        connected: host.connected,
+        projectIds: host.projectIds,
+        catalog: fleetCatalog(host.environmentId, host.connected),
+        fleet: null,
+        canPatch: false,
+      })),
+      query,
+    ),
 }));
 
 function environment() {
@@ -348,6 +382,68 @@ function setupEffortTask() {
   return selection;
 }
 
+// Mounts the real settings route stack so search validation, scope retention and history apply.
+async function renderRoutedBots(initialEntry: string) {
+  const liveTick = Atom.make(0).pipe(Atom.keepAlive);
+  const rootRoute = createRootRoute({ component: Outlet });
+  const originRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "threads/$threadId",
+    component: () => <div>Origin thread</div>,
+  });
+  const settingsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "settings",
+    validateSearch: validateSettingsRouteSearch,
+    search: { middlewares: [retainSettingsScope] },
+    component: Outlet,
+  });
+  const botsRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: "bots",
+    validateSearch: validateBotsSettingsSearch,
+    component: function RoutedBotsSettings() {
+      useAtomValue(liveTick);
+      const search = useSearch({ strict: false });
+      return (
+        <BotsSettings
+          environmentId={search.environmentId}
+          taskId={search.taskId}
+          botId={search.botId}
+          view={search.view === "manage" || search.view === "bot" ? search.view : undefined}
+          logicalBotId={search.logicalBotId}
+        />
+      );
+    },
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([originRoute, settingsRoute.addChildren([botsRoute])]),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
+  });
+  await router.load();
+  const registry = AtomRegistry.make();
+  const screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <RouterProvider router={router} />
+    </RegistryContext.Provider>,
+    { router: false },
+  );
+  return {
+    screen,
+    router,
+    registry,
+    // Rerenders the routed page after a test changes the mocked host data.
+    pushLiveUpdate: () => act(() => registry.set(liveTick, registry.get(liveTick) + 1)),
+    async [Symbol.asyncDispose]() {
+      try {
+        await screen[Symbol.asyncDispose]();
+      } finally {
+        registry.dispose();
+      }
+    },
+  };
+}
+
 async function fillTitleAndPrompt() {
   await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Effort task");
   await userEvent.fill(page.getByRole("textbox", { name: "Prompt", exact: true }), "Review issues");
@@ -358,7 +454,8 @@ describe("BotsSettings", () => {
     setup();
     state.tasksLoaded = false;
     await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
-    await expect.element(screen.getByText("Loading Bots…")).toBeVisible();
+    await expect.element(screen.getByText("Checking Laptop…")).toBeVisible();
+    await expect.element(screen.getByText("Loading run activity…")).toBeVisible();
     state.taskError = "Laptop did not respond";
     await screen.rerender(<BotsSettings />);
     await expect.element(screen.getByText("Could not load Bots")).toBeVisible();
@@ -510,12 +607,23 @@ describe("BotsSettings", () => {
       [secondaryId, []],
     ]);
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await using routed = await renderRoutedBots("/settings/bots?view=manage");
+    const { screen, router, pushLiveUpdate } = routed;
     await expect.element(screen.getByText("Laptop Reviewer")).toBeVisible();
     await expect.element(screen.getByText("Server Watcher")).toBeVisible();
-    await expect.element(screen.getByText("Trigger · Morning")).toBeVisible();
+    expect(state.bot).not.toHaveBeenCalled();
 
-    await screen.getByRole("button", { name: "History" }).first().click();
+    await screen.getByRole("button", { name: /^Laptop Reviewer/ }).click();
+    await vi.waitFor(() =>
+      expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "bot-laptop" }),
+    );
+    await expect
+      .element(screen.getByRole("heading", { name: "Laptop Reviewer", exact: true }))
+      .toBeVisible();
+    await expect.element(screen.getByText("Morning", { exact: true })).toBeVisible();
+    expect(screen.getByText("Server Watcher").query()).toBeNull();
+
+    await screen.getByRole("button", { name: "History", exact: true }).click();
     await vi.waitFor(() =>
       expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
         environmentId,
@@ -525,10 +633,11 @@ describe("BotsSettings", () => {
     await expect.element(screen.getByText("No runs yet.")).toBeVisible();
 
     state.selectedEnvironmentId = secondaryId;
-    await screen.rerender(<BotsSettings />);
+    await screen.getByRole("button", { name: "Manage Bots" }).click();
+    await pushLiveUpdate();
     await expect.element(screen.getByText("Server Watcher")).toBeVisible();
     expect(screen.getByText("Laptop Reviewer").query()).toBeNull();
-    expect(screen.getByText("Trigger · Morning").query()).toBeNull();
+    expect(screen.getByText("Morning", { exact: true }).query()).toBeNull();
   });
 
   it("opens an owned trigger deep link on /settings/bots and redirects standalone task links safely", async () => {
@@ -575,7 +684,7 @@ describe("BotsSettings", () => {
     );
   });
 
-  it("opens an owned trigger from the directory without copying instructions or exposing model overrides", async () => {
+  it("opens an owned trigger from the Bot overview without copying instructions or exposing model overrides", async () => {
     const selection = setupEffortTask();
     state.bots = [
       {
@@ -603,10 +712,12 @@ describe("BotsSettings", () => {
         threadId: null,
       },
     ];
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
-    await expect.element(screen.getByText("Trigger · Morning")).toBeVisible();
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="fixture" />, {
+      router: "/settings/bots",
+    });
+    await expect.element(screen.getByText("Morning", { exact: true })).toBeVisible();
     await expect
-      .element(screen.getByRole("button", { name: "Edit", exact: true }).first())
+      .element(screen.getByRole("button", { name: "Configure", exact: true }))
       .toBeVisible();
     await screen.getByRole("button", { name: "Add trigger" }).click();
     await expect.element(page.getByRole("heading", { name: "New trigger" })).toBeVisible();
@@ -750,10 +861,12 @@ describe("BotsSettings", () => {
       },
     ];
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
+      router: "/settings/bots",
+    });
     expect(screen.getByText("Watches services").query()).toBeNull();
     expect(screen.getByText("Check service status").query()).toBeNull();
-    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await screen.getByRole("button", { name: "Configure", exact: true }).click();
     await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
     expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
     expect(page.getByText("Watches services").query()).toBeNull();
@@ -786,7 +899,7 @@ describe("BotsSettings", () => {
     expect(state.bot).not.toHaveBeenCalled();
   });
 
-  it("hides legacy Bot description in the directory and editor while preserving it opaquely when saving Bot edits", async () => {
+  it("hides legacy Bot description in the Bot overview and editor while preserving it opaquely when saving Bot edits", async () => {
     const selection = setupEffortTask();
     state.bots = [
       {
@@ -805,9 +918,11 @@ describe("BotsSettings", () => {
       },
     ];
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-legacy-desc" />, {
+      router: "/settings/bots",
+    });
     expect(screen.getByText("Legacy old-host metadata").query()).toBeNull();
-    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await screen.getByRole("button", { name: "Configure", exact: true }).click();
     await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
     expect(page.getByRole("textbox", { name: "Description" }).query()).toBeNull();
     expect(page.getByText("Legacy old-host metadata").query()).toBeNull();
@@ -857,8 +972,10 @@ describe("BotsSettings", () => {
       .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "Temporary host error" })))
       .mockReturnValueOnce(Effect.succeed({ runs: [] }));
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
-    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-retry" />, {
+      router: "/settings/bots",
+    });
+    await screen.getByRole("button", { name: "Configure", exact: true }).click();
     await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
     await userEvent.fill(
       page.getByRole("textbox", { name: "Standing instructions" }),
@@ -886,7 +1003,7 @@ describe("BotsSettings", () => {
     });
   });
 
-  it("shows human-readable durations for Bot triggers in directory and preserves 90-second intervals and remote HMAC on edit", async () => {
+  it("shows human-readable durations for Bot triggers in the Bot overview and preserves 90-second intervals and remote HMAC on edit", async () => {
     const selection = setupEffortTask();
     state.bots = [
       {
@@ -937,12 +1054,14 @@ describe("BotsSettings", () => {
     };
     state.tasks = [standaloneSixHour, botSixHour, botNinetySec, botWebhook];
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-dur" />, {
+      router: "/settings/bots",
+    });
     await expect.element(screen.getByText(/Every 6 hours/)).toBeVisible();
     await expect.element(screen.getByText(/Every 90 seconds/)).toBeVisible();
     expect(screen.getByText("Standalone six-hour").query()).toBeNull();
 
-    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await screen.getByRole("button", { name: "Configure", exact: true }).click();
     await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
 
     state.tasks = state.tasks.map((entry) =>
@@ -1093,7 +1212,9 @@ describe("BotsSettings", () => {
       },
     ];
 
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-joker" />, {
+      router: "/settings/bots",
+    });
     await expect.element(screen.getByText("Every 6 hours · Paused (Bot paused)")).toBeVisible();
     await expect.element(screen.getByText("Every 6 hours · Paused", { exact: true })).toBeVisible();
     expect(screen.getByText(/Next run/).query()).toBeNull();
@@ -1103,7 +1224,7 @@ describe("BotsSettings", () => {
       .not.toBeChecked();
 
     state.bots = [{ ...jokerBot, enabled: true }];
-    await screen.rerender(<BotsSettings />);
+    await screen.rerender(<BotsSettings view="bot" logicalBotId="bot-joker" />);
     await expect.element(screen.getByText(/Every 6 hours · Next run/)).toBeVisible();
   });
 
@@ -1196,52 +1317,8 @@ describe("BotsSettings", () => {
       ],
     ]);
 
-    const liveTick = Atom.make(0).pipe(Atom.keepAlive);
-    const rootRoute = createRootRoute({ component: Outlet });
-    const originRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "threads/$threadId",
-      component: () => <div>Origin thread</div>,
-    });
-    const settingsRoute = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "settings",
-      validateSearch: validateSettingsRouteSearch,
-      search: { middlewares: [retainSettingsScope] },
-      component: Outlet,
-    });
-    const botsRoute = createRoute({
-      getParentRoute: () => settingsRoute,
-      path: "bots",
-      validateSearch: validateBotsSettingsSearch,
-      component: function RoutedBotsSettings() {
-        useAtomValue(liveTick);
-        const search = useSearch({ strict: false });
-        return (
-          <BotsSettings
-            environmentId={search.environmentId}
-            taskId={search.taskId}
-            botId={search.botId}
-          />
-        );
-      },
-    });
-    const router = createRouter({
-      routeTree: rootRoute.addChildren([originRoute, settingsRoute.addChildren([botsRoute])]),
-      history: createMemoryHistory({ initialEntries: ["/threads/origin"] }),
-    });
-    await router.load();
-    const registry = AtomRegistry.make();
-    using _registry = { [Symbol.dispose]: () => registry.dispose() };
-    const pushLiveUpdate = () => act(() => registry.set(liveTick, registry.get(liveTick) + 1));
-
-    // Mounts the real settings route tree to validate search params and history transitions.
-    await using screen = await render(
-      <RegistryContext.Provider value={registry}>
-        <RouterProvider router={router} />
-      </RegistryContext.Provider>,
-      { router: false },
-    );
+    await using routed = await renderRoutedBots("/threads/origin");
+    const { screen, router, registry, pushLiveUpdate } = routed;
     await expect.element(screen.getByText("Origin thread")).toBeVisible();
 
     // 1. Cold load: Bot data arrives before permission resolves — stays loading (no false denial)
@@ -1273,9 +1350,10 @@ describe("BotsSettings", () => {
     // 2. Dismiss strips botId via replace so it does not reopen, Back returns directly to the thread, and re-open works.
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    // The link names its host only to find the Bot; it never narrows the scope behind it.
     await vi.waitFor(() => {
       expect(router.state.location.pathname).toBe("/settings/bots");
-      expect(router.state.location.search).toEqual({ machine: secondaryId });
+      expect(router.state.location.search).toEqual({});
     });
     await pushLiveUpdate();
     expect(page.getByRole("dialog").query()).toBeNull();
@@ -1315,9 +1393,11 @@ describe("BotsSettings", () => {
       .toHaveValue("Secondary linked-host joke");
     await act(() => router.history.back());
     await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+    // Dismissing the in-scope Laptop link left that Bot's Overview behind it.
     await vi.waitFor(() =>
-      expect(router.state.location.search).toEqual({ machine: environmentId }),
+      expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: sharedBotId }),
     );
+    await expect.element(screen.getByRole("heading", { name: "Joker", exact: true })).toBeVisible();
 
     // 4. Protect real drafts (including child trigger editing) and preserve manual editors.
     await act(() =>
@@ -1348,7 +1428,13 @@ describe("BotsSettings", () => {
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
 
-    await screen.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await act(() =>
+      router.navigate({
+        to: "/settings/bots",
+        search: { view: "bot", logicalBotId: sharedBotId },
+      }),
+    );
+    await screen.getByRole("button", { name: "Edit Joker on Laptop" }).click();
     await expect
       .element(page.getByRole("textbox", { name: "Standing instructions" }))
       .toHaveValue("Laptop standup joke");
@@ -1615,7 +1701,164 @@ describe("BotsSettings", () => {
     expect(state.remove).not.toHaveBeenCalled();
   });
 
-  it("shows one Bot entry across multiple environments and applies pause to all of them", async () => {
+  describe("Fleet navigation", () => {
+    // Desktop acceptance identities: Laptop's Scout and Secondary's Ranger share id "1"; Laptop's
+    // second Scout has id "2". Same name, different identity, so it must stay its own row.
+    function setupIdentities() {
+      const selection = setupEffortTask();
+      state.secondary = true;
+      const bot = (id: string, name: string, project: ProjectId): UltraBot => ({
+        id,
+        name,
+        description: "",
+        instructions: `${name} instructions`,
+        projectId: project,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      });
+      state.botsByEnv = new Map([
+        [environmentId, [bot("1", "Scout", projectId), bot("2", "Scout", projectId)]],
+        [secondaryId, [bot("1", "Ranger", secondaryProjectId)]],
+      ]);
+      state.tasksByEnv = new Map([
+        [environmentId, []],
+        [secondaryId, []],
+      ]);
+    }
+
+    it("opens on the Fleet, walks Manage Bots and a Bot overview through the header, and keeps same-name identities apart", async () => {
+      setupIdentities();
+      await using routed = await renderRoutedBots("/settings/bots");
+      const { screen, router } = routed;
+      await expect
+        .element(screen.getByRole("heading", { name: "Bots", exact: true }))
+        .toBeVisible();
+      await expect.element(screen.getByText("Run activity", { exact: true })).toBeVisible();
+      await expect.element(screen.getByText("Bot health", { exact: true })).toBeVisible();
+      // Hosts that do not serve Fleet reads explain why there is no chart instead of drawing zeros.
+      await expect
+        .element(screen.getByText("Update your environments to see run activity."))
+        .toBeVisible();
+
+      await screen.getByRole("button", { name: "Manage Bots" }).click();
+      await vi.waitFor(() => expect(router.state.location.search).toEqual({ view: "manage" }));
+      await expect
+        .element(screen.getByRole("heading", { name: "Manage Bots", exact: true }))
+        .toBeVisible();
+      expect(screen.getByText("Scout", { exact: true }).elements()).toHaveLength(2);
+      await expect
+        .element(
+          screen.getByText(/Bots that share a name but not an identity are listed separately/),
+        )
+        .toBeVisible();
+
+      // Each row leads with its environments' icons, then the name.
+      const mirrored = screen.getByRole("button", { name: /^Scout.*2 of 2 enabled/ });
+      const mirroredRow = mirrored.element();
+      const icons = mirroredRow.querySelector("[aria-hidden]");
+      const name = [...mirroredRow.querySelectorAll("span")].find(
+        (node) => node.textContent === "Scout",
+      );
+      expect(icons?.querySelectorAll("svg")).toHaveLength(2);
+      expect(name).toBeDefined();
+      expect(icons!.compareDocumentPosition(name!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      await mirrored.click();
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "1" }),
+      );
+      await expect
+        .element(screen.getByRole("button", { name: "Edit Scout on Laptop" }))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Edit Ranger on Secondary" }))
+        .toBeVisible();
+
+      await screen.getByRole("button", { name: "Manage Bots" }).click();
+      await vi.waitFor(() => expect(router.state.location.search).toEqual({ view: "manage" }));
+      await screen.getByRole("button", { name: "Bots", exact: true }).click();
+      await vi.waitFor(() => expect(router.state.location.search).toEqual({}));
+      await expect
+        .element(screen.getByRole("heading", { name: "Bots", exact: true }))
+        .toBeVisible();
+    });
+
+    it("configures only the installations of the chosen identity, never a same-name Bot", async () => {
+      setupIdentities();
+      await using routed = await renderRoutedBots("/settings/bots?view=bot&logicalBotId=1");
+      const { screen } = routed;
+      await screen.getByRole("button", { name: "Configure", exact: true }).click();
+      const instructions = page.getByRole("textbox", { name: "Standing instructions" });
+      await expect.element(instructions).toHaveValue("Scout instructions");
+      await userEvent.fill(instructions, "Shared instructions");
+      await page.getByRole("button", { name: "Save Bot" }).click();
+      const saves = () =>
+        state.bot.mock.calls.flatMap((call) => {
+          const request = call[1] as {
+            readonly environmentId: EnvironmentId;
+            readonly input: { readonly type: string; readonly bot?: { readonly id: string } };
+          };
+          return request.input.type === "save" && request.input.bot
+            ? [[request.environmentId, request.input.bot.id]]
+            : [];
+        });
+      await vi.waitFor(() => expect(saves()).toHaveLength(2));
+      expect(saves()).toEqual(
+        expect.arrayContaining([
+          [environmentId, "1"],
+          [secondaryId, "1"],
+        ]),
+      );
+    });
+
+    it("opens an exact Bot link without narrowing the Fleet, then lands on that Bot's overview", async () => {
+      setupIdentities();
+      await using routed = await renderRoutedBots(
+        `/settings/bots?environmentId=${environmentId}&botId=2`,
+      );
+      const { screen, router } = routed;
+      await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "Standing instructions" }))
+        .toHaveValue("Scout instructions");
+      await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Laptop");
+      expect(router.state.location.search).toEqual({ environmentId, botId: "2" });
+
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "2" }),
+      );
+      await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+      await screen.getByRole("button", { name: "Manage Bots" }).click();
+      // The mirrored identity still spans both hosts: the link filtered nothing.
+      await expect.element(screen.getByText("2 of 2 enabled")).toBeVisible();
+      expect(screen.getByText("Scout", { exact: true }).elements()).toHaveLength(2);
+      expect(state.bot).not.toHaveBeenCalled();
+    });
+
+    it("keeps a New Bot draft while the page behind it changes views", async () => {
+      setupIdentities();
+      await using routed = await renderRoutedBots("/settings/bots?view=manage");
+      const { router } = routed;
+      await page.getByRole("button", { name: "New Bot" }).click();
+      const field = page.getByRole("textbox", { name: "Name" });
+      await userEvent.fill(field, "Night shift");
+      await act(() => router.navigate({ to: "/settings/bots", search: {} }));
+      await expect.element(field).toHaveValue("Night shift");
+      await act(() =>
+        router.navigate({ to: "/settings/bots", search: { view: "bot", logicalBotId: "1" } }),
+      );
+      await expect.element(field).toHaveValue("Night shift");
+      expect(state.bot).not.toHaveBeenCalled();
+    });
+  });
+
+  it("shows one Bot entry across multiple environments and pauses all of them from its overview", async () => {
     const selection = setupEffortTask();
     state.secondary = true;
     const sharedBot: UltraBot = {
@@ -1636,11 +1879,14 @@ describe("BotsSettings", () => {
       [environmentId, [sharedBot]],
       [secondaryId, [sharedBot]],
     ]);
-    await using screen = await render(<BotsSettings />, { router: "/settings/bots" });
-    await expect.element(screen.getByText("Reviewer")).toBeVisible();
-    expect(screen.getByText("Reviewer").elements()).toHaveLength(1);
+    await using routed = await renderRoutedBots("/settings/bots?view=manage");
+    const { screen } = routed;
+    await expect.element(screen.getByText("Reviewer", { exact: true })).toBeVisible();
+    expect(screen.getByText("Reviewer", { exact: true }).elements()).toHaveLength(1);
+    await expect.element(screen.getByText("2 of 2 enabled")).toBeVisible();
     expect(screen.getByRole("button", { name: "New Bot" }).elements()).toHaveLength(1);
-    await screen.getByRole("button", { name: "Pause", exact: true }).click();
+    await screen.getByRole("button", { name: /^Reviewer/ }).click();
+    await screen.getByRole("button", { name: "Pause on 2 environments" }).click();
     await vi.waitFor(() => expect(state.bot).toHaveBeenCalledTimes(2));
     expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
       environmentId,
