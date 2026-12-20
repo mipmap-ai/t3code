@@ -1,0 +1,13 @@
+{
+  "af9ff2d7661d3e82": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread será concluída ao terminar"],
+        "other": [["count"], " threads serão concluídas ao terminar"]
+      }
+    ]
+  ],
+  "bc86f1e1a0868881": "Conclui ao terminar"
+}

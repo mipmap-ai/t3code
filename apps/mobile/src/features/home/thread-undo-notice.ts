@@ -6,8 +6,10 @@ export interface ThreadUndoClaim {
   readonly finish: () => void;
 }
 
+export type ThreadUndoAction = "Settled" | "SettleQueued" | "Snoozed" | "Unpinned";
+
 type UndoNotice = {
-  readonly action: "Settled" | "Snoozed" | "Unpinned";
+  readonly action: ThreadUndoAction;
   readonly count?: number;
   readonly sequence?: number;
   readonly claim: ThreadUndoClaim;
