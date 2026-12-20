@@ -291,6 +291,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     hasReceipt: unused,
     waitForThread: unused,
     settleAfterRun: unused,
+    settleWhenRunEnds: unused,
     settleThread: unused,
     interruptThread: unused,
     stopWorkflow: () => Effect.die("unused stopWorkflow"),

@@ -542,6 +542,11 @@ export interface ThreadManagementServiceShape {
     readonly threadId: ThreadId;
     readonly runId: RunId;
   }) => Effect.Effect<void, ThreadManagementFailure>;
+  /** Settles a running thread once its active run ends, instead of rejecting it; returns the
+   * thread's current event sequence, or null when nothing is running. */
+  readonly settleWhenRunEnds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<number | null, Orchestrator.OrchestratorV2Error>;
   readonly settleThread: (input: {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
@@ -1649,16 +1654,23 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const settleWhenRunEnds: ThreadManagementServiceShape["settleWhenRunEnds"] = Effect.fn(
+    "orchestrationV2.threadManagement.settleWhenRunEnds",
+  )(function* (threadId) {
+    const shell = yield* orchestrator.getThreadShell(threadId);
+    if (shell == null || shell.activeRunId === null) return null;
+    yield* settleAfterRun({
+      projectId: shell.projectId,
+      threadId: shell.id,
+      runId: shell.activeRunId,
+    }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
+    return yield* orchestrator.getThreadEventSequence(threadId);
+  });
+
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
-    const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
-    if (shell != null && shell.activeRunId !== null) {
-      yield* settleAfterRun({
-        projectId: shell.projectId,
-        threadId: shell.id,
-        runId: shell.activeRunId,
-      }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
+    if (input.byOwnAgent && (yield* settleWhenRunEnds(input.threadId)) !== null) {
       return { settlesWhenTurnEnds: true } as const;
     }
     const result = yield* dispatch({
@@ -2350,6 +2362,7 @@ const make = Effect.gen(function* () {
     hasReceipt,
     waitForThread,
     settleAfterRun,
+    settleWhenRunEnds,
     settleThread,
     interruptThread,
     stopDelegatedTasks,

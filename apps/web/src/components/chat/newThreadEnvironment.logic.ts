@@ -39,13 +39,15 @@ export type NewThreadStart =
   | { readonly kind: "environment"; readonly environmentId: string };
 
 /**
- * Where an untouched draft starts. The last-picked machine's own rule wins over the default for
- * all machines; an excluded machine is never remembered.
+ * Where an untouched draft starts. Picking Auto balance sticks under every default. The
+ * last-picked machine's own rule wins over the default for all machines; an excluded machine is
+ * never remembered.
  */
 export function resolveNewThreadStart(settings: NewThreadEnvironmentSettings): NewThreadStart {
   const fallback = newThreadEnvironmentDefault(settings);
   const last = settings.newThreadLastEnvironment;
-  if (last === undefined || last === AUTO_ENVIRONMENT_PICK) {
+  if (last === AUTO_ENVIRONMENT_PICK) return { kind: "auto" };
+  if (last === undefined) {
     return fallback === "project" ? { kind: "project" } : { kind: "auto" };
   }
   const rule = newThreadEnvironmentRule(settings, last);

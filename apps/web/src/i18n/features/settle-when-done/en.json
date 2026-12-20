@@ -1,0 +1,36 @@
+{
+  "34d9eb71af3f80e2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Settles when done,",
+        "other": [["count"], " settle when done,"]
+      }
+    ]
+  ],
+  "82d389a9ede43bcd": [
+    "Will settle ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " when done"
+  ],
+  "f6f658c6021efa0e": [
+    "Kept ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread"],
+        "other": [["count"], " threads"]
+      }
+    ],
+    " active"
+  ]
+}

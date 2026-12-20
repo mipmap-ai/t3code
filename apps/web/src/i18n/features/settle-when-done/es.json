@@ -1,0 +1,32 @@
+{
+  "34d9eb71af3f80e2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Se resolverá al terminar,",
+        "other": [["count"], " se resolverán al terminar,"]
+      }
+    ]
+  ],
+  "82d389a9ede43bcd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se resolverá ", ["count"], " hilo al terminar"],
+        "other": ["Se resolverán ", ["count"], " hilos al terminar"]
+      }
+    ]
+  ],
+  "f6f658c6021efa0e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo sigue activo"],
+        "other": [["count"], " hilos siguen activos"]
+      }
+    ]
+  ]
+}

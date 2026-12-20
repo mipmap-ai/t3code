@@ -20,6 +20,19 @@ describe("resolveNewThreadStart", () => {
     expect(resolveNewThreadStart(base)).toEqual({ kind: "project" });
   });
 
+  it("keeps an Auto balance pick even when the default is the project's machine", () => {
+    expect(resolveNewThreadStart({ ...base, newThreadLastEnvironment: "auto" })).toEqual({
+      kind: "auto",
+    });
+    expect(
+      resolveNewThreadStart({
+        ...base,
+        newThreadEnvironment: "project",
+        newThreadLastEnvironment: "mini",
+      }),
+    ).toEqual({ kind: "project" });
+  });
+
   it("starts on the last-picked machine, or Auto when the last pick was Auto or nothing", () => {
     const lastUsed = { ...base, newThreadEnvironment: "last-used" } as const;
     expect(resolveNewThreadStart({ ...lastUsed, newThreadLastEnvironment: "mini" })).toEqual({
