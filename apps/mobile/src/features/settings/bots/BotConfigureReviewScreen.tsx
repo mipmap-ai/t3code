@@ -14,6 +14,7 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
+import { useEffectEvent } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -39,11 +40,14 @@ import {
   botRepairReach,
   botReviewIssueText,
   botScopeIssueText,
+  botStrandedHosts,
   canSendBotConfiguration,
+  canStopBotConfigureRetry,
   formatBotFieldValue,
   isBotDriftIssue,
   reviewBotConfigureAgain,
   settleBotConfigureSave,
+  type BotConfigureSession,
   type BotHostSaveState,
 } from "./botConfigure";
 import {
@@ -82,6 +86,8 @@ export function BotConfigureReviewScreen(
   // Reviewed installations still owed a step that the live hosts no longer show; nothing is sent
   // until each exact one is back, so its operation id and the progress so far are kept.
   const missing = review ? missingBotReviewHosts(review, progress, hosts) : [];
+  // After partial progress, a missing installation may never return; this is the way out.
+  const stranded = session ? botStrandedHosts(session, hosts) : [];
 
   const send = async (patch: BotConfigurationPatch) => {
     const result = await command({ environmentId: patch.environmentId, input: patch.input });
@@ -151,6 +157,29 @@ export function BotConfigureReviewScreen(
       { text: gt`Keep reviewing`, style: "cancel" },
       { text: gt`Discard changes`, style: "destructive", onPress: finish },
     ]);
+
+  // Reads the live hosts when confirmed, not the ones on screen when the dialog opened.
+  const confirmStopRetrying = useEffectEvent((opened: BotConfigureSession) => {
+    if (canStopBotConfigureRetry(opened, readBotConfigureSession(), hosts)) finish();
+  });
+
+  const stopRetrying = () => {
+    const opened = readBotConfigureSession();
+    if (opened?.logicalBotId !== logicalBotId || botStrandedHosts(opened, hosts).length === 0)
+      return;
+    Dialog.alert(
+      gt`Stop retrying?`,
+      gt`Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing else will be sent, and the remaining changes are discarded.`,
+      [
+        { text: gt`Keep waiting`, style: "cancel" },
+        {
+          text: gt`Stop retrying`,
+          style: "destructive",
+          onPress: () => confirmStopRetrying(opened),
+        },
+      ],
+    );
+  };
 
   const stateLabel: Record<BotHostSaveState, string> = {
     saved: gt`Saved`,
@@ -284,7 +313,7 @@ export function BotConfigureReviewScreen(
     // A vanished link repair is explained with the other repairs below.
     const repairs = botPendingRepairs(review, progress);
     const waitingFor =
-      outdated || needsReview
+      progress === null || outdated || needsReview
         ? []
         : missing.filter(
             (key) =>
@@ -333,9 +362,7 @@ export function BotConfigureReviewScreen(
                 </Text>
               ))}
               <Text textRole="footnote" className="text-foreground-muted">
-                {progress
-                  ? gt`Nothing more is sent until it is back. Your saved progress is kept, and Retry continues the same changes then.`
-                  : gt`Nothing is sent until it is back.`}
+                {gt`Nothing more is sent until it is back. Your saved progress is kept, and Retry continues the same changes then.`}
               </Text>
             </View>
           </SettingsSection>
@@ -440,6 +467,9 @@ export function BotConfigureReviewScreen(
               onPress={() => void save()}
             />
           )}
+          {stranded.length > 0 ? (
+            <Button tone="secondary" label={gt`Stop retrying`} onPress={stopRetrying} />
+          ) : null}
           {progress === null && !done && !saving ? (
             <>
               <Button

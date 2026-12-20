@@ -354,6 +354,41 @@ export function botConfigureReviewExit(session: BotConfigureSession | null) {
   return session.progress?.complete ? ("restart" as const) : ("leave" as const);
 }
 
+/**
+ * Installations an unfinished save still owes a step, including its deferred link repairs, that
+ * the live hosts no longer show. Empty while saving, before the first send and once a host needs
+ * a fresh review, which have their own way out.
+ */
+export function botStrandedHosts(
+  session: BotConfigureSession,
+  hosts: readonly BotConfigurationHost[],
+): readonly string[] {
+  const { review, progress } = session;
+  if (
+    session.saving ||
+    review === null ||
+    progress === null ||
+    progress.review !== review ||
+    progress.complete ||
+    progress.needsReview.length > 0
+  )
+    return [];
+  const repairs = progress.deferred
+    .filter((repair) => botRepairReach(repair, hosts) === "missing")
+    .map((repair) => installationKey(repair.environmentId, repair.botId));
+  return [...new Set([...missingBotReviewHosts(review, progress, hosts), ...repairs])];
+}
+
+/**
+ * Whether a Stop retrying confirmation shown for `opened` may still end the session: refused once
+ * a save started, progress moved, the session was replaced, or nothing is stranded any more.
+ */
+export const canStopBotConfigureRetry = (
+  opened: BotConfigureSession,
+  current: BotConfigureSession | null,
+  hosts: readonly BotConfigurationHost[],
+) => current === opened && botStrandedHosts(current, hosts).length > 0;
+
 /** Link repairs still owed: the save's own when it has answers, the plan's before. */
 export const botPendingRepairs = (
   review: BotConfigurationReview,
