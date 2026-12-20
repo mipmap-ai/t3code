@@ -31,6 +31,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
+import { catalogBotRevision } from "./botEditorTriggers.logic";
 import { BotConfigure, ConfigureOutOfView } from "./bots/BotConfigure";
 import { BotCreate, type BotCreateSession } from "./bots/BotCreate";
 import { BotMutationProgress } from "./bots/BotMutationProgress";
@@ -117,6 +118,8 @@ export function BotsSettings(target: {
         readonly revision: number;
         readonly dirty: boolean;
         readonly onlyInitialEnvironment?: boolean;
+        /** The Bot's revision on this host when the editor opened. */
+        readonly botRevision?: number | undefined;
       }
     | {
         readonly kind: "trigger";
@@ -127,6 +130,8 @@ export function BotsSettings(target: {
         readonly snapshotKey: string | null;
         readonly revision: number;
         readonly dirty: boolean;
+        /** The Bot's revision on this host when the dialog opened. */
+        readonly botRevision?: number | undefined;
       }
     | null
   >(null);
@@ -271,6 +276,7 @@ export function BotsSettings(target: {
       snapshotKey: botModalAction.snapshotKey,
       revision: (current?.kind === "bot" ? current.revision : 0) + 1,
       dirty: false,
+      botRevision: catalogBotRevision(linkedBotQuery.data, botModalAction.bot.id),
     }));
   } else if (botModalAction.type === "open-trigger") {
     setBotModal((current) => ({
@@ -282,6 +288,7 @@ export function BotsSettings(target: {
       snapshotKey: botModalAction.snapshotKey,
       revision: (current?.kind === "trigger" ? current.revision : 0) + 1,
       dirty: false,
+      botRevision: catalogBotRevision(linkedTasksQuery.data, botModalAction.bot.id),
     }));
   }
 
@@ -642,6 +649,7 @@ export function BotsSettings(target: {
       snapshotKey: null,
       revision: 0,
       dirty: false,
+      botRevision: installation.health.revision ?? undefined,
     });
   // A Bot on several environments configures them together; one installation edits in place.
   const entryOf = (row: BotRow) =>
@@ -665,6 +673,7 @@ export function BotsSettings(target: {
       snapshotKey: null,
       revision: 0,
       dirty: false,
+      botRevision: catalogBotRevision(liveCatalogs.get(environmentId), owner.id),
     });
 
   const overviewRow =
@@ -1088,6 +1097,7 @@ export function BotsSettings(target: {
           initialTriggers={botModal.triggers}
           unavailableNotice={modalUnavailableNotice}
           onlyInitialEnvironment={botModal.onlyInitialEnvironment === true}
+          openedBotRevision={botModal.botRevision}
           onUnsavedChangesChange={reportLinkedModalDirty}
           onClose={closeModal}
         />
@@ -1098,6 +1108,7 @@ export function BotsSettings(target: {
           environmentId={botModal.environmentId}
           bot={botModal.bot}
           task={botModal.task}
+          openedBotRevision={botModal.botRevision}
           onUnsavedChangesChange={reportLinkedModalDirty}
           onClose={closeModal}
         />

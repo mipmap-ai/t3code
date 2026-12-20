@@ -13,6 +13,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
+  BOT_MUTATION_VERSION,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -23,6 +24,8 @@ import {
   ScheduledTaskError,
   ScheduledTaskId,
   ThreadId,
+  type BotMutationInput,
+  type BotMutationResult,
   type ScheduledTask,
   type ScheduledTaskListResult,
   type UltraBot,
@@ -95,6 +98,7 @@ const state = vi.hoisted(() => ({
         readonly skills: boolean;
         readonly cloud: boolean;
         readonly configPatchVersion?: number;
+        readonly mutationVersion?: number;
       }
     | undefined,
   botIdentities: undefined as ScheduledTaskListResult["botIdentities"],
@@ -105,6 +109,7 @@ const state = vi.hoisted(() => ({
   settings: null as unknown as UnifiedSettings,
   bot: vi.fn(),
   upsert: vi.fn(),
+  mutate: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -144,6 +149,7 @@ function setup() {
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.bot.mockReset().mockReturnValue(Effect.succeed({ runs: [] }));
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+  state.mutate.mockReset();
   permissions.clear();
   deniedScopes.clear();
   taskLists.clear();
@@ -277,6 +283,11 @@ vi.mock(import("../../state/server"), async (original) => {
       upsertScheduledTask: {
         ...actual.serverEnvironment.upsertScheduledTask,
         run: state.upsert,
+        permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
+      },
+      mutateBot: {
+        ...actual.serverEnvironment.mutateBot,
+        run: state.mutate,
         permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
       },
     },
@@ -462,6 +473,40 @@ async function renderRoutedBots(initialEntry: string) {
     },
   };
 }
+
+// What a current host answers to one revision-checked Bot step.
+function mutationAnswer(
+  input: BotMutationInput,
+  answer:
+    | { readonly status: "applied"; readonly triggerRevision?: number }
+    | { readonly status: "conflict" },
+): BotMutationResult {
+  const { step } = input;
+  const base = {
+    version: BOT_MUTATION_VERSION,
+    operationId: input.operationId,
+    step: step.type,
+    botId: step.type === "createBot" ? step.bot.id : step.botId,
+    ...(step.type === "upsertTrigger" || step.type === "deleteTrigger"
+      ? { triggerId: step.triggerId }
+      : {}),
+  };
+  return answer.status === "applied"
+    ? {
+        status: "applied",
+        ...base,
+        botRevision: 7,
+        ...(answer.triggerRevision === undefined
+          ? {}
+          : { triggerRevision: answer.triggerRevision }),
+        appliedAt: "2026-12-20T12:00:00.000Z",
+        replayed: false,
+      }
+    : { status: "conflict", ...base, target: "trigger", expectedRevision: 3, currentRevision: 4 };
+}
+
+const mutationInputs = () =>
+  state.mutate.mock.calls.map((call) => (call[1] as { input: BotMutationInput }).input);
 
 async function fillTitleAndPrompt() {
   await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Effort task");
@@ -916,6 +961,161 @@ describe("BotsSettings", () => {
       input: { id: ScheduledTaskId.make("remove-me") },
     });
     expect(state.bot).not.toHaveBeenCalled();
+  });
+
+  describe("revision-checked trigger edits", () => {
+    function setupCurrentHost() {
+      const selection = setupEffortTask();
+      state.botFeatures = { skills: false, cloud: false, mutationVersion: BOT_MUTATION_VERSION };
+      state.botIdentities = [{ botId: "bot-edit", logicalBotId: "bot-edit", revision: 7 }];
+      state.bots = [
+        {
+          id: "bot-edit",
+          name: "Ops Bot",
+          description: "",
+          instructions: "Check service status",
+          projectId,
+          modelSelection: selection,
+          enabled: true,
+          threadMode: "continue",
+          scheduling: "self",
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          limitMinutes: 15,
+        },
+      ];
+      const trigger = (id: string, title: string, revision: number): ScheduledTask => ({
+        ...task,
+        id: ScheduledTaskId.make(id),
+        title,
+        botId: "bot-edit",
+        threadId: null,
+        revision,
+      });
+      state.tasks = [
+        ...state.tasks,
+        trigger("keep-clean", "Untouched check", 9),
+        trigger("toggle-me", "Hourly check", 3),
+        trigger("remove-me", "Old check", 5),
+      ];
+    }
+    // Another device saves the trigger after the editor opened.
+    const moveOnElsewhere = (id: string) => {
+      state.tasks = state.tasks.map((entry) =>
+        entry.id === id ? { ...entry, revision: (entry.revision ?? 0) + 1 } : entry,
+      );
+    };
+
+    it("pins full-editor trigger saves and removals to the revisions it opened, and never resends an applied step", async () => {
+      setupCurrentHost();
+      state.mutate.mockImplementation((_context: unknown, { input }: { input: BotMutationInput }) =>
+        Effect.succeed(
+          mutationAnswer(
+            input,
+            input.step.type === "deleteTrigger" ? { status: "applied" } : { status: "conflict" },
+          ),
+        ),
+      );
+
+      await using _screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
+        router: "/settings/bots",
+      });
+      await page.getByRole("button", { name: "Configure", exact: true }).click();
+      await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+      moveOnElsewhere("toggle-me");
+
+      await page.getByRole("switch", { name: "Enable Hourly check" }).click();
+      await page.getByRole("button", { name: "Edit Old check" }).click();
+      await page.getByRole("button", { name: "Remove trigger" }).click();
+      await page.getByRole("button", { name: "Confirm removal" }).click();
+      await page.getByRole("button", { name: "Save Bot" }).click();
+
+      await vi.waitFor(() => expect(state.mutate).toHaveBeenCalledTimes(2));
+      const [save, removal] = mutationInputs();
+      expect(save?.step).toEqual({
+        type: "upsertTrigger",
+        botId: "bot-edit",
+        triggerId: ScheduledTaskId.make("toggle-me"),
+        expectedBotRevision: 7,
+        expectedTriggerRevision: 3,
+        trigger: expect.objectContaining({ title: "Hourly check", enabled: false }),
+      });
+      expect(removal?.step).toEqual({
+        type: "deleteTrigger",
+        botId: "bot-edit",
+        triggerId: ScheduledTaskId.make("remove-me"),
+        expectedBotRevision: 7,
+        expectedTriggerRevision: 5,
+      });
+      expect(state.upsert).not.toHaveBeenCalled();
+      expect(state.remove).not.toHaveBeenCalled();
+      expect(state.bot).not.toHaveBeenCalled();
+      await expect
+        .element(page.getByText(/Hourly check: It changed on Laptop since you opened it/))
+        .toBeVisible();
+
+      // The retry sends the conflicted change as a new step; the applied removal is not resent.
+      await page.getByRole("button", { name: "Retry save" }).click();
+      await vi.waitFor(() => expect(state.mutate).toHaveBeenCalledTimes(3));
+      const retried = mutationInputs()[2];
+      expect(retried?.step).toEqual(save?.step);
+      expect(retried?.operationId).not.toBe(save?.operationId);
+      await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
+    });
+
+    it("resends an unanswered full-editor trigger change with its original operation", async () => {
+      setupCurrentHost();
+      state.mutate
+        .mockReturnValueOnce(Effect.fail(new ScheduledTaskError({ message: "Connection lost" })))
+        .mockImplementation((_context: unknown, { input }: { input: BotMutationInput }) =>
+          Effect.succeed(mutationAnswer(input, { status: "applied", triggerRevision: 4 })),
+        );
+
+      await using _screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
+        router: "/settings/bots",
+      });
+      await page.getByRole("button", { name: "Configure", exact: true }).click();
+      await page.getByRole("switch", { name: "Enable Hourly check" }).click();
+      await page.getByRole("button", { name: "Save Bot" }).click();
+      await expect.element(page.getByText(/Hourly check: Not confirmed yet/)).toBeVisible();
+
+      await page.getByRole("button", { name: "Retry save" }).click();
+      await vi.waitFor(() => expect(state.mutate).toHaveBeenCalledTimes(2));
+      const [first, second] = mutationInputs();
+      expect(second).toEqual(first);
+      await vi.waitFor(() =>
+        expect(page.getByRole("heading", { name: "Edit Bot" }).query()).toBeNull(),
+      );
+      expect(state.upsert).not.toHaveBeenCalled();
+    });
+
+    it("pins a standalone trigger edit to the revision it opened, even after the host moves on", async () => {
+      setupCurrentHost();
+      state.mutate.mockImplementation((_context: unknown, { input }: { input: BotMutationInput }) =>
+        Effect.succeed(mutationAnswer(input, { status: "conflict" })),
+      );
+
+      await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
+        router: "/settings/bots",
+      });
+      await userEvent.click(screen.getByRole("button", { name: "Actions for Hourly check" }));
+      await userEvent.click(page.getByRole("menuitem", { name: "Edit", exact: true }));
+      await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+      moveOnElsewhere("toggle-me");
+      await userEvent.fill(page.getByRole("textbox", { name: "Trigger name" }), "Hourly digest");
+      await page.getByRole("button", { name: "Save trigger" }).click();
+
+      await vi.waitFor(() => expect(state.mutate).toHaveBeenCalledTimes(1));
+      expect(mutationInputs()[0]?.step).toMatchObject({
+        type: "upsertTrigger",
+        triggerId: ScheduledTaskId.make("toggle-me"),
+        expectedTriggerRevision: 3,
+        trigger: { title: "Hourly digest" },
+      });
+      await expect.element(page.getByText(/changed on Laptop since you opened it/)).toBeVisible();
+      await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
+      expect(state.upsert).not.toHaveBeenCalled();
+    });
   });
 
   it("hides legacy Bot description in the Bot overview and editor while preserving it opaquely when saving Bot edits", async () => {
