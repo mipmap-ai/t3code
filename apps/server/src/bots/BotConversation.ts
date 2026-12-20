@@ -7,7 +7,6 @@ import {
   UltraBot,
   botAutoSettle,
 } from "@t3tools/contracts";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -212,41 +211,21 @@ export const make = Effect.gen(function* () {
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)
         return yield* new ScheduledTaskError({ message: "This Bot is no longer available." });
-      if (isBotJobContinuation(message) || isBotJobMcpFollowUp(message)) {
-        const [job] =
-          yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
-        if (job) return undefined;
-      }
-      const bot = yield* decodeBot(chat.definition);
+      const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
       if (
-        !isDirectUserInitiatedMessage(message) ||
-        message.attachments.length ||
-        message.context?.records.length
+        job &&
+        (isBotJobContinuation(message) ||
+          isBotJobMcpFollowUp(message) ||
+          isDirectUserInitiatedMessage(message))
       ) {
+        return undefined;
+      }
+      if (!isDirectUserInitiatedMessage(message)) {
         return yield* new ScheduledTaskError({
           message: "Bot chat accepts direct text messages only.",
         });
       }
-      if (
-        thread.projectId !== bot.projectId ||
-        !modelSelectionsEqual(run.modelSelection, bot.modelSelection)
-      ) {
-        return yield* new ScheduledTaskError({
-          message: "The Bot's project or model changed. Select the Bot in a new chat.",
-        });
-      }
-      if (message.id.startsWith("bot-message:") || !isBotRunRequest(message.text, bot.name))
-        return { kind: "chat", bot, source: chat.source };
-      if (
-        !bot.enabled ||
-        thread.runtimeMode !== bot.runtimeMode ||
-        thread.interactionMode !== bot.interactionMode
-      ) {
-        return yield* new ScheduledTaskError({
-          message:
-            "This Bot is paused or its permissions changed. Check its settings before running it.",
-        });
-      }
+      const bot = yield* decodeBot(chat.definition);
       const instructions = formatBotWakeText(bot, chat.source ?? "");
       const autoSettle = botAutoSettle(bot) ? 1 : 0;
       const [accepted] = yield* sql`
