@@ -179,6 +179,10 @@
       "types": "./src/botSettingsNavigation.ts",
       "default": "./src/botSettingsNavigation.ts"
     },
+    "./bot-mutations": {
+      "types": "./src/botMutations.ts",
+      "default": "./src/botMutations.ts"
+    },
     "./bot-trigger-draft": {
       "types": "./src/botTriggerDraft.ts",
       "default": "./src/botTriggerDraft.ts"
