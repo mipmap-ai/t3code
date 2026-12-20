@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
+import type { CloudEvent } from "./UltraBotCloud.ts";
 import { ScheduledTaskService } from "./ScheduledTaskService.ts";
 
 const GIT_REF_POLL_INTERVAL = Duration.seconds(60);
@@ -26,6 +27,7 @@ export interface UltraBotEventDispatch {
   readonly projectId?: ProjectId;
   readonly ref?: string;
   readonly details?: string;
+  readonly observation?: CloudEvent;
 }
 
 export interface DiskLowEpisodeState {
@@ -40,13 +42,19 @@ function formatGiB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-function formatDiskLowEventDetails(pressure: HostPressure): string {
-  const parts = [`Event: host.disk.low`, `Level: ${pressure.disk}`];
-  if (pressure.diskFreeBytes !== null) {
-    parts.push(`Free space: ~${formatGiB(pressure.diskFreeBytes)}`);
+export function formatEventDetails(event: CloudEvent): string {
+  if (event.type === "git.remote_ref.updated") {
+    return [
+      `Event: ${event.type}`,
+      `Ref: ${event.ref}`,
+      `Previous SHA: ${event.previousSha}`,
+      `New SHA: ${event.sha}`,
+    ].join("\n");
   }
-  if (pressure.diskRecoveryBytes !== undefined && pressure.diskRecoveryBytes > 0) {
-    parts.push(`Needed to clear warning: ~${formatGiB(pressure.diskRecoveryBytes)}`);
+  const parts = [`Event: host.disk.low`, `Level: ${event.level}`];
+  if (event.freeBytes !== null) parts.push(`Free space: ~${formatGiB(event.freeBytes)}`);
+  if (event.recoveryBytes !== null && event.recoveryBytes > 0) {
+    parts.push(`Needed to clear warning: ~${formatGiB(event.recoveryBytes)}`);
   }
   return parts.join("\n");
 }
@@ -71,13 +79,21 @@ export function advanceDiskLowEpisode(
     return { next: state, dispatch: null };
   }
   const startedAt = pressure.severeSince?.disk ?? nowMs;
+  const observation: CloudEvent = {
+    type: "host.disk.low",
+    startedAt,
+    level: pressure.disk,
+    freeBytes: pressure.diskFreeBytes,
+    recoveryBytes: pressure.diskRecoveryBytes ?? null,
+  };
   const episodeKey = `host.disk.low:${startedAt}`;
   return {
     next: { activeEpisodeKey: episodeKey },
     dispatch: {
       event: "host.disk.low",
       episodeKey,
-      details: formatDiskLowEventDetails(pressure),
+      observation,
+      details: formatEventDetails(observation),
     },
   };
 }
@@ -199,6 +215,12 @@ export function advanceGitRemoteRefState(
   if (prevSha === undefined || prevSha === input.sha) {
     return { next, dispatch: null };
   }
+  const observation: CloudEvent = {
+    type: "git.remote_ref.updated",
+    ref: input.ref,
+    previousSha: prevSha,
+    sha: input.sha,
+  };
   return {
     next,
     dispatch: {
@@ -206,12 +228,8 @@ export function advanceGitRemoteRefState(
       projectId: input.projectId,
       ref: input.ref,
       episodeKey: `git.remote_ref.updated:${input.projectId}:${input.ref}:${input.sha}`,
-      details: [
-        "Event: git.remote_ref.updated",
-        `Ref: ${input.ref}`,
-        `Previous SHA: ${prevSha}`,
-        `New SHA: ${input.sha}`,
-      ].join("\n"),
+      observation,
+      details: formatEventDetails(observation),
     },
   };
 }

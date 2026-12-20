@@ -209,6 +209,15 @@ export function canonicalScheduleFingerprint(schedule, timeZone) {
       weekdays: weekdayKey(schedule.weekdays),
     });
   }
+  if (schedule.type === "event") {
+    return JSON.stringify({
+      type: "event",
+      event: schedule.event,
+      ref: schedule.ref ?? "HEAD",
+      cooldownSeconds: schedule.cooldownSeconds ?? 1800,
+      delaySeconds: schedule.delaySeconds ?? 0,
+    });
+  }
   if (schedule.type === "webhook") {
     const signature =
       schedule.signature != null
@@ -288,6 +297,22 @@ function isValidDedupeTemplate(template) {
 
 export function validateSchedule(schedule) {
   if (!schedule || typeof schedule !== "object" || Array.isArray(schedule)) return false;
+  if (schedule.type === "event") {
+    const allowed = new Set(["type", "event", "ref", "cooldownSeconds", "delaySeconds"]);
+    const seconds = (n, min) =>
+      n === undefined || (Number.isSafeInteger(n) && n >= min && n <= 86400);
+    return (
+      Object.keys(schedule).every((key) => allowed.has(key)) &&
+      ["host.disk.low", "git.remote_ref.updated"].includes(schedule.event) &&
+      (schedule.ref === undefined ||
+        (typeof schedule.ref === "string" &&
+          schedule.ref.trim() !== "" &&
+          schedule.ref.length <= 1024 &&
+          !/[\p{Cc}\p{Cs}]/u.test(schedule.ref))) &&
+      seconds(schedule.cooldownSeconds, 60) &&
+      seconds(schedule.delaySeconds, 0)
+    );
+  }
   if (schedule.type === "interval") {
     const keys = Object.keys(schedule);
     return (

@@ -50,8 +50,14 @@ If `environmentId` is set in the file and does not match the running Ultra profi
   2. On Host B, create the matching Bot and triggers through Ultra's normal authorized Bot/MCP API (`botCommand({ type: "save", create: true, bot: { id: "<existing-bot-id>", ..., cloudMode: "any" } })` and `scheduledTasks.upsert({ id: "<existing-task-id>", botId: "<existing-bot-id>", ... })`), selecting Host B's own local project, model, `runtimeMode`, approval policy, instructions, and skills.
   3. Host B automatically announces its compatible local inventory on sync/poll and can claim dispatches whenever Host A is offline or busy, without mutating owner controls, downgrading signatures/filters, or clobbering the trigger's cloud webhook token hash.
 
+## Updating hosts with native event triggers
+
+Deploy the private control plane before updating hosts. Older workers reject the new sync, poll and lease confirmation fields. Upgrading hosts first can stop all cloud schedules and webhooks on those hosts. Pause automatic event triggers on every mirror during a mixed-version rollout. Older hosts still launch native events locally. Resume after all hosts have upgraded and synced the same Bot and trigger IDs.
+
+Hosts retain the latest unsent observation per trigger across restarts for up to a day. The worker deduplicates shared observations and applies the configured delay and cooldown. A host under resource pressure gives peers a short opportunity to claim shared work. Once an executor confirms a launch, retries stay on that host so its durable receipt can prevent another launch. If it stays offline through expiry the dispatch can be missed. Check its run history before retrying manually.
+
 ## Tests
 
 ```bash
-node --test mipmap/bots/worker.test.mjs
+node --test mipmap/bots/worker.test.mjs mipmap/bots/tailnet/tailnet.test.mjs
 ```
