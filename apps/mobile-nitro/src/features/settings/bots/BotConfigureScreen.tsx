@@ -31,7 +31,10 @@ import {
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds, botHostBlockText } from "./BotConfigureParts.tsx";
 import {
-  setBotConfigureSession,
+  botConfigureSessionKey,
+  discardBotConfigureSession,
+  isBotConfigureSaveStarted,
+  stageBotConfigureDraft,
   useBotConfigureSaved,
   useBotConfigureSession,
 } from "./botConfigureSession.ts";
@@ -66,15 +69,8 @@ export function BotConfigureScreen() {
   const draft: BotConfigurationDraft =
     session?.draft ?? createBotConfigurationDraft(hosts, initialBotSelection(hosts, environmentId));
   const edited = hasBotConfigurationEdits(draft);
-  const saveStarted = session !== null && (session.saving || session.progress !== null);
-  const persist = (next: BotConfigurationDraft) =>
-    setBotConfigureSession(logicalBotId, {
-      draft: next,
-      frozen: null,
-      progress: null,
-      saving: false,
-      failure: null,
-    });
+  const saveStarted = isBotConfigureSaveStarted(session);
+  const persist = (next: BotConfigurationDraft) => stageBotConfigureDraft(logicalBotId, next, null);
   const selectedHosts = hosts.filter((host) => draft.selected.includes(botHostKey(host)));
   const visibleKeys = new Set(hosts.map(botHostKey));
   // Kept selected after a review so it blocks until the user drops it or brings it back in view.
@@ -90,17 +86,8 @@ export function BotConfigureScreen() {
     navigation.push("BotConfigureField", { logicalBotId, field });
   };
   const openReview = () => {
-    if (saveStarted) {
-      navigation.push("BotConfigureReview", { logicalBotId });
-      return;
-    }
-    setBotConfigureSession(logicalBotId, {
-      draft,
-      frozen: freezeBotReview(draft, hosts, botConfigureIds),
-      progress: null,
-      saving: false,
-      failure: null,
-    });
+    // Refused once a save has started, even since this render; Review then shows its progress.
+    stageBotConfigureDraft(logicalBotId, draft, freezeBotReview(draft, hosts, botConfigureIds));
     navigation.push("BotConfigureReview", { logicalBotId });
   };
 
@@ -268,11 +255,14 @@ export function BotConfigureScreen() {
           </View>
           {saveStarted ? null : (
             <ConfirmRow
+              key={botConfigureSessionKey(session)}
               icon="xmark"
               title={m(msg("Discard changes"))}
               confirmTitle={m(msg("Discard all staged changes?"))}
               destructive
-              onConfirm={() => setBotConfigureSession(logicalBotId, null)}
+              onConfirm={() => {
+                if (session !== null) discardBotConfigureSession(logicalBotId, session);
+              }}
             />
           )}
         </GroupedSection>

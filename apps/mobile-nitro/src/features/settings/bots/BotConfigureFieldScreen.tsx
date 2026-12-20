@@ -43,7 +43,7 @@ import {
   isBotClearableText,
 } from "./botConfigure.logic.ts";
 import { BotMenuRow, BotValueRow } from "./BotConfigureParts.tsx";
-import { setBotConfigureSession, useBotConfigureSession } from "./botConfigureSession.ts";
+import { stageBotConfigureDraft, useBotConfigureSession } from "./botConfigureSession.ts";
 import { useBotConfiguration } from "./botConfigureState.ts";
 import type { BotsNavigation } from "./botNavigation.ts";
 
@@ -113,20 +113,12 @@ export function BotConfigureFieldScreen() {
 
   const stage = () => {
     if (!canStage) return;
-    setBotConfigureSession(logicalBotId, {
-      ...session,
-      draft: editBotField(draft, field, value, scope),
-      frozen: null,
-    });
-    navigation.goBack();
+    if (stageBotConfigureDraft(logicalBotId, editBotField(draft, field, value, scope), null))
+      navigation.goBack();
   };
   const revert = () => {
-    setBotConfigureSession(logicalBotId, {
-      ...session,
-      draft: revertBotField(draft, field),
-      frozen: null,
-    });
-    navigation.goBack();
+    if (stageBotConfigureDraft(logicalBotId, revertBotField(draft, field), null))
+      navigation.goBack();
   };
 
   return (

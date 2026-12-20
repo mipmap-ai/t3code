@@ -32,9 +32,11 @@ import {
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds } from "./BotConfigureParts.tsx";
 import {
+  botConfigureReviewAction,
+  botConfigureSessionKey,
+  discardBotConfigureSession,
   reviewBotConfigureAgain,
   runBotConfigureSave,
-  setBotConfigureSession,
   useBotConfigureSession,
   type BotConfigureSend,
 } from "./botConfigureSession.ts";
@@ -88,14 +90,13 @@ export function BotConfigureReviewScreen() {
   const { frozen, progress, saving, failure, draft } = session;
   const review = frozen.review;
   const outdated = progress === null && !saving && isBotReviewOutdated(frozen, draft, hosts);
+  const action = botConfigureReviewAction({ ...session, frozen }, outdated);
   const hidden = scopeIssues(draft);
   // The Settings scope narrowed or the Bot went away after review; its writes wait until it is back.
   const unseen = missingBotReviewHosts(review, progress, hosts);
   const states = progress === null ? null : botSaveStates(review, progress);
   const pause = botSavePause(progress);
   const needsReview = pause === "review";
-  // Values or links moved since editing began; only a fresh plan from current values can be sent.
-  const drifted = progress === null && review.issues.some((issue) => issue.kind === "drift");
   const hostOf = (key: string) => hosts.find((host) => botHostKey(host) === key);
   const deferredKeys = deferredBotHostKeys(review, progress);
   const canSend =
@@ -160,13 +161,20 @@ export function BotConfigureReviewScreen() {
           {botScopeIssueText(issue, labelOfEnvironment, m)}
         </Note>
       ))}
-      {unseen.length > 0 ? (
+      {unseen.length === 0 ? null : progress === null ? (
         <Note tone="danger">
           {m(
             msg`${{ hosts: list(unseen.map(labelOf)) }} is not in this view, so nothing is sent. Show it in Settings to save, or review again and remove it from this edit.`,
           )}
         </Note>
-      ) : null}
+      ) : (
+        // A fresh review here would drop the requests already sent, so only Retry or Discard remain.
+        <Note tone="danger">
+          {m(
+            msg`Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing more is sent until ${{ hosts: list(unseen.map(labelOf)) }} is back in this view: show it in Settings, then tap Retry to resend the same requests, or discard the remaining changes.`,
+          )}
+        </Note>
+      )}
       {outdated ? (
         <Note tone="danger">
           {m(
@@ -256,7 +264,7 @@ export function BotConfigureReviewScreen() {
 
       <GroupedSection>
         <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
-          {saving ? (
+          {action === "saving" ? (
             <Button
               label={m(msg("Saving…"))}
               tone="primary"
@@ -264,14 +272,14 @@ export function BotConfigureReviewScreen() {
               disabled
               onPress={() => {}}
             />
-          ) : needsReview || drifted || (progress !== null && unseen.length > 0) ? (
+          ) : action === "review-again" ? (
             <Button
               label={m(msg("Review again"))}
               tone="primary"
               fullWidth
               onPress={() => refresh(true)}
             />
-          ) : outdated ? (
+          ) : action === "refresh" ? (
             <Button
               label={m(msg("Refresh review"))}
               tone="primary"
@@ -281,7 +289,7 @@ export function BotConfigureReviewScreen() {
           ) : (
             <Button
               label={
-                progress !== null
+                action === "retry"
                   ? m(msg({ context: "retry an interrupted Bot settings save" })`Retry`)
                   : m(msg("Save changes"))
               }
@@ -301,13 +309,25 @@ export function BotConfigureReviewScreen() {
         ) : null}
         {saving ? null : (
           <ConfirmRow
+            // A confirmation armed before the session changed must not discard the new one.
+            key={botConfigureSessionKey(session)}
             icon="xmark"
-            title={m(msg("Discard changes"))}
-            confirmTitle={m(msg("Discard all staged changes?"))}
+            title={
+              progress === null ? m(msg("Discard changes")) : m(msg("Discard remaining changes"))
+            }
+            confirmTitle={
+              progress === null
+                ? m(msg("Discard all staged changes?"))
+                : m(
+                    msg(
+                      "Discard the remaining changes? Changes that were saved stay saved, and requests that got no answer may already have applied. Nothing else will be sent.",
+                    ),
+                  )
+            }
             destructive
             onConfirm={() => {
-              setBotConfigureSession(logicalBotId, null);
-              navigation.goBack();
+              if (discardBotConfigureSession(logicalBotId, session) && navigation.isFocused())
+                navigation.goBack();
             }}
           />
         )}

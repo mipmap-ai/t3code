@@ -11,6 +11,7 @@ import type { BotConfigPatchResult } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
 import {
+  botSavePause,
   freezeBotReview,
   hasBotConfigurationEdits,
   isBotReviewOutdated,
@@ -81,9 +82,61 @@ export function hasUnsavedBotConfiguration(): boolean {
 export type BotConfigureSend = (patch: BotConfigurationPatch) => Promise<BotConfigPatchResult>;
 
 /**
+ * True once a save has sent anything: its frozen review and progress are the only record of the
+ * operations already out, so nothing may replan this Bot until it finishes or is discarded.
+ */
+export const isBotConfigureSaveStarted = (session: BotConfigureSession | null) =>
+  session !== null && (session.saving || session.progress !== null);
+
+/**
+ * Stages `draft` with `frozen` as its review (or none), refused once a save has started so a stale
+ * Configure or field page cannot drop that save's operations.
+ */
+export function stageBotConfigureDraft(
+  logicalBotId: string,
+  draft: BotConfigurationDraft,
+  frozen: FrozenBotReview | null,
+): boolean {
+  if (isBotConfigureSaveStarted(readBotConfigureSession(logicalBotId))) return false;
+  setBotConfigureSession(logicalBotId, {
+    draft,
+    frozen,
+    progress: null,
+    saving: false,
+    failure: null,
+  });
+  return true;
+}
+
+/**
+ * A partial save may be replanned only when an installation conflicted, refused or moved links:
+ * resending cannot succeed then. Otherwise a fresh review would drop unanswered operations and
+ * owed link repairs, so the save waits for Retry or an explicit discard.
+ */
+export const canReviewBotConfigureAgain = (session: BotConfigureSession) =>
+  !session.saving && (session.progress === null || session.progress.needsReview.length > 0);
+
+export type BotConfigureReviewAction = "saving" | "review-again" | "refresh" | "save" | "retry";
+
+/** The Review page's one primary action; `outdated` means hosts moved under an unsent review. */
+export function botConfigureReviewAction(
+  session: BotConfigureSession & { readonly frozen: FrozenBotReview },
+  outdated: boolean,
+): BotConfigureReviewAction {
+  if (session.saving) return "saving";
+  const { progress } = session;
+  const drifted =
+    progress === null && session.frozen.review.issues.some((issue) => issue.kind === "drift");
+  if (canReviewBotConfigureAgain(session) && (botSavePause(progress) === "review" || drifted))
+    return "review-again";
+  if (progress === null && outdated) return "refresh";
+  return progress === null ? "save" : "retry";
+}
+
+/**
  * Replaces the review with a fresh one from current values, keeping every staged edit and, when
- * `rebase`, restarting from what each host holds now. Refused while a save runs: its patches are
- * already out, and only the review that sent them can take their replies and retry them.
+ * `rebase`, restarting from what each host holds now. Refused while a save runs, whose patches are
+ * already out, and after a partial save that `canReviewBotConfigureAgain` does not allow.
  */
 export function reviewBotConfigureAgain(
   logicalBotId: string,
@@ -92,7 +145,7 @@ export function reviewBotConfigureAgain(
   rebase: boolean,
 ): boolean {
   const session = sessions.get(logicalBotId);
-  if (session === undefined || session.saving) return false;
+  if (session === undefined || !canReviewBotConfigureAgain(session)) return false;
   const draft = rebase ? rebaseBotConfigurationDraft(session.draft, hosts) : session.draft;
   setBotConfigureSession(logicalBotId, {
     draft,
@@ -102,6 +155,34 @@ export function reviewBotConfigureAgain(
     failure: null,
   });
   return true;
+}
+
+/**
+ * Discards the session the user confirmed on, never a later one or one whose save is running.
+ * Saved installations keep their changes; unanswered requests may already have applied.
+ */
+export function discardBotConfigureSession(
+  logicalBotId: string,
+  confirmed: BotConfigureSession,
+): boolean {
+  const current = sessions.get(logicalBotId);
+  if (current !== confirmed || current.saving) return false;
+  setBotConfigureSession(logicalBotId, null);
+  return true;
+}
+
+const sessionKeys = new WeakMap<BotConfigureSession, number>();
+let nextSessionKey = 0;
+
+/** Changes whenever the session does, so a confirmation armed on an older one resets. */
+export function botConfigureSessionKey(session: BotConfigureSession | null): string {
+  if (session === null) return "none";
+  let key = sessionKeys.get(session);
+  if (key === undefined) {
+    key = ++nextSessionKey;
+    sessionKeys.set(session, key);
+  }
+  return String(key);
 }
 
 /**

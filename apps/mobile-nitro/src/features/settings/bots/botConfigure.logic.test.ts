@@ -49,11 +49,16 @@ import {
   unavailableBotSelection,
 } from "./botConfigure.logic.ts";
 import {
+  botConfigureReviewAction,
+  botConfigureSessionKey,
+  discardBotConfigureSession,
   hasUnsavedBotConfiguration,
   readBotConfigureSession,
   reviewBotConfigureAgain,
   runBotConfigureSave,
   setBotConfigureSession,
+  stageBotConfigureDraft,
+  type BotConfigureSession,
 } from "./botConfigureSession.ts";
 import {
   buildBotFleetRows,
@@ -835,6 +840,172 @@ describe("Settings scope", () => {
     expect(await saving).toBe("superseded");
     expect(readBotConfigureSession(id)).toBe(replacement);
     setBotConfigureSession(id, null);
+  });
+});
+
+describe("missing installation after a partial save", () => {
+  const reviewing = (id: string) => {
+    const session = readBotConfigureSession(id)!;
+    return { ...session, frozen: session.frozen! };
+  };
+  const record = (sent: BotConfigurationPatch[]) => async (patch: BotConfigurationPatch) => {
+    sent.push(patch);
+    return applied(patch);
+  };
+
+  it("keeps a missing deferred link repair outside the selection until it returns", async () => {
+    const id = "logical-missing-repair";
+    const linked = [
+      host(envA, { links: { instructions: "g1" } }),
+      host(envB),
+      host(envC, { links: { instructions: "g1" }, status: "offline" }),
+    ];
+    const draft = editBotField(
+      createBotConfigurationDraft(linked, [key(envA), key(envB)]),
+      "instructions",
+      "Triage",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, linked, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    const sent: BotConfigurationPatch[] = [];
+    await runBotConfigureSave(id, linked, record(sent), counter(), String, false);
+    expect(sent.map(({ environmentId }) => environmentId)).toEqual([envA, envB]);
+    const waiting = readBotConfigureSession(id)!;
+    expect(waiting.progress!.applied).toEqual([key(envA), key(envB)]);
+
+    const without = linked.slice(0, 2);
+    expect(missingBotReviewHosts(frozen.review, waiting.progress, without)).toEqual([key(envC)]);
+    // Retry is the only way on, and it stays disabled while C is out of view.
+    expect(botConfigureReviewAction(reviewing(id), false)).toBe("retry");
+    expect(reviewBotConfigureAgain(id, without, counter(), true)).toBe(false);
+    expect(stageBotConfigureDraft(id, draft, null)).toBe(false);
+    expect(readBotConfigureSession(id)).toBe(waiting);
+    sent.length = 0;
+    expect(await runBotConfigureSave(id, without, record(sent), counter(), String, false)).toBe(
+      "skipped",
+    );
+    expect(sent).toEqual([]);
+
+    const back = [...without, host(envC, { links: { instructions: "g1" } })];
+    expect(await runBotConfigureSave(id, back, record(sent), counter(), String, false)).toBe(
+      "complete",
+    );
+    expect(sent.map(({ environmentId, input }) => [environmentId, input.links])).toEqual([
+      [envC, [{ field: "instructions", linkGroupId: null }]],
+    ]);
+  });
+
+  it("resends a lost reply's exact operation once its installation returns", async () => {
+    const id = "logical-missing-lost-reply";
+    const hosts = [host(envA), host(envB)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, hosts.map(botHostKey)),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, hosts, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    const first: BotConfigurationPatch[] = [];
+    await runBotConfigureSave(
+      id,
+      hosts,
+      async (patch) => {
+        first.push(patch);
+        if (patch.environmentId === envB) throw new Error("timeout");
+        return applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    const partial = readBotConfigureSession(id)!;
+    const narrow = [hosts[0]!];
+    expect(missingBotReviewHosts(frozen.review, partial.progress, narrow)).toEqual([key(envB)]);
+    expect(botConfigureReviewAction(reviewing(id), false)).toBe("retry");
+    expect(reviewBotConfigureAgain(id, narrow, counter(), true)).toBe(false);
+    expect(reviewBotConfigureAgain(id, narrow, counter(), false)).toBe(false);
+    expect(readBotConfigureSession(id)).toBe(partial);
+
+    const retried: BotConfigurationPatch[] = [];
+    expect(await runBotConfigureSave(id, narrow, record(retried), counter(), String, false)).toBe(
+      "skipped",
+    );
+    expect(await runBotConfigureSave(id, hosts, record(retried), counter(), String, false)).toBe(
+      "complete",
+    );
+    expect(retried).toEqual([first.find(({ environmentId }) => environmentId === envB)]);
+  });
+
+  it("still offers a fresh review after a genuine conflict", async () => {
+    const id = "logical-missing-conflict";
+    const hosts = [host(envA), host(envB)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, hosts.map(botHostKey)),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, hosts, counter());
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+    await runBotConfigureSave(
+      id,
+      hosts,
+      async (patch) =>
+        patch.environmentId === envB
+          ? ({
+              status: "conflict",
+              version: 1,
+              operationId: patch.input.operationId,
+              botId: patch.input.botId,
+              expectedRevision: 3,
+              currentRevision: 4,
+            } satisfies BotConfigPatchResult)
+          : applied(patch),
+      counter(),
+      String,
+      false,
+    );
+    expect(readBotConfigureSession(id)!.progress!.needsReview).toEqual([key(envB)]);
+    expect(botConfigureReviewAction(reviewing(id), false)).toBe("review-again");
+    const moved = [host(envA, { revision: 4 }), host(envB, { revision: 4 })];
+    expect(reviewBotConfigureAgain(id, moved, counter(), true)).toBe(true);
+    const fresh = readBotConfigureSession(id)!;
+    expect(fresh.progress).toBeNull();
+    expect(fresh.frozen).not.toBe(frozen);
+    setBotConfigureSession(id, null);
+  });
+
+  it("ignores a discard confirmed on an earlier session or while saving", () => {
+    const id = "logical-stale-discard";
+    const hosts = [host(envA)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA)]),
+      "name",
+      "Sentinel",
+      "once",
+    );
+    const opened: BotConfigureSession = {
+      draft,
+      frozen: freezeBotReview(draft, hosts, counter()),
+      progress: null,
+      saving: false,
+      failure: null,
+    };
+    setBotConfigureSession(id, opened);
+    const later = { ...opened, frozen: freezeBotReview(draft, hosts, counter()) };
+    setBotConfigureSession(id, later);
+    expect(botConfigureSessionKey(later)).not.toBe(botConfigureSessionKey(opened));
+    expect(discardBotConfigureSession(id, opened)).toBe(false);
+    const saving = { ...later, saving: true };
+    setBotConfigureSession(id, saving);
+    expect(discardBotConfigureSession(id, saving)).toBe(false);
+    expect(readBotConfigureSession(id)).toBe(saving);
+    const idle = { ...later };
+    setBotConfigureSession(id, idle);
+    expect(discardBotConfigureSession(id, idle)).toBe(true);
+    expect(readBotConfigureSession(id)).toBeNull();
   });
 });
 
