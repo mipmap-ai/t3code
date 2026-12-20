@@ -402,6 +402,9 @@ export function BotsSettings(target: {
   const enabledEnvironmentIds = allEnvironments
     .filter((entry) => entry.entry.enabled)
     .map((entry) => entry.environmentId);
+  const environmentLabels = new Map(
+    allEnvironments.map((entry) => [entry.environmentId, entry.label] as const),
+  );
 
   const closeModal = () => {
     setBotModal(null);
@@ -758,6 +761,7 @@ export function BotsSettings(target: {
                     row={overviewRow}
                     fleetHosts={fleet.hosts}
                     enabledEnvironmentIds={enabledEnvironmentIds}
+                    environmentLabels={environmentLabels}
                     session={configureSessions.get(overviewRow.logicalBotId)}
                     updateSession={updateConfigureSession(overviewRow.logicalBotId)}
                     onOpenHostSettings={editInstallation}

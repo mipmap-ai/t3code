@@ -1820,7 +1820,20 @@ describe("BotsSettings", () => {
       await expect
         .element(screen.getByText("Needs an update to edit with other environments").first())
         .toBeVisible();
-      await expect.element(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+      // With nothing staged, the footer compares current settings read-only and comes back.
+      await screen.getByRole("button", { name: "Compare", exact: true }).click();
+      await expect
+        .element(screen.getByRole("heading", { name: "Compare current settings" }))
+        .toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+      await expect
+        .element(screen.getByRole("button", { name: "Discard", exact: true }))
+        .toBeDisabled();
+      await screen.getByRole("button", { name: "Keep editing" }).click();
+      await expect
+        .element(screen.getByRole("button", { name: "Compare", exact: true }))
+        .toBeVisible();
+      expect(state.patch).not.toHaveBeenCalled();
       await screen.getByRole("button", { name: "Open Scout settings on Secondary" }).click();
       await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
       const instructions = page.getByRole("textbox", { name: "Standing instructions" });
@@ -1923,6 +1936,49 @@ describe("BotsSettings", () => {
         expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "1" }),
       );
       expect(state.bot).not.toHaveBeenCalled();
+    });
+
+    it("clears a mixed runtime limit with No limit, without typing", async () => {
+      setupIdentities();
+      state.botsByEnv = new Map([
+        [environmentId, [state.botsByEnv!.get(secondaryId)![0]!]],
+        [secondaryId, [{ ...state.botsByEnv!.get(secondaryId)![0]!, limitMinutes: 30 }]],
+      ]);
+      state.botFeatures = { skills: true, cloud: true, configPatchVersion: 1 };
+      state.botIdentities = [{ botId: "1", logicalBotId: "1", revision: 3 }];
+      state.canPatch = true;
+      state.patch.mockImplementation(
+        (_context: unknown, request: { readonly input: { readonly operationId: string } }) =>
+          Effect.succeed({
+            status: "applied",
+            version: 1,
+            operationId: request.input.operationId,
+            botId: "1",
+            revision: 4,
+            changedFields: ["limitMinutes"],
+            linkChangedFields: [],
+            appliedAt: "2026-12-20T00:00:00.000Z",
+            replayed: false,
+          }),
+      );
+      await using routed = await renderRoutedBots("/settings/bots?view=configure&logicalBotId=1");
+      const { screen } = routed;
+      await screen.getByRole("button", { name: "Edit Runtime limit" }).click();
+      await expect.element(screen.getByRole("button", { name: "Use changes" })).toBeDisabled();
+      await screen.getByRole("button", { name: "No limit" }).click();
+      await screen.getByRole("button", { name: "Use changes" }).click();
+      await screen.getByRole("button", { name: "Review changes" }).click();
+      await screen.getByRole("button", { name: "Save changes" }).click();
+      await vi.waitFor(() => expect(state.patch).toHaveBeenCalledTimes(1));
+      const request = state.patch.mock.calls[0]![1] as {
+        readonly environmentId: EnvironmentId;
+        readonly input: Record<string, unknown>;
+      };
+      const { operationId: _operation, ...input } = request.input;
+      expect([request.environmentId, input]).toEqual([
+        secondaryId,
+        { version: 1, botId: "1", expectedRevision: 3, clear: ["limitMinutes"] },
+      ]);
     });
 
     it("keeps a New Bot draft while the page behind it changes views", async () => {

@@ -52,12 +52,14 @@ import {
   CONFIGURE_SECTIONS,
   configureFieldState,
   configureSelectionLocked,
+  createSaveGuard,
   defaultFieldScope,
   displayFieldValue,
   FIELD_CHOICES,
   FIELD_LABELS,
   findOptionDescriptor,
   hostAvailability,
+  linkEnvironmentLabel,
   modelChoices,
   modelName,
   modelOptionDescriptors,
@@ -66,6 +68,8 @@ import {
   progressRows,
   rebaseConfigureDraft,
   releaseConfigureSelection,
+  repairWaits,
+  reportedProviders,
   reviewFingerprint,
   reviewRows,
   reviewWritesAnything,
@@ -100,6 +104,7 @@ export function BotConfigure({
   row,
   fleetHosts,
   enabledEnvironmentIds,
+  environmentLabels,
   session,
   updateSession,
   onOpenHostSettings,
@@ -110,6 +115,8 @@ export function BotConfigure({
   readonly fleetHosts: readonly BotFleetHost[];
   /** Every enabled host, so a link to a Bot the current filter hides is still found. */
   readonly enabledEnvironmentIds: readonly EnvironmentId[];
+  /** Every known environment's name, for link members outside this Bot's visible installations. */
+  readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly session: ConfigureSession | undefined;
   readonly updateSession: SessionUpdate;
   readonly onOpenHostSettings: (installation: BotRowInstallation) => void;
@@ -123,12 +130,11 @@ export function BotConfigure({
   const providerLists = useAtomValue(
     botConfigurationProvidersAtom(environmentIdsKey(installationIds)),
   );
-  const providers = new Map<EnvironmentId, readonly ServerProvider[]>(
-    installationIds.map((environmentId, index) => [environmentId, providerLists[index] ?? []]),
-  );
+  const providers = reportedProviders(installationIds, providerLists);
   const scopeCatalogs = useAtomValue(
     botConfigurationScopeAtom(botConfigurationScopeKey(enabledEnvironmentIds)),
   );
+  const [saveGuard] = useState(createSaveGuard);
   const patch = useAtomCommand(serverEnvironment.patchBotConfig, {
     label: "bot configuration patch",
     reportFailure: false,
@@ -145,7 +151,7 @@ export function BotConfigure({
     );
   const labelOf = (key: string) => installationOf(key)?.label ?? gt`Unavailable environment`;
   const environmentLabel = (environmentId: EnvironmentId) =>
-    row.installations.find((entry) => entry.health.environmentId === environmentId)?.label ??
+    linkEnvironmentLabel(environmentId, row.installations, environmentLabels) ??
     gt`another environment`;
   const list = (keys: readonly string[]) => keys.map(labelOf).join(", ");
 
@@ -159,36 +165,37 @@ export function BotConfigure({
     throw new Error(String(squashAtomCommandFailure(result)));
   };
 
-  const save = async () => {
-    const review = current.review;
-    // A hidden or unread link member could be stranded; nothing is sent until it is known.
-    if (!review || current.saving || scopeIssues.length > 0) return;
-    update((value) => ({ ...value, saving: true }));
-    try {
-      const progress = await saveBotConfiguration(
-        review,
-        hosts,
-        send,
-        SAVE_IDS,
-        current.progress ?? undefined,
-      );
-      if (progress.complete) {
-        updateSession(() => null);
-        onSaved(progress.applied);
-      } else {
-        update((value) => ({ ...value, saving: false, progress }));
+  const save = () =>
+    saveGuard(async () => {
+      const review = current.review;
+      // A hidden or unread link member could be stranded; nothing is sent until it is known.
+      if (!review || current.saving || scopeIssues.length > 0) return;
+      update((value) => ({ ...value, saving: true }));
+      try {
+        const progress = await saveBotConfiguration(
+          review,
+          hosts,
+          send,
+          SAVE_IDS,
+          current.progress ?? undefined,
+        );
+        if (progress.complete) {
+          updateSession(() => null);
+          onSaved(progress.applied);
+        } else {
+          update((value) => ({ ...value, saving: false, progress }));
+        }
+      } catch (error) {
+        update((value) => ({ ...value, saving: false }));
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Bots`,
+            description: error instanceof Error ? error.message : String(error),
+          }),
+        );
       }
-    } catch (error) {
-      update((value) => ({ ...value, saving: false }));
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Bots`,
-          description: error instanceof Error ? error.message : String(error),
-        }),
-      );
-    }
-  };
+    });
 
   const reviewAgain = () =>
     update((value) => {
@@ -810,20 +817,34 @@ function ConfigureFieldEditor({
           />
         );
       case "limitMinutes":
+        // No limit is a real value, so it can be chosen even when the selection differs.
         return (
-          <Input
-            id={inputId}
-            type="number"
-            inputMode="numeric"
-            min={1}
-            step={1}
-            value={text}
-            placeholder={gt`Blank for no limit`}
-            onChange={(event) => {
-              setText(event.target.value);
-              setChosen(true);
-            }}
-          />
+          <div className="flex items-center gap-2">
+            <Input
+              id={inputId}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              step={1}
+              value={text}
+              placeholder={chosen ? gt`No limit` : gt`Enter minutes for the selection`}
+              onChange={(event) => {
+                setText(event.target.value);
+                setChosen(true);
+              }}
+            />
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={chosen && text.trim() === ""}
+              onClick={() => {
+                setText("");
+                setChosen(true);
+              }}
+            >
+              <T>No limit</T>
+            </Button>
+          </div>
         );
       case "autoSettle":
         return (
@@ -1120,6 +1141,7 @@ function ConfigureReview({
     return (
       <ConfigureOutcome
         session={session}
+        hosts={hosts}
         scopeIssues={scopeIssues}
         issueText={issueText}
         labelOf={labelOf}
@@ -1137,6 +1159,7 @@ function ConfigureReview({
   const comparison = compare || (review.ready && !writes);
   const rows = reviewRows(review, hosts, valueOf, allFields || comparison);
   const hasDrift = review.issues.some((issue) => issue.kind === "drift");
+  const waits = repairWaits(review.deferred, hosts);
   const issues = compare ? [] : [...review.issues, ...scopeIssues];
   const canSave = writes && review.ready && !changedSince && scopeIssues.length === 0 && !saving;
   const relation = (keys: readonly string[]) =>
@@ -1267,13 +1290,14 @@ function ConfigureReview({
           </div>
         </section>
       ))}
-      {!compare && review.deferred.length > 0 ? (
+      {!compare && waits.unreachable.length > 0 ? (
         <p className="px-3 text-xs text-warning-foreground sm:px-4" role="status">
-          {gt`${{
-            hosts: review.deferred
-              .map((repair) => labelOf(installationKey(repair.environmentId, repair.botId)))
-              .join(", "),
-          }} can't be reached. Its link ends when it reconnects, and the edit stays incomplete until then.`}
+          {gt`${{ hosts: waits.unreachable.map(labelOf).join(", ") }} can't be reached, so its link can't end yet. After it reconnects, choose Retry to finish. The edit stays incomplete until then.`}
+        </p>
+      ) : null}
+      {!compare && waits.denied.length > 0 ? (
+        <p className="px-3 text-xs text-warning-foreground sm:px-4" role="status">
+          {gt`You can't edit Bots on ${{ hosts: waits.denied.map(labelOf).join(", ") }}, so its link can't end yet. Once you have access again, choose Retry to finish. The edit stays incomplete until then.`}
         </p>
       ) : null}
       <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2 border-t border-border/60 bg-background/95 px-3 py-3 backdrop-blur-sm sm:px-4">
@@ -1299,6 +1323,7 @@ function ConfigureReview({
 
 function ConfigureOutcome({
   session,
+  hosts,
   scopeIssues,
   issueText,
   labelOf,
@@ -1308,6 +1333,7 @@ function ConfigureOutcome({
   onBack,
 }: {
   readonly session: ConfigureSession;
+  readonly hosts: readonly BotConfigurationHost[];
   readonly scopeIssues: readonly BotConfigurationScopeIssue[];
   readonly issueText: (issue: BotConfigurationScopeIssue) => string;
   readonly labelOf: (key: string) => string;
@@ -1319,7 +1345,7 @@ function ConfigureOutcome({
   const gt = useGT();
   const review = session.review!;
   const progress = session.progress!;
-  const rows = progressRows(review, progress);
+  const rows = progressRows(review, progress, hosts);
   const stateText = (state: ProgressState, linkOnly: boolean) => {
     switch (state.kind) {
       case "saved":
@@ -1333,7 +1359,14 @@ function ConfigureOutcome({
       case "moved":
         return gt`Links changed elsewhere · review again`;
       case "waiting":
-        return gt`Link ends when it reconnects`;
+        switch (state.reason) {
+          case "unreachable":
+            return gt`Can't be reached · retry after it reconnects to end its link`;
+          case "denied":
+            return gt`No edit access · retry once you have access to end its link`;
+          case "retry":
+            return gt`Reachable again · retry to end its link`;
+        }
     }
   };
   const tone = (state: ProgressState) =>

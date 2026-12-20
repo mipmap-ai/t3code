@@ -358,6 +358,57 @@ export function reviewFingerprint(
   ]);
 }
 
+/**
+ * Each host's providers as reported. A host that has not reported yet is left out, so its models
+ * stay unverified instead of reading as an empty catalog where nothing is available.
+ */
+export function reportedProviders(
+  environmentIds: readonly EnvironmentId[],
+  lists: readonly (readonly ServerProvider[] | undefined)[],
+): Map<EnvironmentId, readonly ServerProvider[]> {
+  const reported = new Map<EnvironmentId, readonly ServerProvider[]>();
+  environmentIds.forEach((environmentId, index) => {
+    const list = lists[index];
+    if (list !== undefined) reported.set(environmentId, list);
+  });
+  return reported;
+}
+
+/**
+ * A link member's environment name, from this Bot's installations first and then every known
+ * environment, so a host the filter hides or that hasn't been read is still named.
+ */
+export function linkEnvironmentLabel(
+  environmentId: EnvironmentId,
+  installations: readonly {
+    readonly health: { readonly environmentId: EnvironmentId };
+    readonly label: string;
+  }[],
+  environmentLabels: ReadonlyMap<EnvironmentId, string>,
+): string | undefined {
+  return (
+    installations.find((entry) => entry.health.environmentId === environmentId)?.label ??
+    environmentLabels.get(environmentId)
+  );
+}
+
+/**
+ * Runs one save at a time. React state updates land after a render, so two quick clicks would
+ * both see `saving: false`; this flag flips synchronously.
+ */
+export function createSaveGuard() {
+  let busy = false;
+  return async <A>(task: () => Promise<A>): Promise<A | undefined> => {
+    if (busy) return undefined;
+    busy = true;
+    try {
+      return await task();
+    } finally {
+      busy = false;
+    }
+  };
+}
+
 export interface ModelChoice {
   readonly model: string;
   readonly name: string;
@@ -569,18 +620,48 @@ export function reviewRows(
   }));
 }
 
+/**
+ * Why a deferred link repair has not run. Nothing repairs on its own: once the host is reachable
+ * and writable again, Retry sends it.
+ */
+export type RepairWait = "unreachable" | "denied" | "retry";
+
+export function repairWait(
+  repair: BotLinkRepair,
+  hosts: readonly BotConfigurationHost[],
+): RepairWait {
+  const host = hosts.find(
+    (entry) => entry.environmentId === repair.environmentId && entry.bot.id === repair.botId,
+  );
+  if (host === undefined) return "unreachable";
+  const availability = hostAvailability(host);
+  return availability === "ready" ? "retry" : availability === "denied" ? "denied" : "unreachable";
+}
+
+/** Deferred repair hosts grouped by why they wait, keyed by `botHostKey`. */
+export function repairWaits(
+  deferred: readonly BotLinkRepair[],
+  hosts: readonly BotConfigurationHost[],
+): Record<RepairWait, string[]> {
+  const groups: Record<RepairWait, string[]> = { unreachable: [], denied: [], retry: [] };
+  for (const repair of deferred)
+    groups[repairWait(repair, hosts)].push(installationKey(repair.environmentId, repair.botId));
+  return groups;
+}
+
 export type ProgressState =
   | { readonly kind: "saved" }
   | { readonly kind: "pending" }
   | { readonly kind: "conflict" }
   | { readonly kind: "rejected"; readonly message: string }
   | { readonly kind: "moved" }
-  | { readonly kind: "waiting" };
+  | { readonly kind: "waiting"; readonly reason: RepairWait };
 
 /** Each written or repaired host's place in a save. */
 export function progressRows(
   review: BotConfigurationReview,
   progress: BotConfigurationProgress,
+  hosts: readonly BotConfigurationHost[],
 ): { readonly key: string; readonly linkOnly: boolean; readonly state: ProgressState }[] {
   const repairKey = (repair: BotLinkRepair) => installationKey(repair.environmentId, repair.botId);
   const keys = [
@@ -588,8 +669,9 @@ export function progressRows(
   ];
   return keys.map((key) => {
     const result = progress.results.get(key);
+    const repair = progress.deferred.find((entry) => repairKey(entry) === key);
     const waiting =
-      progress.deferred.some((repair) => repairKey(repair) === key) &&
+      repair !== undefined &&
       !progress.retry.some(
         (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
       );
@@ -602,7 +684,7 @@ export function progressRows(
             ? { kind: "rejected", message: result.message }
             : { kind: "moved" }
         : waiting
-          ? { kind: "waiting" }
+          ? { kind: "waiting", reason: repairWait(repair, hosts) }
           : { kind: "pending" };
     return {
       key,

@@ -13,6 +13,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type BotConfigPatchResult,
+  type ServerProvider,
   type UltraBot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -23,14 +24,18 @@ import {
   CONFIGURE_SECTIONS,
   configureFieldState,
   configureSelectionLocked,
+  createSaveGuard,
   defaultFieldScope,
   displayFieldValue,
   initialConfigureSelection,
+  linkEnvironmentLabel,
   modelChoices,
   previewFieldEdit,
   progressRows,
   rebaseConfigureDraft,
   releaseConfigureSelection,
+  repairWaits,
+  reportedProviders,
   reviewFingerprint,
   reviewRows,
   reviewWritesAnything,
@@ -381,7 +386,7 @@ describe("Configure save progress", () => {
       complete: false,
     };
     expect(canRetrySave(partial)).toBe(true);
-    expect(progressRows(review, partial).map((row) => row.state.kind)).toEqual(
+    expect(progressRows(review, partial, hosts).map((row) => row.state.kind)).toEqual(
       review.hosts.map((entry) => (entry.key === key(first!.environmentId) ? "saved" : "pending")),
     );
 
@@ -406,8 +411,116 @@ describe("Configure save progress", () => {
     };
     expect(canRetrySave(conflicted)).toBe(false);
     expect(
-      progressRows(review, conflicted).find((row) => row.key === key(second!.environmentId))?.state,
+      progressRows(review, conflicted, hosts).find((row) => row.key === key(second!.environmentId))
+        ?.state,
     ).toEqual({ kind: "conflict" });
+  });
+});
+
+describe("Configure link repairs", () => {
+  // Leaving A and B independent ends C's link with A; C can't take the write, so it is deferred.
+  const reviewWith = (status: BotConfigurationHost["status"]) => {
+    const hosts = fleet().map((entry) =>
+      entry.environmentId === envC ? { ...entry, status } : entry,
+    );
+    const review = reviewBotConfiguration(
+      editBotField(
+        { ...startConfigureSession(hosts).draft, selected: [key(envA), key(envB)] },
+        "limitMinutes",
+        60,
+        "once",
+      ),
+      hosts,
+      ids(),
+    );
+    return { hosts, review };
+  };
+
+  it("says a denied survivor needs access and an offline one needs to reconnect, then Retry", () => {
+    const denied = reviewWith("denied");
+    expect(denied.review.deferred.map((repair) => repair.environmentId)).toEqual([envC]);
+    expect(repairWaits(denied.review.deferred, denied.hosts)).toEqual({
+      unreachable: [],
+      denied: [key(envC)],
+      retry: [],
+    });
+    const offline = reviewWith("offline");
+    expect(repairWaits(offline.review.deferred, offline.hosts).unreachable).toEqual([key(envC)]);
+
+    const progress: BotConfigurationProgress = {
+      results: new Map(),
+      deferred: denied.review.deferred,
+      retry: [],
+      needsReview: [],
+      applied: [key(envA), key(envB)],
+      complete: false,
+    };
+    const waiting = (hosts: readonly BotConfigurationHost[]) =>
+      progressRows(denied.review, progress, hosts).find((row) => row.key === key(envC))?.state;
+    expect(waiting(denied.hosts)).toEqual({ kind: "waiting", reason: "denied" });
+    expect(waiting(offline.hosts)).toEqual({ kind: "waiting", reason: "unreachable" });
+    expect(waiting(fleet())).toEqual({ kind: "waiting", reason: "retry" });
+    expect(waiting(fleet().filter((entry) => entry.environmentId !== envC))).toEqual({
+      kind: "waiting",
+      reason: "unreachable",
+    });
+    expect(canRetrySave(progress)).toBe(true);
+  });
+});
+
+describe("Configure inputs", () => {
+  it("keeps a host that hasn't reported providers unverified rather than empty", () => {
+    const provider = { instanceId: ProviderInstanceId.make("codex") } as ServerProvider;
+    const reported = reportedProviders([envA, envB, envC], [[provider], undefined, []]);
+    expect([...reported.keys()]).toEqual([envA, envC]);
+    expect(reported.get(envC)).toEqual([]);
+
+    const hosts = [
+      host(envA, { models: [{ model: "gpt-test" }, { model: "gpt-big" }] }),
+      host(envB, { models: undefined }),
+    ];
+    const review = reviewBotConfiguration(
+      editBotField(
+        { ...startConfigureSession(hosts).draft, selected: [key(envA), key(envB)] },
+        "modelSelection",
+        { model: "gpt-big" },
+        "once",
+      ),
+      hosts,
+      ids(),
+    );
+    expect(review.issues.map((issue) => issue.kind)).toEqual(["model-unverified"]);
+    expect(modelChoices(hosts, [key(envA), key(envB)], new Map())[0]?.missingOn).toEqual([]);
+  });
+
+  it("names a link member's environment even when this Bot's installations don't include it", () => {
+    const installations = [{ health: { environmentId: envA }, label: "Laptop" }];
+    const labels = new Map([
+      [envA, "Old name"],
+      [envB, "Studio"],
+    ]);
+    expect(linkEnvironmentLabel(envA, installations, labels)).toBe("Laptop");
+    expect(linkEnvironmentLabel(envB, installations, labels)).toBe("Studio");
+    expect(linkEnvironmentLabel(envC, installations, labels)).toBeUndefined();
+  });
+
+  it("runs one save at a time when Save is triggered twice before a render", async () => {
+    const guard = createSaveGuard();
+    let release!: () => void;
+    let calls = 0;
+    const task = () => {
+      calls += 1;
+      return new Promise<string>((resolve) => {
+        release = () => resolve("saved");
+      });
+    };
+    const first = guard(task);
+    const second = guard(task);
+    expect(await second).toBeUndefined();
+    release();
+    expect(await first).toBe("saved");
+    expect(calls).toBe(1);
+    await expect(guard(async () => "again")).resolves.toBe("again");
   });
 });
 
