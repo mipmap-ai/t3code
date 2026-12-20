@@ -1,8 +1,17 @@
 # Direct the split second
 
-Make four full-body chat companions in the same family. Think of the most memorable instant in an independent stop-motion film. Use bold illustrated forms, specific tactile surfaces, clean graphic features, a soft warm key and generous pearl bounce. A cool edge on dark limbs keeps them readable at small size. Isolate the character against flat ink navy, without scenery, floor, fog, typography, borders or interface. Keep both the hero prop and the face large enough to see. Avoid glossy mascot grins and identical recolors.
+Before rendering, turn the brief into four specific miniature scenes. Honor the user's colors, style, anatomy and latest corrections. Find the character's private motive and one visible tell. Identify the two or three shapes that make this species or object instantly recognizable. Keep them exposed in every pose. Specify the signature anatomy in every note. Use exactly two expressive eyes unless the subject calls for another count. If eyes sit on stalks, never add a second pair on the face. Adapt the gesture to the actual anatomy. Never put a generic human body in a costume.
 
-Give each candidate a different posture, silhouette and approach to the problem. A capybara who has waited all afternoon for his lucky coconut might recline on a bowling pin, peer over his glasses, meditate or stand with his paws deep in his robe pockets. A lighthouse trying to hide a nightlight leans away while his eyes give away the hiding place.
+Write a different staging note for each quadrant in the image prompt, with a concrete action, a thought visible in the eyes and brows, a distinct silhouette and a color accent. Invent the details for this particular character. The requested activity MUST be happening in all four options. Name its essential equipment and include it explicitly in EVERY staging note. If skiing, put every character on two complete visible skis. If no activity was requested, invent one true to the brief. No unrelated props.
+
+- Top left: anticipation. Coiled and intent, eyes leading toward the thing they love.
+- Top right: peak action. An expansive, off-balance silhouette, caught in a moment of exhilaration.
+- Bottom left: comic complication. A sideways glance and an inventive physical solution to a tiny problem.
+- Bottom right: the payoff. A confident flourish or a quietly triumphant pose that invites us in on the joke.
+
+Aim for the most memorable frame of an independent stop-motion feature. Bold midcentury storybook shapes made real in tactile dimensional sculpture. Simple expressive faces, asymmetry, wit and warmth. Vary build, attitude, palette and gesture within one coherent family. Make the characters glow with color. Choose four different high-chroma jewel or fruit palettes, with a large area of brilliant contrasting color per design. Use luminous highlights on shell, skin or fabric, not a rough felt texture everywhere. Avoid an all-brown vintage wash, muddy shadows, knitted plush dolls, forced mascot grins, glossy plastic and giant baby eyes.
+
+Light like a cinematographer. A soft broad warm key wraps the face, generous pearl sky bounce opens the shadows, a vivid blue-white edge light outlines the shadow side of the face and limbs, tiny rich contact shadows give depth. Keep face and gesture brightest. At 82 pixels the silhouette, expression and action must still read. Keep equipment large and clear against the background. Keep EVERY body, limb, costume and prop lighter than the navy background, including the fourth character. Never use slate, dark blue, grey or brown as a dominant color unless specifically requested. Keep every complete figure separate against uniform ink navy, no scenery, floor, fog, lettering, borders or UI. No circles or halos behind characters. No part of one tile may touch another.
 
 ## Motion brief
 

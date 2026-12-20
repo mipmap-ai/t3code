@@ -222,8 +222,29 @@ it("only treats explicit requests and scoped visual revisions as avatar designs"
   expect(avatarBrief("update your avatar")).toBe("");
   expect(avatarBrief("make him blue")).toBeUndefined();
   expect(avatarBrief("no, make him blue", "a slug")).toContain("a slug");
+  const crab = "a crab who loves skiing";
+  expect(
+    avatarBrief("hmm. not feelin g it give me new ones diesnt really look. like a crab", crab),
+  ).toBe(crab + "\nRevision: diesnt really look. like a crab");
+  for (const retry of [
+    "give me new ones",
+    "show me four different options",
+    "try again!",
+    "another set please",
+  ]) {
+    expect(avatarBrief(retry)).toBeUndefined();
+    expect(avatarBrief(retry, crab)).toBe(crab);
+  }
+  expect(avatarBrief("give me new ones, brighter shells", crab)).toBe(
+    crab + "\nRevision: brighter shells",
+  );
   for (const text of [
     "run now",
+    "don't give me new ones",
+    "can you explain how to get new ones?",
+    "show me new files",
+    "try again with cleanup",
+    "regenerate the disk report",
     "No, how much space is free?",
     "How do I update your avatar?",
     "what does your avatar look like?",
@@ -251,7 +272,18 @@ it.effect(
       );
       expect(reply).toContain("Choose");
       expect(current().avatarDraft).toMatchObject({ threadId, description: "a slug" });
+      const first = current().avatarDraft?.options;
+      expect(first).toHaveLength(4);
+      const revision = yield* conversation.answerBotQuestion(
+        { kind: "chat", bot: current(), source: null },
+        { threadId, text: "hmm. not feelin g it give me new ones diesnt really look. like a slug" },
+      );
+      expect(revision).toContain("Choose");
+      expect(current().avatarDraft?.description).toBe(
+        "a slug\nRevision: diesnt really look. like a slug",
+      );
       expect(current().avatarDraft?.options).toHaveLength(4);
+      expect(current().avatarDraft?.options).not.toEqual(first);
       expect(current().avatar).toBeUndefined();
       expect(animated).toEqual([]);
     }).pipe(Effect.provide(layer), Effect.provideService(TextGeneration, {} as never));
