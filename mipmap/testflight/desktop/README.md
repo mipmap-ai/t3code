@@ -11,10 +11,12 @@ Open [UltraDesktop.xcodeproj](UltraDesktop.xcodeproj) in Xcode and select the sh
 
 ## What to verify
 
-[Post-clone](ci_scripts/ci_post_clone.sh) uses the checkout and commit supplied by Xcode Cloud. It installs the pinned build tools, then [prepares](prepare.py) the Electron desktop and its Mac App Store payload with the existing release helpers. Packaging runs in temporary storage outside the repository. The generated application and entitlements remain in the ignored `.work` directory for the archive action.
+[Post-clone](ci_scripts/ci_post_clone.sh) uses the checkout and commit supplied by Xcode Cloud. It installs the pinned build tools and [checks the upstream tag and ancestry](host.py). The existing desktop pipeline builds once, runs repository and feature checks, exercises the packaged app, and verifies the host release and its evidence. [Packaging](prepare.py) then prepares the Mac App Store payload in temporary storage outside the repository.
 
 [Staging](stage-payload.sh) copies the application, checks the signing team and [signs nested code](sign-nested.py) inside out. Xcode processes the app metadata and signs the outer bundle. [Post-build](ci_scripts/ci_post_xcodebuild.sh) verifies metadata, signatures, sandbox inheritance and the Electron IPC application group.
 
 Check the exported App Store installer separately. Xcode Cloud can produce a distribution-signed export from an ad hoc archive. Verify the installer, app, profile, entitlements and nested signatures. Use Apple's `xcrun altool --validate-app` on the original package and confirm its digest stays unchanged. This does not upload to TestFlight.
 
-The archive action does not run the complete desktop regression suite, ship the separate host application, or replace the release ledger. Keep those checks and the existing publisher in place until the release handoff is verified.
+## Host updates
+
+The [archive post-action](archive-host.sh) retains the verified non-MAS application and its evidence in `UltraHost.tar.gz` at the root of the Xcode archive. This file stays outside the app and its installer. Post-build checks require an exact match to the original host archive. Only use this separate channel for internal hosts after verifying the Cloud workflow, source revision, release evidence, bundle digest and internal TestFlight assignment. Never use the sandboxed Mac App Store build as a host.

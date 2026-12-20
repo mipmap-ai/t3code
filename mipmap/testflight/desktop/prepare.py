@@ -1,41 +1,13 @@
 """Build the current Xcode Cloud checkout and stage its verified MAS payload for Xcode."""
-import json
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-from mipmap.delivery.env import load_public_connect_env
+from mipmap.testflight.desktop.host import build_verified_desktop
 from mipmap.delivery.identity import validate_source_tree
 from mipmap.testflight import entitlements, packaging
 from mipmap.testflight.release import DEFAULT_SHORT_VERSION
-
-
-def build_desktop(repo: Path, output: Path) -> None:
-    # Only the public Connect configuration belongs in the Electron payload.
-    keep = (
-        "PATH", "HOME", "TMPDIR", "USER", "LANG", "RUSTUP_HOME", "CARGO_HOME", "DEVELOPER_DIR",
-        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-    )
-    env = {key: os.environ[key] for key in keep if key in os.environ}
-    env.update(load_public_connect_env(repo, required=True))
-    env.update(
-        CI="true",
-        CSC_IDENTITY_AUTO_DISCOVERY="false",
-        T3CODE_DESKTOP_SIGNED="false",
-        T3CODE_DISABLE_AUTO_UPDATE="1",
-        MIPMAP_DISABLE_AUTO_UPDATE="1",
-        MIPMAP_LOCAL_SHADOW="1",
-    )
-    version = json.loads((repo / "mipmap/features.json").read_text())["bases"]["upstream"]["version"]
-    subprocess.run(
-        [
-            "node", "scripts/build-desktop-artifact.ts", "--platform", "mac", "--target", "dir",
-            "--arch", "arm64", "--build-version", version, "--output-dir", str(output),
-        ],
-        cwd=repo, env=env, check=True,
-    )
 
 
 def prepare(work: Path) -> None:
@@ -56,7 +28,7 @@ def prepare(work: Path) -> None:
         entitlements=entitlements.MasEntitlementsConfig(team_id=team),
     )
     packaging.validate_packaging_config(config)
-    build_desktop(repo, work / "desktop")
+    host = build_verified_desktop(repo, work, revision)
     receipt = packaging.run_mas_packaging(config)
     checks = receipt["verification"]
     required = (
@@ -73,6 +45,7 @@ def prepare(work: Path) -> None:
     app.relative_to(config.output_dir)
     target = Path(__file__).resolve().parent / ".work"
     target.mkdir()
+    shutil.move(host, target / "UltraHost.tar.gz")
     shutil.move(app, target / "Payload.app")
     shutil.move(config.output_dir / "staging/entitlements", target / "entitlements")
     validate_source_tree(repo, expected_head_commit=revision)
