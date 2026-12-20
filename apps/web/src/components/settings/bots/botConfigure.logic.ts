@@ -86,12 +86,12 @@ export const RUNTIME_MODE_LABELS: Record<RuntimeMode, string | Msg> = {
   "full-access": msg("Full access"),
 };
 
-export const INTERACTION_MODE_LABELS: Record<ProviderInteractionMode, string | Msg> = {
+const INTERACTION_MODE_LABELS: Record<ProviderInteractionMode, string | Msg> = {
   default: msg({ context: "Bot interaction mode" })`Default`,
   plan: msg({ context: "Bot interaction mode" })`Plan`,
 };
 
-export const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string | Msg> = {
+const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string | Msg> = {
   new_thread: msg("New thread each run"),
   continue: msg("One thread, continuing the conversation"),
   fresh_session: msg("One thread, fresh session each run"),
@@ -660,10 +660,7 @@ export function reviewRows(
  */
 export type RepairWait = "unreachable" | "denied" | "retry";
 
-export function repairWait(
-  repair: BotLinkRepair,
-  hosts: readonly BotConfigurationHost[],
-): RepairWait {
+function repairWait(repair: BotLinkRepair, hosts: readonly BotConfigurationHost[]): RepairWait {
   const host = hosts.find(
     (entry) => entry.environmentId === repair.environmentId && entry.bot.id === repair.botId,
   );

@@ -16,7 +16,7 @@ import { serverEnvironment } from "../../../state/server";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 
-export const botMutationPermissionsAtom = environmentAtomList(
+const botMutationPermissionsAtom = environmentAtomList(
   "web-bot-mutation-permissions",
   serverEnvironment.mutateBot.permissionAtom,
 );

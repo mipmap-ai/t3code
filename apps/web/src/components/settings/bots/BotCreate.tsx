@@ -1130,7 +1130,7 @@ function HostModelField({
 type Translate = ReturnType<typeof useGT>;
 
 /** Preview codes in words. Never promises which host wins, or when an event arrives. */
-export function previewText(
+function previewText(
   gt: Translate,
   preview: BotTriggerPreview,
   format: Parameters<typeof formatBotTriggerForecastSlot>[1],

@@ -251,7 +251,7 @@ export function applyTriggerEdit(
 }
 
 /** This host's Bot. New installations start paused, as the setup promises. */
-export function createdBotFor(
+function createdBotFor(
   draft: BotCreateDraft,
   host: BotCreateHost,
   modelSelection: ModelSelection,
@@ -273,7 +273,7 @@ export function createdBotFor(
   };
 }
 
-export function triggerDefinition(
+function triggerDefinition(
   trigger: BotTriggerDraft,
   title: string,
   liveTask: ScheduledTask | null = null,
@@ -487,7 +487,7 @@ export interface BotCreateContext {
   readonly links: ReadonlyMap<string, ScheduledTaskId>;
 }
 
-export function isCreateContext(value: unknown): value is BotCreateContext {
+function isCreateContext(value: unknown): value is BotCreateContext {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -570,7 +570,7 @@ function triggerDraftFromStep(step: UpsertTriggerStep): BotTriggerDraft {
 }
 
 /** The setup rebuilt from a stored create plan alone, as after a restart. */
-export function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
+function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
   const bots = plan.hosts.flatMap((host) =>
     host.steps.flatMap(({ step }) => (step.type === "createBot" ? [step.bot] : [])),
   );
@@ -854,9 +854,4 @@ export function hasUnresolved(view: BotMutationView): boolean {
 /** Every step has an answer, and at least one cannot finish under this plan. */
 export function canCorrect(view: BotMutationView): boolean {
   return view.needsReview && !hasUnresolved(view);
-}
-
-/** Hosts where every step applied, for a short summary. */
-export function settledHosts(view: BotMutationView) {
-  return view.hosts.filter((host) => host.steps.every(({ state }) => state.kind === "applied"));
 }

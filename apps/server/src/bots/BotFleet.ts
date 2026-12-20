@@ -172,7 +172,7 @@ function dispatchEvidence(row: EvidenceRow): BotFleetDispatchEvidence {
  * The destination's own instance for a requested model; never another host's instance id. With a
  * driver, a disabled instance gives way to an enabled one of that driver.
  */
-export function resolveModelInstance(
+function resolveModelInstance(
   providers: ReadonlyArray<ServerProvider>,
   live: ModelSelection,
   requested: BotConfigPatchModelSelection,
@@ -195,7 +195,7 @@ export function resolveModelInstance(
 }
 
 /** Why `model` with `options` cannot run on `provider`, or undefined when it can. */
-export function modelSelectionProblem(
+function modelSelectionProblem(
   provider: ServerProvider,
   model: string,
   options: ReadonlyArray<ProviderOptionSelection> | undefined,

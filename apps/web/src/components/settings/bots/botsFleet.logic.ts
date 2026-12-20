@@ -159,7 +159,7 @@ export function overviewFallback(
   return links.includes("reconnecting") ? "reconnecting" : "unavailable";
 }
 
-export function botStatus(
+function botStatus(
   bot: Pick<LogicalBotHealth, "paused" | "state" | "issues">,
   loading: ReadonlySet<EnvironmentId>,
 ): BotStatus {
@@ -426,7 +426,7 @@ export const FLEET_WINDOW_LABELS: Record<BotFleetWindow, string> = {
 };
 
 /** The logical Bot's name as its primary host knows it; names never merge installations. */
-export function representativeInstallation(
+function representativeInstallation(
   bot: Pick<LogicalBotHealth, "installations">,
   primaryEnvironmentId: EnvironmentId | null | undefined,
 ): BotInstallationHealth {

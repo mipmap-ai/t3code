@@ -1,7 +1,7 @@
 import type { BotRun, EnvironmentId } from "@t3tools/contracts";
 
 /** The server returns at most this many runs per history page. */
-export const BOT_HISTORY_PAGE_SIZE = 50;
+const BOT_HISTORY_PAGE_SIZE = 50;
 
 /** One installation whose history this client may read: connected, current and permitted. */
 export interface BotHistorySource {
@@ -38,7 +38,7 @@ export type BotHistoryRow = BotRun & {
   readonly label: string;
 };
 
-export const historySourceKey = (source: {
+const historySourceKey = (source: {
   readonly environmentId: EnvironmentId;
   readonly botId: string;
 }) => JSON.stringify([source.environmentId, source.botId]);

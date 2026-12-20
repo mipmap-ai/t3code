@@ -10,7 +10,7 @@ export function parseTimeOfDay(value: string): { hour: number; minute: number } 
   return { hour: Number(match[1]), minute: Number(match[2]) };
 }
 
-export function effectiveIntervalMs(everyMs: number): number {
+function effectiveIntervalMs(everyMs: number): number {
   return Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
 }
 
@@ -86,7 +86,7 @@ export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedul
 }
 
 /** How late a fixed-time slot may still run. Later than this, the scheduler skips it. */
-export const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
+const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
 
 export function isMissedFixedTimeRun(
   schedule: ScheduledTaskSchedule,

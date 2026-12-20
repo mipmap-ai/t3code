@@ -16,7 +16,7 @@ import { useSyncExternalStore } from "react";
 const PREFIX = "t3code:bot-mutation:v1:";
 
 /** One key per reviewed plan, written only through the shared recovery codec. */
-export function webBotMutationStorage(storage: Storage): BotMutationStorage {
+function webBotMutationStorage(storage: Storage): BotMutationStorage {
   return {
     read: async (planId) => storage.getItem(PREFIX + planId),
     write: async (planId, encoded) => storage.setItem(PREFIX + planId, encoded),

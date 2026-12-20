@@ -164,7 +164,7 @@ export type BotFleetResult = typeof BotFleetResult.Type;
 // ── Configuration patch ─────────────────────────────────────────────────────
 
 /** Optional fields a patch may clear. `limitMinutes` clears to no limit. */
-export const ULTRA_BOT_CLEARABLE_FIELDS = [
+const ULTRA_BOT_CLEARABLE_FIELDS = [
   "autoSettle",
   "limitMinutes",
   "skills",
