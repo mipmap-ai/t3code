@@ -573,6 +573,8 @@ export function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
   const bots = plan.hosts.flatMap((host) =>
     host.steps.flatMap(({ step }) => (step.type === "createBot" ? [step.bot] : [])),
   );
+  // A previous plan may already have saved a mirror on a host omitted from this correction.
+  const mirrorIds: Record<string, ScheduledTaskId> = {};
   const links = new Map<string, ScheduledTaskId>();
   const hosts = plan.hosts.map((host): BotCreateHost => {
     const bot = host.steps.flatMap(({ step }) => (step.type === "createBot" ? [step.bot] : []))[0];
@@ -581,7 +583,10 @@ export function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
         ? [{ planned, step: planned.step }]
         : [],
     );
-    for (const { planned, step } of triggers) links.set(planned.operationId, step.triggerId);
+    for (const { planned, step } of triggers) {
+      links.set(planned.operationId, step.triggerId);
+      if (planned.match !== undefined) mirrorIds[planned.match] = step.triggerId;
+    }
     const botRevision = bot ? undefined : triggers[0]?.step.expectedBotRevision;
     return {
       environmentId: host.environmentId,
@@ -611,7 +616,7 @@ export function createContextFromPlan(plan: BotMutationPlan): BotCreateContext {
           ? "any"
           : "local",
       hosts,
-      mirrorIds: {},
+      mirrorIds,
     },
     links,
   };

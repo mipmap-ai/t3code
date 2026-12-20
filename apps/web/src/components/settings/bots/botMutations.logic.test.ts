@@ -737,7 +737,29 @@ describe("correcting a cloud-any create", () => {
     }
     const cStep = c!.steps[0]!.step;
     expect(cStep.type === "upsertTrigger" && cStep.expectedBotRevision).toBe(7);
+    return replan;
   };
+
+  it("keeps the first mirror ID when a correction is refused again and reloaded", async () => {
+    const { draft, links, progress, mirrorId } = await runPartial();
+    const correction = expectCorrection(
+      correctCreateDraft({ kind: "create", draft, links }, progress),
+      mirrorId,
+    );
+    const storage = memoryStorage();
+    const store = createBotMutationStore(storage);
+    await store.begin(startBotMutationProgress(correction.plan), correction.credentials);
+    await store.run(correction.plan.planId, {
+      destinations: [ready(envB), ready(envC)],
+      send: async (_, input) => refused(input, "Still refused"),
+    });
+    const restarted = createBotMutationStore(storage);
+    await restarted.load();
+    const entry = restarted.getSnapshot().get(correction.plan.planId)!;
+    const recovered = createCorrectionSession(entry);
+    expect(Object.values(recovered!.draft.mirrorIds)).toContain(mirrorId);
+    expectCorrection(recovered!.draft, mirrorId);
+  });
 
   it("keeps the cloud mode, the exact mirror id and the created Bot's revision", async () => {
     const { draft, links, progress, mirrorId } = await runPartial();
