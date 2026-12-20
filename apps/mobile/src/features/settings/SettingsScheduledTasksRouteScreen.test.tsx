@@ -300,8 +300,17 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
 }));
+vi.mock("./bots/botMutationSession", () => ({
+  useBotMutationSend:
+    () => async (environmentId: unknown, input: import("@t3tools/contracts").BotMutationInput) => {
+      const result = await mocks.mutateBot({ environmentId, input });
+      if (result._tag !== "Success") throw new Error("send failed");
+      return result.value;
+    },
+}));
 
 import { appAtomRegistry } from "../../state/atom-registry";
+import { botMutationsAtom, setBotMutationStorageForTests } from "./bots/botMutationRuns";
 import { FabSuppressionContext } from "../home/FabScrollContext";
 import { editDraft, type ScheduledTaskDraft } from "./scheduledTaskDraft";
 import {
@@ -315,6 +324,14 @@ import {
   SettingsScheduledTaskEditRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
 } from "./SettingsScheduledTasksRouteScreen";
+
+const mutationFiles = new Map<string, string>();
+const mutationStorage: import("@t3tools/client-runtime/bot-mutations").BotMutationStorage = {
+  read: async (planId) => mutationFiles.get(planId) ?? null,
+  write: async (planId, text) => void mutationFiles.set(planId, text),
+  remove: async (planId) => void mutationFiles.delete(planId),
+  list: async () => [...mutationFiles.keys()],
+};
 
 let root: Root;
 let container: HTMLDivElement;
@@ -339,6 +356,9 @@ beforeEach(() => {
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
   mocks.mutateBot.mockReset();
+  mutationFiles.clear();
+  setBotMutationStorageForTests(mutationStorage);
+  appAtomRegistry.set(botMutationsAtom, new Map());
   mocks.botCommand.mockReset();
   mocks.deleteTask.mockReset();
   mocks.setEnabled.mockReset();

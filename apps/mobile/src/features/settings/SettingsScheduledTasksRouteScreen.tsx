@@ -53,7 +53,6 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
-  BOT_MUTATION_VERSION,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
   normalizeBotMcpToolName,
@@ -163,6 +162,8 @@ import {
   mergeTriggerRevisions,
   withoutNulls,
 } from "./bots/botGuardedTriggers";
+import { runExactHostTrigger } from "./bots/botMutationRuns";
+import { useBotMutationSend } from "./bots/botMutationSession";
 import { BotTriggerEditor } from "./components/BotTriggerEditor";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -1079,46 +1080,56 @@ function TaskForm({
   });
   // Hosts that serve `bots.mutate` refuse a trigger write when the host copy moved since opening.
   const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
-  const mutateBot = useAtomCommand(serverEnvironment.mutateBot, {
-    label: "Bot trigger",
-    reportFailure: false,
-  });
-  // The same step keeps its operation id, so retrying an unanswered save replays its receipt.
-  const triggerOperationIds = useRef(new Map<string, string>());
-  const triggerOperationId = (step: BotMutationStep) => {
-    const key = JSON.stringify(step);
-    let id = triggerOperationIds.current.get(key);
-    if (id === undefined) {
-      id = randomUUID();
-      triggerOperationIds.current.set(key, id);
-    }
-    return id;
-  };
+  const sendBotMutation = useBotMutationSend();
+  /**
+   * Runs through the stored shared runner: an unanswered save survives closing the editor and a
+   * restart, and saving the same change again resumes its operation so the host replays its receipt.
+   */
   const sendGuardedTrigger = async (
     step: BotMutationStep,
     revisions: Record<string, number | null>,
+    cloudAny: boolean,
   ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
-    const input = { version: BOT_MUTATION_VERSION, operationId: triggerOperationId(step), step };
-    const result = await mutateBot({ environmentId, input });
-    if (result._tag === "Failure")
+    if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
+      return { ok: false, error: m(msg("Save was interrupted.")) };
+    const run = await runExactHostTrigger({
+      environmentId,
+      step,
+      cloudAny,
+      destination: {
+        environmentId,
+        connected: true,
+        canMutate: canMutateBots,
+        mutationVersion: tasks.data?.botFeatures?.mutationVersion ?? null,
+      },
+      send: sendBotMutation,
+      newId: randomUUID,
+    });
+    if (run.kind === "uncertain")
       return {
         ok: false,
-        error: isAtomCommandInterrupted(result)
-          ? m(msg("Save was interrupted."))
-          : String(squashAtomCommandFailure(result)),
+        error: gt`No answer from this environment, so the change may have applied. It is kept under Unfinished Bot changes; retry it there, or save the same change again.`,
       };
-    const outcome = guardedTriggerOutcome(result.value);
-    const triggerId =
-      input.step.type === "upsertTrigger" || input.step.type === "deleteTrigger"
-        ? input.step.triggerId
-        : null;
-    if (triggerId === null) return { ok: false, error: m(msg("Save was interrupted.")) };
+    if (run.kind === "not_sent")
+      return {
+        ok: false,
+        error:
+          run.reason === "storage"
+            ? gt`Could not save progress on this device. Nothing was sent.`
+            : run.reason === "busy"
+              ? gt`This change is already being saved. Try again in a moment.`
+              : run.reason === "held"
+                ? gt`This environment cannot take the change right now. Nothing was sent.`
+                : m(msg("Save was interrupted.")),
+      };
+    const outcome = guardedTriggerOutcome(run.result);
+    const { triggerId } = step;
     if (outcome.ok) {
-      revisions[triggerId] = input.step.type === "deleteTrigger" ? null : outcome.revision;
+      revisions[triggerId] = step.type === "deleteTrigger" ? null : outcome.revision;
       return { ok: true };
     }
     // A trigger someone else already removed is the outcome a removal wanted.
-    if (input.step.type === "deleteTrigger" && outcome.reason === "missing") {
+    if (step.type === "deleteTrigger" && outcome.reason === "missing") {
       revisions[triggerId] = null;
       return { ok: true };
     }
@@ -1318,7 +1329,7 @@ function TaskForm({
     submissionPending.current = true;
     setSaving(true);
     if (guardedStep !== null) {
-      const outcome = await sendGuardedTrigger(guardedStep, {});
+      const outcome = await sendGuardedTrigger(guardedStep, {}, syntheticBot.cloudMode === "any");
       setSaving(false);
       if (!outcome.ok) {
         submissionPending.current = false;
@@ -1502,7 +1513,8 @@ function TaskForm({
                 tasks.data?.tasks.find((entry) => entry.id === triggerInput.id),
               )
             : null;
-          if (guardedStep !== null) return sendGuardedTrigger(guardedStep, savedRevisions);
+          if (guardedStep !== null)
+            return sendGuardedTrigger(guardedStep, savedRevisions, request.bot.cloudMode === "any");
           const result = await upsert({ environmentId, input: triggerInput });
           if (result._tag === "Success") return { ok: true };
           return {
@@ -1521,7 +1533,8 @@ function TaskForm({
                 tasks.data?.tasks.find((entry) => entry.id === id),
               )
             : null;
-          if (guardedStep !== null) return sendGuardedTrigger(guardedStep, savedRevisions);
+          if (guardedStep !== null)
+            return sendGuardedTrigger(guardedStep, savedRevisions, request.bot.cloudMode === "any");
           const result = await removeTriggerTask({ environmentId, input: { id } });
           if (result._tag === "Success") return { ok: true };
           return {

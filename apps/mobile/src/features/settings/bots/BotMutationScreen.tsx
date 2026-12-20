@@ -22,9 +22,11 @@ import { Button } from "../../../components/ui/Button";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
+import { botDisplayName } from "./botFleetPresentation";
 import { botStepStateText, botStepToneClass, useBotStepDescription } from "./BotMutationParts";
 import {
   botMutationsAtom,
+  correctNewBotMutation,
   discardBotMutation,
   newBotSessionAtom,
   readBotMutation,
@@ -34,6 +36,7 @@ import {
   setNewBotSession,
 } from "./botMutationRuns";
 import { useBotMutationDestinations, useBotMutationSend } from "./botMutationSession";
+import { newBotDraftFromProgress } from "./botNewBot";
 
 export type SettingsBotMutationParams = { readonly planId: string };
 
@@ -99,12 +102,25 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
   const kind = botMutationKind(progress);
   const started = entry.stored || progress.records.size > 0;
   const linkedDraft = newBot?.planId === planId;
+  // A draft in New Bot is correcting this plan; nothing more is sent from here meanwhile.
+  const superseded = newBot?.supersedes === planId;
+  const fleetBot = fleet.view.bots.find((bot) => bot.logicalBotId === progress.plan.logicalBotId);
+  const catalogBot = progress.plan.hosts
+    .map((host) =>
+      fleet.catalogs.get(host.environmentId)?.bots?.find((bot) => bot.id === host.botId),
+    )
+    .find((bot) => bot !== undefined);
+  const correctionFallback = {
+    name: botMutationName(progress) ?? (fleetBot ? botDisplayName(fleetBot, fleet.view) : ""),
+    cloudMode: catalogBot?.cloudMode ?? ("local" as const),
+  };
   const canCorrect =
-    linkedDraft &&
-    entry.origins !== undefined &&
     view.needsReview &&
     !running &&
-    !botMutationHasUncertain(view);
+    !superseded &&
+    !botMutationHasUncertain(view) &&
+    ((linkedDraft && entry.origins !== undefined) ||
+      newBotDraftFromProgress(progress, correctionFallback) !== null);
   const remaining = view.hosts.reduce(
     (count, host) =>
       count +
@@ -142,15 +158,34 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
     leave(draftDone);
   };
 
-  const correct = () => {
-    const session = readNewBotSession();
-    if (session?.planId !== planId) return;
-    // Applied steps are already recorded in the draft; only what was refused or never sent remains.
-    void discardBotMutation(planId).then((done) => {
-      if (!done) return;
-      if (openedFromNewBot()) navigation.goBack();
-      else navigation.navigate("SettingsBotNew");
-    });
+  const openNewBot = () => {
+    if (openedFromNewBot()) navigation.goBack();
+    else navigation.navigate("SettingsBotNew");
+  };
+
+  // Only what was refused or never sent is owed; applied steps stay recorded as saved.
+  const correct = (replace = false) => {
+    const outcome = correctNewBotMutation(planId, correctionFallback, { replace });
+    if (outcome === "opened") openNewBot();
+    else if (outcome === "draft_open")
+      Dialog.alert(
+        gt`Another new Bot is open`,
+        gt`Fixing this change replaces the unsaved new Bot you started.`,
+        [
+          { text: gt`Keep it`, style: "cancel" },
+          { text: gt`Replace`, style: "destructive", onPress: () => correct(true) },
+        ],
+      );
+    else if (outcome === "draft_saving")
+      Dialog.alert(
+        gt`Another new Bot is being saved`,
+        gt`Finish or stop that save first, then fix this one.`,
+      );
+    else
+      Dialog.alert(
+        gt`Cannot fix this change here`,
+        gt`Stop this change, then finish the Bot from its page on each environment.`,
+      );
   };
 
   const backToEdit = () => {
@@ -214,6 +249,11 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
             {gt`Recovered after a restart. Nothing was sent since; signing secrets are not kept and must be entered again.`}
           </Text>
         ) : null}
+        {superseded ? (
+          <Text textRole="footnote" className="px-1 text-foreground">
+            {gt`Being fixed in New Bot. Nothing more is sent from here; this record is kept until the corrected change is saved.`}
+          </Text>
+        ) : null}
         {entry.storageFailed ? (
           <Text textRole="footnote" className="px-1 text-danger-foreground">
             {gt`The last run stopped because progress could not be saved on this device.`}
@@ -260,7 +300,7 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
                         {state.text}
                       </Text>
                     ) : null}
-                    {needsSecret && !running ? (
+                    {needsSecret && !running && !superseded ? (
                       <TextInput
                         accessibilityLabel={gt`Signing secret for ${{ host: fleet.hostLabel(host.environmentId as EnvironmentId) }}`}
                         placeholder={
@@ -286,7 +326,7 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
             </SettingsSection>
           );
         })}
-        {view.needsReview && !canCorrect && !running ? (
+        {view.needsReview && !canCorrect && !running && !superseded ? (
           <Text textRole="footnote" className="px-1 text-foreground-muted">
             {botMutationHasUncertain(view)
               ? gt`Retry the steps without an answer first, so nothing is applied twice.`
@@ -296,7 +336,9 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
           </Text>
         ) : null}
         <View className="flex-row flex-wrap gap-2">
-          {view.complete ? (
+          {superseded ? (
+            <Button tone="primary" label={gt`Open New Bot`} onPress={openNewBot} />
+          ) : view.complete ? (
             <Button tone="primary" label={gt`Done`} onPress={finish} />
           ) : !started ? (
             <Button
@@ -316,12 +358,12 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
             />
           ) : null}
           {canCorrect ? (
-            <Button tone="primary" label={gt`Fix refused steps`} onPress={correct} />
+            <Button tone="primary" label={gt`Fix refused steps`} onPress={() => correct()} />
           ) : null}
           {!started && linkedDraft && !running ? (
             <Button tone="secondary" label={gt`Keep editing`} onPress={backToEdit} />
           ) : null}
-          {!view.complete && !running && (started || !linkedDraft) ? (
+          {!view.complete && !running && !superseded && (started || !linkedDraft) ? (
             <Button tone="secondary" label={started ? gt`Stop` : gt`Cancel`} onPress={discard} />
           ) : null}
         </View>

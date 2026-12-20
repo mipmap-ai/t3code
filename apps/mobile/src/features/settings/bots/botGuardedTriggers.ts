@@ -1,5 +1,11 @@
+import type {
+  BotMutationIds,
+  BotMutationRequest,
+  BotTriggerChange,
+} from "@t3tools/client-runtime/bot-mutations";
 import {
   BOT_MUTATION_VERSION,
+  type EnvironmentId,
   type BotMutationResult,
   type BotMutationStep,
   type ScheduledTask,
@@ -90,4 +96,57 @@ export function mergeTriggerRevisions(
     else next[id] = revision;
   }
   return next;
+}
+
+/**
+ * The one-step reviewed request for an exact-host trigger write, so it runs through the shared
+ * planner, runner and stored codec. The editor's own trigger id is kept: a create names it, and on
+ * a cloud-any Bot it is also the mirror key, since this edit mirrors nothing else.
+ */
+export function exactHostTriggerRequest(input: {
+  readonly planId: string;
+  readonly environmentId: EnvironmentId;
+  readonly step: BotMutationStep;
+  readonly cloudAny: boolean;
+}): {
+  readonly request: BotMutationRequest;
+  readonly ids: Omit<BotMutationIds, "newOperationId">;
+} | null {
+  const { step } = input;
+  if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger") return null;
+  const change: BotTriggerChange =
+    step.type === "deleteTrigger"
+      ? {
+          type: "delete",
+          triggerId: step.triggerId,
+          expectedRevision: step.expectedTriggerRevision,
+        }
+      : step.expectedTriggerRevision === null
+        ? { type: "create", trigger: step.trigger, match: step.triggerId }
+        : {
+            type: "update",
+            triggerId: step.triggerId,
+            expectedRevision: step.expectedTriggerRevision,
+            trigger: step.trigger,
+          };
+  return {
+    request: {
+      planId: input.planId,
+      logicalBotId: step.botId,
+      hosts: [
+        {
+          kind: "triggers",
+          environmentId: input.environmentId,
+          botId: step.botId,
+          ...(input.cloudAny ? { cloudMode: "any" as const } : {}),
+          ...(step.expectedBotRevision === undefined
+            ? {}
+            : { expectedBotRevision: step.expectedBotRevision }),
+          changes: [change],
+        },
+      ],
+      savedMirrorIds: new Map([[step.triggerId, step.triggerId]]),
+    },
+    ids: { newTriggerId: () => step.triggerId },
+  };
 }

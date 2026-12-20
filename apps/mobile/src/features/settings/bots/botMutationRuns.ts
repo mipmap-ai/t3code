@@ -3,19 +3,34 @@ import {
   botMutationView,
   encodeBotMutationProgress,
   loadBotMutations,
+  planBotMutation,
   runBotMutationPlan,
+  startBotMutationProgress,
   type BotMutationCredential,
   type BotMutationCredentials,
   type BotMutationDestination,
+  type BotMutationPlannedStep,
   type BotMutationProgress,
   type BotMutationStorage,
 } from "@t3tools/client-runtime/bot-mutations";
-import type { BotMutationInput, EnvironmentId } from "@t3tools/contracts";
+import type {
+  BotMutationInput,
+  BotMutationResult,
+  BotMutationStep,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../../state/atom-registry";
+import { exactHostTriggerRequest } from "./botGuardedTriggers";
 import { expoBotMutationStorage } from "./botMutationStore";
-import { applyNewBotProgress, type NewBotDraft } from "./botNewBot";
+import {
+  applyNewBotProgress,
+  newBotDraftFromProgress,
+  newBotHasChanges,
+  type NewBotCloudMode,
+  type NewBotDraft,
+} from "./botNewBot";
 
 /** A reviewed plan this client is saving or has left unfinished. */
 export interface BotMutationEntry {
@@ -36,6 +51,11 @@ export interface NewBotSession {
   readonly draft: NewBotDraft;
   /** The reviewed plan being saved for this draft; the draft is read-only while one is set. */
   readonly planId: string | null;
+  /**
+   * The refused plan this draft corrects. Its stored file stays until the corrected plan is
+   * stored, so a restart in between still finds what the hosts already applied.
+   */
+  readonly supersedes?: string;
 }
 
 export const newBotSessionAtom = Atom.make<NewBotSession | null>(null).pipe(
@@ -147,6 +167,16 @@ function linkNewBotProgress(progress: BotMutationProgress, origins?: ReadonlyMap
   setNewBotSession({ ...session, draft: applyNewBotProgress(session.draft, progress, origins) });
 }
 
+/** Once a corrected plan is on disk, the refused plan it replaces is no longer needed. */
+async function retireSupersededPlan(planId: string) {
+  const session = readNewBotSession();
+  if (session?.planId !== planId || session.supersedes === undefined) return;
+  const { supersedes, ...rest } = session;
+  await storage.remove(supersedes).catch(() => undefined);
+  setEntry(supersedes, () => null);
+  setNewBotSession(rest);
+}
+
 export type BotMutationRunOutcome = "ran" | "busy" | "storage_failed" | "missing";
 
 /**
@@ -172,6 +202,7 @@ export async function runBotMutation(
         return "storage_failed";
       }
       setEntry(planId, (current) => ({ ...current, stored: true }));
+      await retireSupersededPlan(planId);
     }
     const run = await runBotMutationPlan(entry.progress, {
       send: send as Parameters<typeof runBotMutationPlan>[1]["send"],
@@ -207,4 +238,107 @@ export async function discardBotMutation(planId: string) {
   const session = readNewBotSession();
   if (session?.planId === planId) setNewBotSession({ ...session, planId: null });
   return true;
+}
+
+export type NewBotCorrection = "opened" | "draft_open" | "draft_saving" | "unavailable";
+
+/**
+ * Opens New Bot to fix the refused steps of a create plan. The live draft is used when this
+ * device still holds it; after a restart the draft is rebuilt from the stored plan and answers.
+ * Another unsaved draft is never replaced without `replace`, and one being saved never is.
+ */
+export function correctNewBotMutation(
+  planId: string,
+  fallback: { readonly name: string; readonly cloudMode: NewBotCloudMode },
+  options?: { readonly replace?: boolean },
+): NewBotCorrection {
+  const entry = readBotMutation(planId);
+  if (entry === undefined || entry.running) return "unavailable";
+  const session = readNewBotSession();
+  if (session?.planId === planId && entry.origins !== undefined) {
+    // Applied steps are already recorded in the live draft.
+    setNewBotSession({ draft: session.draft, planId: null, supersedes: planId });
+    return "opened";
+  }
+  if (session !== null && session.supersedes !== planId) {
+    if (session.planId !== null) return "draft_saving";
+    if (newBotHasChanges(session.draft) && options?.replace !== true) return "draft_open";
+  }
+  const draft = newBotDraftFromProgress(entry.progress, fallback);
+  if (draft === null) return "unavailable";
+  setNewBotSession({ draft, planId: null, supersedes: planId });
+  return "opened";
+}
+
+/** A stored exact-host trigger change with this same step that has no answer yet. */
+function unansweredExactHostPlan(environmentId: EnvironmentId, planned: BotMutationPlannedStep) {
+  const shape = canonical({ step: planned.step, credential: planned.credential });
+  for (const entry of appAtomRegistry.get(botMutationsAtom).values()) {
+    const [host, ...others] = entry.progress.plan.hosts;
+    const [step, ...more] = host?.steps ?? [];
+    if (host?.environmentId !== environmentId || others.length > 0 || step === undefined) continue;
+    if (more.length > 0 || entry.progress.records.get(step.operationId)?.status === "answered")
+      continue;
+    if (canonical({ step: step.step, credential: step.credential }) === shape)
+      return { planId: entry.progress.plan.planId, operationId: step.operationId };
+  }
+  return null;
+}
+
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    inner !== null && typeof inner === "object" && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([left], [right]) => (left < right ? -1 : 1)))
+      : inner,
+  );
+
+export type ExactHostTriggerRun =
+  | { readonly kind: "answered"; readonly result: BotMutationResult }
+  /** Sent without an answer: kept on disk under unfinished changes, and resent as the same operation. */
+  | { readonly kind: "uncertain"; readonly planId: string }
+  | { readonly kind: "not_sent"; readonly reason: "storage" | "busy" | "held" | "invalid" };
+
+/**
+ * One guarded trigger write from the exact-host editor, through the shared runner and the stored
+ * codec. An earlier unanswered send of the same change is resumed with its operation id, even
+ * after the editor closed or the app restarted, so a write the host made comes back as its receipt.
+ * Answered and never-sent changes leave nothing behind.
+ */
+export async function runExactHostTrigger(input: {
+  readonly environmentId: EnvironmentId;
+  readonly step: BotMutationStep;
+  readonly cloudAny: boolean;
+  readonly destination: BotMutationDestination;
+  readonly send: (environmentId: EnvironmentId, input: BotMutationInput) => Promise<unknown>;
+  readonly newId: () => string;
+}): Promise<ExactHostTriggerRun> {
+  await recoverBotMutations();
+  const built = exactHostTriggerRequest({
+    planId: input.newId(),
+    environmentId: input.environmentId,
+    step: input.step,
+    cloudAny: input.cloudAny,
+  });
+  if (built === null) return { kind: "not_sent", reason: "invalid" };
+  const planned = planBotMutation(built.request, { ...built.ids, newOperationId: input.newId });
+  const fresh = planned.ok ? planned.plan.hosts[0]?.steps[0] : undefined;
+  if (!planned.ok || fresh === undefined) return { kind: "not_sent", reason: "invalid" };
+  const credential = planned.credentials.get(fresh.operationId);
+  const earlier = unansweredExactHostPlan(input.environmentId, fresh);
+  const planId = earlier?.planId ?? planned.plan.planId;
+  const operationId = earlier?.operationId ?? fresh.operationId;
+  if (earlier === null)
+    startBotMutation(startBotMutationProgress(planned.plan), planned.credentials);
+  else if (credential !== undefined) setBotMutationCredential(planId, operationId, credential);
+  const outcome = await runBotMutation(planId, [input.destination], input.send);
+  const record = readBotMutation(planId)?.progress.records.get(operationId);
+  if (record?.status === "sent") return { kind: "uncertain", planId };
+  if (outcome === "busy" && earlier !== null && record === undefined)
+    return { kind: "not_sent", reason: "busy" };
+  await discardBotMutation(planId);
+  if (record?.status === "answered") return { kind: "answered", result: record.result };
+  return {
+    kind: "not_sent",
+    reason: outcome === "storage_failed" ? "storage" : outcome === "busy" ? "busy" : "held",
+  };
 }

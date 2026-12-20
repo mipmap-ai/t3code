@@ -7,16 +7,21 @@ import type {
 } from "@t3tools/client-runtime/bot-mutations";
 import {
   botTriggerScheduleFromDraft,
+  createEmptyBotTriggerDraft,
+  taskToBotTriggerDraft,
   validateBotTriggerDraft,
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   ScheduledTaskId,
+  type BotMutationResult,
   type BotTriggerDefinition,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
   type RuntimeMode,
+  type ScheduledTask,
+  type ScheduledTaskSchedule,
   type ScheduledTaskThreadMode,
   type UltraBot,
 } from "@t3tools/contracts";
@@ -42,6 +47,8 @@ export interface NewBotTrigger {
   readonly secrets: Readonly<Record<string, string>>;
   /** Trigger ids an earlier save already created, by destination. */
   readonly saved: Readonly<Record<string, ScheduledTaskId>>;
+  /** The cloud-any id an earlier plan fixed, possibly on an environment no longer listed here. */
+  readonly mirrorId?: ScheduledTaskId;
 }
 
 export interface NewBotDraft {
@@ -144,9 +151,9 @@ export function updateNewBotHost(
   };
 }
 
-/** Whether a trigger can still be edited here: nothing of it was saved yet. */
+/** Whether a trigger can still be edited here: nothing of it was saved or mirrored yet. */
 export const newBotTriggerEditable = (trigger: NewBotTrigger) =>
-  Object.keys(trigger.saved).length === 0;
+  Object.keys(trigger.saved).length === 0 && trigger.mirrorId === undefined;
 
 /**
  * Adds or replaces a trigger by its stable key. A trigger that any destination already saved is
@@ -181,6 +188,8 @@ export function removeNewBotTrigger(draft: NewBotDraft, key: string): NewBotDraf
     return { ...draft, triggers: draft.triggers.filter((entry) => entry !== existing) };
   // Saved copies stay; only the destinations still waiting for it are dropped.
   const hosts = existing.hosts.filter((host) => existing.saved[host] !== undefined);
+  if (hosts.length === 0)
+    return { ...draft, triggers: draft.triggers.filter((entry) => entry !== existing) };
   return {
     ...draft,
     triggers: draft.triggers.map((entry) =>
@@ -272,8 +281,10 @@ export function newBotIssues(
   resolve?: NonNullable<Parameters<typeof validateBotTriggerDraft>[1]>["resolve"],
 ): readonly NewBotIssue[] {
   const issues: NewBotIssue[] = [];
-  if (!draft.name.trim()) issues.push({ type: "name" });
-  if (!draft.instructions.trim()) issues.push({ type: "instructions" });
+  // Name and instructions only travel with a create; a created Bot keeps what its host holds.
+  const creating = draft.hosts.length === 0 || draft.hosts.some((host) => !host.created);
+  if (creating && !draft.name.trim()) issues.push({ type: "name" });
+  if (creating && !draft.instructions.trim()) issues.push({ type: "instructions" });
   if (selectedHosts(draft).length === 0) issues.push({ type: "hosts" });
   let work = 0;
   for (const host of selectedHosts(draft)) {
@@ -416,7 +427,9 @@ export function newBotRequest(
   const savedMirrorIds = new Map<string, ScheduledTaskId>();
   if (cloudAny) {
     for (const trigger of draft.triggers) {
-      for (const id of Object.values(trigger.saved)) {
+      const ids = Object.values(trigger.saved);
+      if (trigger.mirrorId !== undefined) ids.push(trigger.mirrorId);
+      for (const id of ids) {
         const existing = savedMirrorIds.get(trigger.key);
         if (existing !== undefined && existing !== id) return null;
         savedMirrorIds.set(trigger.key, id);
@@ -485,5 +498,170 @@ export function applyNewBotProgress(
       const saved = savedTriggers.get(trigger.key);
       return saved ? { ...trigger, saved: { ...trigger.saved, ...saved } } : trigger;
     }),
+  };
+}
+
+/** A stored trigger definition as a fresh, unsaved trigger draft that serializes back to it. */
+function newBotTriggerDraftFromDefinition(
+  id: ScheduledTaskId,
+  definition: BotTriggerDefinition,
+): BotTriggerDraft {
+  const { schedule } = definition;
+  const stored: ScheduledTaskSchedule =
+    schedule.type === "webhook"
+      ? {
+          type: "webhook",
+          // The plan never holds a secret; each destination enters its own again.
+          signature: schedule.signature
+            ? {
+                header: schedule.signature.header,
+                encoding: schedule.signature.encoding,
+                prefix: schedule.signature.prefix,
+              }
+            : null,
+          ...(schedule.maxDeliveryAgeMinutes === undefined
+            ? {}
+            : { maxDeliveryAgeMinutes: schedule.maxDeliveryAgeMinutes }),
+          ...(schedule.dedupe === undefined ? {} : { dedupe: schedule.dedupe }),
+          ...(schedule.filters === undefined ? {} : { filters: schedule.filters }),
+        }
+      : schedule;
+  const task: Pick<
+    ScheduledTask,
+    "id" | "title" | "prompt" | "enabled" | "schedule" | "nextRunAt" | "webhook"
+  > = {
+    id,
+    title: definition.title,
+    prompt: definition.prompt,
+    enabled: definition.enabled,
+    schedule: stored,
+    nextRunAt: null,
+    webhook: undefined,
+  };
+  // `taskToBotTriggerDraft` reads only the fields above.
+  const loaded = taskToBotTriggerDraft(task as ScheduledTask);
+  // Nothing exists on the host yet, so every baseline is a new trigger's.
+  const fresh = createEmptyBotTriggerDraft(() => id, { nowMs: 0 });
+  return {
+    ...loaded,
+    persisted: false,
+    dirty: true,
+    savedEveryMs: fresh.savedEveryMs,
+    savedNextRunAt: fresh.savedNextRunAt,
+    savedEnabled: fresh.savedEnabled,
+    savedSignatureEnabled: fresh.savedSignatureEnabled,
+    savedSignatureHeader: fresh.savedSignatureHeader,
+    savedSignatureEncoding: fresh.savedSignatureEncoding,
+    savedSignaturePrefix: fresh.savedSignaturePrefix,
+    signatureTouched: false,
+    signatureSecret: "",
+    hasStoredSecret: false,
+    savedMaxDeliveryAgeMinutes: fresh.savedMaxDeliveryAgeMinutes,
+    savedReplayKey: fresh.savedReplayKey,
+    savedCoalesceKey: fresh.savedCoalesceKey,
+    savedCoalesceWindowSeconds: fresh.savedCoalesceWindowSeconds,
+    savedFilters: fresh.savedFilters,
+  };
+}
+
+/**
+ * The New Bot draft a stored create plan came from, for correcting it once memory is gone. Created
+ * Bots keep their receipt revision, applied triggers stay saved by id, cloud-any ids stay fixed by
+ * key, and refused or unsent triggers stay owed. Secrets are re-entered per destination. Null for
+ * other plans or while a step has no answer.
+ */
+export function newBotDraftFromProgress(
+  progress: BotMutationProgress,
+  fallback: { readonly name: string; readonly cloudMode: NewBotCloudMode },
+): NewBotDraft | null {
+  const { plan } = progress;
+  const answer = (operationId: string): BotMutationResult | undefined => {
+    const record = progress.records.get(operationId);
+    return record?.status === "answered" ? record.result : undefined;
+  };
+  if (plan.hosts.length === 0) return null;
+  let name = fallback.name;
+  let instructions = "";
+  let cloudMode: NewBotCloudMode | null = null;
+  const hosts: NewBotHost[] = [];
+  const triggers = new Map<
+    string,
+    {
+      draft: BotTriggerDraft;
+      hosts: EnvironmentId[];
+      saved: Record<string, ScheduledTaskId>;
+      mirrorId?: ScheduledTaskId;
+    }
+  >();
+  for (const host of plan.hosts) {
+    if (host.botId !== plan.logicalBotId) return null;
+    if (host.steps.some((planned) => progress.records.get(planned.operationId)?.status === "sent"))
+      return null;
+    const [first, ...rest] = host.steps;
+    if (first === undefined) return null;
+    let owed = host.steps;
+    if (first.step.type === "createBot") {
+      const { bot } = first.step;
+      name = bot.name;
+      instructions = bot.instructions;
+      cloudMode ??= bot.cloudMode ?? "local";
+      const result = answer(first.operationId);
+      const settings = {
+        environmentId: host.environmentId,
+        projectId: bot.projectId,
+        modelSelection: bot.modelSelection,
+        enabled: bot.enabled,
+      };
+      if (result?.status === "applied") {
+        if (result.botRevision === undefined) return null;
+        hosts.push({ ...settings, created: true, botRevision: result.botRevision });
+      } else hosts.push({ ...settings, created: false });
+      owed = rest;
+    } else {
+      const revision = first.step.type === "upsertTrigger" ? first.step.expectedBotRevision : null;
+      if (revision === undefined || revision === null) return null;
+      hosts.push({
+        environmentId: host.environmentId,
+        projectId: null,
+        modelSelection: null,
+        enabled: true,
+        created: true,
+        botRevision: revision,
+      });
+    }
+    for (const planned of owed) {
+      const { step } = planned;
+      if (step.type !== "upsertTrigger" || step.expectedTriggerRevision !== null) return null;
+      const key = planned.match ?? step.triggerId;
+      let entry = triggers.get(key);
+      if (entry === undefined) {
+        entry = {
+          draft: newBotTriggerDraftFromDefinition(step.triggerId, step.trigger),
+          hosts: [],
+          saved: {},
+          ...(planned.match === undefined ? {} : { mirrorId: step.triggerId }),
+        };
+        triggers.set(key, entry);
+      }
+      entry.hosts.push(host.environmentId);
+      if (answer(planned.operationId)?.status === "applied")
+        entry.saved[host.environmentId] = step.triggerId;
+    }
+  }
+  if (plan.hosts.some((host) => host.cloudAny)) cloudMode = "any";
+  return {
+    logicalBotId: plan.logicalBotId,
+    name,
+    instructions,
+    cloudMode: cloudMode ?? fallback.cloudMode,
+    hosts,
+    triggers: [...triggers].map(([key, entry]) => ({
+      key,
+      draft: entry.draft,
+      hosts: entry.hosts,
+      secrets: {},
+      saved: entry.saved,
+      ...(entry.mirrorId === undefined ? {} : { mirrorId: entry.mirrorId }),
+    })),
   };
 }
