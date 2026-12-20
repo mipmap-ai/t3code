@@ -59,9 +59,11 @@ For the webhook, save the trigger first and copy its URL from the saved trigger.
 
 ## Choose where automatic work runs
 
-- **Local** keeps the timer and webhook on the selected Ultra host.
+- **Local** keeps timers, events and webhooks on the selected Ultra host.
 - **Cloud · Pinned host** lets Cloudflare hold the schedule or event for one host. That host must come online in time to handle the delivery.
 - **Cloud · Any eligible host** lets another authorized host claim the work. It needs a compatible local copy of the Bot and trigger with matching IDs. Selecting this option alone does not copy a Bot to another machine.
+
+For a shared event, such as a branch update, one eligible host claims the work. A host under resource pressure gives other hosts a chance to claim it first. A low-disk alert belongs to the machine that detected it. To handle a different machine’s disk alerts, use a webhook that identifies that machine.
 
 Ask Ultra to set up a second eligible copy on a specific linked host. For example, **“Make the Air eligible for Prism's sunset timer. Keep the same Bot and trigger IDs and show me both copies.”** Check the project, model, skill availability and permissions on the second host. Configure signing secrets privately on each host that needs them. Conversation history and credentials stay on their respective machines. A mirror uses the local configuration available there.
 

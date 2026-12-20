@@ -139,6 +139,9 @@ function validateCloudSchedule(schedule: ScheduledTaskSchedule): string | null {
     return null;
   }
   if (schedule.type === "event") {
+    if (schedule.ref !== undefined && !isBoundedCloudText(schedule.ref, 1024)) {
+      return "Cloud event ref must be 1-1024 characters without control characters.";
+    }
     return null;
   }
   if (schedule.signature != null) {
@@ -375,6 +378,7 @@ export interface CloudSyncTrigger {
 }
 
 export interface CloudSyncRequest {
+  readonly partialInventory?: boolean;
   readonly environmentId: string;
   readonly timeZone: string;
   readonly bots: ReadonlyArray<CloudSyncBot>;
@@ -398,7 +402,38 @@ const CloudSyncResponse = Schema.Struct({
 });
 type CloudSyncResponse = typeof CloudSyncResponse.Type;
 
+const EventSha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/i));
+const EventQuantity = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const CloudEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("git.remote_ref.updated"),
+    ref: Schema.String,
+    previousSha: EventSha,
+    sha: EventSha,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("host.disk.low"),
+    startedAt: EventQuantity,
+    level: Schema.Literals(["elevated", "severe"]),
+    freeBytes: Schema.NullOr(EventQuantity),
+    recoveryBytes: Schema.NullOr(EventQuantity),
+  }),
+]);
+export type CloudEvent = typeof CloudEvent.Type;
+const PendingEvent = Schema.fromJsonString(
+  Schema.Struct({ event: CloudEvent, observedAt: Schema.Number }),
+);
+export const decodePendingEvent = Schema.decodeUnknownOption(PendingEvent);
+export const encodePendingEvent = Schema.encodeSync(PendingEvent);
+export interface CloudEventReport {
+  readonly taskId: string;
+  readonly botId: string;
+  readonly event: CloudEvent;
+}
+
 export interface CloudPollRequest {
+  readonly underPressure?: boolean;
+  readonly eventReports?: ReadonlyArray<CloudEventReport>;
   readonly environmentId: string;
   readonly timeZone: string;
   readonly eligibleBotIds: ReadonlyArray<string>;
@@ -422,7 +457,8 @@ const CloudPollDispatch = Schema.Struct({
   dispatchId: Schema.String,
   taskId: Schema.String,
   botId: Schema.String,
-  kind: Schema.Literals(["scheduled", "webhook"]),
+  kind: Schema.Literals(["scheduled", "webhook", "event"]),
+  event: Schema.optional(CloudEvent),
   scheduledFor: Schema.String,
   attempt: Schema.Int,
   leaseToken: Schema.String,
@@ -432,6 +468,7 @@ const CloudPollDispatch = Schema.Struct({
 export type CloudPollDispatch = typeof CloudPollDispatch.Type;
 
 const CloudPollResponse = Schema.Struct({
+  deferredReports: Schema.optional(Schema.Array(Schema.Int)),
   serverTimeMs: Schema.Number,
   dispatches: Schema.Array(CloudPollDispatch),
 });
@@ -462,6 +499,7 @@ export interface CloudNackRequest {
 }
 
 interface CloudRenewRequest {
+  readonly commit?: boolean;
   readonly dispatchId: string;
   readonly leaseToken: string;
   readonly leaseMs?: number;
