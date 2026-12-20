@@ -153,6 +153,10 @@
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"
     },
+    "./bot-identity": {
+      "types": "./src/botIdentity.ts",
+      "default": "./src/botIdentity.ts"
+    },
     "./bot-settings-navigation": {
       "types": "./src/botSettingsNavigation.ts",
       "default": "./src/botSettingsNavigation.ts"

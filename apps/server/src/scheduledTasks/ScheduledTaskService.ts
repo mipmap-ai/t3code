@@ -2146,13 +2146,14 @@ export const layer = Layer.effect(
 
     yield* scheduler.register("bot-timeouts", bots.expire());
     yield* scheduler.register("bot-mcp-completions", bots.reconcileMcpCompletions());
+    yield* scheduler.register("bot-telemetry", bots.sweepTelemetry());
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
-      listRows().pipe(
-        Effect.zipWith(bots.list(), (tasks, definitions) => ({
+      Effect.all([listRows(), bots.list(), bots.identities()]).pipe(
+        Effect.map(([tasks, definitions, identities]) => ({
           tasks,
-          ...(definitions.length ? { bots: definitions } : {}),
+          ...(definitions.length ? { bots: definitions, botIdentities: identities } : {}),
           botFeatures: { skills: true, cloud: cloud !== null },
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),

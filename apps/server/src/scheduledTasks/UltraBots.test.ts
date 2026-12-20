@@ -983,3 +983,111 @@ it.effect(
       ),
     ),
 );
+
+it.effect("records versioned execution and configuration facts once, without prompt text", () => {
+  const { layer } = makeTestLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const base = makeBot("bot-telemetry");
+    yield* bots.command({ type: "save", create: true, bot: base }, noopResume);
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...base, instructions: "Secret v2" } },
+      noopResume,
+    );
+    // An unchanged save keeps the revision and adds no fact.
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...base, instructions: "Secret v2" } },
+      noopResume,
+    );
+    expect(yield* bots.identities()).toEqual([
+      { botId: base.id, logicalBotId: base.id, revision: 2 },
+    ]);
+
+    const run = yield* bots.command(
+      { type: "run", id: base.id, assignment: "Private assignment" },
+      noopResume,
+    );
+    yield* bots.command({ type: "setEnabled", id: base.id, enabled: false }, noopResume);
+    const refused = yield* Effect.flip(
+      bots.command({ type: "run", id: base.id, assignment: "Paused" }, noopResume, {
+        grant: {
+          maxRuntimeMode: "full-access",
+          maxInteractionMode: "default",
+          requireEnabled: true,
+        },
+      }),
+    );
+    expect(refused.message).toBe("Bot is paused.");
+
+    const [runRow] = yield* sql<{ message_id: string; run_id: string }>`
+        SELECT message_id, run_id FROM ultra_bot_runs WHERE thread_id=${run.threadId!}`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+        VALUES(${runRow!.run_id}, ${run.threadId!}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '2026-06-02T00:01:30.000Z',
+          ${JSON.stringify({ startedAt: "2026-06-02T00:00:30.000Z", activeAttemptId: "attempt-1" })})`;
+    yield* bots.sweepTelemetry();
+    yield* bots.sweepTelemetry();
+
+    const events = yield* sql<{
+      kind: string;
+      logical_bot_id: string;
+      config_revision: number | null;
+      execution_id: string | null;
+      run_id: string | null;
+      attempt_id: string | null;
+      payload_json: string;
+    }>`SELECT kind, logical_bot_id, config_revision, execution_id, run_id, attempt_id, payload_json
+        FROM ultra_bot_telemetry_events ORDER BY kind, config_revision`;
+    expect(events.map((event) => [event.kind, event.config_revision])).toEqual([
+      ["bot.config.created", 1],
+      ["bot.config.revised", 2],
+      ["bot.config.revised", 3],
+      ["bot.run.dispatched", 2],
+      ["bot.run.refused", 3],
+      ["bot.run.requested", 2],
+      ["bot.run.terminal", 3],
+    ]);
+    expect(new Set(events.map((event) => event.logical_bot_id))).toEqual(new Set([base.id]));
+    const facts = Object.fromEntries(events.map((event) => [event.kind, event]));
+    expect(JSON.parse(events[2]!.payload_json)).toEqual({
+      changedFields: ["enabled"],
+      enabled: false,
+    });
+    expect(JSON.parse(facts["bot.run.refused"]!.payload_json)).toMatchObject({
+      reason: "paused",
+      origin: "manual",
+    });
+    const terminal = facts["bot.run.terminal"]!;
+    expect(terminal).toMatchObject({
+      execution_id: runRow!.message_id,
+      run_id: runRow!.run_id,
+      attempt_id: "attempt-1",
+    });
+    expect(JSON.parse(terminal.payload_json)).toMatchObject({
+      outcome: "completed",
+      origin: "direct",
+      durationMs: 60_000,
+    });
+    expect(events.some((event) => /Secret|Private|Paused/.test(event.payload_json))).toBe(false);
+
+    // Deleting and recreating the same id (a re-mirror) never reuses a revision.
+    const mirror = makeBot("bot-telemetry-mirror");
+    yield* bots.command({ type: "save", create: true, bot: mirror }, noopResume);
+    yield* bots.command({ type: "delete", id: mirror.id }, noopResume);
+    yield* bots.command({ type: "save", create: true, bot: mirror }, noopResume);
+    expect((yield* bots.identities()).find((entry) => entry.botId === mirror.id)).toEqual({
+      botId: mirror.id,
+      logicalBotId: mirror.id,
+      revision: 2,
+    });
+    const config = yield* sql<{ kind: string; config_revision: number }>`
+        SELECT kind, config_revision FROM ultra_bot_telemetry_events
+        WHERE bot_id=${mirror.id} ORDER BY config_revision, kind`;
+    expect(config).toEqual([
+      { kind: "bot.config.created", config_revision: 1 },
+      { kind: "bot.config.deleted", config_revision: 1 },
+      { kind: "bot.config.created", config_revision: 2 },
+    ]);
+  }).pipe(Effect.provide(layer));
+});

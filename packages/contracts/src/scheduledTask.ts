@@ -485,8 +485,22 @@ export type ScheduledTask = typeof ScheduledTask.Type;
 export const ScheduledTaskListInput = Schema.Struct({});
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
 
+/**
+ * A Bot's stable identity on its host. Mirrors share a logical id by reusing the Bot id; different
+ * ids are linked only by an explicit write, never by name. `revision` rises with every saved
+ * definition change, so a reader can tell which configuration it saw.
+ */
+export const UltraBotIdentity = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  logicalBotId: TrimmedNonEmptyString,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type UltraBotIdentity = typeof UltraBotIdentity.Type;
+
 export const ScheduledTaskListResult = Schema.Struct({
   bots: Schema.optionalKey(ForwardCompatibleArray(UltraBot)),
+  /** Absent from hosts before Bot identities; readers then treat each Bot id as its own identity. */
+  botIdentities: Schema.optionalKey(ForwardCompatibleArray(UltraBotIdentity)),
   botFeatures: Schema.optionalKey(
     Schema.Struct({
       skills: Schema.Boolean,

@@ -534,10 +534,17 @@ it.effect(
         yield* runCloudTick;
         const lastSync = recorder.syncs.at(-1);
         expect(lastSync).toBeDefined();
-        expect(lastSync?.bots).toEqual([
+        // Saves also wake a background sync, so the recreate intent rides the first sync that
+        // carries the Bot and is cleared afterwards.
+        const cloudBotSyncs = recorder.syncs.map((sync) => sync.bots).filter((bots) => bots.length);
+        expect(cloudBotSyncs[0]).toEqual([
           { botId: "bot:cloud", name: "Cloud", enabled: true, cloudMode: "pinned", recreate: true },
         ]);
-        const serializedSync = JSON.stringify(lastSync);
+        for (const bots of cloudBotSyncs.slice(1))
+          expect(bots).toEqual([
+            { botId: "bot:cloud", name: "Cloud", enabled: true, cloudMode: "pinned" },
+          ]);
+        const serializedSync = JSON.stringify(recorder.syncs);
         expect(serializedSync).not.toContain("Cloud instructions");
         expect(serializedSync).not.toContain("approval-required");
         expect(serializedSync).not.toContain("cloud-model");

@@ -1,0 +1,232 @@
+import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+// Deterministic event ids make retries, replays and repeated sweeps add no second fact. Payloads
+// hold ids, closed enums and measurements only. Usage stays in the provider-turn projection,
+// joined by run and attempt id, so request and turn totals are never stored twice.
+const BOT_TELEMETRY_SCHEMA_VERSION = 1;
+
+const RETENTION_DAYS = 90;
+const SWEEP_LIMIT = 100;
+const PRUNE_LIMIT = 1_000;
+/** A run row that never reached a provider run after this long is recorded as never started. */
+const NEVER_STARTED_AFTER_HOURS = 24;
+const TERMINAL_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
+
+export type BotRunOrigin = "manual" | "composer" | "mcp" | "trigger";
+export type BotRefusalReason =
+  | "paused"
+  | "trigger_missing"
+  | "permission"
+  | "policy"
+  | "mcp_unavailable";
+type BotRunOutcome =
+  | "completed"
+  | "failed"
+  | "timed_out"
+  | "interrupted"
+  | "cancelled"
+  | "rolled_back"
+  | "never_started";
+
+const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const SCHEDULED_MESSAGE_PREFIX = "scheduled-task-message:";
+
+/** The trigger occurrence a run answers, read from the deterministic fire key in its message id. */
+export function botRunOccurrence(
+  messageId: string,
+  task: Pick<ScheduledTask, "id" | "schedule"> | undefined,
+) {
+  if (task === undefined || !messageId.startsWith(SCHEDULED_MESSAGE_PREFIX)) return undefined;
+  const occurrenceId = messageId.slice(SCHEDULED_MESSAGE_PREFIX.length);
+  const rest = occurrenceId.slice(task.id.length);
+  return {
+    occurrenceId,
+    triggerType: task.schedule.type,
+    dispatch: rest.startsWith(":cloud:") ? ("cloud" as const) : ("local" as const),
+  };
+}
+
+/** Names of the definition fields that differ. Values are never recorded. */
+function changedBotFields(before: UltraBot | undefined, after: UltraBot): string[] {
+  const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after)]);
+  keys.delete("id");
+  const record = (bot: UltraBot | undefined) => (bot ?? {}) as Readonly<Record<string, unknown>>;
+  return [...keys]
+    .filter((key) => JSON.stringify(record(before)[key]) !== JSON.stringify(record(after)[key]))
+    .sort();
+}
+
+function outcomeOf(status: string | null, timedOut: boolean): BotRunOutcome | undefined {
+  if (status === null) return undefined;
+  if (!TERMINAL_STATUSES.includes(status)) return undefined;
+  if (timedOut && status !== "completed") return "timed_out";
+  return status as BotRunOutcome;
+}
+
+const millisBetween = (from: string | null, to: string | null) => {
+  if (from === null || to === null) return null;
+  const ms = Date.parse(to) - Date.parse(from);
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+};
+
+interface BotTelemetryEvent {
+  readonly eventId: string;
+  readonly kind: string;
+  readonly occurredAt: string;
+  readonly botId: string;
+  readonly triggerId?: string | null | undefined;
+  readonly occurrenceId?: string | null | undefined;
+  readonly executionId?: string | null | undefined;
+  readonly runId?: string | null | undefined;
+  readonly attemptId?: string | null | undefined;
+  readonly payload: Readonly<Record<string, string | number | boolean | null | readonly string[]>>;
+}
+
+export const makeBotTelemetry = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  /** Inserts once per event id; logical id and revision are read in the same statement. */
+  const record = Effect.fn("BotTelemetry.record")(function* (event: BotTelemetryEvent) {
+    const recordedAt = DateTime.formatIso(yield* DateTime.now);
+    const payload = yield* encodePayload(event.payload);
+    yield* sql`
+      INSERT INTO ultra_bot_telemetry_events (
+        event_id, schema_version, kind, occurred_at, recorded_at, bot_id, logical_bot_id,
+        config_revision, trigger_id, occurrence_id, execution_id, run_id, attempt_id, payload_json
+      )
+      SELECT ${event.eventId}, ${BOT_TELEMETRY_SCHEMA_VERSION}, ${event.kind}, ${event.occurredAt},
+        ${recordedAt}, ${event.botId}, COALESCE(i.logical_bot_id, ${event.botId}), i.revision,
+        ${event.triggerId ?? null}, ${event.occurrenceId ?? null}, ${event.executionId ?? null},
+        ${event.runId ?? null}, ${event.attemptId ?? null}, ${payload}
+      FROM (SELECT 1) LEFT JOIN ultra_bot_identities i ON i.bot_id = ${event.botId}
+      WHERE true
+      ON CONFLICT (event_id) DO NOTHING`;
+  });
+
+  /** Telemetry outside a run's own transaction must never fail the action it describes. */
+  const recordQuietly = (event: BotTelemetryEvent) =>
+    record(event).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not record Bot telemetry", { kind: event.kind, cause }),
+      ),
+    );
+
+  const configChanged = Effect.fn("BotTelemetry.configChanged")(function* (
+    before: UltraBot | undefined,
+    after: UltraBot,
+  ) {
+    const [identity] = yield* sql<{ revision: number }>`
+      SELECT revision FROM ultra_bot_identities WHERE bot_id = ${after.id}`;
+    if (identity === undefined) return;
+    yield* recordQuietly({
+      eventId: `bot.config.revised:${after.id}:${identity.revision}`,
+      kind: before === undefined ? "bot.config.created" : "bot.config.revised",
+      occurredAt: DateTime.formatIso(yield* DateTime.now),
+      botId: after.id,
+      payload: { changedFields: changedBotFields(before, after), enabled: after.enabled },
+    });
+  });
+
+  const configDeleted = Effect.fn("BotTelemetry.configDeleted")(function* (botId: string) {
+    const [identity] = yield* sql<{ revision: number }>`
+      SELECT revision FROM ultra_bot_identities WHERE bot_id = ${botId}`;
+    if (identity === undefined) return;
+    yield* recordQuietly({
+      eventId: `bot.config.deleted:${botId}:${identity.revision}`,
+      kind: "bot.config.deleted",
+      occurredAt: DateTime.formatIso(yield* DateTime.now),
+      botId,
+      payload: {},
+    });
+  });
+
+  /**
+   * Records terminal facts for runs that ended since the last sweep, including history from
+   * before telemetry existed. Bounded per tick; a marked row is never revisited.
+   */
+  const sweepTerminalRuns = Effect.fn("BotTelemetry.sweepTerminalRuns")(function* () {
+    const now = yield* DateTime.now;
+    const neverStartedBefore = DateTime.formatIso(
+      DateTime.subtract(now, { hours: NEVER_STARTED_AFTER_HOURS }),
+    );
+    const rows = yield* sql<{
+      message_id: string;
+      bot_id: string;
+      task_id: string | null;
+      invoker_thread_id: string | null;
+      requested_at: string;
+      timed_out: number;
+      run_id: string | null;
+      status: string | null;
+      started_at: string | null;
+      completed_at: string | null;
+      attempt_id: string | null;
+      attempts: number;
+    }>`
+      SELECT b.message_id, b.bot_id, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
+        r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at,
+        r.completed_at, json_extract(r.payload_json, '$.activeAttemptId') AS attempt_id,
+        (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a WHERE a.run_id = r.run_id) AS attempts
+      FROM ultra_bot_runs b
+      LEFT JOIN orchestration_v2_projection_messages m
+        ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
+      LEFT JOIN orchestration_v2_projection_runs r
+        ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
+      WHERE b.terminal_recorded_at IS NULL
+        AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
+          OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
+      ORDER BY b.requested_at
+      LIMIT ${SWEEP_LIMIT}`;
+    for (const row of rows) {
+      const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
+      const occurredAt = row.completed_at ?? row.requested_at;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* record({
+            eventId: `bot.run.terminal:${row.message_id}`,
+            kind: "bot.run.terminal",
+            occurredAt,
+            botId: row.bot_id,
+            triggerId: row.task_id,
+            occurrenceId: row.message_id.startsWith(SCHEDULED_MESSAGE_PREFIX)
+              ? row.message_id.slice(SCHEDULED_MESSAGE_PREFIX.length)
+              : null,
+            executionId: row.message_id,
+            runId: row.run_id,
+            attemptId: row.attempt_id,
+            payload: {
+              outcome,
+              origin:
+                row.invoker_thread_id !== null
+                  ? "mcp"
+                  : row.task_id !== null
+                    ? "trigger"
+                    : "direct",
+              requestedAt: row.requested_at,
+              startedAt: row.started_at,
+              completedAt: row.completed_at,
+              queueDelayMs: millisBetween(row.requested_at, row.started_at),
+              durationMs: millisBetween(row.started_at, row.completed_at),
+              attempts: row.attempts,
+            },
+          });
+          yield* sql`UPDATE ultra_bot_runs SET terminal_recorded_at = ${DateTime.formatIso(
+            yield* DateTime.now,
+          )} WHERE message_id = ${row.message_id}`;
+        }),
+      );
+    }
+    const cutoff = DateTime.formatIso(DateTime.subtract(now, { days: RETENTION_DAYS }));
+    yield* sql`
+      DELETE FROM ultra_bot_telemetry_events WHERE event_id IN (
+        SELECT event_id FROM ultra_bot_telemetry_events WHERE occurred_at < ${cutoff} LIMIT ${PRUNE_LIMIT}
+      )`;
+  });
+
+  return { record, recordQuietly, configChanged, configDeleted, sweepTerminalRuns };
+});
