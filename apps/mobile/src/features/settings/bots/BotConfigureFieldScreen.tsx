@@ -22,6 +22,7 @@ import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScr
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
+  botConfigureLocked,
   botFieldChoices,
   botFieldLabels,
   botFieldPeers,
@@ -30,6 +31,7 @@ import {
   botModelChoices,
   botModelOptionValues,
   botScopeIssueText,
+  changeBotConfigureDraft,
   defaultBotFieldScope,
   fitBotModelOptions,
   formatBotFieldValue,
@@ -199,30 +201,24 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
     !modelMissing &&
     scopeIssues.length === 0;
 
+  const locked = session !== null && botConfigureLocked(session);
   const use = () => {
-    if (!canUse) return;
-    updateBotConfigure(logicalBotId, (current) => ({
-      ...current,
-      draft: editBotField(
-        current.draft,
-        field,
-        candidate.value as SharedBotValues[typeof field],
-        activeScope,
+    if (!canUse || locked) return;
+    updateBotConfigure(logicalBotId, (current) =>
+      changeBotConfigureDraft(current, (entry) =>
+        editBotField(entry, field, candidate.value as SharedBotValues[typeof field], activeScope),
       ),
-      review: null,
-    }));
+    );
     navigation.goBack();
   };
   const revert = () => {
-    updateBotConfigure(logicalBotId, (current) => ({
-      ...current,
-      draft: revertBotField(current.draft, field),
-      review: null,
-    }));
+    if (locked) return;
+    updateBotConfigure(logicalBotId, (current) =>
+      changeBotConfigureDraft(current, (entry) => revertBotField(entry, field)),
+    );
     navigation.goBack();
   };
 
-  const locked = session?.progress != null && !session.progress.complete;
   const label = m(botFieldLabels[field]);
   const choices = botFieldChoices(field);
 
@@ -242,7 +238,9 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
           <SettingsSection>
             <Text className="px-4 py-4 text-base text-foreground-muted">
               {locked
-                ? gt`Finish the save in Review before making more changes.`
+                ? session?.progress?.complete
+                  ? gt`These changes are saved. Go back to configure again.`
+                  : gt`Finish the save in Review before making more changes.`
                 : gt`No configuration is open for this Bot.`}
             </Text>
           </SettingsSection>

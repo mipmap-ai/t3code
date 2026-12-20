@@ -2,6 +2,7 @@ import {
   botHostKey,
   createBotConfigurationDraft,
   editBotField,
+  resolveLinkRepair,
   reviewBotConfiguration,
   type BotConfigurationHost,
   type BotConfigurationProgress,
@@ -12,19 +13,30 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { m } from "../../../i18n/messages";
 import {
+  beginBotConfigureSave,
+  botConfigureReviewExit,
   botFieldScopeIssues,
   botFieldScopes,
   botHostSaveState,
   botModelOptionValues,
+  botPendingRepairs,
+  botRemainingHosts,
   botScopeIssueText,
   canSendBotConfiguration,
+  changeBotConfigureDraft,
   defaultBotFieldScope,
+  discardBotConfigurationEdits,
   fitBotModelOptions,
+  freezeBotConfigureReview,
   parseBotLimit,
   previewBotFieldEdit,
   rebaseBotConfigurationDraft,
+  reviewBotConfigureAgain,
+  settleBotConfigureSave,
   startBotConfigurationDraft,
   summarizeBotField,
+  toggleBotConfigurationHost,
+  type BotConfigureSession,
 } from "./botConfigure";
 
 const envA = EnvironmentId.make("env-a");
@@ -66,6 +78,8 @@ const host = (
 });
 
 const key = (environmentId: EnvironmentId) => botHostKey({ environmentId, bot: bot() });
+
+const ids = { newGroupId: () => "g", newOperationId: () => "op" };
 
 // A and C share instructions; B holds its own value.
 const linkedAC = () => [
@@ -153,7 +167,7 @@ describe("drafts", () => {
     expect(startBotConfigurationDraft(hosts).selected).toEqual([key(envA)]);
   });
 
-  it("rebases onto newer values, keeping edits and dropping vanished installations", () => {
+  it("rebases onto newer values, keeping edits and a vanished target the review still reports", () => {
     const hosts = [host(envA), host(envB)];
     const draft = editBotField(
       createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
@@ -163,9 +177,55 @@ describe("drafts", () => {
     );
     const newer = [host(envA, { bot: { instructions: "Changed elsewhere" } })];
     const rebased = rebaseBotConfigurationDraft(draft, newer);
-    expect(rebased.selected).toEqual([key(envA)]);
+    expect(rebased.selected).toEqual([key(envA), key(envB)]);
     expect(rebased.edits).toBe(draft.edits);
     expect(rebased.base.get(key(envA))?.values.instructions).toBe("Changed elsewhere");
+    // The linked edit is not quietly narrowed to one host (which would write it unlinked).
+    const review = reviewBotConfiguration(rebased, newer, ids);
+    expect(review.ready).toBe(false);
+    expect(review.issues).toContainEqual({ kind: "missing", key: key(envB) });
+    expect(review.patches).toEqual([]);
+  });
+
+  it("never turns a vanished selection into an empty ready review", () => {
+    const hosts = [host(envA), host(envB)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envB)]),
+      "name",
+      "Scout 2",
+      "once",
+    );
+    const review = reviewBotConfiguration(
+      rebaseBotConfigurationDraft(draft, [host(envA)]),
+      [host(envA)],
+      ids,
+    );
+    expect(review.ready).toBe(false);
+    expect(canSendBotConfiguration(review, null)).toBe(false);
+  });
+
+  it("drops vanished targets only once the user discards and chooses again", () => {
+    const hosts = [host(envA), host(envB), host(envC)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+      "name",
+      "Scout 2",
+      "linked",
+    );
+    const newer = [host(envA, { bot: { name: "Renamed elsewhere" } }), host(envC)];
+    expect(toggleBotConfigurationHost(draft, newer, key(envC))).toBe(draft);
+
+    const discarded = discardBotConfigurationEdits(draft, newer);
+    expect(discarded.edits).toEqual({});
+    expect(discarded.selected).toEqual([key(envA)]);
+    expect(discarded.base.get(key(envA))?.values.name).toBe("Renamed elsewhere");
+    expect(toggleBotConfigurationHost({ ...draft, edits: {} }, newer, key(envC)).selected).toEqual([
+      key(envA),
+      key(envC),
+    ]);
+
+    const allGone = createBotConfigurationDraft(hosts, [key(envB)]);
+    expect(discardBotConfigurationEdits(allGone, newer).selected).toEqual([key(envA), key(envC)]);
   });
 });
 
@@ -271,5 +331,157 @@ describe("scope guard", () => {
       "once",
     );
     expect(botScopeIssueText(unavailable!, () => "Hidden host", m)).toContain("unavailable");
+  });
+});
+
+describe("session transitions", () => {
+  const hosts = [host(envA), host(envB)];
+  const staged = editBotField(
+    createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+    "name",
+    "New",
+    "once",
+  );
+  const open = (overrides: Partial<BotConfigureSession> = {}): BotConfigureSession => ({
+    logicalBotId: "scout",
+    draft: staged,
+    review: reviewBotConfiguration(staged, hosts, ids),
+    progress: null,
+    saving: false,
+    ...overrides,
+  });
+  const answered = (
+    session: BotConfigureSession,
+    overrides: Partial<BotConfigurationProgress>,
+  ): BotConfigurationProgress => ({
+    results: new Map(),
+    deferred: [],
+    retry: [],
+    needsReview: [],
+    applied: [],
+    complete: false,
+    review: session.review!,
+    ...overrides,
+  });
+  const restage = (session: BotConfigureSession) =>
+    changeBotConfigureDraft(session, (draft) => editBotField(draft, "name", "Other", "once"));
+
+  it("keeps the draft and frozen review while saving, after a partial save and after completion", () => {
+    const saving = open({ saving: true });
+    const partial = open();
+    const withPartial = {
+      ...partial,
+      progress: answered(partial, { applied: [key(envA)], retry: [partial.review!.patches[1]!] }),
+    };
+    const done = { ...partial, progress: answered(partial, { complete: true }) };
+    for (const session of [saving, withPartial, done]) {
+      expect(restage(session)).toBe(session);
+      expect(freezeBotConfigureReview(session, hosts, ids)).toBe(session);
+      expect(reviewBotConfigureAgain(session, hosts, ids)).toBe(session);
+    }
+    const editable = open();
+    expect(restage(editable).review).toBeNull();
+    expect(freezeBotConfigureReview(editable, hosts, ids).review).not.toBe(editable.review);
+  });
+
+  it("plans again only once a host needs a fresh review", () => {
+    const session = open();
+    const conflicted = { ...session, progress: answered(session, { needsReview: [key(envB)] }) };
+    const next = reviewBotConfigureAgain(conflicted, hosts, ids);
+    expect(next.progress).toBeNull();
+    expect(next.review).not.toBe(session.review);
+    expect(next.draft.edits).toBe(staged.edits);
+  });
+
+  it("starts a save only for a sendable review with no scope issues", () => {
+    const session = open();
+    expect(beginBotConfigureSave(session, 0)).toMatchObject({ saving: true });
+    expect(beginBotConfigureSave(open({ saving: true }), 0)).toBeNull();
+    expect(beginBotConfigureSave(session, 1)).toBeNull();
+    expect(beginBotConfigureSave(open({ review: null }), 0)).toBeNull();
+    expect(
+      beginBotConfigureSave(
+        { ...session, progress: answered(session, { needsReview: [key(envA)] }) },
+        0,
+      ),
+    ).toBeNull();
+  });
+
+  it("always ends saving, but attaches progress only to the review it was sent for", () => {
+    const sent = open({ saving: true });
+    const progress = answered(sent, { applied: [key(envA), key(envB)], complete: true });
+    expect(settleBotConfigureSave(sent, sent.review!, progress)).toMatchObject({
+      saving: false,
+      progress,
+    });
+    const replaced = open({ saving: true, review: reviewBotConfiguration(staged, hosts, ids) });
+    expect(settleBotConfigureSave(replaced, sent.review!, progress)).toMatchObject({
+      saving: false,
+      progress: null,
+    });
+    expect(settleBotConfigureSave(sent, sent.review!)).toMatchObject({
+      saving: false,
+      progress: null,
+    });
+  });
+
+  it("holds Review while saving and starts fresh after leaving a finished save", () => {
+    const session = open();
+    expect(botConfigureReviewExit(open({ saving: true }))).toBe("wait");
+    expect(
+      botConfigureReviewExit({ ...session, progress: answered(session, { complete: true }) }),
+    ).toBe("restart");
+    expect(botConfigureReviewExit(session)).toBe("leave");
+    expect(botConfigureReviewExit(null)).toBe("leave");
+  });
+});
+
+describe("link repairs", () => {
+  // A and B are selected; C shares their link but is offline, so its unlink waits.
+  const hosts = [
+    host(envA, { links: { name: "g1" } }),
+    host(envB, { links: { name: "g1" } }),
+    host(envC, { links: { name: "g1" }, status: "offline" }),
+  ];
+  const review = reviewBotConfiguration(
+    editBotField(createBotConfigurationDraft(hosts, [key(envA), key(envB)]), "name", "New", "once"),
+    hosts,
+    ids,
+  );
+  const [repair] = review.deferred;
+
+  it("shows the save's own repairs once it has answers", () => {
+    expect(repair?.environmentId).toBe(envC);
+    const finished: BotConfigurationProgress = {
+      results: new Map(),
+      deferred: [],
+      retry: [],
+      needsReview: [],
+      applied: [key(envA), key(envB), key(envC)],
+      complete: true,
+      review,
+    };
+    expect(botPendingRepairs(review, null)).toBe(review.deferred);
+    expect(botPendingRepairs(review, finished)).toEqual([]);
+  });
+
+  it("counts a lost repair once though it is both retried and deferred", () => {
+    const resolved = resolveLinkRepair(
+      repair!,
+      host(envC, { links: { name: "g1" } }),
+      () => "op-repair",
+    );
+    if (resolved.status !== "send") throw new Error("expected a repair patch");
+    expect(
+      botRemainingHosts({
+        results: new Map(),
+        deferred: [repair!],
+        retry: [resolved.patch],
+        needsReview: [],
+        applied: [key(envA), key(envB)],
+        complete: false,
+        review,
+      }),
+    ).toBe(1);
   });
 });

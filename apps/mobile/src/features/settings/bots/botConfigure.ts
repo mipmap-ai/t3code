@@ -6,6 +6,7 @@ import {
   sharedBotValues,
   type BotConfigurationDraft,
   type BotConfigurationHost,
+  type BotConfigurationIds,
   type BotConfigurationProgress,
   type BotConfigurationReview,
   type BotFieldScope,
@@ -151,19 +152,149 @@ export function startBotConfigurationDraft(hosts: readonly BotConfigurationHost[
   );
 }
 
-/** Keeps the selection and edits, but compares against what each host holds now. */
+/**
+ * Keeps the selection and edits, but compares against what each host holds now. A selected
+ * installation that vanished stays selected so the review keeps reporting it: dropping it here
+ * would silently shrink a linked edit to fewer hosts, or empty the plan altogether.
+ */
 export function rebaseBotConfigurationDraft(
   draft: BotConfigurationDraft,
   hosts: readonly BotConfigurationHost[],
 ): BotConfigurationDraft {
+  return { ...createBotConfigurationDraft(hosts, draft.selected), edits: draft.edits };
+}
+
+/** Selected installations the live hosts no longer have. */
+export function botMissingSelection(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+) {
   const live = new Set(hosts.map(botHostKey));
-  return {
-    ...createBotConfigurationDraft(
-      hosts,
-      draft.selected.filter((key) => live.has(key)),
-    ),
-    edits: draft.edits,
-  };
+  return draft.selected.filter((key) => !live.has(key));
+}
+
+/** Drops every staged edit and starts over from current values, keeping targets that still exist. */
+export function discardBotConfigurationEdits(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): BotConfigurationDraft {
+  const missing = new Set(botMissingSelection(draft, hosts));
+  const kept = draft.selected.filter((key) => !missing.has(key));
+  return kept.length > 0
+    ? createBotConfigurationDraft(hosts, kept)
+    : startBotConfigurationDraft(hosts);
+}
+
+/** Targets change only with nothing staged; choosing them again also drops vanished ones. */
+export function toggleBotConfigurationHost(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+  key: string,
+): BotConfigurationDraft {
+  if (Object.keys(draft.edits).length > 0) return draft;
+  const missing = new Set(botMissingSelection(draft, hosts));
+  const kept = draft.selected.filter((entry) => !missing.has(entry));
+  const selected = kept.includes(key) ? kept.filter((entry) => entry !== key) : [...kept, key];
+  return selected.length === 0 ? draft : { ...draft, selected };
+}
+
+/**
+ * One multi-host Configure session. It lives in an atom so the draft, the frozen review and its
+ * operation ids survive pushed editor screens, rotation and fold changes until saved or discarded.
+ */
+export interface BotConfigureSession {
+  readonly logicalBotId: string;
+  readonly draft: BotConfigurationDraft;
+  /** Frozen when Review opens; Save and Retry send exactly this. */
+  readonly review: BotConfigurationReview | null;
+  readonly progress: BotConfigurationProgress | null;
+  readonly saving: boolean;
+}
+
+/** A save is running or has answers; the draft and frozen review stay as they are until settled. */
+export const botConfigureLocked = (session: BotConfigureSession) =>
+  session.saving || session.progress !== null;
+
+/** Applies a draft change and drops the stale review, unless the session is locked. */
+export function changeBotConfigureDraft(
+  session: BotConfigureSession,
+  update: (draft: BotConfigurationDraft) => BotConfigurationDraft,
+): BotConfigureSession {
+  if (botConfigureLocked(session)) return session;
+  const draft = update(session.draft);
+  return draft === session.draft ? session : { ...session, draft, review: null };
+}
+
+/** Freezes the plan Save sends. A locked session keeps the review its progress belongs to. */
+export function freezeBotConfigureReview(
+  session: BotConfigureSession,
+  hosts: readonly BotConfigurationHost[],
+  ids: BotConfigurationIds,
+): BotConfigureSession {
+  if (botConfigureLocked(session)) return session;
+  return { ...session, review: reviewBotConfiguration(session.draft, hosts, ids) };
+}
+
+/**
+ * Plans the same edits again from current values. Refused while saving, and while a partial save
+ * can still retry its exact review; allowed once a host needs a fresh review.
+ */
+export function reviewBotConfigureAgain(
+  session: BotConfigureSession,
+  hosts: readonly BotConfigurationHost[],
+  ids: BotConfigurationIds,
+): BotConfigureSession {
+  const { progress } = session;
+  if (session.saving || (progress !== null && progress.needsReview.length === 0)) return session;
+  const draft = rebaseBotConfigurationDraft(session.draft, hosts);
+  return { ...session, draft, review: reviewBotConfiguration(draft, hosts, ids), progress: null };
+}
+
+/** The session marked saving, or null when Save may not send now. */
+export function beginBotConfigureSave(
+  session: BotConfigureSession,
+  scopeIssueCount: number,
+): BotConfigureSession | null {
+  if (
+    session.saving ||
+    session.review === null ||
+    scopeIssueCount > 0 ||
+    !canSendBotConfiguration(session.review, session.progress)
+  )
+    return null;
+  return { ...session, saving: true };
+}
+
+/** Always ends saving; progress only attaches to the review it was sent for. */
+export function settleBotConfigureSave(
+  session: BotConfigureSession,
+  frozen: BotConfigurationReview,
+  next?: BotConfigurationProgress,
+): BotConfigureSession {
+  return next !== undefined && session.review === frozen
+    ? { ...session, saving: false, progress: next }
+    : { ...session, saving: false };
+}
+
+/** What leaving Review does: wait for a running save, start fresh after a finished one. */
+export function botConfigureReviewExit(session: BotConfigureSession | null) {
+  if (session === null) return "leave" as const;
+  if (session.saving) return "wait" as const;
+  return session.progress?.complete ? ("restart" as const) : ("leave" as const);
+}
+
+/** Link repairs still owed: the save's own when it has answers, the plan's before. */
+export const botPendingRepairs = (
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress | null,
+) => progress?.deferred ?? review.deferred;
+
+/** Installations Retry still has to reach; a lost repair is both retried and deferred. */
+export function botRemainingHosts(progress: BotConfigurationProgress) {
+  return new Set([
+    ...progress.retry.map((patch) => installationKey(patch.environmentId, patch.input.botId)),
+    ...progress.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
+  ]).size;
 }
 
 export type BotFieldLinkState = "linked" | "partial" | "independent";

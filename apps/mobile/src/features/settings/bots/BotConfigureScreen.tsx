@@ -1,8 +1,4 @@
-import {
-  botHostKey,
-  reviewBotConfiguration,
-  type SharedBotField,
-} from "@t3tools/client-runtime/bot-configuration";
+import { botHostKey, type SharedBotField } from "@t3tools/client-runtime/bot-configuration";
 import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT, useMessages } from "gt-react-native";
@@ -21,14 +17,21 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import { botCatalogsPending, botDisplayName } from "./botFleetPresentation";
 import {
+  botConfigureLocked,
   botConfigureSections,
   botFieldLabels,
   botHostBlock,
   botHostBlockLabels,
+  botMissingSelection,
+  botReviewIssueText,
   botScopeIssueText,
+  changeBotConfigureDraft,
+  discardBotConfigurationEdits,
   formatBotFieldValue,
+  freezeBotConfigureReview,
   previewBotConfiguration,
   summarizeBotField,
+  toggleBotConfigurationHost,
 } from "./botConfigure";
 import {
   botConfigurationIds,
@@ -132,24 +135,18 @@ export function BotConfigureScreen(props: StaticScreenProps<SettingsBotConfigure
 
   const { draft, progress } = session;
   const edited = Object.keys(draft.edits).length > 0;
-  const locked = progress !== null && !progress.complete;
+  const locked = botConfigureLocked(session);
   const affected = edited ? previewBotConfiguration(draft, hosts).hosts.length : 0;
+  const missing = botMissingSelection(draft, hosts);
 
   const toggle = (key: string) =>
-    updateBotConfigure(logicalBotId, (current) => {
-      const selected = current.draft.selected.includes(key)
-        ? current.draft.selected.filter((entry) => entry !== key)
-        : [...current.draft.selected, key];
-      return selected.length === 0
-        ? current
-        : { ...current, draft: { ...current.draft, selected }, review: null };
-    });
+    updateBotConfigure(logicalBotId, (current) =>
+      changeBotConfigureDraft(current, (entry) => toggleBotConfigurationHost(entry, hosts, key)),
+    );
 
   const openReview = () => {
     updateBotConfigure(logicalBotId, (current) =>
-      current.progress
-        ? current
-        : { ...current, review: reviewBotConfiguration(current.draft, hosts, botConfigurationIds) },
+      freezeBotConfigureReview(current, hosts, botConfigurationIds),
     );
     navigation.navigate("SettingsBotConfigureReview", { logicalBotId });
   };
@@ -161,21 +158,33 @@ export function BotConfigureScreen(props: StaticScreenProps<SettingsBotConfigure
         text: gt`Discard changes`,
         style: "destructive",
         onPress: () =>
-          updateBotConfigure(logicalBotId, (current) => ({
-            ...current,
-            draft: { ...current.draft, edits: {} },
-            review: null,
-          })),
+          updateBotConfigure(logicalBotId, (current) =>
+            changeBotConfigureDraft(current, (entry) => discardBotConfigurationEdits(entry, hosts)),
+          ),
       },
     ]);
 
   return scroll(
     <>
-      {locked ? (
+      {progress?.complete ? (
         <SettingsSection>
           <View className="gap-3 px-4 py-4">
             <Text textRole="body" className="text-foreground">
-              {gt`A save has not finished.`}
+              {gt`All changes saved.`}
+            </Text>
+            <Button
+              tone="primary"
+              size="compact"
+              label={gt`Configure again`}
+              onPress={() => startBotConfigure(logicalBotId, hosts)}
+            />
+          </View>
+        </SettingsSection>
+      ) : locked ? (
+        <SettingsSection>
+          <View className="gap-3 px-4 py-4">
+            <Text textRole="body" className="text-foreground">
+              {session.saving ? gt`Saving changes…` : gt`A save has not finished.`}
             </Text>
             <Text textRole="footnote" className="text-foreground-muted">
               {gt`Finish or review it before making more changes. Environments that saved keep their changes.`}
@@ -185,13 +194,22 @@ export function BotConfigureScreen(props: StaticScreenProps<SettingsBotConfigure
         </SettingsSection>
       ) : null}
       <SettingsSection
-        title={gt`Editing ${{ count: draft.selected.length }} of ${{ total: hosts.length }} environments`}
+        title={gt`Editing ${{ count: draft.selected.length - missing.length }} of ${{ total: hosts.length }} environments`}
         footer={
           edited
             ? gt`Review or discard staged changes to change which environments you edit.`
             : gt`Only the environments you select change, unless you choose to include linked ones.`
         }
       >
+        {missing.map((key) => (
+          <Text
+            key={key}
+            textRole="footnote"
+            className="border-b border-border-subtle bg-grouped-card px-4 py-3 text-warning-foreground"
+          >
+            {botReviewIssueText({ kind: "missing", key }, hostLabel, m)}
+          </Text>
+        ))}
         {hosts.map((host, index) => {
           const key = botHostKey(host);
           const checked = draft.selected.includes(key);

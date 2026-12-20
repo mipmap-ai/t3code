@@ -1,12 +1,17 @@
 import {
-  reviewBotConfiguration,
   saveBotConfiguration,
   type BotConfigurationPatch,
   type BotHostReview,
 } from "@t3tools/client-runtime/bot-configuration";
+import { botConfigurationScopeIssues } from "@t3tools/client-runtime/bot-configuration-scope";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useNavigation,
+  usePreventRemove,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -20,22 +25,30 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
+  beginBotConfigureSave,
+  botConfigureReviewExit,
   botFieldLabels,
+  botHostBlock,
   botHostSaveState,
   botLinkPeersAfter,
+  botMissingSelection,
   botNeedsReviewReason,
+  botPendingRepairs,
+  botRemainingHosts,
   botReviewIssueText,
   botScopeIssueText,
   canSendBotConfiguration,
   formatBotFieldValue,
   isBotDriftIssue,
-  rebaseBotConfigurationDraft,
+  reviewBotConfigureAgain,
+  settleBotConfigureSave,
   type BotHostSaveState,
 } from "./botConfigure";
 import {
   botConfigurationIds,
   endBotConfigure,
   readBotConfigureSession,
+  startBotConfigure,
   updateBotConfigure,
   useBotConfiguration,
 } from "./botConfigureSession";
@@ -55,7 +68,8 @@ export function BotConfigureReviewScreen(
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { logicalBotId } = props.route.params;
-  const { fleet, hosts, hostLabel, session, scopeIssues } = useBotConfiguration(logicalBotId);
+  const { fleet, hosts, hostLabel, catalogs, session, scopeIssues } =
+    useBotConfiguration(logicalBotId);
   const command = useAtomCommand(serverEnvironment.patchBotConfig, {
     label: "Bot configuration",
     reportFailure: false,
@@ -72,9 +86,15 @@ export function BotConfigureReviewScreen(
 
   const save = async () => {
     const current = readBotConfigureSession();
-    if (current?.logicalBotId !== logicalBotId || current.review === null || current.saving) return;
+    if (current?.logicalBotId !== logicalBotId || current.review === null) return;
+    const started = beginBotConfigureSave(
+      current,
+      botConfigurationScopeIssues(current.draft, hosts, catalogs).length,
+    );
+    if (started === null) return;
     const frozen = current.review;
-    updateBotConfigure(logicalBotId, (entry) => ({ ...entry, saving: true }));
+    updateBotConfigure(logicalBotId, (entry) => (entry === current ? started : entry));
+    if (readBotConfigureSession() !== started) return;
     try {
       const next = await saveBotConfiguration(
         frozen,
@@ -83,32 +103,41 @@ export function BotConfigureReviewScreen(
         botConfigurationIds,
         current.progress ?? undefined,
       );
-      updateBotConfigure(logicalBotId, (entry) =>
-        entry.review === frozen ? { ...entry, saving: false, progress: next } : entry,
-      );
+      updateBotConfigure(logicalBotId, (entry) => settleBotConfigureSave(entry, frozen, next));
     } catch (error) {
-      updateBotConfigure(logicalBotId, (entry) => ({ ...entry, saving: false }));
+      updateBotConfigure(logicalBotId, (entry) => settleBotConfigureSave(entry, frozen));
       Dialog.alert(gt`Could not save changes`, String(error));
     }
   };
 
   /** Compares the same edits against what every host holds now, and plans them again. */
   const reviewAgain = () =>
-    updateBotConfigure(logicalBotId, (current) => {
-      if (current.saving) return current;
-      const draft = rebaseBotConfigurationDraft(current.draft, hosts);
-      return {
-        ...current,
-        draft,
-        review: reviewBotConfiguration(draft, hosts, botConfigurationIds),
-        progress: null,
-      };
-    });
+    updateBotConfigure(logicalBotId, (current) =>
+      reviewBotConfigureAgain(current, hosts, botConfigurationIds),
+    );
 
   const finish = () => {
+    if (readBotConfigureSession()?.saving) return;
     endBotConfigure(logicalBotId);
     navigation.dispatch(StackActions.pop(2));
   };
+
+  const guarded = saving || progress?.complete === true;
+  usePreventRemove(guarded, ({ data }) => {
+    const current = readBotConfigureSession();
+    switch (botConfigureReviewExit(current?.logicalBotId === logicalBotId ? current : null)) {
+      case "wait":
+        Dialog.alert(gt`Saving changes`, gt`Wait for the save to finish before leaving.`);
+        return;
+      case "restart":
+        // The saved edits are finished; Configure continues from current values.
+        startBotConfigure(logicalBotId, hosts);
+        break;
+      case "leave":
+        break;
+    }
+    navigation.dispatch(data.action);
+  });
 
   const discard = () =>
     Dialog.alert(gt`Discard changes?`, gt`Your unsaved changes will be lost.`, [
@@ -120,7 +149,7 @@ export function BotConfigureReviewScreen(
     saved: gt`Saved`,
     pending: gt`Not saved yet`,
     needsReview: gt`Needs review`,
-    waiting: gt`Waiting to reconnect`,
+    waiting: gt`Link not removed yet`,
     unsent: "",
   };
 
@@ -240,11 +269,16 @@ export function BotConfigureReviewScreen(
       ...review.hosts.filter((host) => host.outsideSelection),
     ];
     const drift = review.issues.some(isBotDriftIssue);
+    const missingSelection = botMissingSelection(session.draft, hosts);
     const needsReview = (progress?.needsReview.length ?? 0) > 0;
     const done =
       progress?.complete === true ||
       (review.ready && review.hosts.length === 0 && review.deferred.length === 0);
-    const remaining = progress ? progress.retry.length + progress.deferred.length : 0;
+    const remaining = progress ? botRemainingHosts(progress) : 0;
+    const repairs = botPendingRepairs(review, progress);
+    const live = new Map(
+      hosts.map((host) => [installationKey(host.environmentId, host.bot.id), host]),
+    );
     return (
       <>
         <Text textRole="footnote" className="px-1 text-foreground-muted">
@@ -271,6 +305,11 @@ export function BotConfigureReviewScreen(
                   {botReviewIssueText(issue, hostLabel, m)}
                 </Text>
               ))}
+              {missingSelection.length > 0 ? (
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {gt`To choose other environments, keep editing and discard the staged changes.`}
+                </Text>
+              ) : null}
               {drift ? (
                 <Button
                   tone="secondary"
@@ -291,13 +330,15 @@ export function BotConfigureReviewScreen(
         ) : (
           ordered.map(hostSection)
         )}
-        {review.deferred.length > 0 ? (
+        {repairs.length > 0 ? (
           <SettingsSection
-            title={gt`Waiting for offline environments`}
-            footer={gt`The edit finishes once these links are removed.`}
+            title={gt`Links still to remove`}
+            footer={gt`These environments keep their values. The edit finishes once their links are removed.`}
           >
-            {review.deferred.map((repair, index) => {
+            {repairs.map((repair, index) => {
               const key = installationKey(repair.environmentId, repair.botId);
+              const host = live.get(key);
+              const connected = host !== undefined && botHostBlock(host) === undefined;
               return (
                 <Text
                   key={key}
@@ -308,7 +349,11 @@ export function BotConfigureReviewScreen(
                       : "px-4 py-3 text-foreground"
                   }
                 >
-                  {gt`${{ host: hostLabel(key) }} keeps its value. Its link ends when it reconnects.`}
+                  {!connected
+                    ? gt`${{ host: hostLabel(key) }} is offline. Its link ends when you retry after it reconnects.`
+                    : progress
+                      ? gt`${{ host: hostLabel(key) }} is connected again. Retry to end its link.`
+                      : gt`${{ host: hostLabel(key) }} is connected again. Its link ends when you save.`}
                 </Text>
               );
             })}
@@ -335,7 +380,7 @@ export function BotConfigureReviewScreen(
               onPress={() => void save()}
             />
           )}
-          {progress === null && !done ? (
+          {progress === null && !done && !saving ? (
             <>
               <Button
                 tone="secondary"
@@ -351,7 +396,7 @@ export function BotConfigureReviewScreen(
   };
 
   return (
-    <SettingsScreen title={gt`Review changes`}>
+    <SettingsScreen title={gt`Review changes`} guardBack={guarded}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}

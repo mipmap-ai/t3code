@@ -2,10 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   botConfigurationHosts,
   botHostKey,
-  type BotConfigurationDraft,
   type BotConfigurationHost,
-  type BotConfigurationProgress,
-  type BotConfigurationReview,
 } from "@t3tools/client-runtime/bot-configuration";
 import {
   botConfigurationScopeIssues,
@@ -25,21 +22,8 @@ import { appAtomRegistry } from "../../../state/atom-registry";
 import { botConfigurationScopeAtoms } from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { environmentPresentations } from "../../../state/presentation";
-import { startBotConfigurationDraft } from "./botConfigure";
+import { startBotConfigurationDraft, type BotConfigureSession } from "./botConfigure";
 import { useBotFleet } from "./useBotFleet";
-
-/**
- * One multi-host Configure session. It lives in an atom so the draft, the frozen review and its
- * operation ids survive pushed editor screens, rotation and fold changes until saved or discarded.
- */
-export interface BotConfigureSession {
-  readonly logicalBotId: string;
-  readonly draft: BotConfigurationDraft;
-  /** Frozen when Review opens; Save and Retry send exactly this. */
-  readonly review: BotConfigurationReview | null;
-  readonly progress: BotConfigurationProgress | null;
-  readonly saving: boolean;
-}
 
 export const botConfigurationIds = { newGroupId: uuidv4, newOperationId: uuidv4 };
 
@@ -130,7 +114,9 @@ export function useOpenBotConfigure() {
   const providers = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   return (bot: LogicalBotHealth, fleetHosts: readonly BotFleetHost[]) => {
     const open = () => {
-      if (readBotConfigureSession()?.logicalBotId !== bot.logicalBotId)
+      const resumable = readBotConfigureSession();
+      // A finished save's edits are done; reopening starts from current values.
+      if (resumable?.logicalBotId !== bot.logicalBotId || resumable.progress?.complete)
         startBotConfigure(bot.logicalBotId, botConfigurationHosts(bot, fleetHosts, providers));
       navigation.navigate("SettingsBotConfigure", { logicalBotId: bot.logicalBotId });
     };
