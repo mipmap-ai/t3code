@@ -1,5 +1,6 @@
 import type { BotFleetTimeline } from "@t3tools/client-runtime/bot-fleet-health";
 import { botRunLabels } from "@t3tools/client-runtime/bot-editor";
+import type { BotMutationDestination } from "@t3tools/client-runtime/bot-mutations";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -54,6 +55,7 @@ import {
   type BotRowInstallation,
   type BotRunTarget,
 } from "./botsFleet.logic";
+import { BotRemoveDialog } from "./BotRemoveDialog";
 import { BotsPane, BotsPaneHeader, BotStatusText } from "./BotsParts";
 import { useLocale } from "gt-react";
 
@@ -69,6 +71,7 @@ export function BotOverview({
   onAddTrigger,
   onEditTrigger,
   onDeleted,
+  destinations,
 }: {
   readonly row: BotRow;
   readonly timeline: BotFleetTimeline | null;
@@ -85,6 +88,8 @@ export function BotOverview({
   readonly onAddTrigger: (installation: BotRowInstallation) => void;
   readonly onEditTrigger: (installation: BotRowInstallation, task: ScheduledTask) => void;
   readonly onDeleted: () => void;
+  /** Hosts in scope that removal may write to, with live grants and versions. */
+  readonly destinations: readonly BotMutationDestination[];
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -551,30 +556,12 @@ export function BotOverview({
         </Button>
         <Button
           size="xs"
-          variant={confirmRemove ? "destructive" : "ghost"}
+          variant="ghost"
           disabled={busy || writable.length === 0}
-          onClick={() => {
-            if (!confirmRemove) {
-              setConfirmRemove(true);
-              return;
-            }
-            void fanOut((id) => ({ type: "delete", id })).then((ok) => {
-              setConfirmRemove(false);
-              if (ok && writable.length === installations.length) onDeleted();
-            });
-          }}
+          onClick={() => setConfirmRemove(true)}
         >
-          {confirmRemove
-            ? writable.length > 1
-              ? gt`Remove from ${{ count: writable.length }} environments`
-              : gt`Remove Bot and triggers`
-            : gt`Remove`}
+          <T>Remove…</T>
         </Button>
-        {confirmRemove ? (
-          <Button size="xs" variant="outline" onClick={() => setConfirmRemove(false)}>
-            <T>Cancel</T>
-          </Button>
-        ) : null}
         {writable.length < installations.length ? (
           <span className="text-xs text-muted-foreground">
             {writable.length === 0
@@ -583,6 +570,14 @@ export function BotOverview({
           </span>
         ) : null}
       </div>
+      {confirmRemove ? (
+        <BotRemoveDialog
+          row={row}
+          destinations={destinations}
+          onClose={() => setConfirmRemove(false)}
+          onRemoved={onDeleted}
+        />
+      ) : null}
     </div>
   );
 }

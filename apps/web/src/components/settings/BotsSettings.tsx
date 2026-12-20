@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botHostWarning, needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
+import type { BotMutationPlan } from "@t3tools/client-runtime/bot-mutations";
 import {
   AuthOrchestrationOperateScope,
   resolveEnvironmentMachineKind,
@@ -7,6 +8,7 @@ import {
   type EnvironmentId,
   type ScheduledTask,
   type ScheduledTaskId,
+  type ScheduledTaskListResult,
   type UltraBot,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -14,7 +16,9 @@ import { T, useGT, useMessages } from "gt-react";
 import { BotIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { randomUUID } from "../../lib/utils";
 import { useBotFleet } from "../../state/botFleet";
+import { browserBotMutationStore, useBotMutationEntries } from "../../state/botMutationStore";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryList } from "../../state/query";
@@ -28,6 +32,16 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import { BotConfigure, ConfigureOutOfView } from "./bots/BotConfigure";
+import { BotCreate, type BotCreateSession } from "./bots/BotCreate";
+import { BotMutationProgress } from "./bots/BotMutationProgress";
+import {
+  correctCreateDraft,
+  createBotDraft,
+  createHostReadiness,
+  emptyCreateHost,
+  isCreateContext,
+  planKind,
+} from "./bots/botMutations.logic";
 import { hasKeptConfigureSession, type ConfigureSession } from "./bots/botConfigure.logic";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
@@ -49,6 +63,7 @@ import {
 } from "./bots/botsFleet.logic";
 import { BotsManage } from "./bots/BotsManage";
 import { BotsHeader, type BotsCrumb } from "./bots/BotsParts";
+import { useBotMutationDestinations, useBotMutationRunner } from "./bots/useBotMutations";
 import { SettingsGroup } from "./SettingsGroup";
 import {
   configureEntry,
@@ -101,6 +116,7 @@ export function BotsSettings(target: {
         readonly snapshotKey: string | null;
         readonly revision: number;
         readonly dirty: boolean;
+        readonly onlyInitialEnvironment?: boolean;
       }
     | {
         readonly kind: "trigger";
@@ -318,6 +334,7 @@ export function BotsSettings(target: {
     machine: resolveEnvironmentMachineKind(entry.serverConfig),
   }));
   const catalogs = new Map<EnvironmentId, BotsHostCatalog>();
+  const liveCatalogs = new Map<EnvironmentId, ScheduledTaskListResult>();
   const loadErrors: {
     readonly label: string;
     readonly error: string;
@@ -327,7 +344,10 @@ export function BotsSettings(target: {
     const query = taskQueries[index];
     if (query?.error)
       loadErrors.push({ label: entry.label, error: query.error, refresh: query.refresh });
-    else if (query?.data) catalogs.set(entry.environmentId, query.data);
+    else if (query?.data) {
+      catalogs.set(entry.environmentId, query.data);
+      liveCatalogs.set(entry.environmentId, query.data);
+    }
   });
   const rows = buildBotRows({
     view: fleet,
@@ -338,6 +358,21 @@ export function BotsSettings(target: {
     unknownHostLabel: gt`Unavailable environment`,
   });
   const loadingHosts = loadingHostIds(fleet);
+  // Only hosts in the current scope can receive a reviewed change; others are held.
+  const destinations = useBotMutationDestinations(
+    environments.map((entry) => ({
+      environmentId: entry.environmentId,
+      connected: isConnected(entry),
+    })),
+    liveCatalogs,
+  );
+  const runMutation = useBotMutationRunner();
+  const mutationEntries = useBotMutationEntries();
+  // The New Bot draft stays while the user looks elsewhere in Bots; Discard drops it.
+  const [createSession, setCreateSession] = useState<BotCreateSession | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const mutationEntriesHas = (planId: string) =>
+    browserBotMutationStore().getSnapshot().has(planId);
   const hostLinks = environments.map((entry) => ({
     label: entry.label,
     link: botsHostLink(entry),
@@ -368,6 +403,13 @@ export function BotsSettings(target: {
     linkedLogicalBotId !== undefined
       ? { kind: "bot", logicalBotId: linkedLogicalBotId }
       : resolveBotsView(target);
+
+  // An exact link takes over the page; the kept New Bot draft waits behind it.
+  const showCreate =
+    createOpen &&
+    createSession !== null &&
+    linkedLogicalBotId === undefined &&
+    scope.kind !== "unavailable";
 
   const openView = (next: BotsView) => {
     void navigate({
@@ -405,6 +447,27 @@ export function BotsSettings(target: {
   const environmentLabels = new Map(
     allEnvironments.map((entry) => [entry.environmentId, entry.label] as const),
   );
+  const environmentLabel = (environmentId: EnvironmentId) =>
+    environmentLabels.get(environmentId) ?? gt`Unavailable environment`;
+  // Names come only from what the current scope shows; a hidden host never names the Bot.
+  const mutationTitle = (plan: BotMutationPlan, draftName: string | undefined) => {
+    const row = rows.find((entry) => entry.logicalBotId === plan.logicalBotId);
+    const inScope = new Set(environments.map((entry) => entry.environmentId));
+    const created = plan.hosts
+      .filter((host) => inScope.has(host.environmentId))
+      .flatMap((host) => host.steps)
+      .find((step) => step.step.type === "createBot")?.step;
+    const name =
+      draftName?.trim() || row?.name || (created?.type === "createBot" ? created.bot.name : "");
+    switch (planKind(plan)) {
+      case "create":
+        return name ? gt`Setting up “${{ name }}”` : gt`Setting up a new Bot`;
+      case "remove":
+        return name ? gt`Removing “${{ name }}”` : gt`Removing a Bot`;
+      case "triggers":
+        return name ? gt`Saving triggers for “${{ name }}”` : gt`Saving trigger changes`;
+    }
+  };
 
   const closeModal = () => {
     setBotModal(null);
@@ -532,9 +595,38 @@ export function BotsSettings(target: {
             dirty: false,
           })
       : undefined;
+  const readyHosts = hosts.filter(
+    (host) =>
+      createHostReadiness(
+        host,
+        destinations.find((destination) => destination.environmentId === host.environmentId),
+      ) === "ready",
+  );
+  // Hosts that predate multi-host setup keep the single-host editor.
+  const startNewBot =
+    scope.kind === "unavailable"
+      ? undefined
+      : readyHosts.length > 0
+        ? () => {
+            const first =
+              readyHosts.find(
+                (host) => host.environmentId === creationEnvironment?.environmentId,
+              ) ?? (readyHosts.length === 1 ? readyHosts[0] : undefined);
+            setCreateOpen(true);
+            if (createSession) return;
+            setCreateSession({
+              draft: {
+                ...createBotDraft(randomUUID()),
+                hosts: first ? [emptyCreateHost(first.environmentId, "")] : [],
+              },
+              stage: "edit",
+              planId: null,
+            });
+          }
+        : startCreate;
   const newBotButton =
     scope.kind !== "unavailable" && connectedEnvironments.length > 0 ? (
-      <Button size="xs" variant="default" disabled={!startCreate} onClick={startCreate}>
+      <Button size="xs" variant="default" disabled={!startNewBot} onClick={startNewBot}>
         <PlusIcon className="size-3" />
         <T>New Bot</T>
       </Button>
@@ -579,8 +671,27 @@ export function BotsSettings(target: {
     pageView.kind === "bot" || pageView.kind === "configure"
       ? rows.find((row) => row.logicalBotId === pageView.logicalBotId)
       : undefined;
-  const crumbs: BotsCrumb[] =
-    pageView.kind === "fleet"
+  const crumbs: BotsCrumb[] = showCreate
+    ? [
+        {
+          key: "fleet",
+          label: gt`Bots`,
+          onSelect: () => {
+            setCreateOpen(false);
+            openView({ kind: "fleet" });
+          },
+        },
+        {
+          key: "manage",
+          label: gt`Manage Bots`,
+          onSelect: () => {
+            setCreateOpen(false);
+            openView({ kind: "manage" });
+          },
+        },
+        { key: "create", label: gt`New Bot` },
+      ]
+    : pageView.kind === "fleet"
       ? [{ key: "fleet", label: gt`Bots` }]
       : pageView.kind === "manage"
         ? [
@@ -606,7 +717,7 @@ export function BotsSettings(target: {
               : []),
           ];
   const headerActions =
-    scope.kind === "unavailable" ? null : pageView.kind === "fleet" ? (
+    scope.kind === "unavailable" || showCreate ? null : pageView.kind === "fleet" ? (
       <>
         <Button size="xs" variant="outline" onClick={() => openView({ kind: "manage" })}>
           <T>Manage Bots</T>
@@ -625,6 +736,47 @@ export function BotsSettings(target: {
         <T>Configure</T>
       </Button>
     ) : null;
+
+  // Unfinished reviewed changes stay reachable in every scope; hidden hosts show no values.
+  const recoveryList = [...mutationEntries.values()]
+    .filter((entry) => !(showCreate && entry.progress.plan.planId === createSession?.planId))
+    .map((entry) => {
+      const context = isCreateContext(entry.context) ? entry.context : null;
+      return (
+        <BotMutationProgress
+          key={entry.progress.plan.planId}
+          entry={entry}
+          title={mutationTitle(entry.progress.plan, context?.draft.name)}
+          destinations={destinations}
+          environmentLabel={environmentLabel}
+          onRetry={() =>
+            void runMutation(entry.progress.plan.planId, destinations).then((progress) => {
+              if (progress !== null && !mutationEntriesHas(progress.plan.planId))
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "success",
+                    title: gt`Bots`,
+                    description: gt`All steps saved.`,
+                  }),
+                );
+            })
+          }
+          onCorrect={
+            context
+              ? () => {
+                  const draft = correctCreateDraft(context, entry.progress);
+                  void browserBotMutationStore()
+                    .discard(entry.progress.plan.planId)
+                    .then(() => {
+                      setCreateSession({ draft, stage: "edit", planId: null });
+                      setCreateOpen(true);
+                    });
+                }
+              : undefined
+          }
+        />
+      );
+    });
 
   const anyOutdated = connectedEnvironments.some((entry) =>
     needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
@@ -689,6 +841,7 @@ export function BotsSettings(target: {
       <SettingsSearchTarget {...setting("bots")}>
         <div className="space-y-4">
           <BotsHeader crumbs={crumbs} actions={headerActions} />
+          {recoveryList}
           {pageView.kind === "configure" &&
           hasKeptConfigureSession(configureSessions.get(pageView.logicalBotId)) &&
           (!overviewRow || scope.kind === "unavailable" || environments.length === 0) ? (
@@ -723,7 +876,39 @@ export function BotsSettings(target: {
             </Empty>
           ) : (
             <>
-              {missingLinkedTrigger ? (
+              {showCreate && createSession ? (
+                <BotCreate
+                  session={createSession}
+                  onSessionChange={setCreateSession}
+                  hosts={hosts}
+                  catalogs={liveCatalogs}
+                  destinations={destinations}
+                  environmentLabel={environmentLabel}
+                  onUseSingleHostEditor={(environmentId) =>
+                    setBotModal({
+                      kind: "bot",
+                      environmentId,
+                      bot: null,
+                      triggers: [],
+                      deepLinkKey: null,
+                      snapshotKey: null,
+                      revision: 0,
+                      dirty: false,
+                      onlyInitialEnvironment: true,
+                    })
+                  }
+                  onCancel={() => {
+                    setCreateSession(null);
+                    setCreateOpen(false);
+                  }}
+                  onFinished={(logicalBotId) => {
+                    setCreateSession(null);
+                    setCreateOpen(false);
+                    openView({ kind: "bot", logicalBotId });
+                  }}
+                />
+              ) : null}
+              {showCreate ? null : missingLinkedTrigger ? (
                 <SettingsSection title={gt`Unavailable selection`} hideTitle>
                   <SettingsRow
                     title={gt`Trigger unavailable`}
@@ -756,7 +941,7 @@ export function BotsSettings(target: {
                   />
                 </SettingsSection>
               ) : null}
-              {pageView.kind === "manage" ? (
+              {showCreate ? null : pageView.kind === "manage" ? (
                 <BotsManage
                   rows={rows}
                   hosts={hosts}
@@ -831,6 +1016,7 @@ export function BotsSettings(target: {
                         )
                       }
                       onDeleted={() => openView({ kind: "manage" })}
+                      destinations={destinations}
                     />
                   ) : (
                     <SettingsGroup>
@@ -901,6 +1087,7 @@ export function BotsSettings(target: {
           bot={botModal.bot}
           initialTriggers={botModal.triggers}
           unavailableNotice={modalUnavailableNotice}
+          onlyInitialEnvironment={botModal.onlyInitialEnvironment === true}
           onUnsavedChangesChange={reportLinkedModalDirty}
           onClose={closeModal}
         />

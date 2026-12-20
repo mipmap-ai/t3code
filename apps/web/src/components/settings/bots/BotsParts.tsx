@@ -46,7 +46,7 @@ export function BotsPaneHeader({
 
 export interface BotsCrumb {
   /** The page it stands for; a Bot may be named like a page. */
-  readonly key: "fleet" | "manage" | "bot" | "configure";
+  readonly key: "fleet" | "manage" | "bot" | "configure" | "create";
   readonly label: string;
   readonly onSelect?: (() => void) | undefined;
 }
