@@ -14,6 +14,9 @@ const SWEEP_LIMIT = 100;
 const PRUNE_LIMIT = 1_000;
 /** A run row that never reached a provider run after this long is recorded as never started. */
 const NEVER_STARTED_AFTER_HOURS = 24;
+const MAX_CONTINUATION_CHAIN = 32;
+/** A failed continuation can still be retried until the orchestrator's failure reactor runs. */
+const CONTINUATION_RETRY_GRACE_MINUTES = 5;
 const TERMINAL_STATUSES = ["completed", "failed", "cancelled", "interrupted", "rolled_back"];
 
 export type BotRunOrigin = "manual" | "composer" | "mcp" | "trigger";
@@ -173,14 +176,15 @@ export const makeBotTelemetry = Effect.gen(function* () {
     });
   });
 
-  /**
-   * Records terminal facts for runs that ended since the last sweep, including history from
-   * before telemetry existed. Bounded per tick; a marked row is never revisited.
-   */
+  // Wait for the last restart continuation before marking the execution final. Filter pending
+  // recoveries before LIMIT so they cannot crowd settled runs out of every sweep.
   const sweepTerminalRuns = Effect.fn("BotTelemetry.sweepTerminalRuns")(function* () {
     const now = yield* DateTime.now;
     const neverStartedBefore = DateTime.formatIso(
       DateTime.subtract(now, { hours: NEVER_STARTED_AFTER_HOURS }),
+    );
+    const retryGraceBefore = DateTime.formatIso(
+      DateTime.subtract(now, { minutes: CONTINUATION_RETRY_GRACE_MINUTES }),
     );
     const rows = yield* sql<{
       message_id: string;
@@ -193,25 +197,58 @@ export const makeBotTelemetry = Effect.gen(function* () {
       requested_at: string;
       timed_out: number;
       run_id: string | null;
-      status: string | null;
       started_at: string | null;
+      answering_run_id: string | null;
+      status: string | null;
       completed_at: string | null;
       attempt_id: string | null;
       attempts: number;
     }>`
-      SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.origin, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
-        r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at,
-        r.completed_at, json_extract(r.payload_json, '$.activeAttemptId') AS attempt_id,
-        (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a WHERE a.run_id = r.run_id) AS attempts
-      FROM ultra_bot_runs b
-      LEFT JOIN orchestration_v2_projection_messages m
-        ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
-      LEFT JOIN orchestration_v2_projection_runs r
-        ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
-      WHERE b.terminal_recorded_at IS NULL
-        AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
-          OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
-      ORDER BY b.requested_at
+      SELECT c.message_id, c.bot_id, c.logical_bot_id, c.config_revision, c.origin, c.task_id,
+        c.invoker_thread_id, c.requested_at, c.timed_out, c.run_id, c.started_at,
+        leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
+        json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
+        (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a
+          WHERE a.run_id IN (SELECT value FROM json_each(c.chain))) AS attempts
+      FROM (
+        SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.origin, b.task_id,
+          b.invoker_thread_id, b.requested_at, b.timed_out, b.thread_id, r.run_id,
+          json_extract(r.payload_json, '$.startedAt') AS started_at,
+          CASE WHEN r.run_id IS NULL THEN NULL ELSE (
+            WITH RECURSIVE chain(run_id, depth) AS (
+              SELECT r.run_id, 0
+              UNION ALL
+              SELECT (
+                SELECT s.run_id FROM orchestration_v2_projection_runs AS s
+                  INDEXED BY orchestration_v2_projection_runs_restart_continuation_idx
+                WHERE s.thread_id = b.thread_id AND json_valid(s.payload_json)
+                  AND json_extract(s.payload_json, '$.restartContinuationOfRunId') = +chain.run_id
+                ORDER BY s.ordinal LIMIT 1
+              ), chain.depth + 1
+              FROM chain WHERE chain.run_id IS NOT NULL AND chain.depth < ${MAX_CONTINUATION_CHAIN}
+            )
+            SELECT json_group_array(run_id ORDER BY depth) FROM chain WHERE run_id IS NOT NULL
+          ) END AS chain
+        FROM ultra_bot_runs b
+        LEFT JOIN orchestration_v2_projection_messages m
+          ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
+        LEFT JOIN orchestration_v2_projection_runs r
+          ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
+        WHERE b.terminal_recorded_at IS NULL
+          AND (r.status IN ${sql.in(TERMINAL_STATUSES)}
+            OR (r.run_id IS NULL AND b.requested_at < ${neverStartedBefore}))
+      ) c
+      LEFT JOIN orchestration_v2_projection_runs leaf
+        ON leaf.run_id = json_extract(c.chain, '$[#-1]') AND leaf.thread_id = c.thread_id
+      LEFT JOIN orchestration_v2_effect_outbox e
+        ON e.effect_id = 'effect:restart-continuation:' || leaf.run_id
+      WHERE c.run_id IS NULL
+        OR (leaf.status IN ${sql.in(TERMINAL_STATUSES)}
+          AND (e.status IS NULL OR e.status NOT IN ('pending', 'running'))
+          AND NOT (e.effect_id IS NULL AND leaf.status = 'failed'
+            AND json_extract(leaf.payload_json, '$.restartContinuationOfRunId') IS NOT NULL
+            AND leaf.completed_at IS NOT NULL AND leaf.completed_at > ${retryGraceBefore}))
+      ORDER BY c.requested_at
       LIMIT ${SWEEP_LIMIT}`;
     for (const row of rows) {
       const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
@@ -230,6 +267,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
             triggerId: row.task_id,
             occurrenceId: triggerOccurrenceId(row.message_id, row.task_id) ?? null,
             executionId: row.message_id,
+            // The run the request started; the attempt belongs to `answeringRunId`, which ended it.
             runId: row.run_id,
             attemptId: row.attempt_id,
             payload: {
@@ -249,6 +287,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
               queueDelayMs: millisBetween(row.requested_at, row.started_at),
               durationMs: millisBetween(row.started_at, row.completed_at),
               attempts: row.attempts,
+              answeringRunId: row.answering_run_id,
             },
           });
           yield* sql`UPDATE ultra_bot_runs SET terminal_recorded_at = ${DateTime.formatIso(
