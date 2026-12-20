@@ -1,9 +1,12 @@
 import {
   botHostKey,
   editBotField,
+  missingBotReviewHosts,
   reviewBotConfiguration,
+  saveBotConfiguration,
   sharedBotValues,
   type BotConfigurationHost,
+  type BotConfigurationPatch,
   type BotConfigurationProgress,
   type BotFieldLinks,
   type SharedBotField,
@@ -415,6 +418,42 @@ describe("Configure save progress", () => {
         ?.state,
     ).toEqual({ kind: "conflict" });
   });
+
+  it("holds a lost reply's host as missing while it is gone, then Retry resends its operation", async () => {
+    const hosts = [host(envA), host(envB)];
+    const review = reviewBotConfiguration(
+      editBotField(startConfigureSession(hosts).draft, "limitMinutes", 60, "once"),
+      hosts,
+      ids(),
+    );
+    const sent: string[] = [];
+    let dropB = true;
+    const send = async (patch: BotConfigurationPatch) => {
+      sent.push(patch.input.operationId);
+      if (patch.environmentId === envB && dropB) {
+        dropB = false;
+        throw new Error("reply lost");
+      }
+      return applied(patch.input.operationId);
+    };
+    const first = await saveBotConfiguration(review, hosts, send, ids());
+    expect(first.retry).toEqual([review.patches[1]]);
+    const stateOfB = (live: readonly BotConfigurationHost[]) =>
+      progressRows(review, first, live).find((row) => row.key === key(envB))?.state;
+
+    for (const live of [[hosts[0]!], [hosts[0]!, host(envB, { bot: { id: "replacement" } })]]) {
+      expect(missingBotReviewHosts(review, first, live)).toEqual([key(envB)]);
+      expect(stateOfB(live)).toEqual({ kind: "missing" });
+    }
+    expect(canRetrySave(first)).toBe(true);
+
+    expect(missingBotReviewHosts(review, first, hosts)).toEqual([]);
+    expect(stateOfB(hosts)).toEqual({ kind: "pending" });
+    const retried = await saveBotConfiguration(review, hosts, send, ids(), first);
+    const [opA, opB] = review.patches.map((patch) => patch.input.operationId);
+    expect(sent).toEqual([opA, opB, opB]);
+    expect(retried).toMatchObject({ complete: true, needsReview: [] });
+  });
 });
 
 describe("Configure link repairs", () => {
@@ -454,6 +493,7 @@ describe("Configure link repairs", () => {
       needsReview: [],
       applied: [key(envA), key(envB)],
       complete: false,
+      review: denied.review,
     };
     const waiting = (hosts: readonly BotConfigurationHost[]) =>
       progressRows(denied.review, progress, hosts).find((row) => row.key === key(envC))?.state;
@@ -461,8 +501,7 @@ describe("Configure link repairs", () => {
     expect(waiting(offline.hosts)).toEqual({ kind: "waiting", reason: "unreachable" });
     expect(waiting(fleet())).toEqual({ kind: "waiting", reason: "retry" });
     expect(waiting(fleet().filter((entry) => entry.environmentId !== envC))).toEqual({
-      kind: "waiting",
-      reason: "unreachable",
+      kind: "missing",
     });
     expect(canRetrySave(progress)).toBe(true);
   });

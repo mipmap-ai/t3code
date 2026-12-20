@@ -20,6 +20,7 @@ import {
   compareBotField,
   createBotConfigurationDraft,
   editBotField,
+  missingBotReviewHosts,
   resolveLinkRepair,
   reviewBotConfiguration,
   saveBotConfiguration,
@@ -886,6 +887,82 @@ describe("saving", () => {
       "op-3",
     ]);
     expect(back).toMatchObject({ complete: true, needsReview: [], retry: [] });
+  });
+
+  describe("missing destinations", () => {
+    it("names an unanswered destination that left view, and clears once it is back", async () => {
+      const hosts = [host(envA), host(envB), host(envC)];
+      const review = editAll(hosts);
+      const server = fakeHosts(hosts);
+      expect(missingBotReviewHosts(review, null, hosts)).toEqual([]);
+      expect(missingBotReviewHosts(review, null, hosts.slice(0, 2))).toEqual([key(envC)]);
+
+      server.lose(envB);
+      const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+      const applied = server.live()[0]!;
+      // A applied and left, B's receipt was lost and it left too, C answered and left.
+      expect(missingBotReviewHosts(review, first, [])).toEqual([key(envB)]);
+      expect(missingBotReviewHosts(review, first, [applied, hosts[1]!])).toEqual([]);
+
+      const back = await saveBotConfiguration(
+        review,
+        [applied, ...hosts.slice(1)],
+        server.send,
+        repairIds(),
+        first,
+      );
+      expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+        "op-1",
+        "op-2",
+        "op-3",
+        "op-2",
+      ]);
+      expect(back).toMatchObject({ complete: true, needsReview: [] });
+    });
+
+    it("counts a replaced Bot as missing until its exact installation returns", () => {
+      const hosts = [host(envA), host(envB)];
+      const review = editAll(hosts);
+      const replaced = [hosts[0]!, host(envB, { bot: { id: "replacement" } })];
+      expect(missingBotReviewHosts(review, null, replaced)).toEqual([key(envB)]);
+      expect(missingBotReviewHosts(review, null, hosts)).toEqual([]);
+    });
+
+    it("leaves a conflict or rejection to review rather than calling it missing", async () => {
+      const hosts = [host(envA), host(envB)];
+      const review = editAll(hosts);
+      const server = fakeHosts([host(envA, { revision: 4 }), host(envB)]);
+      const progress = await saveBotConfiguration(review, hosts, server.send, repairIds());
+      expect(progress.needsReview).toEqual([key(envA)]);
+      expect(missingBotReviewHosts(review, progress, [])).toEqual([]);
+    });
+
+    it("includes an owed link repair and ignores another review's progress", async () => {
+      const hosts = [
+        host(envA, { links: { name: "g1" } }),
+        host(envC, { links: { name: "g1" }, status: "offline" }),
+      ];
+      const draft = editBotField(
+        createBotConfigurationDraft(hosts, [key(envA)]),
+        "name",
+        "Only here",
+        "once",
+      );
+      const review = reviewBotConfiguration(draft, hosts, ids());
+      const server = fakeHosts(hosts);
+      const first = await saveBotConfiguration(review, hosts, server.send, repairIds());
+      expect(missingBotReviewHosts(review, first, [server.live()[0]!])).toEqual([key(envC)]);
+
+      const other = reviewBotConfiguration(draft, hosts, ids());
+      expect(missingBotReviewHosts(other, first, [])).toEqual([key(envA), key(envC)]);
+    });
+
+    it("ignores a blocked review, which sends nothing", () => {
+      const hosts = [host(envA), host(envB, { status: "offline" })];
+      const review = editAll(hosts);
+      expect(review.ready).toBe(false);
+      expect(missingBotReviewHosts(review, null, [])).toEqual([]);
+    });
   });
 
   it("never sends a patch the review did not cover", async () => {

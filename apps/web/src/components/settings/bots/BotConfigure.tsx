@@ -3,6 +3,7 @@ import {
   botConfigurationHosts,
   botHostKey,
   editBotField,
+  missingBotReviewHosts,
   reviewBotConfiguration,
   revertBotField,
   saveBotConfiguration,
@@ -149,7 +150,17 @@ export function BotConfigure({
     row.installations.find(
       (entry) => installationKey(entry.health.environmentId, entry.health.botId) === key,
     );
-  const labelOf = (key: string) => installationOf(key)?.label ?? gt`Unavailable environment`;
+  const reviewedEnvironment = (key: string) =>
+    current.review?.hosts.find((entry) => entry.key === key)?.environmentId;
+  const labelOf = (key: string) => {
+    const environmentId = reviewedEnvironment(key);
+    return (
+      installationOf(key)?.label ??
+      (environmentId &&
+        linkEnvironmentLabel(environmentId, row.installations, environmentLabels)) ??
+      gt`Unavailable environment`
+    );
+  };
   const environmentLabel = (environmentId: EnvironmentId) =>
     linkEnvironmentLabel(environmentId, row.installations, environmentLabels) ??
     gt`another environment`;
@@ -170,6 +181,8 @@ export function BotConfigure({
       const review = current.review;
       // A hidden or unread link member could be stranded; nothing is sent until it is known.
       if (!review || current.saving || scopeIssues.length > 0) return;
+      // Saving now would stop on the missing host and drop operations it may already have applied.
+      if (missingBotReviewHosts(review, current.progress, hosts).length > 0) return;
       update((value) => ({ ...value, saving: true }));
       try {
         const progress = await saveBotConfiguration(
@@ -1161,7 +1174,14 @@ function ConfigureReview({
   const hasDrift = review.issues.some((issue) => issue.kind === "drift");
   const waits = repairWaits(review.deferred, hosts);
   const issues = compare ? [] : [...review.issues, ...scopeIssues];
-  const canSave = writes && review.ready && !changedSince && scopeIssues.length === 0 && !saving;
+  const missing = compare ? [] : missingBotReviewHosts(review, null, hosts);
+  const canSave =
+    writes &&
+    review.ready &&
+    !changedSince &&
+    missing.length === 0 &&
+    scopeIssues.length === 0 &&
+    !saving;
   const relation = (keys: readonly string[]) =>
     keys.length > 0 ? gt`Linked with ${{ hosts: keys.map(labelOf).join(", ") }}` : gt`Independent`;
   const cellTag = (cell: ReviewCell) =>
@@ -1211,6 +1231,17 @@ function ConfigureReview({
               ) : null}
               <Button size="xs" variant="outline" onClick={onEdit}>
                 <T>Return to settings</T>
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      ) : missing.length > 0 ? (
+        <Alert variant="warning" size="compact">
+          <AlertDescription>
+            {gt`${{ hosts: missing.map(labelOf).join(", ") }} isn't available right now, so nothing has been sent. Save once it's back.`}
+            <div className="pt-1">
+              <Button size="xs" variant="outline" onClick={onReviewAgain}>
+                <T>Review again</T>
               </Button>
             </div>
           </AlertDescription>
@@ -1358,6 +1389,8 @@ function ConfigureOutcome({
         return gt`Not saved · ${{ reason: state.message }}`;
       case "moved":
         return gt`Links changed elsewhere · review again`;
+      case "missing":
+        return gt`Not available right now · retry once it's back`;
       case "waiting":
         switch (state.reason) {
           case "unreachable":
@@ -1376,6 +1409,7 @@ function ConfigureOutcome({
         ? "text-muted-foreground"
         : "text-warning-foreground";
   const needsReview = progress.needsReview.length > 0;
+  const missing = missingBotReviewHosts(review, progress, hosts);
   return (
     <div className="space-y-4">
       <div className="space-y-1 px-3 sm:px-4">
@@ -1385,7 +1419,9 @@ function ConfigureOutcome({
         <p className="text-xs text-muted-foreground">
           {needsReview
             ? gt`Some environments changed or refused the edit. Nothing more is sent until you review again.`
-            : gt`Only the unsaved steps are retried. Your draft is kept.`}
+            : missing.length > 0
+              ? gt`${{ hosts: missing.map(labelOf).join(", ") }} isn't available right now. Nothing more is sent until it's back; then choose Retry. Your draft is kept.`
+              : gt`Only the unsaved steps are retried. Your draft is kept.`}
         </p>
       </div>
       {scopeIssues.length > 0 ? (
@@ -1429,9 +1465,20 @@ function ConfigureOutcome({
             <T>Review again</T>
           </Button>
         ) : canRetrySave(progress) ? (
-          <Button size="xs" disabled={session.saving || scopeIssues.length > 0} onClick={onRetry}>
-            {session.saving ? <T>Saving…</T> : <T>Retry</T>}
-          </Button>
+          <>
+            {missing.length > 0 ? (
+              <Button size="xs" variant="outline" disabled={session.saving} onClick={onReviewAgain}>
+                <T>Review again</T>
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              disabled={session.saving || scopeIssues.length > 0 || missing.length > 0}
+              onClick={onRetry}
+            >
+              {session.saving ? <T>Saving…</T> : <T>Retry</T>}
+            </Button>
+          </>
         ) : null}
       </div>
     </div>

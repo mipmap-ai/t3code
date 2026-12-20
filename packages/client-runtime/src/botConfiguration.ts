@@ -619,6 +619,28 @@ export interface BotConfigurationProgress {
   readonly review?: BotConfigurationReview;
 }
 
+/**
+ * Reviewed installations a save still owes a patch or link repair that `hosts` no longer shows
+ * exactly, because the scope narrowed, the host went away or its Bot was replaced. Check before
+ * saving: a save with one missing stops every send and asks for a fresh review, losing the frozen
+ * operations a returning host would answer with its receipt.
+ */
+export function missingBotReviewHosts(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress | null,
+  hosts: readonly BotConfigurationHost[],
+): string[] {
+  if (!review.ready) return [];
+  const own = progress?.review === review ? progress : null;
+  const live = new Set(hosts.map(botHostKey));
+  const settled = new Set([...(own?.applied ?? []), ...(own?.results.keys() ?? [])]);
+  const owed = [
+    ...review.hosts.map(({ key }) => key),
+    ...review.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
+  ];
+  return [...new Set(owed)].filter((key) => !settled.has(key) && !live.has(key));
+}
+
 const saving = new WeakSet<BotConfigurationReview>();
 
 const changedFields = (review: BotHostReview) =>

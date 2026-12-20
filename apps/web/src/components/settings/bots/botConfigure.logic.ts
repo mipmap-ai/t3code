@@ -2,6 +2,7 @@ import {
   botHostKey,
   compareBotField,
   createBotConfigurationDraft,
+  missingBotReviewHosts,
   reviewBotConfiguration,
   type BotConfigurationDraft,
   type BotConfigurationHost,
@@ -655,9 +656,13 @@ export type ProgressState =
   | { readonly kind: "conflict" }
   | { readonly kind: "rejected"; readonly message: string }
   | { readonly kind: "moved" }
+  | { readonly kind: "missing" }
   | { readonly kind: "waiting"; readonly reason: RepairWait };
 
-/** Each written or repaired host's place in a save. */
+/**
+ * Each written or repaired host's place in a save. `missing` is an unanswered destination out of
+ * view: its frozen operation waits for that exact installation to return.
+ */
 export function progressRows(
   review: BotConfigurationReview,
   progress: BotConfigurationProgress,
@@ -667,6 +672,7 @@ export function progressRows(
   const keys = [
     ...new Set([...review.hosts.map((host) => host.key), ...review.deferred.map(repairKey)]),
   ];
+  const missing = new Set(missingBotReviewHosts(review, progress, hosts));
   return keys.map((key) => {
     const result = progress.results.get(key);
     const repair = progress.deferred.find((entry) => repairKey(entry) === key);
@@ -683,9 +689,11 @@ export function progressRows(
           : result?.status === "rejected"
             ? { kind: "rejected", message: result.message }
             : { kind: "moved" }
-        : waiting
-          ? { kind: "waiting", reason: repairWait(repair, hosts) }
-          : { kind: "pending" };
+        : missing.has(key)
+          ? { kind: "missing" }
+          : waiting
+            ? { kind: "waiting", reason: repairWait(repair, hosts) }
+            : { kind: "pending" };
     return {
       key,
       linkOnly: review.hosts.find((host) => host.key === key)?.linkOnly ?? true,
