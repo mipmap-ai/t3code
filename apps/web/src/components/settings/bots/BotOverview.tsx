@@ -7,14 +7,13 @@ import {
 import type {
   BotCommand,
   BotFleetWindow,
-  BotRun,
   EnvironmentId,
   ScheduledTask,
   UltraBot,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, PlayIcon, PlusIcon } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { cn } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
@@ -28,6 +27,17 @@ import { ScheduledTaskThreadLink } from "../BotDirectory";
 import { ScheduledRelativeLabel } from "../ScheduledRelativeLabel";
 import { SettingsGroup } from "../SettingsGroup";
 import { BotFleetWindowSelect } from "./BotFleetChart";
+import {
+  applyHistoryResponses,
+  historyCanLoadMore,
+  historyFailures,
+  historyRequests,
+  historySources,
+  mergedHistory,
+  type BotHistoryResponse,
+  type BotHistoryRow,
+  type BotHistoryState,
+} from "./botOverviewHistory.logic";
 import {
   botRunPinOnOpen,
   botRunTarget,
@@ -46,8 +56,6 @@ import {
 } from "./botsFleet.logic";
 import { BotsPane, BotsPaneHeader, BotStatusText } from "./BotsParts";
 import { useLocale } from "gt-react";
-
-type ScopedBotRun = BotRun & { readonly environmentId: EnvironmentId };
 
 /** One logical Bot: why it is in its state, how reliably it runs, and where it is installed. */
 export function BotOverview({
@@ -89,7 +97,9 @@ export function BotOverview({
   const [assignment, setAssignment] = useState("");
   const [pinnedRunTarget, setPinnedRunTarget] = useState<BotRunTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [runs, setRuns] = useState<readonly ScopedBotRun[] | null>(null);
+  const [history, setHistory] = useState<BotHistoryState | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const historyRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
@@ -99,8 +109,12 @@ export function BotOverview({
     gt`Unavailable environment`;
   const writable = installations.filter((entry) => entry.writable);
   const runnable = botRunTargets(installations);
-  const readable = installations.filter((entry) => entry.host?.connected === true);
-  const allEnabled = installations.every((entry) => entry.health.bot.enabled);
+  const historyFrom = historySources(installations);
+  // Read-only peers cannot be paused from here, so they never decide Pause versus Enable.
+  const allEnabled = writable.length > 0 && writable.every((entry) => entry.health.bot.enabled);
+  const reliabilityLoading = installations.some((entry) =>
+    loadingHosts.has(entry.health.environmentId),
+  );
   const running = runningInstallations(health);
   const issues = health.issues.filter(
     (issue) => !(issue.state === "unknown" && loadingHosts.has(issue.environmentId)),
@@ -129,32 +143,25 @@ export function BotOverview({
       );
   };
 
-  const loadHistory = async (offset: number) => {
+  const loadHistory = async (mode: "refresh" | "more" | "retry") => {
     // History is per installation and read only on request, never as part of the Fleet.
-    const targets = offset > 0 ? [row.representative] : readable;
-    setBusy(true);
-    const results = await Promise.all(
-      targets.map(async (entry) => ({
-        environmentId: entry.health.environmentId,
-        result: await command({
-          environmentId: entry.health.environmentId,
-          input: { type: "history", id: entry.health.botId, offset },
-        }),
-      })),
+    const requests = historyRequests(history, historyFrom, mode);
+    const request = ++historyRequest.current;
+    setHistoryBusy(true);
+    const responses = await Promise.all(
+      requests.map(async (entry): Promise<BotHistoryResponse> => {
+        const result = await command({
+          environmentId: entry.source.environmentId,
+          input: { type: "history", id: entry.source.botId, offset: entry.offset },
+        });
+        return result._tag === "Success"
+          ? { ...entry, _tag: "Success", runs: result.value.runs }
+          : { ...entry, _tag: "Failure", error: String(squashAtomCommandFailure(result)) };
+      }),
     );
-    setBusy(false);
-    const next: ScopedBotRun[] = [];
-    let failed = false;
-    for (const { environmentId, result } of results) {
-      if (result._tag === "Failure") {
-        if (!failed) reportError(result);
-        failed = true;
-        continue;
-      }
-      for (const run of result.value.runs) next.push({ ...run, environmentId });
-    }
-    next.sort((left, right) => Date.parse(right.requestedAt) - Date.parse(left.requestedAt));
-    setRuns((current) => (offset > 0 && current ? [...current, ...next] : next));
+    if (request !== historyRequest.current) return;
+    setHistoryBusy(false);
+    setHistory((current) => applyHistoryResponses(current, mode, responses));
   };
 
   const fanOut = async (input: (botId: string) => BotCommand) => {
@@ -186,13 +193,13 @@ export function BotOverview({
     setAssignment("");
     setRunOpen(false);
     setHistoryOpen(true);
-    await loadHistory(0);
+    await loadHistory("refresh");
   };
 
   const toggleHistory = () => {
     const next = !historyOpen;
     setHistoryOpen(next);
-    if (next && runs === null) void loadHistory(0);
+    if (next && history === null) void loadHistory("refresh");
   };
 
   const buckets = timeline
@@ -357,7 +364,7 @@ export function BotOverview({
                 size="xs"
                 variant={historyOpen ? "secondary" : "outline"}
                 aria-expanded={historyOpen}
-                disabled={readable.length === 0}
+                disabled={historyFrom.length === 0 && history === null}
                 onClick={toggleHistory}
               >
                 <T>History</T>
@@ -365,8 +372,12 @@ export function BotOverview({
             </>
           }
         />
-        {decided > 0 ? (
-          <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
+        {reliabilityLoading ? (
+          <p role="status" className="mt-2 flex min-h-7 items-center text-xs text-muted-foreground">
+            <T>Loading run data…</T>
+          </p>
+        ) : decided > 0 ? (
+          <p className="mt-2 flex min-h-7 flex-wrap items-baseline gap-x-2 text-xs text-muted-foreground">
             {health.runs.completionRate !== null ? (
               <span className="text-xl font-semibold tabular-nums text-foreground">
                 {Math.round(health.runs.completionRate * 100)}%
@@ -390,7 +401,9 @@ export function BotOverview({
             )}
           </p>
         )}
-        {buckets.length > 0 ? (
+        {reliabilityLoading ? (
+          <div aria-hidden className="mt-2 h-2.5 rounded-xs bg-border/40" />
+        ) : buckets.length > 0 ? (
           <div
             className="mt-2 flex h-2.5 gap-0.5"
             role="img"
@@ -429,10 +442,15 @@ export function BotOverview({
         ) : null}
         {historyOpen ? (
           <BotRunHistory
-            runs={runs}
-            busy={busy}
-            onRefresh={() => void loadHistory(0)}
-            onMore={(offset) => void loadHistory(offset)}
+            runs={history === null ? null : mergedHistory(history, installations)}
+            failedHosts={historyFailures(history, historyFrom).map((source) => source.label)}
+            showHost={installations.length > 1}
+            busy={historyBusy}
+            canRefresh={historyFrom.length > 0}
+            canLoadMore={history !== null && historyCanLoadMore(history, historyFrom)}
+            onRefresh={() => void loadHistory("refresh")}
+            onRetry={() => void loadHistory("retry")}
+            onMore={() => void loadHistory("more")}
           />
         ) : null}
       </BotsPane>
@@ -718,14 +736,24 @@ function InstallationRow({
 
 function BotRunHistory({
   runs,
+  failedHosts,
+  showHost,
   busy,
+  canRefresh,
+  canLoadMore,
   onRefresh,
+  onRetry,
   onMore,
 }: {
-  readonly runs: readonly ScopedBotRun[] | null;
+  readonly runs: readonly BotHistoryRow[] | null;
+  readonly failedHosts: readonly string[];
+  readonly showHost: boolean;
   readonly busy: boolean;
+  readonly canRefresh: boolean;
+  readonly canLoadMore: boolean;
   readonly onRefresh: () => void;
-  readonly onMore: (offset: number) => void;
+  readonly onRetry: () => void;
+  readonly onMore: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -735,28 +763,42 @@ function BotRunHistory({
         <p className="text-xs font-medium text-foreground">
           <T>Run history</T>
         </p>
-        <Button size="xs" variant="ghost" disabled={busy} onClick={onRefresh}>
+        <Button size="xs" variant="ghost" disabled={busy || !canRefresh} onClick={onRefresh}>
           <T>Refresh</T>
         </Button>
       </div>
+      {failedHosts.length > 0 ? (
+        <p
+          role="alert"
+          className="flex flex-wrap items-center gap-2 text-xs text-warning-foreground"
+        >
+          {gt`Couldn't load run history from ${{ hosts: failedHosts.join(", ") }}.`}
+          <InlineButton tone="muted" disabled={busy} onClick={onRetry}>
+            <T>Retry</T>
+          </InlineButton>
+        </p>
+      ) : null}
       {runs === null ? (
         <p className="text-xs text-muted-foreground" role="status">
           <T>Loading run history…</T>
         </p>
       ) : runs.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          <T>No runs yet.</T>
-        </p>
+        failedHosts.length > 0 ? null : (
+          <p className="text-xs text-muted-foreground">
+            <T>No runs yet.</T>
+          </p>
+        )
       ) : (
         <div className="divide-y divide-border/60">
           {runs.map((run) => (
             <div
               className="space-y-1 py-2 text-xs first:pt-0 last:pb-0"
-              key={`${run.environmentId}:${run.messageId}`}
+              key={`${run.environmentId}:${run.botId}:${run.messageId}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-muted-foreground">
-                  {new Date(run.requestedAt).toLocaleString()} · {run.triggerName ?? gt`Manual`} ·{" "}
+                  {new Date(run.requestedAt).toLocaleString()} · {showHost ? `${run.label} · ` : ""}
+                  {run.triggerName ?? gt`Manual`} ·{" "}
                   {run.timedOut
                     ? gt`Timed out`
                     : run.status
@@ -781,8 +823,8 @@ function BotRunHistory({
           ))}
         </div>
       )}
-      {runs && runs.length > 0 && runs.length % 50 === 0 ? (
-        <Button size="xs" variant="outline" disabled={busy} onClick={() => onMore(runs.length)}>
+      {canLoadMore ? (
+        <Button size="xs" variant="outline" disabled={busy} onClick={onMore}>
           <T>Load more</T>
         </Button>
       ) : null}
