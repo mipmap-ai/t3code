@@ -45,10 +45,36 @@ const definition = (id: string) => ({
   cloudMode: "any",
 });
 
+const task = (id: string, botId: string, overrides: Record<string, unknown> = {}) => ({
+  botId,
+  id,
+  title: id,
+  prompt: "Look around",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 3_600_000 },
+  projectId: "project",
+  threadId: null,
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: "codex", model: "gpt-test" },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: AT,
+  updatedAt: AT,
+  nextRunAt: AT,
+  lastRunAt: null,
+  lastRunStatus: "never",
+  lastRunError: null,
+  runCount: 0,
+  ...overrides,
+});
+
 /** A `scheduledTasks.subscribe` value as a host sends it, decoded through the wire schema. */
 const catalog = (
   bots: readonly { id: string; logicalBotId?: string; revision?: number }[],
   features?: { fleetVersion?: number; configPatchVersion?: number },
+  tasks: readonly ReturnType<typeof task>[] = [],
 ) =>
   decodeCatalog({
     bots: bots.map((bot) => definition(bot.id)),
@@ -63,7 +89,7 @@ const catalog = (
           })),
           botFeatures: { skills: true, cloud: true, ...features },
         }),
-    tasks: [],
+    tasks,
   });
 
 const fleetRead = (
@@ -206,12 +232,12 @@ it("decodes per-trigger evidence, and falls back to the per-Bot slots without it
   const older = fleetRead(["scout"], 1, 1, slots);
   expect(older.bots[0]).not.toHaveProperty("latestByTrigger");
 
-  const health = (read: ReturnType<typeof fleetRead>) =>
+  const health = (read: ReturnType<typeof fleetRead>, tasks = [task("hourly", "scout")]) =>
     buildBotFleet(
       [
         source({
           environmentId: mini,
-          catalog: AsyncResult.success(catalog([{ id: "scout" }], { fleetVersion: 1 })),
+          catalog: AsyncResult.success(catalog([{ id: "scout" }], { fleetVersion: 1 }, tasks)),
           fleet: AsyncResult.success(read),
         }),
       ],
@@ -222,6 +248,9 @@ it("decodes per-trigger evidence, and falls back to the per-Bot slots without it
     state: "degraded",
     issues: [{ cause: "run_failed", taskId: "hourly", detail: "failed" }],
   });
+  // The trigger was deleted or disabled since it failed.
+  expect(health(older, [])).toMatchObject({ state: "healthy", issues: [] });
+  expect(health(older, [task("hourly", "scout", { enabled: false })]).state).toBe("healthy");
 });
 
 it("treats lost, refused and unseen hosts as unknown, and unusable reads as gaps", () => {
@@ -272,6 +301,21 @@ it("treats lost, refused and unseen hosts as unknown, and unusable reads as gaps
     query,
   );
   expect(mismatch.bots[0]!.runs.gaps).toEqual(["unavailable"]);
+
+  // A failed refresh keeps its last answer, which no longer counts; a refresh in flight still does.
+  const refresh = (fleet: BotFleetSource["fleet"]) =>
+    buildBotFleet(
+      [source({ environmentId: mini, catalog: AsyncResult.success(withFleet), fleet })],
+      query,
+    ).bots[0]!.runs;
+  const read = fleetRead(["scout"], 1);
+  const done = AsyncResult.success(read);
+  const lost = AsyncResult.failure(Cause.fail("timeout"), { previousSuccess: Option.some(done) });
+  expect(refresh(lost)).toMatchObject({ completed: 0, gaps: ["unavailable"], complete: false });
+  expect(refresh(AsyncResult.success(read, { waiting: true }))).toMatchObject({
+    completed: 1,
+    complete: true,
+  });
 });
 
 it("asks each host for one bounded Fleet read, only when it serves one", () => {
@@ -302,6 +346,15 @@ it("asks each host for one bounded Fleet read, only when it serves one", () => {
   });
   const view = registry.get(atoms(key));
   registry.get(atoms(key));
+  registry.get(
+    atoms(
+      botFleetKey({
+        environments: [{ environmentId: mini, connected: false }],
+        window: "7d",
+        timeZone: "UTC",
+      }),
+    ),
+  );
 
   expect(asked).toEqual([[mini, { version: 1, window: "24h", timeZone: "UTC" }]]);
   expect(view.bots[0]!.runs).toMatchObject({ completed: 2, gaps: ["unsupported"] });

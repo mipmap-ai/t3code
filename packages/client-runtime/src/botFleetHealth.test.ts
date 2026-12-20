@@ -664,6 +664,43 @@ it("reads each trigger's own latest outcome when the host reports it", () => {
   expect(mirrored).toMatchObject({ state: "healthy", issues: [] });
 });
 
+it("ignores run problems from deleted, disabled or spent triggers", () => {
+  const triggers = [
+    trigger("off", { enabled: false }),
+    trigger("once", { schedule: { type: "once", runAt: ago(10) }, nextRunAt: null }),
+  ];
+  const health = (slots: Record<string, unknown>) =>
+    evaluate(
+      [install(mini, bot("local"), { triggers })],
+      [[mini, live(fleet([row("local", slots)]))]],
+    ).bots[0]!;
+  const failed = (executionId: string, triggerId: string | null) =>
+    evidence(executionId, "failed", 10, { triggerId });
+
+  const perTrigger = health({
+    latestByTrigger: [
+      failed("a1", "gone"),
+      failed("b1", "off"),
+      failed("c1", "once"),
+      failed("d1", null),
+    ],
+  });
+  expect(perTrigger.issues.map((entry) => [entry.taskId, entry.detail])).toEqual([
+    [null, "failed"],
+  ]);
+  // Hosts without per-trigger data filter the per-Bot slot the same way.
+  expect(health({ lastProblem: failed("a2", "gone") })).toMatchObject({ state: "healthy" });
+  expect(health({ lastProblem: failed("b2", "off") })).toMatchObject({ state: "healthy" });
+  const spent = failed("c2", "once");
+  for (const slots of [{ lastProblem: spent }, { lastProblem: spent, latestByTrigger: [spent] }]) {
+    expect(health(slots)).toMatchObject({
+      state: "healthy",
+      issues: [],
+      evidence: { lastProblem: { triggerId: "once", outcome: "failed" } },
+    });
+  }
+});
+
 it("keeps dispatch failures from the live catalog apart from run problems", () => {
   const result = evaluate(
     [

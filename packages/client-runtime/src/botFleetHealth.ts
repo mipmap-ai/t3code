@@ -428,8 +428,15 @@ function evaluateLogicalBot(
   for (const at of live) {
     if (!at.installation.bot.enabled) continue;
     const row = at.row!;
+    // Keep historical failures visible in evidence even when the job is no longer required.
+    const current = (triggerId: string | null) =>
+      triggerId === null ||
+      (at.installation.triggers ?? []).some(
+        (task) => task.id === triggerId && isRequired(at.installation, task),
+      );
     const problems = (row.latestByTrigger ?? [row.lastProblem]).filter(
-      (entry): entry is BotFleetRunEvidence => entry !== null && FAILED_OUTCOMES.has(entry.outcome),
+      (entry): entry is BotFleetRunEvidence =>
+        entry !== null && FAILED_OUTCOMES.has(entry.outcome) && current(entry.triggerId),
     );
     for (const problem of problems) {
       const shared = sharedJob(at, problem.triggerId);

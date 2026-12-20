@@ -146,8 +146,9 @@ export function buildBotFleet(
     const catalog = Option.getOrUndefined(AsyncResult.value(source.catalog));
     const reach = reachOf(source);
     const input = botFleetReadInput(catalog, query);
+    // A failed refresh keeps its previous value, but that read no longer answers this window.
     const read =
-      source.fleet === null ? undefined : Option.getOrUndefined(AsyncResult.value(source.fleet));
+      source.fleet !== null && AsyncResult.isSuccess(source.fleet) ? source.fleet.value : undefined;
     observations.set(source.environmentId, {
       reach,
       fleet:
@@ -197,7 +198,9 @@ export function createBotFleetAtoms(server: BotFleetAtomSources) {
           environmentId,
           connected,
           catalog,
-          fleet: input === null ? null : get(server.botsFleet({ environmentId, input })),
+          // A disconnected host is stale and never counted, so it needs no Fleet subscription.
+          fleet:
+            input === null || !connected ? null : get(server.botsFleet({ environmentId, input })),
           canPatch: get(server.patchBotConfig.permissionAtom(environmentId)),
         };
       });
