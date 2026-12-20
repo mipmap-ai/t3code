@@ -681,10 +681,9 @@ function repairPatchFor(repair: BotLinkRepair, patch: BotConfigurationPatch | un
 }
 
 /**
- * Sends a ready review's patches, then its link repairs once all applied. Retry with the same review
- * and the progress it returned (another review's progress is ignored): applied steps are never
- * resent, unanswered ones resend unchanged, and hosts no longer reachable or permitted are skipped.
- * A conflict, rejection or link drift stops all sends.
+ * Retry with the same review and progress to preserve unanswered operations. Conflicts,
+ * rejections, link drift and missing destinations stop sends before other hosts can change.
+ * Link repairs wait until all primary patches have applied.
  */
 export async function saveBotConfiguration(
   review: BotConfigurationReview,
@@ -797,7 +796,19 @@ async function saveOnce(
   };
 
   if (!review.ready) return progress([]);
-  const drift = membershipDrift(review, live);
+  // An unanswered patch or repair whose installation left the live hosts cannot be sent or proven
+  // done. Its retry stays, so this review resumes if the same installation comes back.
+  const unanswered = [
+    ...settleBotConfiguration(review, results).retry.map((patch) =>
+      installationKey(patch.environmentId, patch.input.botId),
+    ),
+    ...review.deferred
+      .map(repairKey)
+      .filter((key) => !done.has(key) && repairResult(key) === undefined),
+  ];
+  const drift = [
+    ...new Set([...membershipDrift(review, live), ...unanswered.filter((key) => !live.has(key))]),
+  ];
   if (drift.length > 0 || progress([]).needsReview.length > 0) return progress(drift);
 
   await sendAll(settleBotConfiguration(review, results).retry);

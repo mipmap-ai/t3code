@@ -19,9 +19,11 @@ import {
   botFieldLabel,
   botFieldValueText,
   botReviewIssueText,
+  botSavePause,
   botSaveStates,
   botSaveStateText,
   botScopeIssueText,
+  deferredBotHostKeys,
   freezeBotReview,
   isBotReviewOutdated,
   rebaseBotConfigurationDraft,
@@ -88,18 +90,12 @@ export function BotConfigureReviewScreen() {
   // The Settings scope narrowed or the Bot went away after review; its writes wait until it is back.
   const unseen = unseenBotReviewHosts(review, progress, hosts);
   const states = progress === null ? null : botSaveStates(review, progress);
-  const needsReview = (progress?.needsReview.length ?? 0) > 0;
+  const pause = botSavePause(progress);
+  const needsReview = pause === "review";
   // Values or links moved since editing began; only a fresh plan from current values can be sent.
   const drifted = progress === null && review.issues.some((issue) => issue.kind === "drift");
   const hostOf = (key: string) => hosts.find((host) => botHostKey(host) === key);
-  const deferredKeys = new Set(
-    review.deferred.map(
-      (repair) =>
-        review.hosts.find(
-          (host) => host.environmentId === repair.environmentId && host.botId === repair.botId,
-        )?.key,
-    ),
-  );
+  const deferredKeys = deferredBotHostKeys(review, progress);
   const canSend =
     review.ready &&
     review.hosts.length > 0 &&
@@ -195,14 +191,23 @@ export function BotConfigureReviewScreen() {
                 ? m(msg`${{ host: labelOf(host.key) }} · outside your selection`)
                 : labelOf(host.key)
             }
-            {...(host.linkOnly
-              ? { footer: m(msg("Link only. The value stays the same.")) }
-              : deferredKeys.has(host.key)
-                ? {
-                    footer: m(
-                      msg("Offline. Its link ends when it reconnects; it keeps its value."),
-                    ),
-                  }
+            {...(deferredKeys.has(host.key)
+              ? {
+                  footer:
+                    progress === null
+                      ? m(
+                          msg(
+                            "Offline. Its value stays the same. After you save, tap Retry once it reconnects to end its link.",
+                          ),
+                        )
+                      : m(
+                          msg(
+                            "Offline. Its value stays the same. Tap Retry once it reconnects to end its link.",
+                          ),
+                        ),
+                }
+              : host.linkOnly
+                ? { footer: m(msg("Link only. The value stays the same.")) }
                 : {})}
           >
             {host.values.map(({ field, from, to }) => (
@@ -246,7 +251,13 @@ export function BotConfigureReviewScreen() {
             ),
           )}
         </Note>
-      ) : progress !== null ? (
+      ) : pause === "waiting" ? (
+        <Note>
+          {m(
+            msg`Everything else is saved. ${{ hosts: list([...deferredKeys].map(labelOf)) }} is offline, so its link has not ended yet. Tap Retry once it reconnects.`,
+          )}
+        </Note>
+      ) : pause === "interrupted" ? (
         <Note>
           {m(
             msg("Save interrupted. Only the unsaved steps will be retried; your changes are kept."),

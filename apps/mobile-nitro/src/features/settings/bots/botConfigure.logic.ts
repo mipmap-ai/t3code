@@ -357,13 +357,43 @@ export type BotHostSaveState =
       readonly message: string;
     };
 
+/**
+ * Installations whose link repair is still owed because they were offline: what the save has left
+ * once it has run, otherwise everything the review defers.
+ */
+export function deferredBotHostKeys(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress | null,
+): ReadonlySet<string> {
+  return new Set(
+    (progress?.deferred ?? review.deferred).map((repair) =>
+      installationKey(repair.environmentId, repair.botId),
+    ),
+  );
+}
+
+/**
+ * Why an unfinished save stopped. `waiting` means every sent step was answered and only offline
+ * link repairs remain; `interrupted` means a patch, or a link repair whose reply was lost, is
+ * still unanswered.
+ */
+export type BotSavePause = "review" | "interrupted" | "waiting";
+
+export function botSavePause(progress: BotConfigurationProgress | null): BotSavePause | null {
+  if (progress === null || progress.complete) return null;
+  if (progress.needsReview.length > 0) return "review";
+  if (progress.retry.length > 0 || progress.deferred.length === 0) return "interrupted";
+  return "waiting";
+}
+
 /** Where each reviewed installation stands after a save attempt. */
 export function botSaveStates(
   review: BotConfigurationReview,
   progress: BotConfigurationProgress,
 ): ReadonlyMap<string, BotHostSaveState> {
-  const deferred = new Set(
-    progress.deferred.map((repair) => installationKey(repair.environmentId, repair.botId)),
+  const deferred = deferredBotHostKeys(review, progress);
+  const unanswered = new Set(
+    progress.retry.map((patch) => installationKey(patch.environmentId, patch.input.botId)),
   );
   const states = new Map<string, BotHostSaveState>();
   for (const { key } of review.hosts) {
@@ -373,7 +403,7 @@ export function botSaveStates(
     else if (result?.status === "rejected")
       states.set(key, { kind: "rejected", reason: result.reason, message: result.message });
     else if (progress.needsReview.includes(key)) states.set(key, { kind: "moved" });
-    else if (deferred.has(key)) states.set(key, { kind: "link-pending" });
+    else if (deferred.has(key) && !unanswered.has(key)) states.set(key, { kind: "link-pending" });
     else states.set(key, { kind: "waiting" });
   }
   for (const key of progress.needsReview) if (!states.has(key)) states.set(key, { kind: "moved" });
@@ -604,7 +634,7 @@ export function botSaveStateText(state: BotHostSaveState, resolve: MessageResolv
       return resolve(msg({ context: "Bot configuration save state" })`Not saved yet`);
     case "link-pending":
       return resolve(
-        msg({ context: "Bot configuration save state" })`Link ends when it reconnects`,
+        msg({ context: "Bot configuration save state" })`Offline · retry after it reconnects`,
       );
     case "conflict":
       return resolve(msg({ context: "Bot configuration save state" })`Changed elsewhere`);

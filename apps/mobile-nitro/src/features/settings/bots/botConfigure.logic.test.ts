@@ -27,9 +27,11 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
   botFieldImpact,
   botFieldScopes,
+  botSavePause,
   botSaveStates,
   commonBotModels,
   defaultBotFieldScope,
+  deferredBotHostKeys,
   enabledBotEnvironments,
   fitBotModelOptions,
   freezeBotReview,
@@ -338,6 +340,79 @@ describe("review and save", () => {
     ).toBe("complete");
     expect(retried).toEqual([first.find(({ environmentId }) => environmentId === envB)]);
     expect(readBotConfigureSession(id)).toBeNull();
+  });
+
+  it("tells an offline link repair apart from one whose reply was lost", async () => {
+    const id = "logical-deferred";
+    const offline = [
+      host(envA, { links: { instructions: "g1" } }),
+      host(envB),
+      host(envC, { links: { instructions: "g1" }, status: "offline" }),
+    ];
+    const draft = editBotField(
+      createBotConfigurationDraft(offline, [key(envA), key(envB)]),
+      "instructions",
+      "Triage",
+      "once",
+    );
+    const frozen = freezeBotReview(draft, offline, counter());
+    // The offline host is link-only, and the review must still call it out as deferred.
+    expect(frozen.review.hosts.find((entry) => entry.key === key(envC))).toMatchObject({
+      linkOnly: true,
+    });
+    expect([...deferredBotHostKeys(frozen.review, null)]).toEqual([key(envC)]);
+    setBotConfigureSession(id, { draft, frozen, progress: null, saving: false, failure: null });
+
+    const sent: BotConfigurationPatch[] = [];
+    await runBotConfigureSave(
+      id,
+      offline,
+      async (patch) => {
+        sent.push(patch);
+        return applied(patch);
+      },
+      counter(),
+      String,
+      false,
+    );
+    expect(sent.map(({ environmentId }) => environmentId)).toEqual([envA, envB]);
+    const waiting = readBotConfigureSession(id)!.progress!;
+    expect(botSavePause(waiting)).toBe("waiting");
+    expect(botSaveStates(frozen.review, waiting).get(key(envC))).toEqual({ kind: "link-pending" });
+
+    const back = [offline[0]!, offline[1]!, host(envC, { links: { instructions: "g1" } })];
+    sent.length = 0;
+    await runBotConfigureSave(
+      id,
+      back,
+      async (patch) => {
+        sent.push(patch);
+        throw new Error("timeout");
+      },
+      counter(),
+      String,
+      false,
+    );
+    const lost = readBotConfigureSession(id)!.progress!;
+    expect(botSavePause(lost)).toBe("interrupted");
+    expect(botSaveStates(frozen.review, lost).get(key(envC))).toEqual({ kind: "waiting" });
+    expect([...deferredBotHostKeys(frozen.review, lost)]).toEqual([key(envC)]);
+
+    const resent: BotConfigurationPatch[] = [];
+    expect(
+      await runBotConfigureSave(
+        id,
+        back,
+        async (patch) => {
+          resent.push(patch);
+          return applied(patch);
+        },
+        counter(),
+        String,
+        false,
+      ),
+    ).toBe("complete");
+    expect(resent).toEqual(sent);
   });
 
   it("sends nothing while a hidden link member blocks the edit, or while a save runs", async () => {

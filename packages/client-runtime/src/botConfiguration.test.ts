@@ -803,14 +803,14 @@ describe("saving", () => {
     expect(second).toMatchObject({ complete: false, needsReview: [key(envA)] });
   });
 
-  it("skips destinations no longer reachable, permitted or the reviewed installation", async () => {
+  it("skips present destinations no longer reachable or permitted", async () => {
     const hosts = [host(envA), host(envB), host(envC), host(envD)];
     const review = editAll(hosts);
     const server = fakeHosts(hosts);
     const live = [
       host(envA, { status: "denied" }),
       host(envB, { configPatchVersion: 0 }),
-      host(envC, { bot: { id: "replacement" } }),
+      host(envC, { status: "stale" }),
       host(envD, { status: "offline" }),
     ];
 
@@ -822,6 +822,70 @@ describe("saving", () => {
     const back = await saveBotConfiguration(review, hosts, server.send, repairIds(), progress);
     expect(back.complete).toBe(true);
     expect(server.sent).toEqual(review.patches);
+  });
+
+  it("sends nothing while a reviewed installation is replaced, and resumes if it returns", async () => {
+    const hosts = [host(envA), host(envB)];
+    const review = editAll(hosts);
+    const server = fakeHosts(hosts);
+    const replaced = [hosts[0]!, host(envB, { bot: { id: "replacement" } })];
+
+    const held = await saveBotConfiguration(review, replaced, server.send, repairIds());
+    expect(server.send).not.toHaveBeenCalled();
+    expect(held).toMatchObject({ complete: false, applied: [], needsReview: [key(envB)] });
+    expect(held.retry).toEqual(review.patches);
+
+    const back = await saveBotConfiguration(review, hosts, server.send, repairIds(), held);
+    expect(back).toMatchObject({ complete: true, needsReview: [] });
+    expect(server.sent).toEqual(review.patches);
+  });
+
+  it("holds every send while an unlinked target is gone after a lost reply", async () => {
+    const hosts = [host(envA), host(envB), host(envC)];
+    const review = editAll(hosts);
+    const server = fakeHosts(hosts);
+    server.lose(envB);
+
+    const first = await saveBotConfiguration(
+      review,
+      [hosts[0]!, hosts[1]!, host(envC, { status: "offline" })],
+      server.send,
+      repairIds(),
+    );
+    expect(first).toMatchObject({ applied: [key(envA)], needsReview: [] });
+    expect(first.retry).toEqual(review.patches.slice(1));
+
+    const applied = server.live()[0]!;
+    const held = await saveBotConfiguration(
+      review,
+      [applied, hosts[2]!],
+      server.send,
+      repairIds(),
+      first,
+    );
+    expect(server.send).toHaveBeenCalledTimes(2);
+    expect(held).toMatchObject({
+      complete: false,
+      applied: [key(envA)],
+      needsReview: [key(envB)],
+    });
+    expect(held.retry).toEqual(review.patches.slice(1));
+
+    // The client has not seen B's new revision; the same operation answers with its receipt.
+    const back = await saveBotConfiguration(
+      review,
+      [applied, ...hosts.slice(1)],
+      server.send,
+      repairIds(),
+      held,
+    );
+    expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+      "op-1",
+      "op-2",
+      "op-2",
+      "op-3",
+    ]);
+    expect(back).toMatchObject({ complete: true, needsReview: [], retry: [] });
   });
 
   it("never sends a patch the review did not cover", async () => {
@@ -980,6 +1044,39 @@ describe("saving", () => {
 
       await saveBotConfiguration(review, server.live(), server.send, repair, third);
       expect(server.send).toHaveBeenCalledTimes(3);
+    });
+
+    it("holds a repair whose host is gone and resends the same repair once it returns", async () => {
+      const { hosts, review, server } = setup();
+      const repair = repairIds();
+      const first = await saveBotConfiguration(review, hosts, server.send, repair);
+      server.lose(envC);
+      const applied = server.live()[0]!;
+      const back = [applied, online()];
+      const lost = await saveBotConfiguration(review, back, server.send, repair, first);
+      expect(lost.retry.map(({ input }) => input.operationId)).toEqual(["repair-1"]);
+
+      const held = await saveBotConfiguration(review, [applied], server.send, repair, lost);
+      expect(server.send).toHaveBeenCalledTimes(2);
+      expect(held).toMatchObject({
+        complete: false,
+        applied: [key(envA)],
+        needsReview: [key(envC)],
+        deferred: review.deferred,
+      });
+      expect(held.retry).toEqual(lost.retry);
+
+      const resumed = await saveBotConfiguration(review, back, server.send, repair, held);
+      expect(server.sent.map(({ input }) => input.operationId)).toEqual([
+        "op-1",
+        "repair-1",
+        "repair-1",
+      ]);
+      expect(resumed).toMatchObject({
+        complete: true,
+        applied: [key(envA), key(envC)],
+        needsReview: [],
+      });
     });
 
     it("counts a repair done without sending when the host already left the group", async () => {
