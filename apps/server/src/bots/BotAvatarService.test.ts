@@ -222,11 +222,20 @@ it("only treats explicit requests and scoped visual revisions as avatar designs"
   expect(avatarBrief("update your avatar")).toBe("");
   expect(avatarBrief("make him blue")).toBeUndefined();
   expect(avatarBrief("no, make him blue", "a slug")).toContain("a slug");
+  expect(
+    avatarBrief(
+      "hmm. not feelin g it give me new ones diesnt really look. like a crab",
+      "i want a crab who loves skiing",
+    ),
+  ).toContain("i want a crab who loves skiing");
+  expect(avatarBrief("try again", "a slug")).toBe("a slug\nRevision: try again");
+  expect(avatarBrief("can you make it more cartoonish?", "a slug")).toContain("a slug");
   for (const text of [
     "run now",
     "No, how much space is free?",
     "How do I update your avatar?",
     "what does your avatar look like?",
+    "thanks",
   ]) {
     expect(avatarBrief(text, "a slug")).toBeUndefined();
   }

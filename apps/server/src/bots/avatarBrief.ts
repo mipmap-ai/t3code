@@ -10,12 +10,27 @@ export function avatarBrief(text: string, draft?: string): string | undefined {
       .replace(/^(?:to be|to look like|to|as|of|into|you are|u are|you're)\s+/iu, "")
       .trim();
   }
+  if (draft && isAvatarDraftRevision(input)) {
+    const base = draft.split("\nRevision: ")[0]!.trim();
+    const combined = `${draft}\nRevision: ${input}`;
+    if (combined.length <= 512) return combined;
+    const latest = `${base}\nRevision: ${input}`;
+    return latest.length <= 512 ? latest : input;
+  }
+  return undefined;
+}
+
+function isAvatarDraftRevision(input: string): boolean {
+  const isQuestion = input.endsWith("?");
   if (
-    draft &&
-    /^(?:(?:oh )?(?:actually|instead|no)[, ]+)?(?:make (?:it|him|her|them|the avatar) |give (?:it|him|her|them) |try (?:a|an) |i want (?:a|an) )/iu.test(
+    isQuestion &&
+    !/^(?:please\s+)?(?:can|could|would) you\s+(?:make|give|try|regenerate|redo|change|add|remove)\b/iu.test(
       input,
     )
-  )
-    return draft + "\nRevision: " + input;
-  return undefined;
+  ) {
+    return false;
+  }
+  return /\b(?:new ones?|try again|another (?:set|batch|try|round|go)|different (?:ones?|options?|designs?|style)|more options?|regenerate|redo|start over|none of (?:these|them)|not feelin\s*g? (?:it|these|them)|don'?t like (?:it|these|them)|make (?:it|him|her|them|the avatar)\b|give (?:it|him|her|them|me)\b|try (?:a|an|more|less)\b|i want (?:a|an|it|more|less)\b|(?:doesn'?t|does not|dont|don'?t)\s+(?:really\s+)?look\b|looks? (?:too|more|less|like)\b|change (?:the|its|his|her)\b|add\s+\w+|remove (?:the|its)\b|more [a-z]+|less [a-z]+|instead\b)/iu.test(
+    input,
+  );
 }

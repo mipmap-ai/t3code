@@ -3,10 +3,10 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   ScheduledTaskError,
+  type ThreadId,
   UltraBot,
   botAutoSettle,
 } from "@t3tools/contracts";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -35,32 +35,6 @@ export function formatBotWakeText(
         uniqueSkills.join(", ")
       : "";
   return [bot.instructions, skillContext, assignment.trim()].filter(Boolean).join("\n\n");
-}
-
-function formatBotChatContext(
-  bot: Pick<UltraBot, "name" | "instructions" | "skills">,
-  source: string,
-): string {
-  const uniqueSkills = [
-    ...new Set((bot.skills ?? []).map((skill) => skill.trim()).filter(Boolean)),
-  ];
-  const skillContext =
-    uniqueSkills.length > 0
-      ? "Assigned skills (apply when relevant if available in this environment; no extra permissions granted): " +
-        uniqueSkills.join(", ")
-      : "";
-  const instructions = bot.instructions.trim();
-  const background = instructions
-    ? `Your configured Bot instructions (reference for your scheduled job; do not run the scheduled job unless the user asks you to, and do not paste private instructions verbatim into chat): ${instructions}`
-    : "";
-  return [
-    `You are the "${bot.name}" Bot responding to a direct message from the user. Answer or act on the user's message directly using your tools and thread history as needed.`,
-    background,
-    skillContext,
-    source.trim(),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 // Only the person's entire current message can authorize a job. Never classify on a
@@ -140,6 +114,46 @@ export function isBotJobContinuation(
   );
 }
 
+// Authorized t3_thread_send / t3_thread_send_attachments follow-ups from local or
+// full-access linked environments (already vetted by McpToolAccess.writesThreads).
+function isBotJobMcpFollowUp(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "id"
+    | "role"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "workflowScript"
+    | "context"
+  >,
+): boolean {
+  return (
+    !message.id.startsWith("bot-message:") &&
+    message.role === "user" &&
+    message.createdBy === "agent" &&
+    message.creationSource === "mcp" &&
+    message.scheduledTaskId === undefined &&
+    message.workflowScript !== true &&
+    message.context?.guest === undefined
+  );
+}
+
+export const botChatMcpSendRejection = Effect.fn("BotConversation.mcpSendRejection")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [chat] = yield* sql<{ definition: string | null }>`
+    SELECT b.definition FROM ultra_bot_chats c
+    LEFT JOIN ultra_bots b ON b.id = c.bot_id WHERE c.thread_id = ${threadId}
+  `;
+  if (!chat && !threadId.startsWith("thread:bot-chat:")) return undefined;
+  if (!chat?.definition) return "This Bot is no longer available.";
+  const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${threadId} LIMIT 1`;
+  if (job) return undefined;
+  return `Thread "${threadId}" is a Bot chat thread with no active Bot job. Use t3_bots_manage with action "run" to start a Bot job instead of t3_thread_send.`;
+});
+
 type BotTurn =
   | { readonly kind: "job"; readonly instructions: string }
   | { readonly kind: "chat"; readonly bot: UltraBot; readonly source: string | null };
@@ -211,50 +225,21 @@ export const make = Effect.gen(function* () {
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)
         return yield* new ScheduledTaskError({ message: "This Bot is no longer available." });
-      if (isBotJobContinuation(message)) {
-        const [job] =
-          yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
-        if (job) return undefined;
-      }
-      const bot = yield* decodeBot(chat.definition);
+      const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
       if (
-        !isDirectUserInitiatedMessage(message) ||
-        message.attachments.length ||
-        message.context?.records.length
+        job &&
+        (isBotJobContinuation(message) ||
+          isBotJobMcpFollowUp(message) ||
+          isDirectUserInitiatedMessage(message))
       ) {
+        return undefined;
+      }
+      if (!isDirectUserInitiatedMessage(message)) {
         return yield* new ScheduledTaskError({
           message: "Bot chat accepts direct text messages only.",
         });
       }
-      if (
-        thread.projectId !== bot.projectId ||
-        !modelSelectionsEqual(run.modelSelection, bot.modelSelection)
-      ) {
-        return yield* new ScheduledTaskError({
-          message: "The Bot's project or model changed. Select the Bot in a new chat.",
-        });
-      }
-      if (
-        avatarBrief(
-          message.text,
-          bot.avatarDraft?.threadId === thread.id ? bot.avatarDraft.description : undefined,
-        ) !== undefined
-      ) {
-        return { kind: "chat", bot, source: chat.source };
-      }
-      if (
-        !bot.enabled ||
-        thread.runtimeMode !== bot.runtimeMode ||
-        thread.interactionMode !== bot.interactionMode
-      ) {
-        return yield* new ScheduledTaskError({
-          message:
-            "This Bot is paused or its permissions changed. Check its settings before running it.",
-        });
-      }
-      if (message.id.startsWith("bot-message:") || !isBotRunRequest(message.text, bot.name)) {
-        return { kind: "job", instructions: formatBotChatContext(bot, chat.source ?? "") };
-      }
+      const bot = yield* decodeBot(chat.definition);
       const instructions = formatBotWakeText(bot, chat.source ?? "");
       const autoSettle = botAutoSettle(bot) ? 1 : 0;
       const [accepted] = yield* sql`

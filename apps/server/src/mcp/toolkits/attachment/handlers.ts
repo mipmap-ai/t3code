@@ -1,7 +1,10 @@
 import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
+import { botChatMcpSendRejection } from "../../../bots/BotConversation.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
@@ -42,6 +45,7 @@ export const layer = McpToolAccess.toLayer(
   Effect.gen(function* () {
     const assetSigner = yield* AssetSigner.AssetSigner;
     const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+    const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     return {
       // A pending upload belongs to its caller until a send claims it, so
       // linked callers may stage the uploads their own sends need.
@@ -94,6 +98,18 @@ export const layer = McpToolAccess.toLayer(
                 : undefined,
             );
             yield* assertSendableThread(projection.thread, caller?.id);
+            if (Option.isSome(sql)) {
+              const botRejection = yield* botChatMcpSendRejection(
+                sql.value,
+                projection.thread.id,
+              ).pipe(Effect.mapError(unavailable));
+              if (botRejection !== undefined) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "thread_not_sendable",
+                  message: botRejection,
+                });
+              }
+            }
             if (projection.thread.archivedAt !== null)
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",

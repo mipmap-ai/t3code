@@ -96,6 +96,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 const decodeAdmittedModelSelection = Schema.decodeUnknownEffect(ModelSelection);
 import * as Stream from "effect/Stream";
@@ -140,6 +141,7 @@ import {
   botGrantDenial,
   canManageTrigger,
 } from "../scheduledTasks/UltraBots.ts";
+import { botChatMcpSendRejection } from "../bots/BotConversation.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -1604,6 +1606,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -4261,6 +4264,19 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       yield* assertSendableThread(target.thread, parent?.thread.id);
+      if (Option.isSome(sql)) {
+        const botRejection = yield* botChatMcpSendRejection(sql.value, target.thread.id).pipe(
+          Effect.mapError((error) =>
+            failure(
+              "orchestration_error",
+              `Unable to inspect Bot chat state: ${errorMessage(error)}`,
+            ),
+          ),
+        );
+        if (botRejection !== undefined) {
+          return yield* failure("thread_not_sendable", botRejection);
+        }
+      }
 
       const mode = input.mode ?? "auto";
       let admittedModelSelection: ModelSelection | undefined;

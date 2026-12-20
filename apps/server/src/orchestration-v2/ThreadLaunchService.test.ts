@@ -3554,7 +3554,7 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
 });
 
 it.live(
-  "routes direct user Bot messages to the Bot agent and allows mid-flight steering while keeping private context out of chat",
+  "delivers direct user messages and follow-ups in a Bot thread straight to the agent session",
   () =>
     Effect.gen(function* () {
       const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -3571,7 +3571,7 @@ it.live(
         ],
         generateBotReply: ({ prompt }) => {
           prompts.push(prompt);
-          return Effect.succeed({ answer: "Should not be called for direct user messages." });
+          return Effect.succeed({ answer: "Should not be called." });
         },
       });
       const scheduler = ScheduledTasks.layer.pipe(
@@ -3605,11 +3605,11 @@ it.live(
         } as const;
         yield* tasks.botCommand({ type: "save", create: true, bot });
         const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
-        const question = "Why did build 59 fail?";
+        const first = "update your avatar i want a crab who loves skiing";
         const { threadId } = yield* tasks.botCommand({
           type: "message",
           id: bot.id,
-          text: question,
+          text: first,
           source: {
             id: "other-thread",
             environmentId: EnvironmentId.make("source-host"),
@@ -3642,49 +3642,42 @@ it.live(
             createdBy: "user",
             creationSource: "mobile",
           });
+        yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+        const followUp = "hmm. not feeling it give me new ones doesnt really look like a crab";
+        const waiting = yield* send("follow-up", followUp, "queue");
+        assert.equal(waiting.delivery, "queued");
         yield* Deferred.succeed(finishJob, undefined);
         const initial = yield* settled(1);
         assert.equal(initial.runs[0]?.status, "completed");
-        assert.isTrue(
-          initial.turnItems.some(
-            (item) => item.type === "assistant_message" && item.text === report,
-          ),
-        );
+        const second = yield* settled(2);
+        assert.equal(second.runs[1]?.status, "completed");
+        const captured = yield* Ref.get(jobs);
+        assert.lengthOf(captured, 2);
+        assert.include(captured[0]!.text, bot.instructions);
+        assert.include(captured[0]!.text, "disk-check");
+        assert.include(captured[0]!.text, "source-host");
+        assert.isTrue(captured[0]!.text.endsWith(first));
+        assert.equal(captured[1]!.text, followUp);
         assert.deepEqual(prompts, []);
-        const afterQuestion = yield* Ref.get(jobs);
-        assert.lengthOf(afterQuestion, 1);
-        assert.include(afterQuestion[0]!.text, bot.instructions);
-        assert.include(afterQuestion[0]!.text, "disk-check");
-        assert.include(afterQuestion[0]!.text, "source-host");
-        assert.isTrue(afterQuestion[0]!.text.endsWith(question));
-        assert.deepEqual((yield* history).runs, []);
-
-        const serialized = JSON.stringify(yield* encodeThreadProjection(initial));
+        const serialized = JSON.stringify(yield* encodeThreadProjection(second));
         for (const privateText of [bot.instructions, "disk-check", "source-host"])
           assert.notInclude(serialized, privateText);
-
-        const command = "run cleanup now";
-        yield* send("job", command);
-        const job = yield* settled(2);
-        const afterJob = yield* Ref.get(jobs);
-        assert.lengthOf(afterJob, 2);
-        assert.include(afterJob[1]!.text, bot.instructions);
-        assert.include(afterJob[1]!.text, "disk-check");
-        assert.include(afterJob[1]!.text, "source-host");
-        assert.isTrue(afterJob[1]!.text.endsWith(command));
-        assert.equal(job.runs[1]?.status, "completed");
         assert.deepEqual(
           (yield* history).runs.map((r) => [r.assignment, r.status]),
-          [[command, "completed"]],
+          [[first, "completed"]],
         );
-
+        // Even after pausing the Bot's triggers, direct user follow-ups still go through.
         yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
-        yield* send("paused-question", "Are you still enabled?");
-        assert.equal((yield* settled(3)).runs.at(-1)?.status, "failed");
-        yield* send("paused", command);
-        assert.equal((yield* settled(4)).runs.at(-1)?.status, "failed");
-        assert.lengthOf((yield* history).runs, 1);
-        assert.lengthOf(yield* Ref.get(jobs), 2);
+        yield* send("after-pause", "one more tweak");
+        const third = yield* settled(3);
+        assert.equal(third.runs[2]?.status, "completed");
+        assert.lengthOf(yield* Ref.get(jobs), 3);
       }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
     }),
 );
@@ -3825,7 +3818,7 @@ const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
         id: string,
         sender: Pick<
           OrchestrationV2ConversationMessage,
-          "createdBy" | "creationSource" | "senderThreadId"
+          "createdBy" | "creationSource" | "senderThreadId" | "linkedSender"
         >,
         dispatchMode:
           | { readonly type: "queue_after_active" }
@@ -3876,9 +3869,22 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
         ["provider", { createdBy: "agent", creationSource: "provider" }, null],
         ["server", { createdBy: "agent", creationSource: "server" }, null],
         [
-          "mcp",
+          "mcp-local",
           { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
-          "Bot chat accepts direct text messages only.",
+          null,
+        ],
+        [
+          "mcp-linked",
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkedSender: {
+              environmentId: EnvironmentId.make("env:linked"),
+              threadId: ThreadId.make("thread:remote-x"),
+              title: "Linked agent",
+            },
+          },
+          null,
         ],
         [
           "system",
@@ -3909,19 +3915,39 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
         }
       }
 
-      const { threadId: chat } = yield* tasks.botCommand({
-        type: "message",
-        id: continuationBot.id,
-        text: "What do you watch?",
+      // A pre-job Bot chat (in ultra_bot_chats with no ultra_bot_runs row yet) still refuses
+      // server continuations and MCP sends so agents cannot spoof a human run trigger.
+      const launch = yield* ThreadLaunch.ThreadLaunchService;
+      const sql = yield* SqlClient.SqlClient;
+      const preJobChat = ThreadId.make("thread:bot-chat:pre-job-guard");
+      yield* launch.launch({
+        projectId,
+        threadId: preJobChat,
+        commandId: CommandId.make("launch:pre-job-chat"),
+        title: "Pre-job Bot chat",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        createdBy: "user",
+        creationSource: "web",
       });
-      assert.isDefined(chat);
-      assert.isTrue(chat.startsWith("thread:bot-chat:"));
-      assert.equal((yield* settled(chat, 1)).run?.status, "completed");
+      yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${preJobChat},${continuationBot.id},NULL)`;
       const beforeChat = (yield* Ref.get(jobs)).length;
-      yield* continueBot(chat, "chat", { createdBy: "agent", creationSource: "server" });
-      const chatContinuation = yield* settled(chat, 2);
+      yield* continueBot(preJobChat, "chat", { createdBy: "agent", creationSource: "server" });
+      const chatContinuation = yield* settled(preJobChat, 1);
       assert.equal(chatContinuation.run?.status, "failed");
       assert.deepEqual(chatContinuation.errors, [
+        ["Bot unavailable", "Bot chat accepts direct text messages only."],
+      ]);
+      yield* continueBot(preJobChat, "chat-mcp", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread:x"),
+      });
+      const chatMcp = yield* settled(preJobChat, 2);
+      assert.equal(chatMcp.run?.status, "failed");
+      assert.deepEqual(chatMcp.errors, [
         ["Bot unavailable", "Bot chat accepts direct text messages only."],
       ]);
       assert.lengthOf(yield* Ref.get(jobs), beforeChat);
@@ -3931,12 +3957,22 @@ it.live("lets a Bot job's own continuations resume it and rejects every other se
       const deleted = yield* settled(threadId, ++ordinal);
       assert.equal(deleted.run?.status, "failed");
       assert.deepEqual(deleted.errors, [["Bot unavailable", "This Bot is no longer available."]]);
+      yield* continueBot(threadId, "deleted-mcp", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread:x"),
+      });
+      const deletedMcp = yield* settled(threadId, ++ordinal);
+      assert.equal(deletedMcp.run?.status, "failed");
+      assert.deepEqual(deletedMcp.errors, [
+        ["Bot unavailable", "This Bot is no longer available."],
+      ]);
       assert.lengthOf(yield* Ref.get(jobs), beforeChat);
     }).pipe(Effect.provide(layer));
   }),
 );
 
-it.live("queues an outside agent's steer into a running Bot job for the Bot to refuse", () =>
+it.live("queues an outside steer into a running Bot job before resolveTurn decides it", () =>
   Effect.gen(function* () {
     const release = yield* Deferred.make<void>();
     const { jobs, layer, tools } = yield* makeBotContinuationTest(Deferred.await(release));
@@ -3959,26 +3995,42 @@ it.live("queues an outside agent's steer into a running Bot job for the Bot to r
       );
       yield* continueBot(
         threadId,
-        "steer",
+        "steer-mcp",
         { createdBy: "agent", creationSource: "mcp", senderThreadId: ThreadId.make("thread:x") },
         { type: "steer_active", targetRunId: job },
       );
-      const queued = yield* threads.getThreadProjection(threadId);
-      const message = queued.messages.find(
-        (candidate) => candidate.id === MessageId.make("continuation-message:steer"),
+      yield* continueBot(
+        threadId,
+        "steer-unauthorized",
+        { createdBy: "system", creationSource: "server" },
+        { type: "steer_active", targetRunId: job },
       );
-      assert.isDefined(message);
-      assert.notEqual(message.runId, job);
-      assert.equal(queued.runs.find((run) => run.id === message.runId)?.status, "queued");
+      const queued = yield* threads.getThreadProjection(threadId);
+      const mcpFollowUp = queued.messages.find(
+        (candidate) => candidate.id === MessageId.make("continuation-message:steer-mcp"),
+      );
+      const unauthorized = queued.messages.find(
+        (candidate) => candidate.id === MessageId.make("continuation-message:steer-unauthorized"),
+      );
+      assert.isDefined(mcpFollowUp);
+      assert.isDefined(unauthorized);
+      assert.notEqual(mcpFollowUp.runId, job);
+      assert.notEqual(unauthorized.runId, job);
+      assert.equal(queued.runs.find((run) => run.id === mcpFollowUp.runId)?.status, "queued");
+      assert.equal(queued.runs.find((run) => run.id === unauthorized.runId)?.status, "queued");
       yield* Deferred.succeed(release, undefined);
       assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
-      const refused = yield* settled(threadId, 2);
-      assert.equal(refused.run?.id, message.runId);
+      const allowed = yield* settled(threadId, 2);
+      assert.equal(allowed.run?.id, mcpFollowUp.runId);
+      assert.equal(allowed.run?.status, "completed");
+      assert.deepEqual(allowed.errors, []);
+      const refused = yield* settled(threadId, 3);
+      assert.equal(refused.run?.id, unauthorized.runId);
       assert.equal(refused.run?.status, "failed");
       assert.deepEqual(refused.errors, [
         ["Bot unavailable", "Bot chat accepts direct text messages only."],
       ]);
-      assert.lengthOf(yield* Ref.get(jobs), 1);
+      assert.lengthOf(yield* Ref.get(jobs), 2);
     }).pipe(Effect.provide(layer));
   }),
 );
