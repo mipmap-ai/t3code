@@ -140,6 +140,10 @@
   "3079611f0353811f": "minutes",
   "3099413e901284f8": "No matching Bots.",
   "30bfe41d6d97da1e": "Schedules the Bot can manage",
+  "30f4442c04257433": [
+    ["hosts"],
+    " isn't available right now. Nothing more is sent until it's back; then choose Retry. Your draft is kept."
+  ],
   "317b1549125ba9aa": "Runs each time a matching HTTP request arrives at the webhook URL.",
   "3206638940ff5e0b": "Move completed runs to Settled automatically. Failed or interrupted runs stay active.",
   "3359e6a3f4834f7b": ["Run data from ", ["host"], " is incomplete"],
@@ -250,6 +254,7 @@
   "69336e5ce586f3dd": "Enter a positive whole run time",
   "6961ca2e0621544d": "원하는 캐릭터를 설명하세요",
   "6a674118513788c7": "모두 관리",
+  "6a9518b9f3133d96": "Not available right now · retry once it's back",
   "6b663395a9f6aeb5": "이름과 유효한 일정을 지정하세요.",
   "6c73da7604f39ecc": "No run data yet",
   "6cce73fc33641277": "No changes staged. These are the current values and links on each environment.",
@@ -542,6 +547,10 @@
   "dbd60de7a197d1c9": "On",
   "dbe6f0c0a42289c1": "Delay offset must be a whole duration up to 24 hours, or leave it blank for no offset.",
   "dc23e15f4c6a4acb": "Could not save trigger",
+  "dc5d2f155ea6bdc0": [
+    ["hosts"],
+    " isn't available right now, so nothing has been sent. Save once it's back."
+  ],
   "dc79da6731aba07e": [
     [
       "count",
