@@ -1,4 +1,5 @@
 import {
+  missingBotReviewHosts,
   saveBotConfiguration,
   type BotConfigurationPatch,
   type BotHostReview,
@@ -78,6 +79,9 @@ export function BotConfigureReviewScreen(
   const review = session?.review ?? null;
   const progress = session?.progress ?? null;
   const saving = session?.saving ?? false;
+  // Reviewed installations still owed a step that the live hosts no longer show; nothing is sent
+  // until each exact one is back, so its operation id and the progress so far are kept.
+  const missing = review ? missingBotReviewHosts(review, progress, hosts) : [];
 
   const send = async (patch: BotConfigurationPatch) => {
     const result = await command({ environmentId: patch.environmentId, input: patch.input });
@@ -153,11 +157,12 @@ export function BotConfigureReviewScreen(
     pending: gt`Not saved yet`,
     needsReview: gt`Needs review`,
     waiting: gt`Link not removed yet`,
+    missing: gt`Not in view`,
     unsent: "",
   };
 
   const hostSection = (host: BotHostReview) => {
-    const state = botHostSaveState(host.key, progress);
+    const state = botHostSaveState(host.key, progress, missing);
     const notes = [
       host.outsideSelection ? gt`Outside your selection` : null,
       host.linkOnly ? gt`Link only · value unchanged` : null,
@@ -275,6 +280,12 @@ export function BotConfigureReviewScreen(
     const drift = !outdated && review.issues.some(isBotDriftIssue);
     const missingSelection = botMissingSelection(session.draft, hosts);
     const needsReview = (progress?.needsReview.length ?? 0) > 0;
+    // Before the first send a vanished host already reads as outdated; after it, Retry waits.
+    // A vanished link repair is explained with the other repairs below.
+    const waitingFor =
+      outdated || needsReview
+        ? []
+        : missing.filter((key) => review.hosts.some((host) => host.key === key));
     const done =
       progress?.complete === true ||
       (review.ready && review.hosts.length === 0 && review.deferred.length === 0);
@@ -305,6 +316,22 @@ export function BotConfigureReviewScreen(
                 label={gt`Review again`}
                 onPress={reviewAgain}
               />
+            </View>
+          </SettingsSection>
+        ) : null}
+        {waitingFor.length > 0 ? (
+          <SettingsSection title={gt`Waiting for environments`}>
+            <View className="gap-2 px-4 py-3">
+              {waitingFor.map((key) => (
+                <Text key={key} textRole="footnote" className="text-foreground">
+                  {gt`${{ host: hostLabel(key) }} no longer shows this Bot here, or the environment filter hides it.`}
+                </Text>
+              ))}
+              <Text textRole="footnote" className="text-foreground-muted">
+                {progress
+                  ? gt`Nothing more is sent until it is back. Your saved progress is kept, and Retry continues the same changes then.`
+                  : gt`Nothing is sent until it is back.`}
+              </Text>
             </View>
           </SettingsSection>
         ) : null}
@@ -401,6 +428,7 @@ export function BotConfigureReviewScreen(
               disabled={
                 saving ||
                 outdated ||
+                missing.length > 0 ||
                 scopeIssues.length > 0 ||
                 !canSendBotConfiguration(review, progress)
               }

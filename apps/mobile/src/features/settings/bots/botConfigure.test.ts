@@ -4,11 +4,19 @@ import {
   editBotField,
   resolveLinkRepair,
   reviewBotConfiguration,
+  saveBotConfiguration,
+  type BotConfigurationPatch,
   type BotConfigurationHost,
   type BotConfigurationProgress,
   type BotFieldLinks,
 } from "@t3tools/client-runtime/bot-configuration";
-import { EnvironmentId, ProjectId, ProviderInstanceId, type UltraBot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type BotConfigPatchResult,
+  type UltraBot,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { m } from "../../../i18n/messages";
@@ -598,6 +606,97 @@ describe("review freshness before the first send", () => {
     expect(botConfigureReviewOutdated(partial, live)).toBe(false);
     expect(beginBotConfigureSave(partial, live, 0)?.review).toBe(review);
     expect(reviewBotConfigureAgain(partial, live, uuids)).toBe(partial);
+  });
+});
+
+describe("Retry with a reviewed installation out of view", () => {
+  const hosts = [host(envA), host(envB)];
+  const staged = editBotField(
+    createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+    "name",
+    "New",
+    "once",
+  );
+  let counter = 0;
+  const uuids = {
+    newGroupId: () => `group-${++counter}`,
+    newOperationId: () => `op-${++counter}`,
+  };
+  const applied = (patch: BotConfigurationPatch): BotConfigPatchResult => ({
+    status: "applied",
+    version: 1,
+    operationId: patch.input.operationId,
+    botId: patch.input.botId,
+    revision: patch.input.expectedRevision + 1,
+    changedFields: Object.keys(patch.input.set ?? {}),
+    linkChangedFields: [],
+    appliedAt: "2026-12-20T00:00:00.000Z",
+    replayed: false,
+  });
+
+  /** A saved, B sent but its reply lost, so B's exact operation waits for Retry. */
+  const lostReply = async () => {
+    const review = reviewBotConfiguration(staged, hosts, uuids);
+    const progress = await saveBotConfiguration(
+      review,
+      hosts,
+      async (patch) => {
+        if (patch.environmentId === envB) throw new Error("connection lost");
+        return applied(patch);
+      },
+      uuids,
+    );
+    const session: BotConfigureSession = {
+      logicalBotId: "scout",
+      draft: staged,
+      review,
+      progress,
+      saving: false,
+    };
+    return { review, progress, session };
+  };
+
+  it("holds Retry while B is gone, keeping progress and B's operation instead of asking for a fresh review", async () => {
+    const { progress, session } = await lostReply();
+    expect(progress.applied).toEqual([key(envA)]);
+    const live = [host(envA, { revision: 4, bot: { name: "New" } })];
+
+    expect(beginBotConfigureSave(session, live, 0)).toBeNull();
+    expect(botHostSaveState(key(envB), progress, [key(envB)])).toBe("missing");
+    expect(botHostSaveState(key(envA), progress, [key(envB)])).toBe("saved");
+    expect(reviewBotConfigureAgain(session, live, uuids)).toBe(session);
+    expect(progress.needsReview).toEqual([]);
+  });
+
+  it("never sends to an installation that came back under another Bot id", async () => {
+    const { session } = await lostReply();
+    const replaced = host(envB, { bot: { id: "scout-2" } });
+    const live = [host(envA, { revision: 4, bot: { name: "New" } }), replaced];
+
+    expect(botHostKey(replaced)).not.toBe(key(envB));
+    expect(beginBotConfigureSave(session, live, 0)).toBeNull();
+  });
+
+  it("retries B's exact operation once that installation returns, without resending A", async () => {
+    const { review, progress, session } = await lostReply();
+    const live = [host(envA, { revision: 4, bot: { name: "New" } }), host(envB)];
+    const started = beginBotConfigureSave(session, live, 0);
+    expect(started?.review).toBe(review);
+
+    const sent: BotConfigurationPatch[] = [];
+    const next = await saveBotConfiguration(
+      review,
+      live,
+      async (patch) => {
+        sent.push(patch);
+        return applied(patch);
+      },
+      uuids,
+      progress,
+    );
+    expect(sent).toEqual([review.patches.find((patch) => patch.environmentId === envB)]);
+    expect(next.complete).toBe(true);
+    expect(settleBotConfigureSave(started!, review, next).progress).toBe(next);
   });
 });
 

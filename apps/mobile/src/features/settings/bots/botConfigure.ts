@@ -2,6 +2,7 @@ import {
   botHostKey,
   compareBotField,
   createBotConfigurationDraft,
+  missingBotReviewHosts,
   reviewBotConfiguration,
   sharedBotValues,
   type BotConfigurationDraft,
@@ -313,7 +314,11 @@ export function botConfigureReviewOutdated(
   );
 }
 
-/** The session marked saving, or null when Save may not send now. */
+/**
+ * The session marked saving, or null when Save may not send now. A reviewed installation that
+ * is out of view also refuses: the shared save would mark it for a fresh review and drop the
+ * progress, while waiting keeps its operation for when that exact installation returns.
+ */
 export function beginBotConfigureSave(
   session: BotConfigureSession,
   hosts: readonly BotConfigurationHost[],
@@ -324,7 +329,8 @@ export function beginBotConfigureSave(
     session.review === null ||
     scopeIssueCount > 0 ||
     !canSendBotConfiguration(session.review, session.progress) ||
-    botConfigureReviewOutdated(session, hosts)
+    botConfigureReviewOutdated(session, hosts) ||
+    missingBotReviewHosts(session.review, session.progress, hosts).length > 0
   )
     return null;
   return { ...session, saving: true };
@@ -585,16 +591,24 @@ export function fitBotModelOptions(
   return options.length > 0 ? { model: value.model, options } : { model: value.model };
 }
 
-export type BotHostSaveState = "saved" | "pending" | "needsReview" | "waiting" | "unsent";
+export type BotHostSaveState =
+  | "saved"
+  | "pending"
+  | "needsReview"
+  | "missing"
+  | "waiting"
+  | "unsent";
 
-/** Where one reviewed host stands after a save attempt. */
+/** Where one reviewed host stands; `missing` names an unfinished one that is out of view. */
 export function botHostSaveState(
   key: string,
   progress: BotConfigurationProgress | null,
+  missing: readonly string[] = [],
 ): BotHostSaveState {
+  if (progress?.applied.includes(key)) return "saved";
+  if (progress?.needsReview.includes(key)) return "needsReview";
+  if (missing.includes(key)) return "missing";
   if (progress === null) return "unsent";
-  if (progress.applied.includes(key)) return "saved";
-  if (progress.needsReview.includes(key)) return "needsReview";
   if (
     progress.deferred.some((repair) => installationKey(repair.environmentId, repair.botId) === key)
   )
