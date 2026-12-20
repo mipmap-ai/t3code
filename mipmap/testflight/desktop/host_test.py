@@ -21,6 +21,9 @@ class TestCloudHost(unittest.TestCase):
             log.parent.mkdir(parents=True)
             log.write_text(
                 "unrelated output\n" * 50
+                + ("  error: [ConnectionTransientError: connection unavailable]\n" * 150)
+                + ("    ❯ context from browser warning\n" * 100)
+                + ("Error: unrelated fixture output\n" * 120)
                 + "\x1b[31m FAIL \x1b[0m Example.test.ts > preserves state\n"
                 + "AssertionError: expected 1 to equal 2\n"
                 + "token=private-value https://example.com/secret?signature=signed-value\n"
@@ -33,8 +36,8 @@ class TestCloudHost(unittest.TestCase):
             report = output.getvalue()
             self.assertIn("FAIL  Example.test.ts > preserves state", report)
             self.assertIn("AssertionError: expected 1 to equal 2", report)
-            self.assertLess(len(report.splitlines()), 30)
-            for sensitive in ("unrelated", "private-value", "signed-value", "secret-value", "TESTTEAM01"):
+            self.assertLess(len(report.splitlines()), 40)
+            for sensitive in ("unrelated", "ConnectionTransientError", "private-value", "signed-value", "secret-value", "TESTTEAM01"):
                 self.assertNotIn(sensitive, report)
 
     def test_upstream_and_checkout_must_match(self) -> None:

@@ -67,15 +67,21 @@ def report_failed_command(shadow: Path) -> None:
     text = redact_text(text, [os.environ.get("ULTRA_SIGNING_TEAM_ID", "")])
     text = re.sub(r"(?i)https?://\S+|bearer\s+\S+", "[redacted]", text)
     lines = text.splitlines()
-    # The normal tail often contains only check:changed's summary. Include the
-    # failure blocks above it without copying successful tests or entire logs.
-    marker = re.compile(r"(?:^\s*(?:FAIL\b|× |✗ |✕ |❯ )|\b\w*Error:|\bTIMEOUT\b)")
-    selected = set()
-    for i, line in enumerate(lines):
-        if marker.search(line):
-            selected.update(range(i, min(i + 12, len(lines))))
+    # Vitest prints its full failures after the browser console output. Budget
+    # those blocks first so a noisy suite cannot hide the actual assertion.
+    selected: set[int] = set()
+    for marker in (
+        re.compile(r"^\s*FAIL\s+.*(?:\||\.test\.|\.spec\.)"),
+        re.compile(r"^\s*AssertionError:"),
+        re.compile(r"^\s*(?:[×✗✕] |FAIL\b|TIMEOUT\b|\w*Error:)"),
+    ):
+        for i, line in enumerate(lines):
             if len(selected) >= 72:
                 break
+            if marker.search(line) and i not in selected:
+                selected.update(range(i, min(i + 24, len(lines))))
+        if selected:
+            break
     selected.update(range(max(0, len(lines) - 12), len(lines)))
     print(f"Failed verification step: {failed.name}", file=sys.stderr)
     for i in sorted(selected):
