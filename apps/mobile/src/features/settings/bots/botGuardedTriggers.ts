@@ -3,6 +3,7 @@ import type {
   BotMutationRequest,
   BotTriggerChange,
 } from "@t3tools/client-runtime/bot-mutations";
+import { botTriggerToggleDefinition } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   BOT_MUTATION_VERSION,
   type EnvironmentId,
@@ -13,12 +14,40 @@ import {
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
+import { msg } from "gt-react-native";
 
-/** The host takes revision-checked trigger writes from this client. */
-export const canGuardBotTriggerWrites = (
+import { m, type MessageResolver } from "../../../i18n/messages";
+
+/**
+ * How an exact-host editor writes Bot triggers. Only a loaded catalog that predates
+ * revision-checked writes proves the unguarded legacy commands; an unloaded catalog waits and a
+ * current host without the grant is denied, never an unchecked overwrite.
+ */
+export type BotTriggerWritePath = "guarded" | "legacy" | "waiting" | "denied";
+
+export function botTriggerWritePath(
   catalog: ScheduledTaskListResult | null | undefined,
   canMutate: boolean,
-) => canMutate && (catalog?.botFeatures?.mutationVersion ?? 0) >= BOT_MUTATION_VERSION;
+): BotTriggerWritePath {
+  if (catalog === null || catalog === undefined) return "waiting";
+  const version = catalog.botFeatures?.mutationVersion;
+  if (version === undefined) return "legacy";
+  if (version < BOT_MUTATION_VERSION) return "waiting";
+  return canMutate ? "guarded" : "denied";
+}
+
+export function botTriggerWriteBlockedText(
+  path: "waiting" | "denied",
+  resolve: MessageResolver = m,
+): string {
+  return path === "denied"
+    ? resolve(msg("You can’t change Bots on this environment"))
+    : resolve(msg("This environment’s Bots are not loaded yet. Reconnect and try again."));
+}
+
+/** An existing trigger has no opened revision to expect; reopening shows the latest. */
+export const staleBotTriggerText = (resolve: MessageResolver = m) =>
+  resolve(msg("Reload this Bot to change it."));
 
 /** Revisions of the triggers an editor opened with, so a save can refuse a newer host copy. */
 export const botTriggerRevisionsOf = (tasks: readonly ScheduledTask[]) =>
@@ -28,19 +57,16 @@ export const botTriggerRevisionsOf = (tasks: readonly ScheduledTask[]) =>
 
 /**
  * The guarded step for an exact-host trigger save. A new trigger requires its id to be unused; an
- * existing one names the revision the editor opened with. Null when no revision is known, so the
- * caller keeps the unguarded path rather than guessing.
+ * existing one names the revision the editor opened or last wrote, never the host's live one, so
+ * a concurrent edit or a removal elsewhere conflicts. Null when that revision is unknown.
  */
 export function guardedTriggerUpsert(
   input: ScheduledTaskUpsertInput,
   revisions: Readonly<Record<string, number>> | undefined,
-  liveTask: ScheduledTask | null | undefined,
 ): BotMutationStep | null {
   if (input.botId === undefined || input.id === undefined) return null;
-  const expected = input.requireExisting
-    ? (revisions?.[input.id] ?? liveTask?.revision ?? null)
-    : null;
-  if (input.requireExisting && expected === null) return null;
+  const expected = input.requireExisting ? revisions?.[input.id] : null;
+  if (expected === undefined) return null;
   return {
     type: "upsertTrigger",
     botId: input.botId,
@@ -59,11 +85,58 @@ export function guardedTriggerDelete(
   botId: string,
   triggerId: ScheduledTaskId,
   revisions: Readonly<Record<string, number>> | undefined,
-  liveTask: ScheduledTask | null | undefined,
 ): BotMutationStep | null {
-  const expected = revisions?.[triggerId] ?? liveTask?.revision;
+  const expected = revisions?.[triggerId];
   if (expected === undefined) return null;
   return { type: "deleteTrigger", botId, triggerId, expectedTriggerRevision: expected };
+}
+
+/**
+ * The first existing trigger a guarded save would change without knowing the revision it opened,
+ * checked before anything is written so a save never stops halfway on it.
+ */
+export function firstStaleTrigger(
+  saves: readonly ScheduledTaskUpsertInput[],
+  removedIds: readonly ScheduledTaskId[],
+  revisions: Readonly<Record<string, number>> | undefined,
+): ScheduledTaskId | null {
+  for (const input of saves)
+    if (input.requireExisting && input.id !== undefined && revisions?.[input.id] === undefined)
+      return input.id;
+  return removedIds.find((id) => revisions?.[id] === undefined) ?? null;
+}
+
+export type BotTriggerRowWrite =
+  | { readonly kind: "guarded"; readonly step: BotMutationStep }
+  /** A pause or resume this client cannot restate exactly; only the enable flag flips. */
+  | { readonly kind: "enable_flag" }
+  | { readonly kind: "stale" };
+
+/** A Bot trigger row's Pause/Resume or Delete on a guarded host, expecting the row's revision. */
+export function botTriggerRowWrite(
+  task: ScheduledTask,
+  botId: string,
+  action: "toggle" | "delete",
+): BotTriggerRowWrite {
+  const expected = task.revision;
+  if (expected === undefined) return { kind: "stale" };
+  if (action === "delete")
+    return {
+      kind: "guarded",
+      step: { type: "deleteTrigger", botId, triggerId: task.id, expectedTriggerRevision: expected },
+    };
+  const trigger = botTriggerToggleDefinition(task);
+  if (trigger === null) return { kind: "enable_flag" };
+  return {
+    kind: "guarded",
+    step: {
+      type: "upsertTrigger",
+      botId,
+      triggerId: task.id,
+      expectedTriggerRevision: expected,
+      trigger,
+    },
+  };
 }
 
 export type GuardedTriggerOutcome =

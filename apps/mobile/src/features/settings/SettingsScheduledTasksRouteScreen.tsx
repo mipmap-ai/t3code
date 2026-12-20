@@ -155,11 +155,15 @@ import {
 } from "./botFormHelpers";
 import { buildBotEditEditorState } from "./botSettingsNavigation";
 import {
-  canGuardBotTriggerWrites,
+  botTriggerRowWrite,
+  botTriggerWriteBlockedText,
+  botTriggerWritePath,
+  firstStaleTrigger,
   guardedTriggerDelete,
   guardedTriggerOutcome,
   guardedTriggerUpsert,
   mergeTriggerRevisions,
+  staleBotTriggerText,
   withoutNulls,
 } from "./bots/botGuardedTriggers";
 import { runExactHostTrigger } from "./bots/botMutationRuns";
@@ -1081,68 +1085,22 @@ function TaskForm({
   // Hosts that serve `bots.mutate` refuse a trigger write when the host copy moved since opening.
   const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
   const sendBotMutation = useBotMutationSend();
-  /**
-   * Runs through the stored shared runner: an unanswered save survives closing the editor and a
-   * restart, and saving the same change again resumes its operation so the host replays its receipt.
-   */
   const sendGuardedTrigger = async (
     step: BotMutationStep,
     revisions: Record<string, number | null>,
     cloudAny: boolean,
-  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
-    if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
-      return { ok: false, error: m(msg("Save was interrupted.")) };
-    const run = await runExactHostTrigger({
+  ) => {
+    const outcome = await sendExactHostTriggerStep(gt, m, {
       environmentId,
       step,
       cloudAny,
-      destination: {
-        environmentId,
-        connected: true,
-        canMutate: canMutateBots,
-        mutationVersion: tasks.data?.botFeatures?.mutationVersion ?? null,
-      },
+      canMutate: canMutateBots,
+      mutationVersion: tasks.data?.botFeatures?.mutationVersion ?? null,
       send: sendBotMutation,
-      newId: randomUUID,
     });
-    if (run.kind === "uncertain")
-      return {
-        ok: false,
-        error: gt`No answer from this environment, so the change may have applied. It is kept under Unfinished Bot changes; retry it there, or save the same change again.`,
-      };
-    if (run.kind === "not_sent")
-      return {
-        ok: false,
-        error:
-          run.reason === "storage"
-            ? gt`Could not save progress on this device. Nothing was sent.`
-            : run.reason === "busy"
-              ? gt`This change is already being saved. Try again in a moment.`
-              : run.reason === "held"
-                ? gt`This environment cannot take the change right now. Nothing was sent.`
-                : m(msg("Save was interrupted.")),
-      };
-    const outcome = guardedTriggerOutcome(run.result);
-    const { triggerId } = step;
-    if (outcome.ok) {
-      revisions[triggerId] = step.type === "deleteTrigger" ? null : outcome.revision;
-      return { ok: true };
-    }
-    // A trigger someone else already removed is the outcome a removal wanted.
-    if (step.type === "deleteTrigger" && outcome.reason === "missing") {
-      revisions[triggerId] = null;
-      return { ok: true };
-    }
-    if (outcome.reason === "refused") return { ok: false, error: outcome.message };
-    return {
-      ok: false,
-      error:
-        outcome.reason === "changed"
-          ? gt`This trigger changed on another device since you opened it, or already exists. Nothing was written; reopen it to review.`
-          : outcome.reason === "missing"
-            ? gt`This trigger was removed on another device. Nothing was written.`
-            : gt`This trigger no longer belongs to this Bot. Nothing was written.`,
-    };
+    if (outcome.ok && (step.type === "upsertTrigger" || step.type === "deleteTrigger"))
+      revisions[step.triggerId] = outcome.revision;
+    return outcome;
   };
   const submissionPending = useRef(false);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
@@ -1319,13 +1277,25 @@ function TaskForm({
       Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
       return;
     }
-    const guardedStep = canGuardBotTriggerWrites(tasks.data, canMutateBots)
-      ? guardedTriggerUpsert(
-          triggerInput,
-          draft.task?.revision === undefined ? undefined : { [draft.task.id]: draft.task.revision },
-          liveTask,
-        )
-      : null;
+    const writePath = botTriggerWritePath(tasks.data, canMutateBots);
+    if (writePath === "waiting" || writePath === "denied") {
+      Dialog.alert(m(msg("Trigger")), botTriggerWriteBlockedText(writePath, m));
+      return;
+    }
+    // The revision this editor opened with, never the host's live copy.
+    const guardedStep =
+      writePath === "guarded"
+        ? guardedTriggerUpsert(
+            triggerInput,
+            draft.task?.revision === undefined
+              ? undefined
+              : { [draft.task.id]: draft.task.revision },
+          )
+        : null;
+    if (writePath === "guarded" && guardedStep === null) {
+      Dialog.alert(m(msg("Trigger")), staleBotTriggerText(m));
+      return;
+    }
     submissionPending.current = true;
     setSaving(true);
     if (guardedStep !== null) {
@@ -1483,7 +1453,27 @@ function TaskForm({
           input: triggerInput,
         });
       }
-      const guardTriggers = canGuardBotTriggerWrites(tasks.data, canMutateBots);
+      const writePath = botTriggerWritePath(tasks.data, canMutateBots);
+      const removedTriggers = draft.removedBotTriggerIds ?? [];
+      const openedRevisions = draft.botTriggerRevisions;
+      if (
+        (writePath === "waiting" || writePath === "denied") &&
+        (preparedTriggers.length > 0 || removedTriggers.length > 0)
+      ) {
+        Dialog.alert(m(msg("Bots")), botTriggerWriteBlockedText(writePath, m));
+        return;
+      }
+      if (
+        writePath === "guarded" &&
+        firstStaleTrigger(
+          preparedTriggers.map((entry) => entry.input),
+          removedTriggers.map((entry) => entry.id),
+          openedRevisions,
+        ) !== null
+      ) {
+        Dialog.alert(m(msg("Bots")), staleBotTriggerText(m));
+        return;
+      }
       const savedRevisions: Record<string, number | null> = {};
       submissionPending.current = true;
       setSaving(true);
@@ -1504,17 +1494,16 @@ function TaskForm({
           };
         },
         triggers: preparedTriggers,
-        removedTriggers: draft.removedBotTriggerIds ?? [],
+        removedTriggers,
         upsertTrigger: async (triggerInput) => {
-          const guardedStep = guardTriggers
-            ? guardedTriggerUpsert(
-                triggerInput,
-                { ...draft.botTriggerRevisions, ...withoutNulls(savedRevisions) },
-                tasks.data?.tasks.find((entry) => entry.id === triggerInput.id),
-              )
-            : null;
-          if (guardedStep !== null)
+          if (writePath === "guarded") {
+            const guardedStep = guardedTriggerUpsert(triggerInput, {
+              ...openedRevisions,
+              ...withoutNulls(savedRevisions),
+            });
+            if (guardedStep === null) return { ok: false, error: staleBotTriggerText(m) };
             return sendGuardedTrigger(guardedStep, savedRevisions, request.bot.cloudMode === "any");
+          }
           const result = await upsert({ environmentId, input: triggerInput });
           if (result._tag === "Success") return { ok: true };
           return {
@@ -1525,16 +1514,11 @@ function TaskForm({
           };
         },
         deleteTrigger: async (id) => {
-          const guardedStep = guardTriggers
-            ? guardedTriggerDelete(
-                request.bot.id,
-                id,
-                draft.botTriggerRevisions,
-                tasks.data?.tasks.find((entry) => entry.id === id),
-              )
-            : null;
-          if (guardedStep !== null)
+          if (writePath === "guarded") {
+            const guardedStep = guardedTriggerDelete(request.bot.id, id, openedRevisions);
+            if (guardedStep === null) return { ok: false, error: staleBotTriggerText(m) };
             return sendGuardedTrigger(guardedStep, savedRevisions, request.bot.cloudMode === "any");
+          }
           const result = await removeTriggerTask({ environmentId, input: { id } });
           if (result._tag === "Success") return { ok: true };
           return {
@@ -3477,6 +3461,79 @@ function MobileBot({
     </View>
   );
 }
+type GT = ReturnType<typeof useGT>;
+
+/**
+ * Runs one guarded exact-host trigger step through the stored shared runner: an unanswered write
+ * survives closing the screen and a restart, and sending the same change again resumes its
+ * operation so the host replays its receipt. The revision is the trigger's new one, null once gone.
+ */
+async function sendExactHostTriggerStep(
+  gt: GT,
+  m: MessageResolver,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly step: BotMutationStep;
+    readonly cloudAny: boolean;
+    readonly canMutate: boolean;
+    readonly mutationVersion: number | null;
+    readonly send: ReturnType<typeof useBotMutationSend>;
+  },
+): Promise<
+  | { readonly ok: true; readonly revision: number | null }
+  | { readonly ok: false; readonly error: string }
+> {
+  const { step } = input;
+  if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
+    return { ok: false, error: m(msg("Save was interrupted.")) };
+  const run = await runExactHostTrigger({
+    environmentId: input.environmentId,
+    step,
+    cloudAny: input.cloudAny,
+    destination: {
+      environmentId: input.environmentId,
+      connected: true,
+      canMutate: input.canMutate,
+      mutationVersion: input.mutationVersion,
+    },
+    send: input.send,
+    newId: randomUUID,
+  });
+  if (run.kind === "uncertain")
+    return {
+      ok: false,
+      error: gt`No answer from this environment, so the change may have applied. It is kept under Unfinished Bot changes; retry it there, or save the same change again.`,
+    };
+  if (run.kind === "not_sent")
+    return {
+      ok: false,
+      error:
+        run.reason === "storage"
+          ? gt`Could not save progress on this device. Nothing was sent.`
+          : run.reason === "busy"
+            ? gt`This change is already being saved. Try again in a moment.`
+            : run.reason === "held"
+              ? gt`This environment cannot take the change right now. Nothing was sent.`
+              : m(msg("Save was interrupted.")),
+    };
+  const outcome = guardedTriggerOutcome(run.result);
+  if (outcome.ok)
+    return { ok: true, revision: step.type === "deleteTrigger" ? null : outcome.revision };
+  // A trigger someone else already removed is the outcome a removal wanted.
+  if (step.type === "deleteTrigger" && outcome.reason === "missing")
+    return { ok: true, revision: null };
+  if (outcome.reason === "refused") return { ok: false, error: outcome.message };
+  return {
+    ok: false,
+    error:
+      outcome.reason === "changed"
+        ? gt`This trigger changed on another device since you opened it, or already exists. Nothing was written; reopen it to review.`
+        : outcome.reason === "missing"
+          ? gt`This trigger was removed on another device. Nothing was written.`
+          : gt`This trigger no longer belongs to this Bot. Nothing was written.`,
+  };
+}
+
 function EnvironmentTasks({
   mode,
   environment,
@@ -3529,8 +3586,15 @@ function EnvironmentTasks({
     }
   };
 
+  const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  const sendBotMutation = useBotMutationSend();
+
   const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+    if (task.botId !== undefined && action !== "run") {
+      await actOnBotTrigger(task, task.botId, action);
+      return;
+    }
     const result =
       action === "run"
         ? await runNow({ environmentId, input: { id: task.id } })
@@ -3545,6 +3609,47 @@ function EnvironmentTasks({
           : gt`Could not delete task`,
       result,
     );
+  };
+
+  /**
+   * A Bot trigger's Pause/Resume or Delete expects the revision this list shows, so a change made
+   * elsewhere conflicts instead of being overwritten. Only a host proven to predate revision-checked
+   * writes takes the old commands.
+   */
+  const actOnBotTrigger = async (
+    task: ScheduledTask,
+    botId: string,
+    action: "toggle" | "delete",
+  ) => {
+    const title = action === "toggle" ? gt`Could not update task` : gt`Could not delete task`;
+    const path = botTriggerWritePath(tasks.data, canMutateBots);
+    if (path === "waiting" || path === "denied") {
+      Dialog.alert(title, botTriggerWriteBlockedText(path, m));
+      return;
+    }
+    const write = path === "guarded" ? botTriggerRowWrite(task, botId, action) : null;
+    if (write?.kind === "stale") {
+      Dialog.alert(title, staleBotTriggerText(m));
+      return;
+    }
+    if (write?.kind === "guarded") {
+      const outcome = await sendExactHostTriggerStep(gt, m, {
+        environmentId,
+        step: write.step,
+        cloudAny: tasks.data?.bots?.find((bot) => bot.id === botId)?.cloudMode === "any",
+        canMutate: canMutateBots,
+        mutationVersion: tasks.data?.botFeatures?.mutationVersion ?? null,
+        send: sendBotMutation,
+      });
+      if (!outcome.ok) Dialog.alert(title, outcome.error);
+      return;
+    }
+    // A legacy host, or a pause/resume this client cannot restate exactly: only the flag flips.
+    const result =
+      action === "toggle"
+        ? await setEnabled({ environmentId, input: { id: task.id, enabled: !task.enabled } })
+        : await remove({ environmentId, input: { id: task.id } });
+    failure(title, result);
   };
 
   const renderTask = (

@@ -1127,6 +1127,158 @@ describe("scheduled task batched edits", () => {
     );
   });
 
+  it("pauses and deletes Bot triggers from the list against their revisions on a mutation host", async () => {
+    appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: false, mutationVersion: 1 });
+    const bot = {
+      id: "bot:guarded",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const release: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-release"),
+      botId: bot.id,
+      title: "Release",
+      prompt: "",
+      enabled: true,
+      schedule: {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "main",
+        cooldownSeconds: 120,
+        delaySeconds: 30,
+      },
+      projectId: bot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: bot.modelSelection,
+      runtimeMode: bot.runtimeMode,
+      interactionMode: bot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      revision: 5,
+    };
+    const signed: ScheduledTask = {
+      ...release,
+      id: ScheduledTaskId.make("trig-signed"),
+      title: "Deploy hook",
+      schedule: {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+      },
+      webhook: { path: "/hooks/deploy", hasSecret: true } as ScheduledTask["webhook"],
+      revision: 2,
+    };
+    const { revision: _omitted, ...unrevised } = {
+      ...release,
+      id: ScheduledTaskId.make("trig-old"),
+    };
+    mocks.bots = [bot];
+    mocks.tasks = [release, signed, { ...unrevised, title: "Old" }];
+    mocks.mutateBot.mockImplementation(
+      async ({ input }: { input: import("@t3tools/contracts").BotMutationInput }) => {
+        const step = input.step;
+        if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
+          throw new Error("unexpected step");
+        return {
+          _tag: "Success",
+          value: {
+            version: 1,
+            operationId: input.operationId,
+            step: step.type,
+            botId: step.botId,
+            triggerId: step.triggerId,
+            status: "applied",
+            ...(step.type === "upsertTrigger" ? { triggerRevision: 9 } : {}),
+            appliedAt: "2026-12-20T00:00:00.000Z",
+            replayed: false,
+          },
+        };
+      },
+    );
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <FabSuppressionContext value={acquireFabSuppression}>
+            <SettingsBotsRouteScreen />
+          </FabSuppressionContext>
+        </RegistryContext.Provider>,
+      ),
+    );
+    const select = (label: string, index: number) => {
+      const element = Array.from(container.querySelectorAll("button")).filter(
+        (el) => el.textContent === label,
+      )[index];
+      if (!element) throw new Error(`Missing ${label} #${index}`);
+      return element;
+    };
+    mocks.alert.mockImplementation(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    await act(async () => select("Select Pause", 0).click());
+    await act(async () => select("Select Pause", 1).click());
+    await act(async () => select("Select Delete", 0).click());
+    const steps = mocks.mutateBot.mock.calls.map(
+      ([call]) => (call as { input: import("@t3tools/contracts").BotMutationInput }).input.step,
+    );
+    expect(steps).toEqual([
+      {
+        type: "upsertTrigger",
+        botId: bot.id,
+        triggerId: "trig-release",
+        expectedTriggerRevision: 5,
+        trigger: { title: "Release", prompt: "", enabled: false, schedule: release.schedule },
+      },
+      {
+        type: "upsertTrigger",
+        botId: bot.id,
+        triggerId: "trig-signed",
+        expectedTriggerRevision: 2,
+        trigger: {
+          title: "Deploy hook",
+          prompt: "",
+          enabled: false,
+          schedule: { type: "webhook" },
+        },
+      },
+      {
+        type: "deleteTrigger",
+        botId: bot.id,
+        triggerId: "trig-release",
+        expectedTriggerRevision: 5,
+      },
+    ]);
+
+    // A row without a revision is refused rather than written unchecked.
+    mocks.mutateBot.mockClear();
+    mocks.alert.mockReset();
+    await act(async () => select("Select Pause", 2).click());
+    expect(mocks.alert).toHaveBeenCalledExactlyOnceWith(
+      "Could not update task",
+      "Reload this Bot to change it.",
+    );
+    expect(mocks.mutateBot).not.toHaveBeenCalled();
+    expect(mocks.setEnabled).not.toHaveBeenCalled();
+    expect(mocks.deleteTask).not.toHaveBeenCalled();
+  });
+
   it("omits untouched webhook fields even when desktop concurrently enables HMAC signing and dedupe", async () => {
     const existingBot = {
       id: "bot:wh",
