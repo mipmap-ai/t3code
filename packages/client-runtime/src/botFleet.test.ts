@@ -190,13 +190,21 @@ it("joins mirrors by stable identity and keeps older hosts out of the counts", (
   expect(legacy.runs.gaps).toEqual(["unsupported"]);
   expect(view.totals.runs).toMatchObject({ completed: 5, gaps: ["unsupported"], complete: false });
   expect(view.hosts).toEqual([
-    { environmentId: mini, reach: "live", fleetVersion: 1, configPatchVersion: 1, canPatch: true },
+    {
+      environmentId: mini,
+      reach: "live",
+      fleetVersion: 1,
+      configPatchVersion: 1,
+      canPatch: true,
+      loading: false,
+    },
     {
       environmentId: air,
       reach: "live",
       fleetVersion: 1,
       configPatchVersion: null,
       canPatch: false,
+      loading: false,
     },
     {
       environmentId: old,
@@ -204,6 +212,7 @@ it("joins mirrors by stable identity and keeps older hosts out of the counts", (
       fleetVersion: null,
       configPatchVersion: null,
       canPatch: false,
+      loading: false,
     },
   ]);
   expect(view.nameMatches).toEqual([["scout", "scout-old"]]);
@@ -373,6 +382,41 @@ it("keeps a Bot unknown, never healthy, while its Fleet read is failing", () => 
   // A first read that fails, or has not answered yet, is just as unknown.
   expect(view(AsyncResult.failure(Cause.fail("timeout"))).bots[0]).toMatchObject(unknown);
   expect(view(AsyncResult.initial(true)).bots[0]).toMatchObject(unknown);
+});
+
+it("loads only while a host owes a read and has no usable answer", () => {
+  const withFleet = AsyncResult.success(catalog([{ id: "scout" }], { fleetVersion: 1 }));
+  const loading = (overrides: Partial<BotFleetSource>) =>
+    buildBotFleet([source({ environmentId: mini, ...overrides })], query).hosts[0]!.loading;
+  const pending = AsyncResult.initial(true);
+  const done = AsyncResult.success(fleetRead(["scout"], 1));
+  const refreshing = AsyncResult.success(done.value, { waiting: true });
+  const failed = AsyncResult.failure<never, string>(Cause.fail("timeout"));
+  const failedAfter = AsyncResult.failure(Cause.fail("timeout"), {
+    previousSuccess: Option.some(done),
+  });
+  const otherVersion = AsyncResult.success(fleetRead(["scout"], 1, 2), { waiting: true });
+
+  const switching = buildBotFleet(
+    [source({ environmentId: mini, catalog: withFleet, fleet: refreshing })],
+    { ...query, window: "7d" },
+  );
+  expect(switching.hosts[0]!.loading).toBe(true);
+  expect(switching.timeline).toBeNull();
+  expect(switching.totals.runs).toMatchObject({ completed: 0, complete: false });
+
+  expect(loading({ catalog: pending })).toBe(true);
+  expect(loading({ catalog: withFleet, fleet: pending })).toBe(true);
+  expect(loading({ catalog: withFleet, fleet: otherVersion })).toBe(true);
+
+  expect(loading({ catalog: withFleet, fleet: done })).toBe(false);
+  expect(loading({ catalog: withFleet, fleet: refreshing })).toBe(false);
+  expect(loading({ catalog: withFleet, fleet: failed })).toBe(false);
+  expect(loading({ catalog: withFleet, fleet: failedAfter })).toBe(false);
+  expect(loading({ catalog: AsyncResult.success(catalog([{ id: "scout" }])) })).toBe(false);
+  expect(loading({ catalog: failed })).toBe(false);
+  expect(loading({ connected: false, catalog: pending })).toBe(false);
+  expect(loading({ connected: false, catalog: withFleet, fleet: pending })).toBe(false);
 });
 
 it("asks each host for one bounded Fleet read, only when it serves one", () => {

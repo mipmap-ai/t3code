@@ -39,6 +39,8 @@ export interface BotFleetHost {
   readonly configPatchVersion: number | null;
   /** This client holds the grant to patch, and the host takes patches. */
   readonly canPatch: boolean;
+  /** A catalog or Fleet read this host owes is in flight, with no usable answer standing in. */
+  readonly loading: boolean;
 }
 
 export interface BotFleetView extends BotFleetHealth {
@@ -130,6 +132,14 @@ function reachOf(source: BotFleetSource): BotHostReach {
   return source.connected && AsyncResult.isSuccess(catalog) ? "live" : "stale";
 }
 
+function loadingOf(source: BotFleetSource, input: BotFleetInput | null, answered: boolean) {
+  const { catalog, fleet } = source;
+  if (!source.connected || AsyncResult.isFailure(catalog)) return false;
+  if (AsyncResult.isInitial(catalog)) return true;
+  if (input === null || fleet === null || answered) return false;
+  return AsyncResult.isInitial(fleet) || (AsyncResult.isSuccess(fleet) && fleet.waiting);
+}
+
 /**
  * Joins each host's live catalog with its one Fleet read into Fleet health. Hosts are grouped by
  * stable Bot identity; a stale, denied or older host's counts are reported as gaps, never guessed.
@@ -149,14 +159,13 @@ export function buildBotFleet(
     // A failed refresh keeps its previous value, but that read no longer answers this window.
     const read =
       source.fleet !== null && AsyncResult.isSuccess(source.fleet) ? source.fleet.value : undefined;
+    const answer =
+      input !== null && read?.version === input.version && read.window === input.window
+        ? read
+        : undefined;
     observations.set(source.environmentId, {
       reach,
-      fleet:
-        input === null
-          ? "unsupported"
-          : read !== undefined && read.version === input.version
-            ? read
-            : "unavailable",
+      fleet: input === null ? "unsupported" : (answer ?? "unavailable"),
     });
     const configPatchVersion = catalog?.botFeatures?.configPatchVersion ?? null;
     hosts.push({
@@ -165,6 +174,7 @@ export function buildBotFleet(
       fleetVersion: catalog?.botFeatures?.fleetVersion ?? null,
       configPatchVersion,
       canPatch: source.canPatch && configPatchVersion !== null,
+      loading: loadingOf(source, input, answer !== undefined),
     });
     if (catalog === undefined) continue;
     identities.set(source.environmentId, catalog.botIdentities);
