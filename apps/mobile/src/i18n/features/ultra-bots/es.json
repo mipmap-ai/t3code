@@ -443,6 +443,7 @@
   "5d29a085d673dc11": "A host has more Bots than one read carries.",
   "5d413ec5a05fe638": "Runs per period, oldest first",
   "5d4d0778ac681125": [["rate"], " completed"],
+  "5d54daa5b671b02c": "Cloud passes each request only to this environment.",
   "5d5fff1338d97dd6": [
     [
       "count",
@@ -1141,6 +1142,7 @@
     ]
   ],
   "de8aa8124ee61226": "This trigger no longer belongs to this Bot. Nothing was written.",
+  "de976f80bf72777b": "Requests go to this environment’s own webhook address, while its server is running.",
   "deb80fa82a2fa820": "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Tap Retry after it is updated.",
   "deee0e9781734029": "Nube · Cualquier host elegible",
   "df03f7f6d74a01bd": [["enabled"], " of ", ["total"], " enabled"],
@@ -1182,6 +1184,7 @@
   "e7f5c5865b9603e3": "The selected environments differ. Choose one value for all of them.",
   "e845f17f3b7434e0": "Paused",
   "e87cf8c3e4e5e04f": "Running",
+  "e92f63a66c8989fe": "This environment watches for the event itself, while its server is running.",
   "e95a1184bab4acfb": "This environment needs an update before Bots can be edited from here. Its value stays the same and it stays linked. Update it, then refresh the review to end its link in this save.",
   "e96577cbda1b7d6b": ["Remove trigger “", ["title"], "”"],
   "e99415bce01b1962": "Created",
@@ -1193,6 +1196,7 @@
   "ea8e45450c042ff2": "Link only. The value stays the same.",
   "eaa34df9dc70ea90": "Leave blank for unlimited.",
   "eae67ee55f02ba4a": "Revertido",
+  "eb544c3fc39eda63": "Cloud passes each request to one eligible environment; which one is not known ahead.",
   "eb75bb6aa8221ab9": "Model and instructions",
   "ebc2d0d8e59dd034": [["reason"], " on ", ["host"]],
   "ec67268c750e9d68": "Ampliar avatar",
