@@ -482,11 +482,9 @@ export function BotTriggerForm(props: {
           layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12 }}
         >
           {(() => {
-            // Five modes no longer fit one row on a typical phone.
+            // Reserve the card insets as well as each button's padding and gap.
             const useTwoColumnModes =
-              paneWidth > 0 &&
-              paneWidth < Math.max(340, modeOptions.length * 80) &&
-              modeOptions.length > 2;
+              modeOptions.length > 2 && paneWidth < 64 + modeOptions.length * 88;
             const handleSelectMode = (mode: BotTriggerMode) => {
               if (props.disabled) return;
               const suggested = mode === "once" && !working.runAt ? nextLocalHour(liveNowMs) : null;
