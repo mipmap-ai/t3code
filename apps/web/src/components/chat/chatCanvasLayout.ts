@@ -20,6 +20,7 @@ export const DETAILS_CARD_CLEARANCE = 32;
 export function resolveChatCanvasLayout({
   container,
   preview,
+  viewport,
   padding = 48,
   maxChatWidth = 768,
   maxHtmlPreviewWidth = maxChatWidth,
@@ -30,6 +31,7 @@ export function resolveChatCanvasLayout({
 }: {
   container: PreviewMiniPlayerSize;
   preview: ChatCanvasPreview | null;
+  viewport?: PreviewMiniPlayerFrame | undefined;
   padding?: number;
   maxChatWidth?: number;
   maxHtmlPreviewWidth?: number;
@@ -135,8 +137,14 @@ export function resolveChatCanvasLayout({
         insetEnd: Math.max(0, container.width - left * 2 - width),
       };
     };
-    let nextChat = chatBeside(frame);
-    if (!nextChat && detailsCard) {
+    // User placements live in window coordinates. Only the part over the canvas affects chat.
+    const placed = viewport !== undefined && preview.position !== null;
+    if (placed) {
+      const windowFrame = resolvePreviewMiniPlayerFrame({ ...preview, container: viewport });
+      frame = { ...windowFrame, x: windowFrame.x - viewport.x, y: windowFrame.y - viewport.y };
+    }
+    let nextChat = placed && frame.x + frame.width <= normalLeft ? chat : chatBeside(frame);
+    if (!placed && !nextChat && detailsCard) {
       nextChat = chatBeside(preferredFrame);
       if (nextChat) frame = preferredFrame;
     }
@@ -146,7 +154,7 @@ export function resolveChatCanvasLayout({
       const width = Math.min(normalWidth, minChatWidth);
       const previewOnLeft = frame.x + frame.width / 2 < (padding + laneRight) / 2;
       chat = laneAt(previewOnLeft ? laneRight - width : padding, width);
-    } else if (overlapsChat) {
+    } else if (overlapsChat && !placed) {
       const obstacles = {
         detailsCard: cardObstacle,
         composer: { left: chat.left, right: chat.left + chat.width, height: composerHeight },
