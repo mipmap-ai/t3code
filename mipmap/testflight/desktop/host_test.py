@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,29 @@ from mipmap.testflight.desktop import host
 
 
 class TestCloudHost(unittest.TestCase):
+    def test_failed_assertion_survives_the_summary_without_private_values(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            shadow = Path(directory)
+            log = shadow / "work/run-123/evidence/logs/repo-checks/00-changed-files.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(
+                "unrelated output\n" * 50
+                + "\x1b[31m FAIL \x1b[0m Example.test.ts > preserves state\n"
+                + "AssertionError: expected 1 to equal 2\n"
+                + "token=private-value https://example.com/secret?signature=signed-value\n"
+                + "Bearer secret-value TESTTEAM01\n"
+                + "summary\n" * 100
+            )
+            output = io.StringIO()
+            with patch.dict(os.environ, ULTRA_SIGNING_TEAM_ID="TESTTEAM01"), redirect_stderr(output):
+                host.report_failed_command(shadow)
+            report = output.getvalue()
+            self.assertIn("FAIL  Example.test.ts > preserves state", report)
+            self.assertIn("AssertionError: expected 1 to equal 2", report)
+            self.assertLess(len(report.splitlines()), 30)
+            for sensitive in ("unrelated", "private-value", "signed-value", "secret-value", "TESTTEAM01"):
+                self.assertNotIn(sensitive, report)
+
     def test_upstream_and_checkout_must_match(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)

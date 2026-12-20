@@ -8,10 +8,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 from mipmap.delivery.channel import verify_channel
+from mipmap.delivery.errors import CommandExecutionError
 from mipmap.delivery.integrity import sha256_file
 from mipmap.delivery.pipeline import PipelineConfig, default_repo_check_commands, run_pipeline
+from mipmap.testflight.release import redact_text
 
 REPOSITORY = "https://github.com/mipmap-ai/t3code.git"
 UPSTREAM = "https://github.com/pingdotgg/t3code.git"
@@ -54,6 +57,31 @@ def check_channel(shadow: Path, commit: str, digest: str) -> None:
         raise ValueError("Host channel does not match the verified desktop")
 
 
+def report_failed_command(shadow: Path) -> None:
+    """Preserve test names and assertions before post-clone removes the private logs."""
+    logs = (shadow / "work").glob("*/evidence/logs/**/*.log")
+    failed = max(logs, key=lambda p: p.stat().st_mtime_ns, default=None)
+    if failed is None:
+        return
+    text = re.sub(r"\x1b\[[0-9;]*m", "", failed.read_text(errors="replace"))
+    text = redact_text(text, [os.environ.get("ULTRA_SIGNING_TEAM_ID", "")])
+    text = re.sub(r"(?i)https?://\S+|bearer\s+\S+", "[redacted]", text)
+    lines = text.splitlines()
+    # The normal tail often contains only check:changed's summary. Include the
+    # failure blocks above it without copying successful tests or entire logs.
+    marker = re.compile(r"(?:^\s*(?:FAIL\b|× |✗ |✕ |❯ )|\b\w*Error:|\bTIMEOUT\b)")
+    selected = set()
+    for i, line in enumerate(lines):
+        if marker.search(line):
+            selected.update(range(i, min(i + 12, len(lines))))
+            if len(selected) >= 72:
+                break
+    selected.update(range(max(0, len(lines) - 12), len(lines)))
+    print(f"Failed verification step: {failed.name}", file=sys.stderr)
+    for i in sorted(selected):
+        print(lines[i][:500], file=sys.stderr)
+
+
 def build_verified_desktop(repo: Path, work: Path, commit: str) -> Path:
     version = verify_base(repo, commit)
     shadow = work / "local-channel"
@@ -66,17 +94,21 @@ def build_verified_desktop(repo: Path, work: Path, commit: str) -> Path:
     cargo = shutil.which("cargo")
     if not cargo:
         raise ValueError("Missing Rust toolchain")
-    memory = int(subprocess.check_output(["/usr/sbin/sysctl", "-n", "hw.memsize"]))
-    workers = min(3, max(1, memory // (6 * 1024**3)))
-    print(f"Verifying Ultra at {commit} with {workers} workers", flush=True)
+    print(f"Verifying Ultra at {commit} with Chromium and unit tests in separate groups", flush=True)
     checks = default_repo_check_commands(version)
-    result = run_pipeline(PipelineConfig(
+    config = PipelineConfig(
         repo_root=repo, shadow_root=shadow, build_version=version,
         expected_head_commit=commit, public_connect="required",
         node_bin_dir=tools, pnpm_bin_dir=tools, cargo_bin_dir=Path(cargo).parent,
-        verify_workers=workers, check_timeout_seconds=3600,
+        # Single-worker mode gives the browser suite its own group in apps/web/vite.config.ts.
+        verify_workers=1, check_timeout_seconds=3600,
         repo_check_commands=tuple(replace(c, run="export CHECK_CHANGED_TIMEOUT=2700; " + c.run) for c in checks),
-    ))
+    )
+    try:
+        result = run_pipeline(config)
+    except CommandExecutionError:
+        report_failed_command(shadow)
+        raise SystemExit("Desktop verification failed. See the step diagnostics above.") from None
     if not result.bundle_sha256 or result.repo_head != commit:
         raise ValueError("Missing verified desktop")
     check_channel(shadow, commit, result.bundle_sha256)
