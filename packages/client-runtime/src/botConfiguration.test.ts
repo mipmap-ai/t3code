@@ -547,6 +547,82 @@ describe("settling results", () => {
     expect(settled.retry.map(({ input }) => input.operationId)).toEqual(["op-3", "op-4"]);
   });
 
+  it("completes only a ready review whose patches applied with this Bot's receipts", () => {
+    const hosts = [host(envA), host(envB)];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, hosts.map(botHostKey)),
+      "scheduling",
+      "self",
+      "once",
+    );
+    const review = reviewBotConfiguration(draft, hosts, ids());
+    expect(
+      settleBotConfiguration(
+        review,
+        new Map([
+          [key(envA), applied("op-1", 4)],
+          [key(envB), applied("op-2", 4)],
+        ]),
+      ),
+    ).toMatchObject({ complete: true, applied: [key(envA), key(envB)], retry: [] });
+
+    const otherBot = { ...applied("op-2", 4), botId: "other" };
+    const settled = settleBotConfiguration(
+      review,
+      new Map([
+        [key(envA), applied("op-1", 4)],
+        [key(envB), otherBot],
+      ]),
+    );
+    expect(settled).toMatchObject({ complete: false, applied: [key(envA)], needsReview: [] });
+    expect(settled.retry).toEqual([review.patches[1]]);
+    expect(settled.retry[0]!.input.operationId).toBe("op-2");
+  });
+
+  it("never completes a blocked review", () => {
+    const hosts = [host(envA, { status: "offline" })];
+    const draft = editBotField(
+      createBotConfigurationDraft(hosts, [key(envA)]),
+      "scheduling",
+      "self",
+      "once",
+    );
+    const review = reviewBotConfiguration(draft, hosts, ids());
+    expect(review).toMatchObject({ ready: false, patches: [], deferred: [] });
+    expect(settleBotConfiguration(review, new Map())).toMatchObject({
+      complete: false,
+      applied: [],
+      retry: [],
+    });
+  });
+
+  it("only resolves a link repair against its own installation", () => {
+    const repair = {
+      environmentId: envC,
+      botId: "scout",
+      links: [{ field: "name" as const, from: "g1" }],
+    };
+    const next = ids();
+    const holding = { links: { name: "g1" } };
+    expect(resolveLinkRepair(repair, host(envB, holding), next.newOperationId)).toEqual({
+      status: "waiting",
+    });
+    expect(resolveLinkRepair(repair, host(envB), next.newOperationId)).toEqual({
+      status: "waiting",
+    });
+    expect(
+      resolveLinkRepair(
+        repair,
+        host(envC, { ...holding, bot: { id: "other" } }),
+        next.newOperationId,
+      ),
+    ).toEqual({ status: "waiting" });
+    expect(resolveLinkRepair(repair, host(envC, holding), next.newOperationId)).toMatchObject({
+      status: "send",
+      patch: { environmentId: envC, input: { operationId: "op-1", botId: "scout" } },
+    });
+  });
+
   it("is not complete while a link repair is deferred, and sends it once the host is back", () => {
     const hosts = [
       host(envA, { links: { name: "g1" } }),

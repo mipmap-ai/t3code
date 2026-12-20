@@ -476,6 +476,7 @@ function patchFor(
 /**
  * A deferred repair once its host is back. `done` when the host no longer holds any repaired
  * group, whether repaired already or relinked elsewhere; either way it is not this edit's to undo.
+ * Any host other than the repair's own installation leaves it `waiting`.
  */
 export function resolveLinkRepair(
   repair: BotLinkRepair,
@@ -484,7 +485,12 @@ export function resolveLinkRepair(
 ):
   | { readonly status: "waiting" | "done" }
   | { readonly status: "send"; readonly patch: BotConfigurationPatch } {
-  if (hostBlock(host) !== undefined) return { status: "waiting" };
+  if (
+    host.environmentId !== repair.environmentId ||
+    host.bot.id !== repair.botId ||
+    hostBlock(host) !== undefined
+  )
+    return { status: "waiting" };
   const links = repair.links.filter(({ field, from }) => host.links[field] === from);
   if (links.length === 0) return { status: "done" };
   return {
@@ -499,12 +505,13 @@ export function resolveLinkRepair(
 }
 
 /**
- * Sorts patch results. Unreached hosts (no answer, or an answer to another operation) retry the
- * same patch; a conflict or rejection needs a fresh review, since resending cannot succeed. The
- * edit is complete only when every patch applied and no link repair is still deferred.
+ * Sorts patch results. Unreached hosts (no answer, or an answer to another operation or Bot) retry
+ * the same patch; a conflict or rejection needs a fresh review, since resending cannot succeed. The
+ * edit is complete only when the review was ready, every patch applied and no link repair is still
+ * deferred.
  */
 export function settleBotConfiguration(
-  review: Pick<BotConfigurationReview, "patches" | "deferred">,
+  review: Pick<BotConfigurationReview, "ready" | "patches" | "deferred">,
   results: ReadonlyMap<string, BotConfigPatchResult>,
 ) {
   const applied: string[] = [];
@@ -513,12 +520,18 @@ export function settleBotConfiguration(
   for (const patch of review.patches) {
     const key = installationKey(patch.environmentId, patch.input.botId);
     const result = results.get(key);
-    if (result === undefined || result.operationId !== patch.input.operationId) retry.push(patch);
+    if (
+      result === undefined ||
+      result.operationId !== patch.input.operationId ||
+      result.botId !== patch.input.botId
+    )
+      retry.push(patch);
     else if (result.status === "applied") applied.push(key);
     else needsReview.push(key);
   }
   return {
-    complete: applied.length === review.patches.length && review.deferred.length === 0,
+    complete:
+      review.ready && applied.length === review.patches.length && review.deferred.length === 0,
     applied,
     needsReview,
     retry,
