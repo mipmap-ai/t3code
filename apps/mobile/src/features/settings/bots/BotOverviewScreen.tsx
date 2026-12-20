@@ -61,6 +61,7 @@ import {
   type BotRunTarget,
 } from "./botFleetPresentation";
 import { BotMark, BotStatusLabel, useBotPalette, type BotPalette } from "./BotFleetVisuals";
+import { useOpenBotConfigure } from "./botConfigureSession";
 import { useBotEditorLaunch, type BotEditorHost } from "./useBotEditorLaunch";
 import { useBotFleet } from "./useBotFleet";
 
@@ -170,6 +171,7 @@ function HealthCard(props: {
     canCommand: fleet.canCommandBots,
   });
   const [runOpen, setRunOpen] = useState(false);
+  const openConfigure = useOpenBotConfigure();
   return (
     <SettingsSection>
       <View className="gap-3 px-4 py-4">
@@ -230,14 +232,28 @@ function HealthCard(props: {
             {gt`Blocked means a scheduled job cannot run anywhere. Degraded means a recent failure or reduced capacity. Unknown means a host has not reported enough to tell.`}
           </Text>
         ) : null}
-        {runnable.length > 0 && !runOpen ? (
-          <Button
-            tone="secondary"
-            size="compact"
-            icon="play.fill"
-            label={gt`Run once`}
-            onPress={() => setRunOpen(true)}
-          />
+        {(runnable.length > 0 && !runOpen) || bot.installations.length > 1 ? (
+          <View className="flex-row flex-wrap gap-2">
+            {runnable.length > 0 && !runOpen ? (
+              <Button
+                tone="secondary"
+                size="compact"
+                icon="play.fill"
+                label={gt`Run once`}
+                onPress={() => setRunOpen(true)}
+              />
+            ) : null}
+            {bot.installations.length > 1 ? (
+              <Button
+                tone="secondary"
+                size="compact"
+                icon="slider.horizontal.3"
+                label={gt`Configure environments`}
+                accessibilityHint={gt`Edit shared settings on several environments at once`}
+                onPress={() => openConfigure(bot, fleet.view.hosts)}
+              />
+            ) : null}
+          </View>
         ) : null}
         {runOpen ? (
           <RunOnce

@@ -1,4 +1,5 @@
 import { createBotFleetAtoms } from "@t3tools/client-runtime/bot-fleet";
+import { createBotConfigurationScopeAtom } from "@t3tools/client-runtime/bot-configuration-scope";
 import type { BotFleetWindow, EnvironmentId, ScheduledTaskListResult } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -8,6 +9,9 @@ import { serverEnvironment } from "./server";
 
 /** Fleet views keyed by `botFleetKey`, shared by the Bots Fleet, Manage and Overview pages. */
 export const botFleetAtoms = createBotFleetAtoms(serverEnvironment);
+
+/** Link membership on every enabled host, so a filtered Configure cannot strand a hidden member. */
+export const botConfigurationScopeAtoms = createBotConfigurationScopeAtom(serverEnvironment);
 
 /** One window for every Bots page, so Fleet, Manage and Overview always describe the same span. */
 export const botFleetWindowAtom = Atom.make<BotFleetWindow>("7d").pipe(

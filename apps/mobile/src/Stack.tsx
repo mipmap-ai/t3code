@@ -129,6 +129,9 @@ import {
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
 import { SettingsBotsTargetRouteScreen } from "./features/settings/BotSettingsTargetOpener";
+import { BotConfigureFieldScreen } from "./features/settings/bots/BotConfigureFieldScreen";
+import { BotConfigureReviewScreen } from "./features/settings/bots/BotConfigureReviewScreen";
+import { BotConfigureScreen } from "./features/settings/bots/BotConfigureScreen";
 import { BotHistoryScreen } from "./features/settings/bots/BotHistoryScreen";
 import { BotOverviewScreen } from "./features/settings/bots/BotOverviewScreen";
 import { BotsManageScreen } from "./features/settings/bots/BotsManageScreen";
@@ -221,6 +224,9 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsBotsManage: msg("Manage Bots"),
   SettingsBotOverview: msg("Bot"),
   SettingsBotHistory: msg("Run history"),
+  SettingsBotConfigure: msg("Configure"),
+  SettingsBotConfigureField: msg("Configure"),
+  SettingsBotConfigureReview: msg("Review changes"),
   SettingsBotsByHost: msg("Bots by environment"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsScheduledTaskNew: msg("New scheduled task"),
@@ -434,6 +440,18 @@ const SETTINGS_SCREENS = {
   }),
   SettingsBotHistory: createNativeStackScreen({
     screen: BotHistoryScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigure: createNativeStackScreen({
+    screen: BotConfigureScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigureField: createNativeStackScreen({
+    screen: BotConfigureFieldScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigureReview: createNativeStackScreen({
+    screen: BotConfigureReviewScreen,
     options: settingsPage(),
   }),
   SettingsBotsByHost: createNativeStackScreen({
