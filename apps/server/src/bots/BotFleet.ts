@@ -632,8 +632,8 @@ function withoutSecretValues(step: BotMutationStep): unknown {
         ...step.trigger.schedule,
         signature: {
           ...rest,
-          ...(secret === undefined ? {} : { secret: true }),
-          ...(secretRef === undefined ? {} : { secretRef: true }),
+          // A spent reference may be replaced by typed input when recovering after restart.
+          ...(secret === undefined && secretRef === undefined ? {} : { secret: true }),
         },
       },
     },

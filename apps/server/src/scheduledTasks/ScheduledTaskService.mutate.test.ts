@@ -9,9 +9,11 @@ import {
   ProviderInstanceId,
   ScheduledTaskError,
   ScheduledTaskId,
+  SecretRef,
   SecretRequestError,
   type UltraBot,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -28,6 +30,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
+import { UltraBotCloud, type UltraBotCloudClient } from "./UltraBotCloud.ts";
 
 const NOW = "2026-12-20T12:00:00.000Z";
 const SECRET = "hunter2-signing-secret";
@@ -374,15 +377,28 @@ it.effect("keeps a signing secret out of receipts and keeps it when an edit omit
                 header: "x-hub-signature-256",
                 encoding: "hex",
                 prefix: "sha256=",
-                secretRef: "ref-1",
+                secretRef: SecretRef.make("ref-1"),
               },
             },
           },
-        } as unknown as BotMutationStep;
+        } as const satisfies BotMutationStep;
         expectApplied(yield* mutate("hook-1", signed));
         assert.equal(secretsByRef.size, 0);
         // The ref is spent; a retry of the same operation replays instead of spending it again.
         assert.isTrue(expectApplied(yield* mutate("hook-1", signed)).replayed);
+
+        const { secretRef: _spent, ...settings } = signed.trigger.schedule.signature;
+        const typed = {
+          ...signed,
+          trigger: {
+            ...signed.trigger,
+            schedule: {
+              ...signed.trigger.schedule,
+              signature: { ...settings, secret: "different-input-must-not-rotate-the-original" },
+            },
+          },
+        };
+        assert.isTrue(expectApplied(yield* mutate("hook-1", typed)).replayed);
 
         const receipts = yield* sql<{ request_digest: string; result_json: string }>`
           SELECT request_digest, result_json FROM ultra_bot_mutation_receipts`;
@@ -490,6 +506,52 @@ it.effect("replays receipts after a restart on the same database", () =>
         assert.isTrue(again.replayed);
         assert.equal(again.appliedAt, first.appliedAt);
         assert.equal((yield* service.list()).tasks.length, 1);
+      }),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("wakes pending cloud deletion on receipt replay after restart", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const sql = yield* SqlClient.SqlClient;
+    const synced = yield* Deferred.make<readonly string[]>();
+    const cloud: UltraBotCloudClient = {
+      origin: "https://cloud.example",
+      hostId: "test-host",
+      environmentId: "test-env",
+      pollIntervalMs: 5000,
+      leaseMs: 120000,
+      sync: () => Effect.never,
+      poll: () => Effect.never,
+      ack: () => Effect.void,
+      nack: () => Effect.void,
+      renew: () => Effect.void,
+    };
+    const remove = { type: "deleteBot", botId: "a", expectedRevision: 1 } as const;
+    yield* onHost(sql, new Map(), ({ mutate }) =>
+      Effect.gen(function* () {
+        expectApplied(
+          yield* mutate("create", {
+            type: "createBot",
+            bot: makeBot("a", { cloudMode: "pinned" }),
+          }),
+        );
+        expectApplied(yield* mutate("remove", remove));
+      }),
+    ).pipe(Effect.provideService(UltraBotCloud, cloud));
+    yield* onHost(sql, new Map(), ({ mutate }) =>
+      Effect.gen(function* () {
+        assert.isTrue(expectApplied(yield* mutate("remove", remove)).replayed);
+        assert.deepEqual(yield* Deferred.await(synced), ["a"]);
+      }),
+    ).pipe(
+      Effect.provideService(UltraBotCloud, {
+        ...cloud,
+        sync: (payload) =>
+          Deferred.succeed(synced, payload.deletedBotIds ?? []).pipe(
+            Effect.as({ ok: true, serverTimeMs: Date.parse(NOW), triggers: [] }),
+          ),
       }),
     );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),

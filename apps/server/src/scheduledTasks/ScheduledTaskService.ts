@@ -6084,10 +6084,11 @@ export const layer = Layer.effect(
       if (result.status !== "applied") return result;
       if (step.type === "deleteBot" && !result.replayed)
         yield* cancelPendingEventTriggersForBot(step.botId, true);
+      // A replay has no previous row to tell us whether a deletion still needs syncing.
       const cloudRelevant =
         step.type === "createBot"
           ? step.bot.cloudMode !== undefined
-          : previous?.bot.cloudMode !== undefined;
+          : result.replayed || previous?.bot.cloudMode !== undefined;
       if (cloudRelevant) yield* wakeCloudSync();
       yield* notifyChanged;
       return result;
