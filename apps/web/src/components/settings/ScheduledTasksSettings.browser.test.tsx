@@ -4,6 +4,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  defaultStringifySearch,
   Outlet,
   RouterProvider,
   useSearch,
@@ -41,6 +42,7 @@ import { validateBotsSettingsSearch } from "./botsSettings.logic";
 import { ScheduledTasksSettings } from "./ScheduledTasksSettings";
 import { retainSettingsScope, validateSettingsRouteSearch } from "./settingsScopeNavigation";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
+import { ToastProvider } from "../ui/toast";
 
 const environmentId = EnvironmentId.make("laptop");
 const projectId = ProjectId.make("project");
@@ -218,7 +220,7 @@ function environment() {
   return {
     environmentId,
     label: "Laptop",
-    entry: { target: { _tag: "PrimaryConnectionTarget" } },
+    entry: { enabled: true, target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.connected ? "connected" : "disconnected" },
     serverConfig: state.connected
       ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
@@ -440,7 +442,11 @@ async function renderRoutedBots(initialEntry: string) {
           environmentId={search.environmentId}
           taskId={search.taskId}
           botId={search.botId}
-          view={search.view === "manage" || search.view === "bot" ? search.view : undefined}
+          view={
+            search.view === "manage" || search.view === "bot" || search.view === "configure"
+              ? search.view
+              : undefined
+          }
           logicalBotId={search.logicalBotId}
         />
       );
@@ -684,7 +690,9 @@ describe("BotsSettings", () => {
     await expect
       .element(screen.getByRole("heading", { name: "Laptop Reviewer", exact: true }))
       .toBeVisible();
-    await expect.element(screen.getByText("Morning", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByRole("heading", { name: "Trigger · Morning", exact: true }))
+      .toBeVisible();
     expect(screen.getByText("Server Watcher").query()).toBeNull();
 
     await screen.getByRole("button", { name: "History", exact: true }).click();
@@ -701,7 +709,9 @@ describe("BotsSettings", () => {
     await pushLiveUpdate();
     await expect.element(screen.getByText("Server Watcher")).toBeVisible();
     expect(screen.getByText("Laptop Reviewer").query()).toBeNull();
-    expect(screen.getByText("Morning", { exact: true }).query()).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Trigger · Morning", exact: true }).query(),
+    ).toBeNull();
   });
 
   it("opens an owned trigger deep link on /settings/bots and redirects standalone task links safely", async () => {
@@ -779,7 +789,9 @@ describe("BotsSettings", () => {
     await using screen = await render(<BotsSettings view="bot" logicalBotId="fixture" />, {
       router: "/settings/bots",
     });
-    await expect.element(screen.getByText("Morning", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByRole("heading", { name: "Trigger · Morning", exact: true }))
+      .toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Configure", exact: true }))
       .toBeVisible();
@@ -1095,9 +1107,13 @@ describe("BotsSettings", () => {
         Effect.succeed(mutationAnswer(input, { status: "conflict" })),
       );
 
-      await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
-        router: "/settings/bots",
-      });
+      // The standalone trigger editor reports a refused save as a toast.
+      await using screen = await render(
+        <ToastProvider>
+          <BotsSettings view="bot" logicalBotId="bot-edit" />
+        </ToastProvider>,
+        { router: "/settings/bots" },
+      );
       await userEvent.click(screen.getByRole("button", { name: "Actions for Hourly check" }));
       await userEvent.click(page.getByRole("menuitem", { name: "Edit", exact: true }));
       await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
@@ -1896,6 +1912,13 @@ describe("BotsSettings", () => {
     await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
 
     // Untouched manual trigger editor on host A stays protected across navigation to host B's Bot settings.
+    // The dismissed link was out of scope, so the Fleet is behind it; the trigger lives on its Bot.
+    await vi.waitFor(() => expect(router.state.location.search).toEqual({}));
+    await screen.getByRole("button", { name: "Manage Bots" }).click();
+    await screen.getByRole("button", { name: /^Joker/ }).click();
+    await vi.waitFor(() =>
+      expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: sharedBotId }),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Actions for Laptop punchline" }));
     await userEvent.click(page.getByRole("menuitem", { name: "Edit", exact: true }));
     await expect.element(page.getByRole("heading", { name: "Edit trigger" })).toBeVisible();
@@ -2009,7 +2032,9 @@ describe("BotsSettings", () => {
 
     it("configures one chosen installation of the identity, leaving its mirror and same-name Bots untouched", async () => {
       setupIdentities();
-      await using routed = await renderRoutedBots("/settings/bots?view=bot&logicalBotId=1");
+      await using routed = await renderRoutedBots(
+        `/settings/bots${defaultStringifySearch({ view: "bot", logicalBotId: "1" })}`,
+      );
       const { screen, router } = routed;
       await screen.getByRole("button", { name: "Configure", exact: true }).click();
       // Two hosts run this identity, so Configure edits them together; neither host takes shared
@@ -2061,7 +2086,7 @@ describe("BotsSettings", () => {
     it("opens an exact Bot link without narrowing the Fleet, then lands on that Bot's overview", async () => {
       setupIdentities();
       await using routed = await renderRoutedBots(
-        `/settings/bots?environmentId=${environmentId}&botId=2`,
+        `/settings/bots${defaultStringifySearch({ environmentId, botId: "2" })}`,
       );
       const { screen, router } = routed;
       await expect.element(page.getByRole("heading", { name: "Edit Bot" })).toBeVisible();
@@ -2078,7 +2103,7 @@ describe("BotsSettings", () => {
       await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
       await screen.getByRole("button", { name: "Manage Bots" }).click();
       // The mirrored identity still spans both hosts: the link filtered nothing.
-      await expect.element(screen.getByText("2 of 2 enabled")).toBeVisible();
+      await expect.element(screen.getByText(/2 of 2 enabled/)).toBeVisible();
       expect(screen.getByText("Scout", { exact: true }).elements()).toHaveLength(2);
       expect(state.bot).not.toHaveBeenCalled();
     });
@@ -2106,7 +2131,9 @@ describe("BotsSettings", () => {
             replayed: false,
           }),
       );
-      await using routed = await renderRoutedBots("/settings/bots?view=configure&logicalBotId=1");
+      await using routed = await renderRoutedBots(
+        `/settings/bots${defaultStringifySearch({ view: "configure", logicalBotId: "1" })}`,
+      );
       const { screen, router } = routed;
       await screen.getByRole("button", { name: "Edit Runtime limit" }).click();
       await userEvent.fill(screen.getByLabelText("New runtime limit"), "60");
@@ -2161,7 +2188,9 @@ describe("BotsSettings", () => {
             replayed: false,
           }),
       );
-      await using routed = await renderRoutedBots("/settings/bots?view=configure&logicalBotId=1");
+      await using routed = await renderRoutedBots(
+        `/settings/bots${defaultStringifySearch({ view: "configure", logicalBotId: "1" })}`,
+      );
       const { screen } = routed;
       await screen.getByRole("button", { name: "Edit Runtime limit" }).click();
       await expect.element(screen.getByRole("button", { name: "Use changes" })).toBeDisabled();
@@ -2223,7 +2252,7 @@ describe("BotsSettings", () => {
     const { screen } = routed;
     await expect.element(screen.getByText("Reviewer", { exact: true })).toBeVisible();
     expect(screen.getByText("Reviewer", { exact: true }).elements()).toHaveLength(1);
-    await expect.element(screen.getByText("2 of 2 enabled")).toBeVisible();
+    await expect.element(screen.getByText(/2 of 2 enabled/)).toBeVisible();
     expect(screen.getByRole("button", { name: "New Bot" }).elements()).toHaveLength(1);
     await screen.getByRole("button", { name: /^Reviewer/ }).click();
     await screen.getByRole("button", { name: "Pause on 2 environments" }).click();
