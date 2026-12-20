@@ -124,6 +124,25 @@ export function botsHostLink(environment: {
 }
 
 /**
+ * The catalog reports ready before desktop discovers its own primary environment, so until then
+ * it cannot prove a Bot, host or the whole list absent. Hosted and local-disabled clients never
+ * discover one. Pass the global catalog: a scope filter may leave the primary out on purpose.
+ */
+export function botsEnvironmentsSettled(input: {
+  readonly catalogReady: boolean;
+  readonly expectsPrimary: boolean;
+  readonly environments: ReadonlyArray<{
+    readonly entry: { readonly target: { readonly _tag: string } };
+  }>;
+}): boolean {
+  if (!input.catalogReady) return false;
+  return (
+    !input.expectsPrimary ||
+    input.environments.some((entry) => entry.entry.target._tag === "PrimaryConnectionTarget")
+  );
+}
+
+/**
  * An Overview whose Bot is not in the rows waits while the environment list, a connection or a
  * first read is still starting. A host retrying after a failure may hold the Bot, so it gets a
  * neutral notice rather than an endless spinner; only settled hosts make the Bot unavailable.

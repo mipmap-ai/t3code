@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   botRunPinOnOpen,
+  botsEnvironmentsSettled,
   botsHostLink,
   botRunTarget,
   botRunTargets,
@@ -536,6 +537,53 @@ describe("Fleet while hosts load", () => {
     ]);
     expect(answered.rows.some((row) => row.logicalBotId === "gone")).toBe(false);
     expect(overviewFallback(answered.view, ["ready"], true)).toBe("unavailable");
+  });
+});
+
+describe("Environment list readiness before primary discovery", () => {
+  const primary = { entry: { target: { _tag: "PrimaryConnectionTarget" } } };
+  const remote = { entry: { target: { _tag: "BearerConnectionTarget" } } };
+
+  it("waits on desktop until the primary is discovered, even with offline remotes listed", () => {
+    const desktop = (catalogReady: boolean, environments: Array<typeof primary>) =>
+      botsEnvironmentsSettled({ catalogReady, expectsPrimary: true, environments });
+    expect(desktop(false, [primary])).toBe(false);
+    // Ready but primary not yet discovered: empty or remote-only lists cannot prove absence.
+    expect(desktop(true, [])).toBe(false);
+    expect(desktop(true, [remote])).toBe(false);
+    expect(desktop(true, [remote, primary])).toBe(true);
+    expect(desktop(true, [primary])).toBe(true);
+
+    // The Overview stays loading instead of calling an offline remote's Bot removed.
+    const offline = rowsFor([
+      source({ environmentId: hostB, connected: false, catalog: AsyncResult.initial() }),
+    ]);
+    expect(overviewFallback(offline.view, ["settled"], desktop(true, [remote]))).toBe("loading");
+    expect(overviewFallback(offline.view, ["settled"], desktop(true, [remote, primary]))).toBe(
+      "unavailable",
+    );
+  });
+
+  it("reads the global list, so a scope filter that hides the primary still settles", () => {
+    // Settings scoped to the remote only: its filtered list lacks the primary, the global one does not.
+    expect(
+      botsEnvironmentsSettled({
+        catalogReady: true,
+        expectsPrimary: true,
+        environments: [primary, remote],
+      }),
+    ).toBe(true);
+  });
+
+  it("never waits for a primary on hosted or local-disabled clients", () => {
+    const hosted = (environments: Array<typeof primary>) =>
+      botsEnvironmentsSettled({ catalogReady: true, expectsPrimary: false, environments });
+    // Settled empty and remote-only lists keep their empty and unavailable states.
+    expect(hosted([])).toBe(true);
+    expect(hosted([remote])).toBe(true);
+    expect(
+      botsEnvironmentsSettled({ catalogReady: false, expectsPrimary: false, environments: [] }),
+    ).toBe(false);
   });
 });
 

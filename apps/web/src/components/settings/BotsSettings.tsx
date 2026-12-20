@@ -20,6 +20,7 @@ import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryList } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScopeDenied } from "../../state/session";
+import { expectsPrimaryEnvironment } from "../../state/shell";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -29,6 +30,7 @@ import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
 import {
+  botsEnvironmentsSettled,
   botsHostLink,
   buildBotRows,
   EMPTY_MANAGE_FILTER,
@@ -82,7 +84,12 @@ export function BotsSettings(target: {
   const gt = useGT();
   const messages = useMessages();
   const { scope, environments, connectedEnvironments, environment } = useSettingsScope();
-  const { isReady: environmentsReady } = useEnvironments();
+  const { isReady: catalogReady, environments: allEnvironments } = useEnvironments();
+  const environmentsReady = botsEnvironmentsSettled({
+    catalogReady,
+    expectsPrimary: expectsPrimaryEnvironment(),
+    environments: allEnvironments,
+  });
   const [botModal, setBotModal] = useState<
     | {
         readonly kind: "bot";
