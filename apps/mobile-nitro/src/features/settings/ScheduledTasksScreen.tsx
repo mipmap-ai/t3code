@@ -114,11 +114,13 @@ import {
   applyBotSaveResult,
   availableBotSkills,
   botRecapText,
+  botTriggerConflictMessage,
   botTriggerDraftSignature,
   countInvalidBotTriggers,
   formatBotPartialSaveError,
   formatBotTriggerDetail,
   isBotFieldsDirty,
+  liveBotTriggerConflict,
   normalizeFriendlyBotTrigger,
   toggleBotSkill,
   type SavedBotTriggerMeta,
@@ -1239,6 +1241,13 @@ function ScheduledTaskEditor(props: {
       void showAlert(m(msg("Trigger")), m(incompleteTrigger));
       return;
     }
+    const liveConflict = standaloneTriggerInitial
+      ? liveBotTriggerConflict(standaloneTriggerInitial, tasksData?.tasks)
+      : null;
+    if (liveConflict !== null) {
+      void showAlert(m(msg("Trigger")), botTriggerConflictMessage(liveConflict, m));
+      return;
+    }
     const liveTask = tasksData?.tasks.find((entry) => entry.id === triggerDraft.id);
     const triggerToBuild = normalizeFriendlyBotTrigger(triggerDraft);
     const validationError = validateBotTriggerDraft(triggerToBuild, {
@@ -1851,7 +1860,7 @@ function ScheduledTaskEditor(props: {
               : m(msg("On demand only. Add a trigger to run this Bot automatically."))
           }
         >
-          {botTriggers.map((rawTrigger, index) => {
+          {botTriggers.map((rawTrigger) => {
             const trigger = normalizeFriendlyBotTrigger(rawTrigger);
             const liveTriggerTask = tasksData?.tasks.find((entry) => entry.id === trigger.id);
             const forecast = computeBotTriggerForecast(trigger, {
@@ -1885,7 +1894,8 @@ function ScheduledTaskEditor(props: {
                 onPress={() => {
                   if (disabled) return;
                   navigation.push("ScheduledTaskTrigger", {
-                    index,
+                    sessionKey,
+                    triggerId: trigger.id,
                     botName: draft.title,
                     environmentLabel,
                   });
@@ -1942,7 +1952,8 @@ function ScheduledTaskEditor(props: {
             disabled={disabled}
             onPress={() =>
               navigation.push("ScheduledTaskTrigger", {
-                index: -1,
+                sessionKey,
+                triggerId: null,
                 botName: draft.title,
                 environmentLabel,
               })

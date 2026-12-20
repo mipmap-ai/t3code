@@ -3,6 +3,7 @@ import {
   botTriggerScheduleFromDraft,
   createEmptyBotTriggerDraft,
   resolveBotTriggerTitle,
+  resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { describe, expect, it } from "@effect/vitest";
@@ -10,10 +11,14 @@ import { initializeGT, m } from "gt-i18n";
 import {
   addBotSkill,
   applyBotSaveResult,
+  botTriggerEditTarget,
+  commitBotTriggerEdit,
   commitBotTriggerList,
   countInvalidBotTriggers,
   isBotFieldsDirty,
+  liveBotTriggerConflict,
   normalizeFriendlyBotTrigger,
+  removeBotTriggerEdit,
   removeBotTriggerFromList,
   toggleBotSkill,
 } from "./botFormHelpers.ts";
@@ -568,5 +573,182 @@ describe("scheduledTaskDraft", () => {
         "en-US",
       ),
     ).toBe("Every 6 hours");
+  });
+
+  it("lands open trigger edits on the same trigger ID or surfaces a conflict", () => {
+    const task = (
+      id: string,
+      schedule: ScheduledTask["schedule"],
+      extra?: Partial<ScheduledTask>,
+    ) =>
+      ({
+        id: ScheduledTaskId.make(id),
+        botId: "bot-1",
+        title: id,
+        prompt: "",
+        enabled: true,
+        schedule,
+        projectId: projectA,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: selection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: "2026-10-22T00:00:00.000Z",
+        updatedAt: "2026-10-22T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: null,
+        lastRunStatus: "never",
+        lastRunError: null,
+        runCount: 0,
+        ...extra,
+      }) satisfies ScheduledTask;
+    const intervalTask = task("interval", { type: "interval", everyMs: 3_600_000 });
+    const onceTask = task("once", { type: "once", runAt: "2027-01-02T09:00:00.000Z" });
+    const fixedTask = task("fixed", { type: "fixed_time", timeOfDay: "07:00", weekdays: [1, 3] });
+    const signedTask = task(
+      "signed",
+      {
+        type: "webhook",
+        signature: { header: "x-hub-signature-256", encoding: "hex", prefix: "sha256=" },
+        filters: [{ path: "body.ref", op: "equals", value: "refs/heads/main" }],
+      },
+      { webhook: { path: "/hooks/tok", url: null, hasSecret: true } },
+    );
+    const eventTask = task("event", {
+      type: "event",
+      event: "git.remote_ref.updated",
+      ref: "refs/heads/main",
+      delaySeconds: 300,
+      cooldownSeconds: 900,
+    });
+    const tasks = [intervalTask, onceTask, fixedTask, signedTask, eventTask];
+    const loaded = tasks.map(taskToBotTriggerDraft);
+    const [interval, once, fixed, signed, event] = loaded as [
+      (typeof loaded)[number],
+      (typeof loaded)[number],
+      (typeof loaded)[number],
+      (typeof loaded)[number],
+      (typeof loaded)[number],
+    ];
+
+    // Reorder while the event editor is open: the edit still lands on the event trigger only.
+    const eventTarget = botTriggerEditTarget(event, false);
+    const reordered = [event, signed, fixed, once, interval];
+    const renamed = commitBotTriggerEdit(reordered, eventTarget, { ...event, name: "On push" });
+    if (!("triggers" in renamed)) throw new Error("expected the edit to apply");
+    expect(renamed.triggers.map((entry) => entry.id)).toEqual(reordered.map((entry) => entry.id));
+    expect(renamed.triggers.filter((entry) => entry.dirty).map((entry) => entry.id)).toEqual([
+      event.id,
+    ]);
+    expect(botTriggerScheduleFromDraft(renamed.triggers[0]!)).toEqual(eventTask.schedule);
+
+    // Deleting a sibling while open is fine; deleting the open trigger never re-appends it.
+    const withoutSibling = loaded.filter((entry) => entry.id !== fixed.id);
+    expect(commitBotTriggerEdit(withoutSibling, eventTarget, event)).toHaveProperty("triggers");
+    const withoutEvent = loaded.filter((entry) => entry.id !== event.id);
+    expect(commitBotTriggerEdit(withoutEvent, eventTarget, { ...event, name: "x" })).toEqual({
+      conflict: "removed",
+    });
+    expect(removeBotTriggerEdit(withoutEvent, [], eventTarget, "Event")).toEqual({
+      conflict: "removed",
+    });
+
+    // A concurrent replacement of the same ID is refused instead of overwritten.
+    const replaced = loaded.map((entry) =>
+      entry.id === event.id ? { ...entry, eventCooldownSeconds: "120", dirty: true } : entry,
+    );
+    expect(commitBotTriggerEdit(replaced, eventTarget, { ...event, name: "x" })).toEqual({
+      conflict: "changed",
+    });
+    expect(removeBotTriggerEdit(replaced, [], eventTarget, "Event")).toEqual({
+      conflict: "changed",
+    });
+    expect(
+      commitBotTriggerEdit(loaded, eventTarget, { ...event, id: interval.id, name: "x" }),
+    ).toEqual({ conflict: "changed" });
+
+    // Removing by ID after a reorder removes that trigger only and records its deletion.
+    const removed = removeBotTriggerEdit(reordered, [], botTriggerEditTarget(fixed, false), "x");
+    if (!("triggers" in removed)) throw new Error("expected the removal to apply");
+    expect(removed.triggers.map((entry) => entry.id)).not.toContain(fixed.id);
+    expect(removed.triggers).toHaveLength(4);
+    expect(removed.removed).toEqual([{ id: fixed.id, title: "fixed" }]);
+
+    // A new trigger appends once; a colliding ID never overwrites.
+    const fresh = createEmptyBotTriggerDraft(() => "fresh", { mode: "event", nowMs: 0 });
+    const added = commitBotTriggerEdit(loaded, botTriggerEditTarget(fresh, true), fresh);
+    if (!("triggers" in added)) throw new Error("expected the add to apply");
+    expect(added.triggers.at(-1)).toMatchObject({ id: fresh.id, dirty: true, mode: "event" });
+    expect(
+      commitBotTriggerEdit(loaded, botTriggerEditTarget({ ...fresh, id: event.id }, true), {
+        ...fresh,
+        id: event.id,
+      }),
+    ).toEqual({ conflict: "changed" });
+
+    // Every mode survives an unrelated rename byte-for-byte, including the signed webhook.
+    for (const [index, opened] of loaded.entries()) {
+      const result = commitBotTriggerEdit(loaded, botTriggerEditTarget(opened, false), {
+        ...opened,
+        name: `${opened.name} renamed`,
+      });
+      if (!("triggers" in result)) throw new Error("expected the rename to apply");
+      const schedule = botTriggerScheduleFromDraft(result.triggers[index]!, {
+        liveTask: tasks[index],
+      });
+      if (opened.mode === "webhook") {
+        expect(schedule).toMatchObject({ type: "webhook" });
+        expect(schedule).not.toHaveProperty("signature");
+        expect(resolveBotTriggerWebhookSignatureConflict(opened, signedTask)).toMatchObject({
+          kind: "preserve",
+        });
+      } else {
+        expect(schedule).toEqual(tasks[index]!.schedule);
+      }
+    }
+
+    // Event-only edits, including clearing and zeroing delay and cooldown.
+    const eventSchedule = (patch: Partial<typeof event>) => {
+      const result = commitBotTriggerEdit(loaded, eventTarget, { ...event, ...patch });
+      if (!("triggers" in result)) throw new Error("expected the edit to apply");
+      const saved = result.triggers.find((entry) => entry.id === event.id)!;
+      expect(saved.dirty).toBe(true);
+      return botTriggerScheduleFromDraft(saved);
+    };
+    expect(eventSchedule({ eventName: "host.disk.low", eventRef: "" })).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      delaySeconds: 300,
+      cooldownSeconds: 900,
+    });
+    expect(eventSchedule({ eventRef: "refs/heads/ultra" })).toMatchObject({
+      ref: "refs/heads/ultra",
+    });
+    expect(eventSchedule({ eventDelayAmount: "" })).not.toHaveProperty("delaySeconds");
+    expect(eventSchedule({ eventDelayAmount: "0" })).not.toHaveProperty("delaySeconds");
+    expect(eventSchedule({ eventDelayUnit: "hours" })).toMatchObject({ delaySeconds: 18_000 });
+    expect(eventSchedule({ eventCooldownSeconds: "" })).not.toHaveProperty("cooldownSeconds");
+    expect(eventSchedule({ eventCooldownSeconds: "60" })).toMatchObject({ cooldownSeconds: 60 });
+    expect(eventSchedule({ eventCooldownSeconds: "0" })).toBeNull();
+
+    // Saving a trigger straight to its host checks the host copy it opened on.
+    expect(liveBotTriggerConflict(event, tasks)).toBeNull();
+    expect(liveBotTriggerConflict(event, null)).toBeNull();
+    expect(liveBotTriggerConflict(fresh, [])).toBeNull();
+    expect(liveBotTriggerConflict(event, [intervalTask])).toBe("removed");
+    expect(
+      liveBotTriggerConflict(event, [
+        {
+          ...eventTask,
+          schedule: { type: "event", event: "git.remote_ref.updated", ref: "refs/heads/main" },
+        },
+      ]),
+    ).toBe("changed");
+    expect(
+      liveBotTriggerConflict(event, [{ ...eventTask, nextRunAt: "2027-01-01T00:00:00.000Z" }]),
+    ).toBeNull();
   });
 });

@@ -371,7 +371,10 @@ export type SettingsRoutes = {
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
   ScheduledTaskTrigger: {
-    readonly index: number;
+    /** Editor session that owns the trigger list; edits never land in another open editor. */
+    readonly sessionKey: string;
+    /** Stable trigger ID, or null to add one. Never a list position, which can shift while open. */
+    readonly triggerId: string | null;
     readonly botName: string;
     readonly environmentLabel: string;
   };
