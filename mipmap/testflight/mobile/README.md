@@ -7,7 +7,7 @@ Use the existing Ultra Code product and the [UltraMobile workspace](UltraMobile.
 - Set `ULTRA_SIGNING_TEAM_ID` to the Apple Developer Team ID on the existing app. The cloud account ID can differ.
 - Match `ULTRA_IOS_NOTIFICATION_EXTENSION` to the current production app. Set it to `1` to embed the notification service or `0` to omit it. Only set `ULTRA_IOS_ASSOCIATED_DOMAINS` if the existing app uses associated domains. Separate multiple entries with commas.
 - Validate a manual archive with Deployment Preparation set to **None** and no post-actions. Check the original exported IPA, app and extension signatures, provisioning, entitlements, app group, version, embedded bundle and Apple validation result.
-- After validation use the `ultra` branch, a weekly start condition, **TestFlight (Internal Testing Only)** and the existing internal group. Keep the former local Apple publisher disabled.
+- For [internal releases](../README.md), use only the weekly start condition on `ultra` at 6 PM Eastern on Sunday. Require the iOS archive, select **TestFlight (Internal Testing Only)** and distribute successful builds to **Ultra Internal**. Keep the former local Apple publisher disabled.
 
 ## Source and signing
 
