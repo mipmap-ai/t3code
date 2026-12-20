@@ -114,9 +114,18 @@ export function BotMutationProgress({
                       <span className={cn("min-w-0", statusTone(status))}>
                         {statusText(gt, status, plannedStep?.step.type ?? step.type)}
                       </span>
-                      {status.kind === "held" && status.hold === "needs_credential" && !running ? (
+                      {/* A mismatched mirror keeps its input, so either secret can be entered again. */}
+                      {status.kind === "held" &&
+                      (status.hold === "needs_credential" || status.hold === "mirror_mismatch") &&
+                      plannedStep?.credential &&
+                      visible &&
+                      !running ? (
                         <SecretEntry
-                          label={gt`Signing secret for ${{ host: environmentLabel(host.environmentId) }}`}
+                          label={
+                            status.hold === "mirror_mismatch"
+                              ? gt`New signing secret for ${{ host: environmentLabel(host.environmentId) }}`
+                              : gt`Signing secret for ${{ host: environmentLabel(host.environmentId) }}`
+                          }
                           onSubmit={(secret) =>
                             browserBotMutationStore().setCredential(
                               progress.plan.planId,
@@ -297,7 +306,7 @@ function holdText(gt: Translate, hold: BotMutationHold) {
     case "needs_credential":
       return gt`Enter this environment's signing secret to send it.`;
     case "mirror_mismatch":
-      return gt`Signing secrets for this mirrored trigger differ between environments.`;
+      return gt`Signing secrets for this mirrored trigger differ between environments. Enter the same secret again where it is wrong.`;
   }
 }
 

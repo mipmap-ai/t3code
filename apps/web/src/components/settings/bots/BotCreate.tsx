@@ -313,6 +313,9 @@ export function BotCreate({
   };
 
   const correction = draft.hosts.some((host) => host.created);
+  // Approval mode is sent only with a Bot's creation, so it stays editable while any host lacks one.
+  const createdHosts = draft.hosts.filter((host) => host.created);
+  const runtimeLocked = createdHosts.length === draft.hosts.length;
   const landResult = (progress: Awaited<ReturnType<typeof run>>) => {
     if (progress === null) return;
     const done = progress.plan.hosts.every((host) =>
@@ -514,7 +517,9 @@ export function BotCreate({
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {host.created
-                      ? gt`Bot already created here`
+                      ? runtimeLocked
+                        ? gt`Bot already created here`
+                        : gt`Bot already created here · keeps its current approval mode`
                       : gt`Create “${{ name: draft.name.trim() }}” paused · ${{ project: project?.title ?? "" }} · ${{ model: model?.model ?? "" }}`}
                   </p>
                   {host.triggers.length === 0 ? (
@@ -620,7 +625,7 @@ export function BotCreate({
             </Label>
             <Select<RuntimeMode>
               value={draft.runtimeMode}
-              disabled={correction}
+              disabled={runtimeLocked}
               onValueChange={(value) => {
                 if (value) update({ runtimeMode: value });
               }}
@@ -636,6 +641,11 @@ export function BotCreate({
                 ))}
               </SelectPopup>
             </Select>
+            {correction && !runtimeLocked ? (
+              <p className="text-xs text-muted-foreground">
+                {gt`Applies only where the Bot is not created yet. Already created, with their current approval mode: ${{ hosts: createdHosts.map((host) => environmentLabel(host.environmentId)).join(", ") }}.`}
+              </p>
+            ) : null}
           </div>
           {offersCloud ? (
             <div className="space-y-1.5">
