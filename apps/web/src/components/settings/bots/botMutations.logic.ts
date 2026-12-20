@@ -1,4 +1,5 @@
 import {
+  botConflictRevisions,
   botMutationView,
   type BotMutationDestination,
   type BotMutationHold,
@@ -650,7 +651,8 @@ export function createCorrectionSession(entry: Parameters<typeof createContextOf
 /**
  * What is left to fix after a create plan settled: hosts whose Bot was created keep only the
  * triggers that did not apply, and hosts with nothing left drop out. Nothing applied is resent.
- * Cloud modes stay, and mirrors keep the exact id they already hold on another host.
+ * Cloud modes stay, and mirrors keep the exact id they already hold on another host. A Bot that
+ * changed since it was created is pinned to the revision its own trigger conflict reported.
  */
 export function correctCreateDraft(
   context: BotCreateContext,
@@ -661,6 +663,7 @@ export function correctCreateDraft(
     return record?.status === "answered" ? record.result : undefined;
   };
   const applied = (operationId: string) => resultOf(operationId)?.status === "applied";
+  const conflicts = botConflictRevisions(progress);
   const mirrorIds: Record<string, ScheduledTaskId> = { ...context.draft.mirrorIds };
   const mirrorTitles = new Map<string, string>();
   for (const host of progress.plan.hosts)
@@ -679,10 +682,12 @@ export function correctCreateDraft(
     const createStep = planned.steps.find((step) => step.step.type === "createBot");
     const createResult = createStep === undefined ? undefined : resultOf(createStep.operationId);
     const created = host.created || createResult?.status === "applied";
-    const botRevision =
+    const receipt =
       createResult?.status === "applied"
         ? (createResult.botRevision ?? host.botRevision)
         : host.botRevision;
+    const reported = conflicts.get(host.environmentId);
+    const botRevision = reported === undefined ? receipt : Math.max(reported, receipt ?? 0);
     const done = new Set(
       planned.steps
         .filter((step) => step.step.type === "upsertTrigger" && applied(step.operationId))

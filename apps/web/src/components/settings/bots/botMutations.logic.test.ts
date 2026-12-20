@@ -324,6 +324,95 @@ describe("partial create across three hosts", () => {
   });
 });
 
+describe("correcting after the created Bot changed", () => {
+  const botConflict = (input: BotMutationInput, currentRevision: number): BotMutationResult => {
+    const step = input.step;
+    if (step.type !== "upsertTrigger") throw new Error("expected trigger");
+    return {
+      status: "conflict",
+      version: BOT_MUTATION_VERSION,
+      operationId: input.operationId,
+      step: step.type,
+      botId: step.botId,
+      triggerId: step.triggerId,
+      target: "bot",
+      expectedRevision: step.expectedBotRevision ?? null,
+      currentRevision,
+    };
+  };
+
+  async function correctAndRun(
+    store: ReturnType<typeof createBotMutationStore>,
+    supersedes: string,
+    planId: string,
+    answer: (input: BotMutationInput) => BotMutationResult,
+  ) {
+    const session = createCorrectionSession(store.getSnapshot().get(supersedes)!);
+    if (session === null) throw new Error("not correctable");
+    const built = buildCreateRequest(session.draft, {
+      planId,
+      context,
+      titleOf: (_host, trigger) => `Every 15 minutes ${trigger.id}`,
+    });
+    if (!built.ok) throw new Error(JSON.stringify(built.issues));
+    const planned = planBotMutation(built.request, counterIds(planId));
+    if (!planned.ok) throw new Error(JSON.stringify(planned.issues));
+    const links = linkPlanToDrafts(planned.plan, built.triggerOrder);
+    await store.begin(startBotMutationProgress(planned.plan), planned.credentials, {
+      kind: "create",
+      draft: session.draft,
+      links,
+    } satisfies BotCreateContext);
+    await store.run(planId, {
+      destinations: [ready(envA)],
+      send: async (_, input) => answer(input),
+    });
+    return planned.plan.hosts[0]!.steps.map(({ operationId, step }) => ({
+      operationId,
+      ...(step.type === "upsertTrigger"
+        ? { triggerId: step.triggerId, botRevision: step.expectedBotRevision }
+        : {}),
+    }));
+  }
+
+  it("pins each later correction to the Bot's reported revision, live and after a restart", async () => {
+    const storage = memoryStorage();
+    const store = createBotMutationStore(storage);
+    const { planned } = plannedCreate(draftOf([hostWith(envA, [intervalTrigger("a-1")])]));
+    const first = { ...planned.plan, planId: createPlanId("1") };
+    await store.begin(startBotMutationProgress(first), planned.credentials);
+    await store.run(first.planId, {
+      destinations: [ready(envA)],
+      send: async (environmentId, input) =>
+        input.step.type === "upsertTrigger"
+          ? refused(input, "Interval too short")
+          : applied(environmentId, input),
+    });
+
+    const second = await correctAndRun(store, first.planId, createPlanId("2"), (input) =>
+      botConflict(input, 3),
+    );
+    expect(second).toMatchObject([{ botRevision: 1 }]);
+    const third = await correctAndRun(store, createPlanId("2"), createPlanId("3"), (input) =>
+      refused(input, "Still too short"),
+    );
+    expect(third).toMatchObject([{ botRevision: 3 }]);
+
+    const restarted = createBotMutationStore(storage);
+    await restarted.load();
+    expect(restarted.getSnapshot().get(createPlanId("2"))!.context).toBeUndefined();
+    const fromConflict = createCorrectionSession(restarted.getSnapshot().get(createPlanId("2"))!);
+    expect(fromConflict!.draft.hosts.map((host) => host.botRevision)).toEqual([3]);
+    const fourth = await correctAndRun(restarted, createPlanId("3"), createPlanId("4"), (input) =>
+      refused(input, "Still too short"),
+    );
+    expect(fourth).toMatchObject([{ botRevision: 3 }]);
+    const ids = [second, third, fourth].flat();
+    expect(new Set(ids.map((step) => step.operationId)).size).toBe(3);
+    expect(new Set(ids.map((step) => step.triggerId)).size).toBe(3);
+  });
+});
+
 describe("store persistence", () => {
   it("recovers plans after a restart, drops invalid records and never stores credentials", async () => {
     const storage = memoryStorage();

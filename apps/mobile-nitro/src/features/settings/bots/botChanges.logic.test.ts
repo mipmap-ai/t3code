@@ -532,6 +532,52 @@ describe("Nitro New Bot corrections", () => {
     expectCorrection(again, change.progress);
   });
 
+  it("pins later corrections to a changed Bot's reported revision, live and after a restart", async () => {
+    const { change } = await abc();
+    const live = applyNewBotProgress(draft(), change);
+    const second = submitted(live, "plan-2", [envB, envC]);
+    const conflicted = await runWith(second.progress, ready(envB, envC), (environmentId, input) =>
+      environmentId === envC
+        ? {
+            ...(result(input, "conflict") as Extract<BotMutationResult, { status: "conflict" }>),
+            target: "bot",
+            expectedRevision: 7,
+            currentRevision: 9,
+          }
+        : result(input, "applied"),
+    );
+    const secondChange = asChange(conflicted, second.triggerKeys);
+    const pinnedOnC = (progress: BotMutationProgress) =>
+      stepsOf(progress, envC).map(({ operationId, step }) => ({
+        operationId,
+        ...(step.type === "upsertTrigger"
+          ? { triggerId: step.triggerId, expectedBotRevision: step.expectedBotRevision }
+          : {}),
+      }));
+
+    const third = submitted(applyNewBotProgress(live, secondChange), "plan-3", [envB, envC]);
+    expect(third.progress.plan.hosts.map((host) => host.environmentId)).toEqual([envC]);
+    expect(pinnedOnC(third.progress)).toMatchObject([{ expectedBotRevision: 9 }]);
+    const fromConflict = newBotDraftFromChange(restarted(secondChange), restoreOptions())!;
+    expect(fromConflict.created).toContainEqual({ environmentId: envC, botRevision: 9 });
+    const refusedAgain = await runWith(third.progress, ready(envC), (_, input) =>
+      result(input, "rejected"),
+    );
+    const fourth = submitted(
+      newBotDraftFromChange(
+        restarted(asChange(refusedAgain, third.triggerKeys)),
+        restoreOptions(),
+      )!,
+      "plan-4",
+      [envB, envC],
+    );
+    expect(pinnedOnC(fourth.progress)).toMatchObject([{ expectedBotRevision: 9 }]);
+
+    const steps = [second.progress, third.progress, fourth.progress].flatMap(pinnedOnC);
+    expect(new Set(steps.map((step) => step.operationId)).size).toBe(3);
+    expect(new Set(steps.map((step) => step.triggerId)).size).toBe(3);
+  });
+
   it("replaces the corrected plan in its first write, so a restart before any reply leaves one", async () => {
     const { change: first } = await abc();
     // Same Bot, but not the plan this correction came from.

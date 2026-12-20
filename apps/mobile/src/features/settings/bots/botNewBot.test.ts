@@ -1,5 +1,7 @@
 import {
   botMutationView,
+  decodeBotMutationProgress,
+  encodeBotMutationProgress,
   planBotMutation,
   runBotMutationPlan,
   startBotMutationProgress,
@@ -18,6 +20,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyNewBotProgress,
+  newBotDraftFromProgress,
   newBotIssues,
   newBotRequest,
   newBotStepOrigins,
@@ -188,6 +191,64 @@ describe("New Bot across environments", () => {
     );
     for (const host of second.plan.hosts)
       for (const step of host.steps) expect(firstOperations.has(step.operationId)).toBe(false);
+  });
+
+  it("pins later corrections to a changed Bot's reported revision, live and after a restart", async () => {
+    const runOn = async (
+      planned: ReturnType<typeof plan>,
+      decide: (environmentId: EnvironmentId, input: BotMutationInput) => BotMutationResult,
+    ) =>
+      (
+        await runBotMutationPlan(startBotMutationProgress(planned.plan), {
+          destinations,
+          credentials: planned.credentials,
+          persist: async () => undefined,
+          send: async (environmentId, input) => decide(environmentId, input),
+        })
+      ).progress;
+    const restart = (progress: Awaited<ReturnType<typeof runOn>>) =>
+      newBotDraftFromProgress(decodeBotMutationProgress(encodeBotMutationProgress(progress))!, {
+        name: "Scout",
+        cloudMode: "local",
+      })!;
+    const botConflict = (input: BotMutationInput): BotMutationResult => {
+      const base = answer(input, "refused");
+      if (base.status !== "rejected") throw new Error("expected a refusal");
+      const { reason: _reason, message: _message, ...rest } = base;
+      return {
+        ...rest,
+        status: "conflict",
+        target: "bot",
+        expectedRevision: 7,
+        currentRevision: 9,
+      };
+    };
+    const pinned = (planned: ReturnType<typeof plan>) =>
+      planned.plan.hosts.map((host) => [host.environmentId, host.steps[0]!.step]);
+
+    const first = plan(draftOn());
+    const created = await runOn(first, (environmentId, input) =>
+      environmentId === envA && input.step.type === "upsertTrigger"
+        ? answer(input, "refused")
+        : answer(input, "applied"),
+    );
+    const live = applyNewBotProgress(draftOn(), created, first.origins);
+    const second = plan(live);
+    expect(pinned(second)).toMatchObject([[envA, { expectedBotRevision: 7 }]]);
+    const conflicted = await runOn(second, (_, input) => botConflict(input));
+
+    const third = plan(applyNewBotProgress(live, conflicted, second.origins));
+    expect(pinned(third)).toMatchObject([[envA, { expectedBotRevision: 9 }]]);
+    expect(pinned(plan(restart(conflicted)))).toMatchObject([[envA, { expectedBotRevision: 9 }]]);
+    const refusedAgain = await runOn(third, (_, input) => answer(input, "refused"));
+    const fourth = plan(restart(refusedAgain));
+    expect(pinned(fourth)).toMatchObject([[envA, { expectedBotRevision: 9 }]]);
+
+    const steps = [second, third, fourth].map((planned) => planned.plan.hosts[0]!.steps[0]!);
+    expect(new Set(steps.map((step) => step.operationId)).size).toBe(3);
+    expect(new Set(steps.map((step) => (step.step as { triggerId: string }).triggerId)).size).toBe(
+      3,
+    );
   });
 
   it("keeps each environment's signing secret to itself and out of the plan", () => {

@@ -1,9 +1,10 @@
-import type {
-  BotMutationHostRequest,
-  BotMutationIds,
-  BotMutationPlan,
-  BotMutationProgress,
-  BotMutationRequest,
+import {
+  botConflictRevisions,
+  type BotMutationHostRequest,
+  type BotMutationIds,
+  type BotMutationPlan,
+  type BotMutationProgress,
+  type BotMutationRequest,
 } from "@t3tools/client-runtime/bot-mutations";
 import {
   botTriggerScheduleFromDraft,
@@ -465,7 +466,8 @@ export function newBotStepOrigins(
 
 /**
  * Records what a run applied: a created Bot fixes that host's settings, and each created trigger
- * is remembered per destination so a corrected save never creates it again.
+ * is remembered per destination so a corrected save never creates it again. A created Bot that
+ * changed since is pinned to the revision its own trigger conflict reported, for the correction.
  */
 export function applyNewBotProgress(
   draft: NewBotDraft,
@@ -490,11 +492,16 @@ export function applyNewBotProgress(
         });
       }
     }
+  const reported = botConflictRevisions(progress);
   return {
     ...draft,
     hosts: draft.hosts.map((host) => {
       const botRevision = created.get(host.environmentId);
-      return botRevision === undefined ? host : { ...host, created: true, botRevision };
+      if (botRevision !== undefined) return { ...host, created: true, botRevision };
+      const current = reported.get(host.environmentId);
+      return host.created && current !== undefined && current > host.botRevision
+        ? { ...host, botRevision: current }
+        : host;
     }),
     triggers: draft.triggers.map((trigger) => {
       const saved = savedTriggers.get(trigger.key);
@@ -585,6 +592,7 @@ export function newBotDraftFromProgress(
   let name = fallback.name;
   let instructions = "";
   let cloudMode: NewBotCloudMode | null = null;
+  const reported = botConflictRevisions(progress);
   const hosts: NewBotHost[] = [];
   const triggers = new Map<
     string,
@@ -628,7 +636,7 @@ export function newBotDraftFromProgress(
         modelSelection: null,
         enabled: true,
         created: true,
-        botRevision: revision,
+        botRevision: Math.max(revision, reported.get(host.environmentId) ?? 0),
       });
     }
     for (const planned of owed) {

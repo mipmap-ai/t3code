@@ -620,6 +620,33 @@ export function botMutationView(
   };
 }
 
+/**
+ * The Bot revision each host reported when one of its trigger writes conflicted on the Bot
+ * itself, the newest if several did. Only a re-reviewed correction pins to it; retries keep the
+ * planned revision, and trigger conflicts, refusals and mismatched answers report nothing.
+ */
+export function botConflictRevisions(
+  progress: BotMutationProgress,
+): ReadonlyMap<EnvironmentId, number> {
+  const revisions = new Map<EnvironmentId, number>();
+  for (const host of progress.plan.hosts)
+    for (const planned of host.steps) {
+      const record = progress.records.get(planned.operationId);
+      if (planned.step.type !== "upsertTrigger" || record?.status !== "answered") continue;
+      const { result } = record;
+      if (
+        result.status !== "conflict" ||
+        result.target !== "bot" ||
+        result.botId !== host.botId ||
+        !answers(planned, result)
+      )
+        continue;
+      const known = revisions.get(host.environmentId);
+      revisions.set(host.environmentId, Math.max(known ?? 0, result.currentRevision));
+    }
+  return revisions;
+}
+
 // ── Run ─────────────────────────────────────────────────────────────────────
 
 /** An answer counts only if it names exactly the operation, step, Bot and trigger sent. */

@@ -12,6 +12,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  botConflictRevisions,
   botMutationDestination,
   botMutationPersister,
   botMutationView,
@@ -25,6 +26,7 @@ import {
   type BotMutationDestination,
   type BotMutationPlan,
   type BotMutationProgress,
+  type BotMutationRecord,
   type BotMutationRequest,
   type BotMutationStorage,
 } from "./botMutations.ts";
@@ -735,6 +737,45 @@ describe("runBotMutationPlan", () => {
       })
     ).progress;
     expect(states(progress, ready(envA))[envA]).toEqual([["bot", "uncertain"]]);
+  });
+});
+
+describe("botConflictRevisions", () => {
+  it("reads only this host's Bot conflicts on its own trigger writes, newest first", () => {
+    const corrected = plan({
+      hosts: [envA, envB, envC].map((environmentId) => ({
+        kind: "triggers" as const,
+        environmentId,
+        botId: "scout",
+        expectedBotRevision: 1,
+        changes: [0, 1, 2].map((index) => ({
+          type: "create" as const,
+          trigger: { ...interval, title: `T${index}` },
+        })),
+      })),
+    }).plan;
+    const input = (host: number, step: number): BotMutationInput => ({
+      version: 1,
+      operationId: corrected.hosts[host]!.steps[step]!.operationId,
+      step: corrected.hosts[host]!.steps[step]!.step,
+    });
+    const onBot = (host: number, step: number, currentRevision: number): BotMutationResult => ({
+      ...(conflict(input(host, step)) as Extract<BotMutationResult, { status: "conflict" }>),
+      target: "bot",
+      expectedRevision: 1,
+      currentRevision,
+    });
+    const answered = (result: BotMutationResult) => ({ status: "answered" as const, result });
+    const records = new Map<string, BotMutationRecord>([
+      [input(0, 0).operationId, answered(onBot(0, 0, 6))],
+      [input(0, 1).operationId, answered(onBot(0, 1, 4))],
+      [input(0, 2).operationId, answered(rejected(input(0, 2)))],
+      [input(1, 0).operationId, answered(conflict(input(1, 0)))],
+      [input(1, 1).operationId, answered({ ...onBot(1, 1, 9), botId: "other" })],
+      [input(1, 2).operationId, answered({ ...onBot(1, 2, 9), operationId: "op-foreign" })],
+      [input(2, 0).operationId, { status: "sent" as const }],
+    ]);
+    expect([...botConflictRevisions({ plan: corrected, records })]).toEqual([[envA, 6]]);
   });
 });
 

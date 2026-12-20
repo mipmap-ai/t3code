@@ -1,4 +1,5 @@
 import {
+  botConflictRevisions,
   botMutationView,
   decodeBotMutationProgress,
   encodeBotMutationProgress,
@@ -1052,6 +1053,7 @@ const answeredApplied = (progress: BotMutationProgress, operationId: string) => 
 /**
  * Records what a change applied: each created Bot with its revision, each saved trigger per
  * destination (its title fixed, so later copies match) and every planned cloud-any mirror ID.
+ * A created Bot that changed since takes the revision its own trigger conflict reported.
  * Applying the same progress twice changes nothing.
  */
 export function applyNewBotProgress(
@@ -1080,6 +1082,10 @@ export function applyNewBotProgress(
       saved[key] = { ...saved[key], [host.environmentId]: step.triggerId };
       titles.set(key, step.trigger.title);
     }
+  for (const [environmentId, current] of botConflictRevisions(progress)) {
+    const known = created.get(environmentId);
+    if (known !== undefined && current > known) created.set(environmentId, current);
+  }
   return {
     ...draft,
     created: [...created].map(([environmentId, botRevision]) => ({ environmentId, botRevision })),
@@ -1143,6 +1149,7 @@ export function newBotDraftFromChange(
   const view = botMutationView(progress, []);
   if (view.hosts.some((host) => host.steps.some((step) => !isSettledStep(step.state)))) return null;
   const draft = emptyNewBotDraft(options.key, plan.logicalBotId);
+  const reported = botConflictRevisions(progress);
   const mirrors: Record<string, ScheduledTaskId> = {};
   const saved: Record<string, ById<ScheduledTaskId>> = {};
   let shared: UltraBot | undefined;
@@ -1172,7 +1179,10 @@ export function newBotDraftFromChange(
       if (applied?.botRevision !== undefined)
         created.push({ environmentId: host.environmentId, botRevision: applied.botRevision });
     } else if (first?.type === "upsertTrigger" && first.expectedBotRevision !== undefined)
-      created.push({ environmentId: host.environmentId, botRevision: first.expectedBotRevision });
+      created.push({
+        environmentId: host.environmentId,
+        botRevision: Math.max(first.expectedBotRevision, reported.get(host.environmentId) ?? 0),
+      });
     let owesWork = !created.some((entry) => entry.environmentId === host.environmentId);
     for (const planned of host.steps) {
       const { step } = planned;
