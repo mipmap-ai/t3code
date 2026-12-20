@@ -148,6 +148,38 @@ it.layer(layer)("BotFleet patch", (it) => {
     }),
   );
 
+  it.effect("preserves a local avatar and field link across a later Fleet edit", () =>
+    Effect.gen(function* () {
+      const { bots, save, patch, identity } = yield* setup;
+      const bot = makeBot("avatar-local");
+      yield* save(bot);
+      const links = [{ field: "instructions", linkGroupId: "shared-job" }] as const;
+      applied(yield* patch({ botId: bot.id, expectedRevision: 1, links }));
+      const images = ["bot_avatar-1", "bot_avatar-2", "bot_avatar-3", "bot_avatar-4"];
+      yield* bots.command(
+        {
+          type: "avatar",
+          id: bot.id,
+          change: { action: "propose", description: "A moth", images },
+        },
+        () => Effect.void,
+        { avatarAssets: new Set(images) },
+      );
+      yield* bots.command(
+        { type: "avatar", id: bot.id, change: { action: "apply", option: 3 } },
+        () => Effect.void,
+      );
+      const edit = { botId: bot.id, set: { limitMinutes: 80 } };
+      expect(yield* patch({ ...edit, expectedRevision: 2 })).toMatchObject({ status: "conflict" });
+      const current = yield* bots.load(bot.id);
+      applied(yield* patch({ ...edit, expectedRevision: current.identity.configRevision! }));
+      const saved = (yield* bots.load(bot.id)).bot;
+      expect(saved.avatar).toMatchObject({ still: "bot_avatar-3", description: "A moth" });
+      expect(saved).toEqual({ ...current.bot, limitMinutes: 80 });
+      expect((yield* identity(bot.id))?.fieldLinks).toEqual(links);
+    }),
+  );
+
   it.effect("refuses a stale revision and writes nothing", () =>
     Effect.gen(function* () {
       const { bots, save, patch } = yield* setup;
