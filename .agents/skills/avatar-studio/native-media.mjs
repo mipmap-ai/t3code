@@ -77,7 +77,7 @@ function main() {
       ? "Set image to " +
         JSON.stringify(source) +
         " exactly, duration 6 seconds, resolution_name 720p. Use this as the exact first frame."
-      : "Create exactly one square image, aspect ratio 1:1. Render the four designs as quadrants in that one image.",
+      : "First compose four character-specific staging notes following the guide below. Include them in the image_gen prompt, not in the response. Render one square 1:1 sheet with one complete design per quadrant. Do not draw the notes.",
     JSON.stringify(readFileSync(request, "utf8")),
   ].join("\n");
   const { HOME, PATH, TMPDIR, LANG } = process.env;

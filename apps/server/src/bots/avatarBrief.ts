@@ -10,17 +10,38 @@ export function avatarBrief(text: string, draft?: string): string | undefined {
       .replace(/^(?:to be|to look like|to|as|of|into|you are|u are|you're)\s+/iu, "")
       .trim();
   }
-  if (draft && isAvatarDraftRevision(input)) {
-    const base = draft.split("\nRevision: ")[0]!.trim();
-    const combined = `${draft}\nRevision: ${input}`;
-    if (combined.length <= 512) return combined;
-    const latest = `${base}\nRevision: ${input}`;
-    return latest.length <= 512 ? latest : input;
+  if (!draft) return undefined;
+
+  const followUp = input
+    .replace(/^(?:h+m+|meh|nope|nah|no|oh)[\s,.!?-]+/iu, "")
+    .replace(
+      /^(?:(?:i(?:'m| am) )?not feelin(?:\s*g)? (?:it|these|them)|i don['’]?t like (?:these|them))[\s,.!?-]+/iu,
+      "",
+    )
+    .replace(/^(?:please |(?:can|could|would) you )/iu, "");
+  if (/^(?:re-?roll|four more|4 more)(?: please)?[.!?]*$/iu.test(followUp)) return draft;
+  const retry =
+    /^(?:(?:give me|show me|draw|generate|make|try) )?(?:(?:four |4 )?(?:new|different|more) (?:ones|options|designs|avatars)|another (?:set|batch))(?=$|[\s,.!?-])/iu.exec(
+      followUp,
+    );
+  let revision = input;
+  if (retry) {
+    revision = followUp.slice(retry[0].length).replace(/^[\s,.!?-]+/u, "");
+    if (!revision || /^please[.!?]*$/iu.test(revision)) return draft;
+  } else if (!isAvatarDraftRevision(input)) {
+    return undefined;
   }
-  return undefined;
+  const combined = draft + "\nRevision: " + revision;
+  if (combined.length <= 512) return combined;
+  const base = draft.split("\nRevision: ")[0]!.trim();
+  const latest = base + "\nRevision: " + revision;
+  return latest.length <= 512 ? latest : revision;
 }
 
 function isAvatarDraftRevision(input: string): boolean {
+  if (/^(?:please )?(?:don['’]?t|do not|never)\b/iu.test(input)) return false;
+  if (/^(?:try again|regenerate|redo)\b/iu.test(input))
+    return /^(?:try again|regenerate|redo)(?: the avatars?)?[.!?]*$/iu.test(input);
   const isQuestion = input.endsWith("?");
   if (
     isQuestion &&
