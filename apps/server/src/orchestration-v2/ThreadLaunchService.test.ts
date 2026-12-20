@@ -3605,7 +3605,7 @@ it.live(
         } as const;
         yield* tasks.botCommand({ type: "save", create: true, bot });
         const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
-        const first = "update your avatar i want a crab who loves skiing";
+        const first = "How much disk space did you recover in the last cleanup?";
         const { threadId } = yield* tasks.botCommand({
           type: "message",
           id: bot.id,
@@ -3642,14 +3642,21 @@ it.live(
             createdBy: "user",
             creationSource: "mobile",
           });
-        yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+        const start = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
           Stream.filter(
             ({ event }) =>
-              event.type === "provider-turn.updated" && event.payload.status === "running",
+              (event.type === "provider-turn.updated" && event.payload.status === "running") ||
+              (event.type === "run.updated" &&
+                ThreadManagement.isTerminalRunStatus(event.payload.status)),
           ),
           Stream.runHead,
         );
-        const followUp = "hmm. not feeling it give me new ones doesnt really look like a crab";
+        assert.equal(
+          Option.getOrThrow(start).event.type,
+          "provider-turn.updated",
+          "The direct message settled before the agent started",
+        );
+        const followUp = "Which build did you skip?";
         const waiting = yield* send("follow-up", followUp, "queue");
         assert.equal(waiting.delivery, "queued");
         yield* Deferred.succeed(finishJob, undefined);
