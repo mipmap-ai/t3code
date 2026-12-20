@@ -143,6 +143,7 @@ export type BotFindResult = typeof BotFindResult.Type;
 const BotDetailsSchema = Schema.Struct({
   ...BotSummarySchema.fields,
   instructions: TrimmedNonEmptyString,
+  avatarDescription: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -180,6 +181,12 @@ export const BotManageInput = Schema.Struct({
     }),
   ),
   name: Schema.optional(TrimmedNonEmptyString),
+  avatarDescription: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(512)).annotate({
+      description:
+        "Appearance for the composer. Available avatars: clockwork heron, fox, bear, robot. Empty string resets.",
+    }),
+  ),
   instructions: Schema.optional(TrimmedNonEmptyString),
   enabled: Schema.optional(Schema.Boolean),
   projectId: Schema.optional(ProjectId),

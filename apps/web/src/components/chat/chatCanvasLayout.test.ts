@@ -18,6 +18,16 @@ const expectClear = (result: ReturnType<typeof resolve>) => {
 };
 
 describe("chat canvas layout", () => {
+  it("keeps a preview dragged onto the sidebar out of the conversation lane", () => {
+    const result = resolveChatCanvasLayout({
+      container: { width: 850, height: 700 },
+      viewport: { x: 250, y: 50, width: 1100, height: 750 },
+      preview: { ...preview, source: { width: 390, height: 844 }, position: { x: 50, y: 200 } },
+    });
+    expect(result.frame).toMatchObject({ x: -200, y: 150 });
+    expect(result.overlapsChat).toBe(false);
+    expect(result.chat).toEqual(resolve(850, null, 700).chat);
+  });
   it.each([{ canvasWidth: 744, previewWidth: 240 }])(
     "keeps chat fixed with a $previewWidth preview in a compact $canvasWidth pixel canvas",
     ({ canvasWidth, previewWidth }) => {

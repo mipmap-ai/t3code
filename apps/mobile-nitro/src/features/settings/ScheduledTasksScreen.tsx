@@ -1839,6 +1839,18 @@ function ScheduledTaskEditor(props: {
             onChange={(title) => updateDraft((current) => ({ ...current, title }))}
           />
           <FormField
+            label={m(msg("Avatar description"))}
+            defaultValue={draft.avatarDescription ?? ""}
+            placeholder={m(msg("Clockwork heron, fox, bear or robot"))}
+            disabled={disabled}
+            onChange={(avatarDescription) =>
+              updateDraft((current) => ({
+                ...current,
+                avatarDescription: avatarDescription.slice(0, 512),
+              }))
+            }
+          />
+          <FormField
             key={`prompt:${promptRevision}`}
             label={m(msg("Standing instructions"))}
             placeholder={m(msg("What should this Bot do every time it wakes up?"))}

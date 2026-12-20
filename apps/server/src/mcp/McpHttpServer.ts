@@ -79,6 +79,8 @@ import {
 import * as BotManagementService from "../bots/BotManagementService.ts";
 import { BotsToolkit } from "./toolkits/bots/tools.ts";
 import * as BotsHandlers from "./toolkits/bots/handlers.ts";
+import { BotAvatarToolkit } from "./toolkits/botAvatar/tools.ts";
+import * as BotAvatarHandlers from "./toolkits/botAvatar/handlers.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
@@ -1591,6 +1593,8 @@ export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHa
 
 export const layerPicksToolkit = toolkitRegistration(PicksToolkit, PicksHandlers.layer);
 
+const layerBotAvatarToolkit = toolkitRegistration(BotAvatarToolkit, BotAvatarHandlers.layer);
+
 export const layerBotsToolkit = toolkitRegistration(BotsToolkit, BotsHandlers.layer).pipe(
   Layer.provide(BotManagementService.layer),
 );
@@ -1704,6 +1708,7 @@ export const layerTools = Layer.mergeAll(
   layerMessageToolkit,
   layerPicksToolkit,
   layerBotsToolkit,
+  layerBotAvatarToolkit,
 );
 
 const enabledWhenFallbackClient = {

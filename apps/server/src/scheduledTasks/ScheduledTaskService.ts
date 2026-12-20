@@ -3,7 +3,6 @@ import {
   BOT_FLEET_VERSION,
   type BotCommand,
   type BotConfigPatchResult,
-  type BotResult,
   type UltraBot,
   CommandId,
   MessageId,
@@ -43,8 +42,8 @@ import {
   type BotCommandOptions,
   type BotConfigPatchRequest,
   type BotPatchResolver,
+  type BotCommandResult,
   type BotRunGrant,
-  type BotWakeReceipt,
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
@@ -363,7 +362,7 @@ export class ScheduledTaskService extends Context.Service<
     readonly botCommand: (
       input: BotCommand,
       options?: BotCommandOptions,
-    ) => Effect.Effect<BotResult & { readonly receipt?: BotWakeReceipt }, ScheduledTaskError>;
+    ) => Effect.Effect<BotCommandResult, ScheduledTaskError>;
     /** A revision-guarded patch of one Bot; see `UltraBots.patch`. */
     readonly patchBot: (
       request: BotConfigPatchRequest,

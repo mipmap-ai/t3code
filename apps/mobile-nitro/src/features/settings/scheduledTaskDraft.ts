@@ -240,6 +240,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.mcpToolEnabled ?? null,
     draft.mcpToolName?.trim() ?? "",
     draft.mcpToolDescription?.trim() ?? "",
+    draft.avatarDescription?.trim() ?? "",
     (draft.botTriggers ?? []).map(botTriggerDraftSignature),
     (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
   ]);

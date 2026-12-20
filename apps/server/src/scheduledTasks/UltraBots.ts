@@ -45,6 +45,12 @@ import {
   changedBotFields,
   makeBotTelemetry,
 } from "../bots/BotTelemetry.ts";
+import {
+  nextBotAvatar,
+  preserveAvatarFields,
+  releasedAvatarAssets,
+  withoutAvatarFields,
+} from "../bots/BotAvatars.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
@@ -83,7 +89,13 @@ function applyBotPatch(
       incoming.mcpTool === undefined && live.mcpTool !== undefined
         ? { ...incoming, mcpTool: live.mcpTool }
         : incoming;
-    return preserveEnabled ? { ...withTool, enabled: live.enabled } : withTool;
+    return preserveAvatarFields(live, {
+      ...withTool,
+      ...(incoming.avatarDescription === undefined && live.avatarDescription !== undefined
+        ? { avatarDescription: live.avatarDescription }
+        : {}),
+      ...(preserveEnabled ? { enabled: live.enabled } : {}),
+    });
   }
   const has = (field: BotSavePatchField) => patchFields.has(field);
   const nextSkills = has("skills") ? incoming.skills : live.skills;
@@ -93,6 +105,11 @@ function applyBotPatch(
   const nextMcpTool = has("mcpTool") ? incoming.mcpTool : live.mcpTool;
   return normalizeBot({
     id: live.id,
+    ...(live.avatar ? { avatar: live.avatar } : {}),
+    ...(live.avatarDraft ? { avatarDraft: live.avatarDraft } : {}),
+    avatarDescription: has("avatarDescription")
+      ? incoming.avatarDescription
+      : live.avatarDescription,
     name: has("name") ? incoming.name : live.name,
     description: has("description") ? incoming.description : live.description,
     instructions: has("instructions") ? incoming.instructions : live.instructions,
@@ -178,7 +195,7 @@ export interface BotCallerGrant {
 /** Compatibility alias matching `/tmp/ultra-bot-cloud-lock.md`. */
 export type BotRunGrant = BotCallerGrant;
 
-export type BotSavePatchField = Exclude<keyof UltraBot, "id">;
+export type BotSavePatchField = Exclude<keyof UltraBot, "id" | "avatar" | "avatarDraft">;
 
 export interface BotCommandOptions {
   readonly grant?: BotCallerGrant;
@@ -192,6 +209,9 @@ export interface BotCommandOptions {
   readonly invoker?: BotMcpInvocation["invoker"];
   readonly requireMcpExposed?: BotMcpInvocation["requireMcpExposed"];
   readonly invokerTitle?: string;
+  /** For `avatar`: ids adopted for this change. Only `BotAvatarService` sends avatar commands. */
+  readonly avatarAssets?: ReadonlySet<string>;
+  readonly expectedAvatarDraft?: UltraBot["avatarDraft"];
 }
 
 /** A run requested by an agent through the Bot's MCP tool. */
@@ -201,6 +221,12 @@ export interface BotMcpInvocation {
   readonly requireMcpExposed: { readonly expectedBotId: string; readonly expectedToolName: string };
   readonly invokerTitle?: string;
 }
+
+export type BotCommandResult = BotResult & {
+  readonly receipt?: BotWakeReceipt;
+  /** Avatar files no longer referenced after an `avatar` command commits. */
+  readonly releasedAvatarAssets?: ReadonlyArray<string>;
+};
 
 export interface BotWakeReceipt {
   readonly threadId: ThreadId;
@@ -1150,7 +1176,27 @@ export const makeBots = Effect.gen(function* () {
     input: BotCommand,
     resume: (bot: UltraBot) => Effect.Effect<void, E>,
     options?: BotCommandOptions,
-  ): Effect.fn.Return<BotResult & { readonly receipt?: BotWakeReceipt }, unknown> {
+  ): Effect.fn.Return<BotCommandResult, unknown> {
+    if (input.type === "avatar") {
+      return yield* serialized(
+        input.id,
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const { bot } = yield* load(input.id);
+            const next = nextBotAvatar(
+              bot,
+              input.change,
+              options?.avatarAssets ?? new Set(),
+              options?.expectedAvatarDraft,
+            );
+            if (typeof next === "string") return yield* error(next);
+            const definition = yield* encodeBot(next);
+            yield* sql`UPDATE ultra_bots SET definition=${definition} WHERE id=${bot.id}`;
+            return { runs: [], releasedAvatarAssets: releasedAvatarAssets(bot, next) };
+          }),
+        ),
+      );
+    }
     if (input.type === "history") {
       const rows = yield* sql<Omit<BotRun, "timedOut"> & { timedOut: number }>`
        SELECT b.message_id AS messageId,b.thread_id AS threadId,COALESCE(NULLIF(b.run_id,''),m.run_id) AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut
@@ -1224,7 +1270,8 @@ export const makeBots = Effect.gen(function* () {
             yield* telemetry.configChanged(bot, nextBot);
             return;
           }
-          const bot = normalizeBot(input.bot);
+          // Avatar files are adopted only through the `avatar` command.
+          const bot = normalizeBot(withoutAvatarFields(input.bot));
           if (input.create) {
             if (options?.grant) yield* assertGrant(bot, options.grant, { checkTriggers: false });
             const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);

@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -49,6 +50,11 @@ import { useDeviceState } from "~/state/device";
 import { deviceStreamScreenAtom } from "../device/deviceStreamScreen";
 import { DeviceStreamView } from "../device/DeviceStreamView";
 import { previewBridge } from "./previewBridge";
+import { PreviewMiniPlayerGrips, usePreviewMiniPlayerExpansion } from "./PreviewMiniPlayerGrips";
+import {
+  nudgePreviewMiniPlayer,
+  resolveExpandedPreviewMiniPlayer,
+} from "./previewMiniPlayerExpansion";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { showPreviewPopup } from "./showPreviewPopup";
 import {
@@ -58,6 +64,7 @@ import {
 } from "./previewMiniPlayerGesture";
 import {
   PREVIEW_MINI_PLAYER_CORNER_RADIUS,
+  PREVIEW_MINI_PLAYER_GRIP_HEIGHT,
   PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX,
   type PreviewMiniPlayerFrame,
   resolveDeviceMiniPlayerCornerRadius,
@@ -364,10 +371,25 @@ function MiniPlayerShell({
     view.document.addEventListener("pointerdown", dismiss, true);
     return () => view.document.removeEventListener("pointerdown", dismiss, true);
   }, [pillOpen, view]);
-  const container = canvas?.container ?? null;
+  const viewport = canvas?.viewport;
+  const container = viewport ?? canvas?.container ?? null;
   const sourceKey = previewMiniPlayerSourceKey(miniPlayer.source);
   const heldSourceKey = streamedSourceKey(threadRef, sourceKey);
-  const frame = canvas?.previewKey === sourceKey ? canvas.layout.frame : null;
+  const floatingFrame = canvas?.previewKey === sourceKey ? canvas.layout.frame : null;
+  const { expanded, toggleExpanded } = usePreviewMiniPlayerExpansion(view);
+  const expansion =
+    expanded && floatingFrame && canvas
+      ? resolveExpandedPreviewMiniPlayer({
+          container: canvas.container,
+          composerHeight: canvas.composerHeight,
+          source: sourceSize,
+        })
+      : null;
+  const localFrame = expansion?.frame ?? floatingFrame;
+  const frame =
+    localFrame && viewport
+      ? { ...localFrame, x: localFrame.x + viewport.x, y: localFrame.y + viewport.y }
+      : localFrame;
 
   const radius = frame ? cornerRadius(frame) : PREVIEW_MINI_PLAYER_CORNER_RADIUS;
   const pillInset = Math.max(8, Math.round(radius * 0.55));
@@ -422,7 +444,7 @@ function MiniPlayerShell({
     event: ReactPointerEvent<HTMLElement>,
     direction: BrowserViewportResizeDirection | null,
   ) => {
-    if (event.button !== 0 || !frame) return;
+    if (event.button !== 0 || !frame || expansion) return;
     finishGesture();
     gestureRef.current = {
       pointerId: event.pointerId,
@@ -481,12 +503,60 @@ function MiniPlayerShell({
     }
   };
 
-  return (
+  const nudge = (key: string) => {
+    if (!frame || !container || expansion) return false;
+    const position = nudgePreviewMiniPlayer(key, frame, container);
+    if (!position) return false;
+    usePreviewMiniPlayerStore.getState().move(threadRef, sourceKey, position);
+    return true;
+  };
+
+  const grips = viewport ? (
+    <PreviewMiniPlayerGrips
+      expanded={expansion !== null}
+      onToggleExpanded={toggleExpanded}
+      onNudge={nudge}
+      grip={{
+        onPointerDown: (event) => beginGesture(event, null),
+        onPointerMove: handlePointerMove,
+        onPointerUp: endGesture,
+        onPointerCancel: endGesture,
+        onLostPointerCapture: handleLostCapture,
+      }}
+    />
+  ) : null;
+
+  const player = (
     <div className="pointer-events-none absolute inset-0">
+      {expansion ? (
+        <div
+          data-preview-mini-player-backdrop
+          className="pointer-events-auto absolute z-[47] rounded-xl bg-background shadow-2xl/35 ring-1 ring-inset ring-border/80"
+          style={{
+            left: expansion.area.x + (viewport?.x ?? 0),
+            top: expansion.area.y + (viewport?.y ?? 0),
+            width: expansion.area.width,
+            height: expansion.area.height,
+          }}
+        />
+      ) : null}
+      {expansion ? (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            left: expansion.area.x + (viewport?.x ?? 0) + 8,
+            top: expansion.area.y + (viewport?.y ?? 0) + PREVIEW_MINI_PLAYER_GRIP_HEIGHT,
+            width: expansion.area.width - 16,
+          }}
+        >
+          {grips}
+        </div>
+      ) : null}
       {frame ? (
         <section
           aria-label={label}
           data-preview-mini-player={sourceKey}
+          data-preview-mini-player-expanded={expansion ? "" : undefined}
           className="pointer-events-none absolute select-none"
           style={{
             left: frame.x,
@@ -573,10 +643,11 @@ function MiniPlayerShell({
             </div>
           </div>
 
+          {expansion ? null : grips}
           <div className="absolute inset-0 z-[47] rounded-[inherit] bg-muted shadow-2xl/35" />
           {children(frame)}
           <div className="pointer-events-none absolute inset-0 z-[49] rounded-[inherit] ring-1 ring-inset ring-border/80" />
-          {RESIZE_HANDLES.map(({ direction, className }) => (
+          {(expansion ? [] : RESIZE_HANDLES).map(({ direction, className }) => (
             <div
               key={direction}
               role="presentation"
@@ -593,4 +664,5 @@ function MiniPlayerShell({
       ) : null}
     </div>
   );
+  return viewport ? createPortal(player, view.document.body) : player;
 }

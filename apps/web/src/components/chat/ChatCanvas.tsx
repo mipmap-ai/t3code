@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "~/branding";
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { useStore } from "zustand";
 import { ChatCanvasContext, ChatCanvasTimelineContext } from "./ChatCanvasContext";
@@ -123,6 +124,16 @@ export function ChatCanvas({
                   bottom: findBarBounds ? findBarBounds.bottom - canvasBounds.top : 0,
                 }
               : null,
+          ...(APP_BASE_NAME === "Ultra"
+            ? {
+                viewport: {
+                  x: canvasBounds.left,
+                  y: canvasBounds.top,
+                  width: element.ownerDocument.documentElement.clientWidth,
+                  height: element.ownerDocument.documentElement.clientHeight,
+                },
+              }
+            : {}),
           width,
           narrowestWidth: transitionWidths?.narrowestWidth ?? width,
           height: element.clientHeight,
@@ -164,6 +175,8 @@ export function ChatCanvas({
   });
   const context = {
     container: model.container,
+    viewport: measurements.viewport,
+    composerHeight: measurements.composerHeight,
     lane: model.lane,
     layout: model.layout,
     previewKey: preview?.key ?? null,

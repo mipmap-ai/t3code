@@ -50,6 +50,8 @@ import {
 import { pointServicePathAtRuntime, resolveLauncherPath } from "./cloud/pinnedRuntime.ts";
 import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
+import * as BotAvatarGenerator from "./bots/BotAvatarGenerator.ts";
+import * as BotAvatarService from "./bots/BotAvatarService.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as AsarSafeFileSystem from "./AsarSafeFileSystem.ts";
@@ -1046,8 +1048,17 @@ const layerMakeRoutes = Layer.mergeAll(
       HandoffImport.layer,
     ).pipe(Layer.provideMerge(HandoffGit.layer)),
   ),
-  // Picks agents ask for: asked from /mcp, answered in the inbox over WebSocket.
-  Layer.provide(PickRequests.layer),
+  // Picks agents ask for: asked from /mcp, answered in the inbox over WebSocket. Bot avatars
+  // agents design from /mcp and clients reset over WebSocket.
+  Layer.provide(
+    Layer.merge(
+      PickRequests.layer,
+      BotAvatarService.layer.pipe(
+        Layer.provide(BotAvatarGenerator.layer),
+        Layer.provide(ProcessRunner.layer),
+      ),
+    ),
+  ),
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),

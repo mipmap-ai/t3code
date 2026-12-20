@@ -100,6 +100,7 @@ export const botNotificationLabels = {
 } as const;
 
 export type BotEditorFields = {
+  readonly avatarDescription?: string | undefined;
   readonly bot?: UltraBot | null | undefined;
   readonly triggerBotId?: string | undefined;
   readonly limit?: string;
@@ -209,6 +210,7 @@ export function botPreset(action: BotAction) {
     return {
       ...common,
       bot: null,
+      avatarDescription: "",
       triggerBotId: undefined,
       runtimeMode: "approval-required" as const,
       skills: [] as readonly string[],
@@ -223,6 +225,9 @@ export function botPreset(action: BotAction) {
   return {
     ...common,
     bot: trigger ? undefined : bot,
+    ...(!trigger && bot.avatarDescription !== undefined
+      ? { avatarDescription: bot.avatarDescription }
+      : {}),
     triggerBotId: trigger ? bot.id : undefined,
     title: bot.name,
     prompt: trigger ? "" : bot.instructions,
@@ -271,6 +276,10 @@ export function saveBot(
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
     // Preserve any legacy wire description opaquely on existing Bots; send empty on new Bots.
     name: input.title.trim() || "Bot",
+    // A new description goes to chat. Only applying the chosen option changes the live design.
+    avatarDescription: avatarDesignRequest(fields.bot, fields.avatarDescription)
+      ? undefined
+      : (fields.avatarDescription?.trim() ?? fields.bot?.avatarDescription),
     instructions: input.prompt,
     description: fields.bot?.description ?? "",
     limitMinutes,
@@ -388,6 +397,20 @@ export function activeSentBotMessage(
   owner: string,
 ): SentBotMessage | null {
   return sent?.owner === owner ? sent : null;
+}
+
+/**
+ * Saving a new appearance from the editor asks the Bot to design it in its own chat, the same
+ * flow as saying "update your avatar". An unchanged or already-generated description asks nothing.
+ */
+export function avatarDesignRequest(
+  previous: Pick<UltraBot, "avatarDescription" | "avatar"> | null | undefined,
+  description: string | undefined,
+): string | undefined {
+  const wanted = description?.trim();
+  if (!wanted || wanted === previous?.avatarDescription?.trim()) return;
+  if (wanted === previous?.avatar?.description) return;
+  return wanted;
 }
 
 export function botMessage(

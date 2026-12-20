@@ -11,6 +11,9 @@ import type { DeviceScreenSize } from "@t3tools/client-runtime/device/stream";
 
 export const PREVIEW_MINI_PLAYER_EDGE_GAP = 12;
 export const PREVIEW_MINI_PLAYER_CORNER_RADIUS = 12;
+// The move grip and expand toggle sit in this strip above the frame, so the frame keeps it clear.
+export const PREVIEW_MINI_PLAYER_GRIP_HEIGHT = 30;
+export const PREVIEW_MINI_PLAYER_TOP_GAP = PREVIEW_MINI_PLAYER_GRIP_HEIGHT + 6;
 // The mini-player shell straddles this webview at 47 and 49: above --z-sheet, under dialogs (50).
 export const PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX = 48;
 const PREVIEW_MINI_PLAYER_DEFAULT_BOX = { width: 320, height: 320 } as const;
@@ -104,7 +107,8 @@ const availableArea = (
     (span
       ? floorFor(span, container, obstacles) - ceilingFor(span, obstacles)
       : container.height - Math.max(0, obstacles.composer?.height ?? 0)) -
-    PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
+    PREVIEW_MINI_PLAYER_EDGE_GAP -
+    PREVIEW_MINI_PLAYER_TOP_GAP,
 });
 
 const minimumPreviewMiniPlayerWidth = (source: PreviewMiniPlayerSize) =>
@@ -146,9 +150,9 @@ const clampToContainer = (
     ),
   ),
   y: Math.min(
-    Math.max(position.y, PREVIEW_MINI_PLAYER_EDGE_GAP),
+    Math.max(position.y, PREVIEW_MINI_PLAYER_TOP_GAP),
     Math.max(
-      PREVIEW_MINI_PLAYER_EDGE_GAP,
+      PREVIEW_MINI_PLAYER_TOP_GAP,
       container.height - player.height - PREVIEW_MINI_PLAYER_EDGE_GAP,
     ),
   ),
@@ -163,7 +167,7 @@ const overlapsObstacle = (
   const span = spanOf(position.x, player.width);
   return (
     position.y + player.height > floorFor(span, container, obstacles) ||
-    position.y < ceilingFor(span, obstacles)
+    position.y - PREVIEW_MINI_PLAYER_GRIP_HEIGHT < ceilingFor(span, obstacles)
   );
 };
 
@@ -185,8 +189,8 @@ export function clampPreviewMiniPlayerPosition(
         container.height - gap - player.height,
         Math.max(
           Math.min(inside.y, floorFor(span, container, obstacles) - gap - player.height),
-          ceilingFor(span, obstacles) + gap,
-          gap,
+          ceilingFor(span, obstacles) + PREVIEW_MINI_PLAYER_TOP_GAP,
+          PREVIEW_MINI_PLAYER_TOP_GAP,
         ),
       ),
     };
@@ -252,10 +256,10 @@ export function resolvePreviewMiniPlayerFrame(input: {
   const anchor = (w: number) =>
     position ??
     (detailsCard
-      ? { x: detailsCard.right - w, y: detailsCard.bottom + PREVIEW_MINI_PLAYER_EDGE_GAP }
+      ? { x: detailsCard.right - w, y: detailsCard.bottom + PREVIEW_MINI_PLAYER_TOP_GAP }
       : {
           x: container.width - PREVIEW_MINI_PLAYER_EDGE_GAP - w,
-          y: PREVIEW_MINI_PLAYER_EDGE_GAP,
+          y: PREVIEW_MINI_PLAYER_TOP_GAP,
         });
   const place = (player: PreviewMiniPlayerSize): PreviewMiniPlayerFrame => ({
     ...clampPreviewMiniPlayerPosition(anchor(player.width), container, player, obstacles),
@@ -302,10 +306,10 @@ export function resizePreviewMiniPlayer(input: {
         ? container.width - PREVIEW_MINI_PLAYER_EDGE_GAP - start.x
         : container.width - PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
     height: north
-      ? bottom - ceiling - PREVIEW_MINI_PLAYER_EDGE_GAP
+      ? bottom - ceiling - PREVIEW_MINI_PLAYER_TOP_GAP
       : south
         ? floor - PREVIEW_MINI_PLAYER_EDGE_GAP - start.y
-        : floor - ceiling - PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
+        : floor - ceiling - PREVIEW_MINI_PLAYER_EDGE_GAP - PREVIEW_MINI_PLAYER_TOP_GAP,
   };
   const desiredWidth = start.width + (east ? delta.x : west ? -delta.x : 0);
   const desiredHeight = start.height + (south ? delta.y : north ? -delta.y : 0);

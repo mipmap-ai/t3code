@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  ScheduledTaskError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -168,6 +169,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import { makeBotFleet } from "./bots/BotFleet.ts";
+import * as BotAvatarService from "./bots/BotAvatarService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -2117,6 +2119,7 @@ export const layerWsRpc = (
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const botFleet = yield* makeBotFleet;
+      const botAvatars = yield* Effect.serviceOption(BotAvatarService.BotAvatarService);
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -3280,7 +3283,14 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
-        [WS_METHODS.botCommand]: (input) => scheduledTasks.botCommand(input),
+        [WS_METHODS.botCommand]: (input) =>
+          input.type !== "avatar"
+            ? scheduledTasks.botCommand(input)
+            : Option.isSome(botAvatars)
+              ? botAvatars.value.change(input.id, input.change).pipe(Effect.as({ runs: [] }))
+              : Effect.fail(
+                  new ScheduledTaskError({ message: "Bot avatars are unavailable on this host." }),
+                ),
         [WS_METHODS.botsFleet]: (input) => botFleet.read(input),
         [WS_METHODS.botsPatchConfig]: (input) =>
           Effect.annotateCurrentSpan({ "bot.id": input.botId }).pipe(
@@ -4900,6 +4910,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const pickRequests = yield* PickRequests.PickRequests;
+    const avatarService = yield* BotAvatarService.BotAvatarService;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -5024,7 +5035,12 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
-              Layer.provide(Layer.succeed(PickRequests.PickRequests, pickRequests)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(PickRequests.PickRequests, pickRequests),
+                  Layer.succeed(BotAvatarService.BotAvatarService, avatarService),
+                ),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(
