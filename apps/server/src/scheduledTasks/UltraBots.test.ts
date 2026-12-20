@@ -750,6 +750,80 @@ it.effect(
   },
 );
 
+it.effect("keeps an avatar on legacy and partial saves and allows explicit reset", () => {
+  const { layer } = makeTestLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const bot = makeBot("portal");
+    yield* bots.command(
+      { type: "save", create: true, bot: { ...bot, avatarDescription: "A bear" } },
+      () => Effect.void,
+    );
+    yield* bots.command({ type: "save", create: false, bot }, () => Effect.void);
+    expect((yield* bots.load(bot.id)).bot.avatarDescription).toBe("A bear");
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...bot, avatarDescription: "Robot" } },
+      () => Effect.void,
+      { patchFields: new Set(["name"]) },
+    );
+    expect((yield* bots.load(bot.id)).bot.avatarDescription).toBe("A bear");
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...bot, avatarDescription: "Quill" } },
+      () => Effect.void,
+      { patchFields: new Set(["avatarDescription"]) },
+    );
+    expect((yield* bots.load(bot.id)).bot.avatarDescription).toBe("Quill");
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...bot, avatarDescription: "" } },
+      () => Effect.void,
+    );
+    expect((yield* bots.load(bot.id)).bot.avatarDescription).toBe("");
+  }).pipe(Effect.provide(layer));
+});
+it.effect(
+  "stores generated avatars only through the avatar command and keeps them on saves",
+  () => {
+    const { layer } = makeTestLayer();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const bot = makeBot("generated");
+      const forged = { description: "x", still: "bot_avatar-forged", clips: {} };
+      yield* bots.command(
+        { type: "save", create: true, bot: { ...bot, avatar: forged } },
+        () => Effect.void,
+      );
+      expect((yield* bots.load(bot.id)).bot.avatar).toBeUndefined();
+
+      const images = ["bot_avatar-1", "bot_avatar-2", "bot_avatar-3", "bot_avatar-4"];
+      yield* bots.command(
+        {
+          type: "avatar",
+          id: bot.id,
+          change: { action: "propose", description: "A moth", images },
+        },
+        () => Effect.void,
+        { avatarAssets: new Set(images) },
+      );
+      const applied = yield* bots.command(
+        { type: "avatar", id: bot.id, change: { action: "apply", option: 3 } },
+        () => Effect.void,
+      );
+      expect([...(applied.releasedAvatarAssets ?? [])].sort()).toEqual([
+        "bot_avatar-1",
+        "bot_avatar-2",
+        "bot_avatar-4",
+      ]);
+      yield* bots.command(
+        { type: "save", create: false, bot: { ...bot, name: "Moth" } },
+        () => Effect.void,
+      );
+      const saved = (yield* bots.load(bot.id)).bot;
+      expect(saved.name).toBe("Moth");
+      expect(saved.avatar).toEqual({ description: "A moth", still: "bot_avatar-3", clips: {} });
+      expect(saved.avatarDescription).toBe("A moth");
+    }).pipe(Effect.provide(layer));
+  },
+);
 const MCP_GRANT: BotCallerGrant = {
   maxRuntimeMode: "approval-required",
   maxInteractionMode: "plan",

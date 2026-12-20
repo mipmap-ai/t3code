@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./bot-portal": "./src/botPortal.ts",
+    "./bot-art/*": "./assets/bot-portal/*",
     "./read-aloud": "./src/readAloud.ts",
     "./welcome-motion": "./src/welcomeMotion.ts",
     "./navigation-entries": {

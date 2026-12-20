@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+umask 077
+[ "$1" = animate ] || [ "$1" = pack ] || { echo 'Upload four designs to propose an avatar.' >&2; exit 1; }
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+studio=$(dirname "$(realpath "$0")")
+export AVATAR_I2V_ARGV="$(node -e 'console.log(JSON.stringify([process.argv[1],"{reference}","{request}","{output}"]))' "$studio/native-media.mjs")"
+exec "$studio/host.mjs" "$1"

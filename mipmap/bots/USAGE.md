@@ -8,6 +8,14 @@ Ultra can save the Bot, attach an interval and check the result in that conversa
 
 You can check the result under **Settings → Bots**. The **Scheduled tasks** page lists standalone tasks. Each Bot keeps its own triggers and run history on the Bots page.
 
+## Give a Bot an avatar
+
+In the Bot’s chat, try **“Make your avatar a tiny lighthouse afraid of the dark.”** In another thread, name the Bot. You can also edit the avatar description in **Settings → Bots**.
+
+Select one of four options and press **Choose**, or describe what to change in chat. The previous avatar stays in place while a replacement renders. Use **Reset avatar** to return to the default.
+
+On a host with the [avatar studio](../../.agents/skills/avatar-studio/SKILL.md) animator installed, choosing a design sends that image and its direction to Grok Build. If the renderer is unavailable before generation, the host can use its enabled OpenRouter connection for a paid video render. Without animation support you can save a still.
+
 ## Find a specialist
 
 Ask in a regular Ultra thread.

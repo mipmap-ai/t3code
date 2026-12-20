@@ -372,7 +372,76 @@ export function botMcpToolCatalog<B extends UltraBot>(
   return entries;
 }
 
+export const BOT_AVATAR_CLIPS = ["idle", "work", "found", "reply"] as const;
+export type BotAvatarClip = (typeof BOT_AVATAR_CLIPS)[number];
+export const BOT_AVATAR_OPTION_COUNT = 4;
+const BotAvatarAssetId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+const BotAvatarDescription = TrimmedNonEmptyString.check(Schema.isMaxLength(512));
+const BotAvatarOption = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: BOT_AVATAR_OPTION_COUNT }),
+);
+export const UltraBotAvatarClips = Schema.Struct({
+  idle: Schema.optional(BotAvatarAssetId),
+  work: Schema.optional(BotAvatarAssetId),
+  found: Schema.optional(BotAvatarAssetId),
+  reply: Schema.optional(BotAvatarAssetId),
+});
+export type UltraBotAvatarClips = typeof UltraBotAvatarClips.Type;
+
+/** A generated character: WebP attachments stored on the Bot's host. Clips are transparent. */
+export const UltraBotAvatar = Schema.Struct({
+  description: BotAvatarDescription,
+  still: BotAvatarAssetId,
+  clips: UltraBotAvatarClips,
+});
+export type UltraBotAvatar = typeof UltraBotAvatar.Type;
+
+/** Four stills waiting for the user to choose one, shown in the thread that asked for them. */
+export const UltraBotAvatarDraft = Schema.Struct({
+  description: BotAvatarDescription,
+  options: Schema.Array(BotAvatarAssetId).check(
+    Schema.isMinLength(BOT_AVATAR_OPTION_COUNT),
+    Schema.isMaxLength(BOT_AVATAR_OPTION_COUNT),
+  ),
+  threadId: Schema.optional(ThreadId),
+  selected: Schema.optional(BotAvatarOption),
+});
+export type UltraBotAvatarDraft = typeof UltraBotAvatarDraft.Type;
+
+/**
+ * Image ids are pending uploads or, when proposing again, ids already in the draft. Options may
+ * be opaque previews; only the selected one is ever animated, so `apply` takes the clips (and an
+ * optional transparent still) made from that option.
+ */
+export const BotAvatarChange = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("propose"),
+    description: BotAvatarDescription,
+    images: Schema.Array(BotAvatarAssetId).check(
+      Schema.isMinLength(BOT_AVATAR_OPTION_COUNT),
+      Schema.isMaxLength(BOT_AVATAR_OPTION_COUNT),
+    ),
+    threadId: Schema.optional(ThreadId),
+  }),
+  Schema.Struct({ action: Schema.Literal("select"), option: BotAvatarOption }),
+  Schema.Struct({
+    action: Schema.Literal("apply"),
+    option: BotAvatarOption,
+    expectedOptionId: Schema.optional(BotAvatarAssetId),
+    /** A transparent cut-out of the chosen option; without it the option itself is the still. */
+    still: Schema.optional(BotAvatarAssetId),
+    clips: Schema.optional(UltraBotAvatarClips),
+  }),
+  Schema.Struct({ action: Schema.Literal("discard") }),
+  Schema.Struct({ action: Schema.Literal("reset") }),
+]);
+export type BotAvatarChange = typeof BotAvatarChange.Type;
+
 export const UltraBot = Schema.Struct({
+  avatarDescription: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+  /** Environment-local, like `mcpTool`. Written only by the `avatar` command. */
+  avatar: Schema.optional(UltraBotAvatar),
+  avatarDraft: Schema.optional(UltraBotAvatarDraft),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   description: Schema.String,
@@ -428,6 +497,11 @@ export const BotCommand = Schema.Union([
     type: Schema.Literal("history"),
     id: TrimmedNonEmptyString,
     offset: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("avatar"),
+    id: TrimmedNonEmptyString,
+    change: BotAvatarChange,
   }),
 ]);
 export type BotCommand = typeof BotCommand.Type;

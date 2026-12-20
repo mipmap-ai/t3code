@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  avatarDesignRequest,
   botCloudModeLabels,
   botColor,
+  botMessage,
   botHostWarning,
   botNotificationLabels,
   incompleteBot,
@@ -218,6 +220,7 @@ export function BotEditorDialog({
 interface BotFormState {
   readonly id: string;
   readonly name: string;
+  readonly avatarDescription: string;
   readonly instructions: string;
   readonly enabled: boolean;
   readonly projectId: string;
@@ -361,6 +364,7 @@ function BotEditorForm({
           id: initialBot.id,
           name: initialBot.name,
           instructions: initialBot.instructions,
+          avatarDescription: initialBot.avatarDescription ?? "",
           enabled: initialBot.enabled,
           projectId: initialBot.projectId,
           modelSelection: initialBot.modelSelection,
@@ -381,6 +385,7 @@ function BotEditorForm({
           id: randomUUID(),
           name: "",
           instructions: "",
+          avatarDescription: "",
           enabled: true,
           projectId: defaultScheduledTaskProjectId(projectsOn(initialEnvironmentId), scope),
           modelSelection: null,
@@ -708,6 +713,7 @@ function BotEditorForm({
         skills: form.skills,
         cloudMode: form.cloudMode,
         notifications: form.notifications,
+        avatarDescription: form.avatarDescription,
         mcpToolEnabled: form.mcpToolEnabled,
         mcpToolName: form.mcpToolName,
         mcpToolDescription: form.mcpToolDescription,
@@ -948,7 +954,49 @@ function BotEditorForm({
     if (execution.failures.length > 0) {
       return;
     }
+    const designRequest = avatarDesignRequest(initialBot, form.avatarDescription);
+    if (designRequest)
+      void requestAvatarDesign(
+        botToSave.id,
+        messages(msg`Update your avatar: ${{ description: designRequest }}`),
+      );
     onClose();
+  };
+
+  // The Bot designs the new appearance in its own chat, where its four options appear.
+  const requestAvatarDesign = async (botId: string, text: string) => {
+    const result = await botCommand({ environmentId, input: botMessage(botId, text) });
+    toastManager.add(
+      stackedThreadToast(
+        result._tag === "Success"
+          ? {
+              type: "success",
+              title: gt`Bots`,
+              description: gt`Four avatar options are being drawn in the Bot's chat.`,
+            }
+          : {
+              type: "error",
+              title: gt`Bots`,
+              description: String(squashAtomCommandFailure(result)),
+            },
+      ),
+    );
+  };
+  const resetAvatar = async () => {
+    if (!initialBot) return;
+    const result = await botCommand({
+      environmentId,
+      input: { type: "avatar", id: initialBot.id, change: { action: "reset" } },
+    });
+    if (result._tag === "Success") updateForm({ avatarDescription: "" });
+    else
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Bots`,
+          description: String(squashAtomCommandFailure(result)),
+        }),
+      );
   };
 
   const selectedModelDisplay =
@@ -1227,6 +1275,26 @@ function BotEditorForm({
             </BotField>
           </div>
 
+          <BotField
+            label={gt`Avatar description`}
+            hint={gt`Saving a new one asks the Bot to draw four options in its chat`}
+            htmlFor="bot-editor-avatar"
+          >
+            <div className="flex gap-2">
+              <Input
+                id="bot-editor-avatar"
+                maxLength={512}
+                placeholder={gt`Describe any character`}
+                value={form.avatarDescription}
+                onChange={(event) => updateForm({ avatarDescription: event.target.value })}
+              />
+              {initialBot?.avatar || initialBot?.avatarDraft ? (
+                <Button type="button" size="sm" variant="outline" onClick={resetAvatar}>
+                  <T>Reset avatar</T>
+                </Button>
+              ) : null}
+            </div>
+          </BotField>
           <BotField label={gt`Standing instructions`} htmlFor="bot-editor-instructions">
             <Textarea
               id="bot-editor-instructions"

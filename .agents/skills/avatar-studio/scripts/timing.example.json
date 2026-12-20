@@ -1,0 +1,10 @@
+{
+  "sampleFps": 24,
+  "clips": {
+    "idle": { "seconds": [0, 0.5], "playback": "pingpong", "loop": true, "holdFirstMs": 1800 },
+    "work": { "seconds": [0.75, 2.25], "playback": "pingpong", "loop": true },
+    "found": { "seconds": [2.25, 3.375], "loop": false },
+    "reply": { "seconds": [3.375, 5.625], "loop": false, "holdLastMs": 900 }
+  },
+  "stills": { "idle-still": 0, "work-still": 1.75 }
+}

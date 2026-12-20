@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  avatarDesignRequest,
   needsBotHostUpdate,
   activeBotPicker,
   activeSentBotMessage,
@@ -176,6 +177,21 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     interactionMode: "default",
   };
 
+  it("keeps pending designs out of the saved avatar until chosen and allows explicit clearing", () => {
+    const existing = { ...bot, avatarDescription: "A bear" };
+    const fields = botPreset({ kind: "edit", bot: existing });
+    expect(fields.avatarDescription).toBe("A bear");
+    const save = (avatarDescription: string) =>
+      saveBot({ ...fields, avatarDescription }, baseUpsert, () => "unused")?.bot;
+    expect(save(" A robot ")).toMatchObject({
+      avatarDescription: undefined,
+      instructions: baseUpsert.prompt,
+    });
+    expect(avatarDesignRequest(existing, " A robot ")).toBe("A robot");
+    expect(save("A bear")?.avatarDescription).toBe("A bear");
+    expect(save("")).toMatchObject({ avatarDescription: "" });
+  });
+
   it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
     expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
     expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });
@@ -307,5 +323,16 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     expect(saved?.bot.name).toBe("Scout Updated");
     expect(saved?.bot.instructions).toBe("Updated standing instructions");
     expect(saved?.bot.description).toBe("Legacy old-host description");
+  });
+});
+
+describe("Avatar design from the editor", () => {
+  it("asks the Bot to design only a new appearance", () => {
+    expect(avatarDesignRequest(null, " A worried lighthouse ")).toBe("A worried lighthouse");
+    expect(avatarDesignRequest({ avatarDescription: "A moth" }, "A moth")).toBeUndefined();
+    expect(avatarDesignRequest({ avatarDescription: "A moth" }, "")).toBeUndefined();
+    expect(
+      avatarDesignRequest({ avatar: { description: "A moth", still: "s", clips: {} } }, "A moth"),
+    ).toBeUndefined();
   });
 });
