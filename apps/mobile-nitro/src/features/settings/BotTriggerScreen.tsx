@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  BOT_EVENT_DELAY_UNIT_SECONDS,
   BOT_INTERVAL_PRESETS,
   BOT_INTERVAL_UNIT_MINUTES,
   botTriggerNeedsSecondPrecision,
@@ -11,6 +12,7 @@ import {
   intervalMinutesFromDraft,
   resolveBotTriggerTitle,
   toLocalDateTimeInput,
+  type BotEventDelayUnit,
   type BotIntervalUnit,
   type BotTriggerDraft,
   type BotTriggerMode,
@@ -36,9 +38,12 @@ import {
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import {
   AuthOrchestrationOperateScope,
+  DEFAULT_EVENT_COOLDOWN_SECONDS,
   MAX_WEBHOOK_FILTERS,
+  ULTRA_BOT_EVENT_TYPES,
   type EnvironmentId,
   type ScheduledTask,
+  type UltraBotEventType,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
@@ -61,15 +66,20 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { copyText, pickDate, showAlert } from "../../ui/uikit.ts";
 import {
+  botTriggerConflictMessage,
   botTriggerDraftSignature,
-  commitBotTriggerList,
+  botTriggerEditTarget,
+  commitBotTriggerEdit,
   normalizeFriendlyBotTrigger,
-  removeBotTriggerFromList,
+  removeBotTriggerEdit,
+  type BotTriggerEditConflict,
 } from "./botFormHelpers.ts";
 import { ActionRow, Note, SettingsPage, Switch } from "./controls.tsx";
 import {
-  scheduledTaskEditorAtom,
+  readScheduledTaskEditorSession,
+  scheduledTaskEditorSessionsAtom,
   updateScheduledTaskEditorDraft,
+  type ScheduledTaskDraft,
   type ScheduledTaskEditorSession,
 } from "./scheduledTaskDraft.ts";
 import {
@@ -89,6 +99,26 @@ function unitDisplayLabel(unit: BotIntervalUnit, singular: boolean, m: MessageRe
   if (unit === "minutes") return singular ? m(msg("minute")) : m(msg("minutes"));
   if (unit === "hours") return singular ? m(msg("hour")) : m(msg("hours"));
   return singular ? m(msg("day")) : m(msg("days"));
+}
+
+const EVENT_DELAY_UNITS = Object.keys(BOT_EVENT_DELAY_UNIT_SECONDS) as BotEventDelayUnit[];
+
+function delayUnitDisplayLabel(
+  unit: BotEventDelayUnit,
+  singular: boolean,
+  m: MessageResolver,
+): string {
+  if (unit === "seconds") return singular ? m(msg("second")) : m(msg("seconds"));
+  if (unit === "minutes") return singular ? m(msg("minute")) : m(msg("minutes"));
+  return singular ? m(msg("hour")) : m(msg("hours"));
+}
+
+function eventTypeDisplayLabel(eventType: UltraBotEventType, m: MessageResolver): string {
+  if (eventType === "host.disk.low") return m(msg("Low disk space (host.disk.low)"));
+  if (eventType === "git.remote_ref.updated") {
+    return m(msg("Git remote ref updated (git.remote_ref.updated)"));
+  }
+  return eventType;
 }
 
 function presetDisplayLabel(amount: number, unit: BotIntervalUnit, m: MessageResolver): string {
@@ -381,6 +411,7 @@ export function BotTriggerForm(props: {
   const activeTotalMinutes = intervalMinutesFromDraft(working);
   const numericAmount = Number(working.intervalAmount.trim());
   const singularUnit = Number.isInteger(numericAmount) && numericAmount === 1;
+  const singularDelay = Number((working.eventDelayAmount ?? "").trim()) === 1;
 
   const modeOptions: ReadonlyArray<{ readonly value: BotTriggerMode; readonly label: string }> = [
     { value: "interval", label: m(msg("Interval")) },
@@ -391,6 +422,7 @@ export function BotTriggerForm(props: {
     ...(props.webhookDenial === undefined || working.mode === "webhook"
       ? [{ value: "webhook" as const, label: m(msg("Webhook")) }]
       : []),
+    { value: "event", label: m(msg({ context: "Bot trigger type" })`Event`) },
   ];
 
   const stepInterval = (delta: number) => {
@@ -450,7 +482,9 @@ export function BotTriggerForm(props: {
           layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 12 }}
         >
           {(() => {
-            const useTwoColumnModes = paneWidth > 0 && paneWidth < 340 && modeOptions.length > 2;
+            // Reserve the card insets as well as each button's padding and gap.
+            const useTwoColumnModes =
+              modeOptions.length > 2 && paneWidth < 64 + modeOptions.length * 88;
             const handleSelectMode = (mode: BotTriggerMode) => {
               if (props.disabled) return;
               const suggested = mode === "once" && !working.runAt ? nextLocalHour(liveNowMs) : null;
@@ -839,6 +873,144 @@ export function BotTriggerForm(props: {
               });
             }}
           />
+        ) : working.mode === "event" ? (
+          <View key="event-body">
+            <TriggerValueRow
+              label={m(msg("Ultra event"))}
+              value={eventTypeDisplayLabel(working.eventName ?? "host.disk.low", m)}
+              chevron="down"
+              disabled={props.disabled}
+              menu={
+                <MenuOverlay
+                  accessibilityTitle={`${m(msg("Ultra event"))}, ${eventTypeDisplayLabel(working.eventName ?? "host.disk.low", m)}`}
+                  items={ULTRA_BOT_EVENT_TYPES.map((eventType) => ({
+                    id: eventType,
+                    title: eventTypeDisplayLabel(eventType, m),
+                    group: "event",
+                    on: (working.eventName ?? "host.disk.low") === eventType,
+                  }))}
+                  onSelect={(id) => {
+                    const eventName = ULTRA_BOT_EVENT_TYPES.find((eventType) => eventType === id);
+                    if (eventName) setWorking((current) => ({ ...current, eventName }));
+                  }}
+                />
+              }
+            />
+            {working.eventName === "git.remote_ref.updated" ? (
+              <>
+                <Hairline />
+                <TriggerField
+                  key="event-ref"
+                  label={m(msg("Git ref"))}
+                  placeholder="refs/heads/ultra"
+                  defaultValue={working.eventRef ?? ""}
+                  disabled={props.disabled}
+                  onChange={(eventRef) => setWorking((current) => ({ ...current, eventRef }))}
+                />
+              </>
+            ) : null}
+            <Hairline />
+            <View
+              layout={{
+                gap: 6,
+                paddingLeft: 18,
+                paddingRight: 18,
+                paddingTop: 12,
+                paddingBottom: 12,
+              }}
+            >
+              <Text fontSize={14} color={theme.secondary}>
+                {m(msg("Delay after event"))}
+              </Text>
+              <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View
+                  layout={{
+                    width: 96,
+                    minHeight: minTapHeight,
+                    justifyContent: "center",
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 12 }}
+                >
+                  <TextInput
+                    defaultValue={working.eventDelayAmount ?? ""}
+                    placeholder="0"
+                    onTextChanged={(change) =>
+                      setWorking((current) => ({ ...current, eventDelayAmount: change.text }))
+                    }
+                    onBeforeTextChange={(edit) => (props.disabled ? edit.text : edit.proposedText)}
+                    layout={{ minHeight: 32 }}
+                  />
+                </View>
+                <View
+                  layout={{
+                    flex: 1,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    height: minTapHeight,
+                    paddingLeft: 12,
+                    paddingRight: 12,
+                  }}
+                  style={{ background: theme.screen, cornerRadius: 12 }}
+                >
+                  <Text
+                    fontSize={16}
+                    color={theme.foreground}
+                    numberOfLines={1}
+                    layout={{ flexShrink: 1 }}
+                  >
+                    {delayUnitDisplayLabel(working.eventDelayUnit ?? "minutes", singularDelay, m)}
+                  </Text>
+                  <Icon name="chevron.down" size={14} color={theme.tertiary} />
+                  {props.disabled ? null : (
+                    <MenuOverlay
+                      accessibilityTitle={`${m(msg("Delay after event"))}, ${delayUnitDisplayLabel(working.eventDelayUnit ?? "minutes", singularDelay, m)}`}
+                      items={EVENT_DELAY_UNITS.map((unit) => ({
+                        id: unit,
+                        title: delayUnitDisplayLabel(unit, singularDelay, m),
+                        group: "delay-unit",
+                        on: (working.eventDelayUnit ?? "minutes") === unit,
+                      }))}
+                      onSelect={(id) => {
+                        const eventDelayUnit = EVENT_DELAY_UNITS.find((unit) => unit === id);
+                        if (eventDelayUnit) {
+                          setWorking((current) => ({ ...current, eventDelayUnit }));
+                        }
+                      }}
+                    />
+                  )}
+                </View>
+              </View>
+            </View>
+            <Caption>
+              {m(
+                msg(
+                  "Wait this long after the event fires before running the Bot. Leave blank or 0 for no offset.",
+                ),
+              )}
+            </Caption>
+            <Hairline />
+            <TriggerField
+              key="event-cooldown"
+              label={m(msg("Cooldown (seconds)"))}
+              placeholder={String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+              defaultValue={working.eventCooldownSeconds ?? String(DEFAULT_EVENT_COOLDOWN_SECONDS)}
+              disabled={props.disabled}
+              onChange={(eventCooldownSeconds) =>
+                setWorking((current) => ({ ...current, eventCooldownSeconds }))
+              }
+            />
+            <Caption>
+              {m(
+                msg(
+                  "Fires once per episode with single-flight protection and this minimum cooldown between runs.",
+                ),
+              )}
+            </Caption>
+          </View>
         ) : props.webhookDenial !== undefined && working.enabled ? (
           <Caption key="webhook-denied" tone="danger">
             {m(
@@ -996,6 +1168,17 @@ export function BotTriggerForm(props: {
             <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
               {preview.pausedMessage}
             </Text>
+          ) : preview.kind === "webhook" && working.mode === "event" ? (
+            <View layout={{ gap: 4 }}>
+              <Text fontSize={15} fontWeight="medium" color={theme.foreground}>
+                {forecast.summary}
+              </Text>
+              {forecast.cadenceHint ? (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+                  {forecast.cadenceHint}
+                </Text>
+              ) : null}
+            </View>
           ) : preview.kind === "webhook" ? (
             <View layout={{ gap: 4 }}>
               <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -1229,14 +1412,15 @@ export function WebhookScheduleDetails(props: {
 
 function ScheduledTaskTriggerBody(props: {
   readonly session: ScheduledTaskEditorSession;
-  readonly index: number;
+  readonly opened: BotTriggerDraft;
+  readonly isNew: boolean;
   readonly botName: string;
   readonly environmentLabel: string;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
-  const { session, index, botName, environmentLabel } = props;
+  const { session, opened: initialDraft, isNew, botName, environmentLabel } = props;
   const environmentId = session.environmentId;
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const tasksResult = useAtomValue(
@@ -1245,10 +1429,7 @@ function ScheduledTaskTriggerBody(props: {
   const tasksData = AsyncResult.getOrElse(tasksResult, () => null);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
-  const [initialDraft] = useState<BotTriggerDraft>(() => {
-    const existing = index >= 0 ? session.draft.botTriggers?.[index] : undefined;
-    return existing ?? createEmptyBotTriggerDraft(randomUUID);
-  });
+  const [target] = useState(() => botTriggerEditTarget(initialDraft, isNew));
   const [triggerDirty, setTriggerDirty] = useState(false);
   const allowRemoveRef = useRef(false);
   const confirmingDiscardRef = useRef(false);
@@ -1288,6 +1469,25 @@ function ScheduledTaskTriggerBody(props: {
     ? (tasksData?.tasks.find((entry) => entry.id === initialDraft.id) ?? null)
     : null;
 
+  // Reads the session at write time: the list may have been reordered, trimmed or replaced
+  // since this screen opened, so the write lands on the same trigger ID or not at all.
+  const writeOrConflict = (
+    write: (current: ScheduledTaskDraft) => ScheduledTaskDraft | BotTriggerEditConflict,
+  ) => {
+    const current = readScheduledTaskEditorSession(session.key);
+    const next = current === null ? ("removed" as const) : write(current.draft);
+    if (typeof next === "string") {
+      void showAlert(m(msg("Trigger")), botTriggerConflictMessage(next, m)).then(() => {
+        allowRemoveRef.current = true;
+        navigation.goBack();
+      });
+      return;
+    }
+    updateScheduledTaskEditorDraft(() => next, session.key);
+    allowRemoveRef.current = true;
+    navigation.goBack();
+  };
+
   return (
     <SettingsPage>
       <BotTriggerForm
@@ -1295,7 +1495,7 @@ function ScheduledTaskTriggerBody(props: {
         environmentLabel={environmentLabel}
         botEnabled={session.draft.enabled}
         isCloudBot={session.draft.cloudMode !== undefined}
-        isNew={index < 0}
+        isNew={isNew}
         initialDraft={initialDraft}
         liveTask={liveTask}
         timeZone={tasksData?.timeZone}
@@ -1313,10 +1513,10 @@ function ScheduledTaskTriggerBody(props: {
         onChangeDraft={(next) =>
           setTriggerDirty(botTriggerDraftSignature(next) !== botTriggerDraftSignature(initialDraft))
         }
-        onApply={(updated) => {
-          allowRemoveRef.current = true;
-          updateScheduledTaskEditorDraft((current) => {
-            const nextTriggers = commitBotTriggerList(current.botTriggers ?? [], index, updated);
+        onApply={(updated) =>
+          writeOrConflict((current) => {
+            const committed = commitBotTriggerEdit(current.botTriggers ?? [], target, updated);
+            if ("conflict" in committed) return committed.conflict;
             const nextErrors = current.botTriggerErrors
               ? Object.fromEntries(
                   Object.entries(current.botTriggerErrors).filter(([id]) => id !== updated.id),
@@ -1324,41 +1524,38 @@ function ScheduledTaskTriggerBody(props: {
               : undefined;
             return {
               ...current,
-              botTriggers: nextTriggers,
+              botTriggers: committed.triggers,
               botSaveFailure: null,
               botTriggerErrors:
                 nextErrors && Object.keys(nextErrors).length > 0 ? nextErrors : undefined,
             };
-          });
-          navigation.goBack();
-        }}
+          })
+        }
         onCancel={() => navigation.goBack()}
         onRemove={
-          index >= 0
-            ? () => {
-                allowRemoveRef.current = true;
-                updateScheduledTaskEditorDraft((current) => {
+          isNew
+            ? undefined
+            : () =>
+                writeOrConflict((current) => {
                   const fallbackTitle = resolveBotTriggerTitle(
                     initialDraft,
                     current.botTriggers ?? [],
                     { nowMs: Date.now(), timeZone: tasksData?.timeZone, locale, resolve: m },
                   );
-                  const { triggers: nextTriggers, removed: nextRemoved } = removeBotTriggerFromList(
+                  const removed = removeBotTriggerEdit(
                     current.botTriggers ?? [],
                     current.removedBotTriggerIds ?? [],
-                    index,
+                    target,
                     fallbackTitle,
                   );
+                  if ("conflict" in removed) return removed.conflict;
                   return {
                     ...current,
-                    botTriggers: nextTriggers,
-                    removedBotTriggerIds: nextRemoved,
+                    botTriggers: removed.triggers,
+                    removedBotTriggerIds: removed.removed,
                     botSaveFailure: null,
                   };
-                });
-                navigation.goBack();
-              }
-            : undefined
+                })
         }
       />
     </SettingsPage>
@@ -1367,9 +1564,17 @@ function ScheduledTaskTriggerBody(props: {
 
 export function ScheduledTaskTriggerScreen() {
   const m = useMessages();
-  const { index, botName, environmentLabel } = useRoute()
+  const { sessionKey, triggerId, botName, environmentLabel } = useRoute()
     .params as SettingsRoutes["ScheduledTaskTrigger"];
-  const session = useAtomValue(scheduledTaskEditorAtom);
+  const session = useAtomValue(
+    scheduledTaskEditorSessionsAtom,
+    (sessions) => sessions.get(sessionKey) ?? null,
+  );
+  // Pins what the editor opened on; later list changes are checked against it, not adopted.
+  const [opened] = useState<BotTriggerDraft | null>(() => {
+    if (triggerId === null) return createEmptyBotTriggerDraft(randomUUID);
+    return session?.draft.botTriggers?.find((entry) => entry.id === triggerId) ?? null;
+  });
   if (session === null) {
     return (
       <SettingsPage>
@@ -1377,10 +1582,18 @@ export function ScheduledTaskTriggerScreen() {
       </SettingsPage>
     );
   }
+  if (opened === null) {
+    return (
+      <SettingsPage>
+        <Note tone="danger">{m(msg("This trigger no longer exists."))}</Note>
+      </SettingsPage>
+    );
+  }
   return (
     <ScheduledTaskTriggerBody
       session={session}
-      index={index}
+      opened={opened}
+      isNew={triggerId === null}
       botName={botName}
       environmentLabel={environmentLabel}
     />

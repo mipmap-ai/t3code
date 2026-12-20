@@ -518,6 +518,14 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import {
+  BotConfigPatchInput,
+  BotConfigPatchResult,
+  BotFleetInput,
+  BotFleetResult,
+  BotMutationInput,
+  BotMutationResult,
+} from "./botFleet.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -740,6 +748,9 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   botCommand: "bots.command",
+  botsFleet: "bots.fleet",
+  botsPatchConfig: "bots.patchConfig",
+  botsMutate: "bots.mutate",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2749,6 +2760,22 @@ const WsBotCommandRpc = Rpc.make(WS_METHODS.botCommand, {
   success: BotResult,
   error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
 });
+// Versioned: a client sends the version it speaks and checks the one answered.
+const WsBotsFleetRpc = Rpc.make(WS_METHODS.botsFleet, {
+  payload: BotFleetInput,
+  success: BotFleetResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+const WsBotsPatchConfigRpc = Rpc.make(WS_METHODS.botsPatchConfig, {
+  payload: BotConfigPatchInput,
+  success: BotConfigPatchResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+const WsBotsMutateRpc = Rpc.make(WS_METHODS.botsMutate, {
+  payload: BotMutationInput,
+  success: BotMutationResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -2975,6 +3002,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsBotCommandRpc,
+  WsBotsFleetRpc,
+  WsBotsPatchConfigRpc,
+  WsBotsMutateRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

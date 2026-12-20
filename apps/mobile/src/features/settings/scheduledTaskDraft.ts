@@ -224,6 +224,8 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
   readonly botBaseline?: UltraBot | null | undefined;
   readonly botTriggers?: ReadonlyArray<BotTriggerDraft> | undefined;
   readonly botTriggerBaselines?: Readonly<Record<string, BotTriggerDraft>> | undefined;
+  /** Host revisions of the triggers as the editor opened them, for revision-checked saves. */
+  readonly botTriggerRevisions?: Readonly<Record<string, number>> | undefined;
   readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
   readonly botSaveFailure?: string | null | undefined;
   readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;

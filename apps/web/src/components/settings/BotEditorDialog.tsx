@@ -35,6 +35,10 @@ import {
   type BotTriggerDraft,
   type BotTriggerSaveFailure,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  botMutationDestination,
+  startBotMutationProgress,
+} from "@t3tools/client-runtime/bot-mutations";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   dedupeProviderSkillsByName,
@@ -65,6 +69,7 @@ import {
   type ScheduledTaskUpsertInput,
   type ScheduledTaskUpsertSchedule,
   type UltraBot,
+  type BotTriggerDefinition,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react";
@@ -92,6 +97,7 @@ import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useProjects } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
+import { browserBotMutationStore } from "../../state/botMutationStore";
 import { useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -123,6 +129,20 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { BotTriggerDraftEditor } from "./BotTriggerDraftEditor";
+import {
+  editorTriggerOutcomes,
+  openedTriggerRevisions,
+  planEditorTriggers,
+  settleEditorTriggers,
+  triggerWritePath,
+  type EditorTriggerFailure,
+  type EditorTriggerFailureKind,
+  type EditorTriggerOutcome,
+  type EditorTriggerPlan,
+  type EditorTriggerRemoval,
+  type EditorTriggerSave,
+} from "./botEditorTriggers.logic";
+import { useBotMutationRunner } from "./bots/useBotMutations";
 import {
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
@@ -180,6 +200,8 @@ export function BotEditorDialog({
   targets,
   initialTriggers,
   unavailableNotice,
+  onlyInitialEnvironment = false,
+  openedBotRevision,
   onUnsavedChangesChange,
   onClose,
 }: {
@@ -187,6 +209,10 @@ export function BotEditorDialog({
   readonly bot: UltraBot | null;
   readonly targets?: ReadonlyArray<BotSaveTarget> | undefined;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
+  /** A new Bot starts on the given environment only, not on every connected one. */
+  readonly onlyInitialEnvironment?: boolean | undefined;
+  /** The Bot's revision when the editor opened; trigger writes are pinned to it. */
+  readonly openedBotRevision?: number | undefined;
   readonly unavailableNotice?: string | undefined;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
@@ -207,6 +233,8 @@ export function BotEditorDialog({
           initialTargets={targets}
           initialTriggers={initialTriggers}
           unavailableNotice={unavailableNotice}
+          onlyInitialEnvironment={onlyInitialEnvironment}
+          openedBotRevision={openedBotRevision}
           saving={saving}
           onSavingChange={setSaving}
           onUnsavedChangesChange={onUnsavedChangesChange}
@@ -255,6 +283,43 @@ interface BotEditorDraftState {
   } | null;
 }
 
+/** A trigger plan with steps still unanswered, and what each step was sent from. */
+interface PendingTriggerPlan {
+  readonly planId: string;
+  readonly sent: ReadonlyMap<
+    ScheduledTaskId,
+    { readonly draft?: BotTriggerDraft; readonly title: string }
+  >;
+}
+
+const triggerDefinitionOf = (input: ScheduledTaskUpsertInput): BotTriggerDefinition => ({
+  title: input.title,
+  prompt: input.prompt,
+  enabled: input.enabled,
+  schedule: input.schedule,
+});
+
+function triggerFailureText(
+  gt: ReturnType<typeof useGT>,
+  failure: { readonly failure: EditorTriggerFailureKind; readonly message: string },
+  host: string,
+): string {
+  switch (failure.failure) {
+    case "trigger_changed":
+      return gt`It changed on ${{ host }} since you opened it. Close and reopen to see the latest.`;
+    case "trigger_missing":
+      return gt`It was removed on ${{ host }} or moved to another Bot, so it was not recreated.`;
+    case "bot_changed":
+      return gt`This Bot changed on ${{ host }} since you opened it. Close and reopen to see the latest.`;
+    case "bot_missing":
+      return gt`This Bot no longer exists on ${{ host }}.`;
+    case "refused":
+      return failure.message || gt`${{ host }} refused the change.`;
+    case "unconfirmed":
+      return gt`Not confirmed yet. It is kept on this device; Retry save checks it without sending it twice.`;
+  }
+}
+
 function hasBotEditorUnsavedChanges(state: BotEditorDraftState, saving: boolean): boolean {
   return (
     saving ||
@@ -286,6 +351,8 @@ function BotEditorForm({
   initialTargets,
   initialTriggers,
   unavailableNotice,
+  onlyInitialEnvironment,
+  openedBotRevision,
   saving,
   onSavingChange: setSaving,
   onUnsavedChangesChange,
@@ -296,6 +363,8 @@ function BotEditorForm({
   readonly initialTargets?: ReadonlyArray<BotSaveTarget> | undefined;
   readonly initialTriggers: ReadonlyArray<ScheduledTask>;
   readonly unavailableNotice?: string | undefined;
+  readonly onlyInitialEnvironment: boolean;
+  readonly openedBotRevision: number | undefined;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
@@ -311,7 +380,7 @@ function BotEditorForm({
 
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
   const [applyToAllEnvironments, setApplyToAllEnvironments] = useState(
-    () => initialBot === null && connectedEnvironments.length > 1,
+    () => initialBot === null && !onlyInitialEnvironment && connectedEnvironments.length > 1,
   );
   const environment = useEnvironment(environmentId);
   const connected =
@@ -356,6 +425,16 @@ function BotEditorForm({
     label: "bot trigger delete",
   });
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
+  const canMutateBot = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  const runMutation = useBotMutationRunner();
+  const triggerWrites = triggerWritePath({ catalog: tasksQuery.data, canMutate: canMutateBot });
+  // What this editor opened or last wrote, never the live catalog: a newer change elsewhere
+  // conflicts instead of being overwritten.
+  const [triggerRevisions, setTriggerRevisions] = useState(() =>
+    openedTriggerRevisions(initialTriggers),
+  );
+  const [pinnedBotRevision, setPinnedBotRevision] = useState(openedBotRevision);
+  const [pendingTriggerPlan, setPendingTriggerPlan] = useState<PendingTriggerPlan | null>(null);
 
   const [persistedBot, setPersistedBot] = useState<UltraBot | null>(initialBot);
   const [form, setForm] = useState<BotFormState>(() =>
@@ -639,6 +718,65 @@ function BotEditorForm({
     );
   }
 
+  const triggerFailureRow = (failure: EditorTriggerFailure): BotTriggerSaveFailure => ({
+    triggerId: failure.triggerId,
+    title: failure.title || gt`Trigger`,
+    action: failure.action,
+    message: triggerFailureText(gt, failure, environment?.label ?? ""),
+  });
+
+  /**
+   * Sends a stored trigger plan once and folds its answers into the given editor state. A plan
+   * with unanswered or held steps stays stored, so the next save resends the same operations.
+   */
+  const runTriggerPlan = async (
+    run: { readonly planId: string; readonly sent: PendingTriggerPlan["sent"] },
+    current: {
+      readonly triggers: ReadonlyArray<BotTriggerDraft>;
+      readonly removed: BotEditorDraftState["removedTriggers"];
+      readonly revisions: ReadonlyMap<ScheduledTaskId, number>;
+      readonly botRevision: number | undefined;
+    },
+    reconcile: (draft: BotTriggerDraft) => BotTriggerDraft,
+  ) => {
+    const destination = botMutationDestination({
+      environmentId,
+      connected,
+      canMutate: canMutateBot,
+      catalog: tasksQuery.data ?? undefined,
+    });
+    const store = browserBotMutationStore();
+    const progress = await runMutation(run.planId, [destination]);
+    const outcomes: EditorTriggerOutcome[] =
+      progress !== null
+        ? editorTriggerOutcomes(progress, [destination])
+        : // Retried or discarded elsewhere: nothing here is known to be saved.
+          [...run.sent.keys()].map((triggerId) => ({
+            kind: "failed",
+            triggerId,
+            action: run.sent.get(triggerId)?.draft === undefined ? "delete" : "upsert",
+            failure: "unconfirmed",
+            message: "",
+            hold: null,
+          }));
+    const settled = settleEditorTriggers({
+      triggers: current.triggers,
+      removed: current.removed,
+      revisions: current.revisions,
+      botRevision: current.botRevision,
+      sent: run.sent,
+      outcomes,
+      reconcile,
+    });
+    // A plan being retried from Settings › Bots stays this editor's to resolve next time.
+    const unconfirmed =
+      progress !== null
+        ? settled.failures.some((failure) => failure.failure === "unconfirmed")
+        : store.getSnapshot().has(run.planId);
+    if (!unconfirmed) await store.discard(run.planId).catch(() => undefined);
+    return { ...settled, pending: unconfirmed ? run : null };
+  };
+
   const submit = async () => {
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
@@ -690,6 +828,25 @@ function BotEditorForm({
       );
       return;
     }
+    const guarded = triggerWrites === "guarded";
+    if (
+      (triggerWrites === "denied" || triggerWrites === "waiting") &&
+      (pendingTriggerPlan !== null ||
+        removedTriggers.length > 0 ||
+        triggers.some((draft) => draft.dirty))
+    ) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Trigger`,
+          description:
+            triggerWrites === "denied"
+              ? gt`You can't change this Bot's triggers on ${{ host: environment?.label ?? "" }}.`
+              : gt`Still loading this Bot's triggers. Try again in a moment.`,
+        }),
+      );
+      return;
+    }
 
     const baseUpsertForBot: ScheduledTaskUpsertInput = {
       title: form.name.trim(),
@@ -728,57 +885,172 @@ function BotEditorForm({
     const clampedTriggerRuntime =
       clampManagedRuntimeMode(environment?.serverConfig?.managedPolicy, botToSave.runtimeMode) ??
       botToSave.runtimeMode;
-    const preparedTriggers: Array<{
-      readonly draft: BotTriggerDraft;
-      readonly title: string;
-      readonly input: ScheduledTaskUpsertInput;
-    }> = [];
     const savedScheduleById = new Map<ScheduledTaskId, ScheduledTaskUpsertSchedule>();
     const savedTitleById = new Map<ScheduledTaskId, string>();
+    const reconcileSaved = (item: BotTriggerDraft) =>
+      reconcileSavedBotTriggerDraft(
+        item,
+        savedScheduleById.get(item.id),
+        savedTitleById.get(item.id),
+      );
     const liveTasksById = new Map(
       (tasksQuery.data?.tasks ?? []).map((task) => [task.id, task] as const),
     );
-    for (const draft of triggers) {
-      if (!draft.dirty) continue;
-      const title = resolvedTitles.get(draft.id) ?? (draft.name.trim() || gt`Trigger`);
-      const liveTask = liveTasksById.get(draft.id) ?? null;
-      const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
-      if (signatureResolution.kind === "conflict") {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Trigger`,
-            description: gt`Another device enabled webhook signature verification for "${{ title }}". Reopen it to review before saving.`,
-          }),
-        );
-        return;
+    const prepareTriggers = (drafts: ReadonlyArray<BotTriggerDraft>) => {
+      const prepared: Array<{
+        readonly draft: BotTriggerDraft;
+        readonly title: string;
+        readonly input: ScheduledTaskUpsertInput;
+      }> = [];
+      for (const draft of drafts) {
+        if (!draft.dirty) continue;
+        const title = resolvedTitles.get(draft.id) ?? (draft.name.trim() || gt`Trigger`);
+        const liveTask = liveTasksById.get(draft.id) ?? null;
+        const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
+        if (signatureResolution.kind === "conflict") {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Trigger`,
+              description: gt`Another device enabled webhook signature verification for "${{ title }}". Reopen it to review before saving.`,
+            }),
+          );
+          return null;
+        }
+        const input = buildBotTriggerUpsertInput({
+          bot: botToSave,
+          draft,
+          title,
+          creationSource: "web",
+          offersThreadModes,
+          runtimeMode: clampedTriggerRuntime,
+          liveTask,
+        });
+        if (!input) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Trigger`,
+              description: gt`Fix "${{ title }}" before saving.`,
+            }),
+          );
+          return null;
+        }
+        savedScheduleById.set(draft.id, input.schedule);
+        savedTitleById.set(draft.id, title);
+        prepared.push({ draft, title, input });
       }
-      const input = buildBotTriggerUpsertInput({
-        bot: botToSave,
-        draft,
-        title,
-        creationSource: "web",
-        offersThreadModes,
-        runtimeMode: clampedTriggerRuntime,
-        liveTask,
-      });
-      if (!input) {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Trigger`,
-            description: gt`Fix "${{ title }}" before saving.`,
-          }),
-        );
-        return;
-      }
-      savedScheduleById.set(draft.id, input.schedule);
-      savedTitleById.set(draft.id, title);
-      preparedTriggers.push({ draft, title, input });
-    }
+      return prepared;
+    };
+    if (prepareTriggers(triggers) === null) return;
 
     submissionPending.current = true;
     commitDraftState({ botSaveError: null }, true);
+
+    let currentTriggers = triggers;
+    let currentRemoved = removedTriggers;
+    let revisions = triggerRevisions;
+    let botRevision = pinnedBotRevision;
+    let carriedFailures: EditorTriggerFailure[] = [];
+    // An earlier save left steps unanswered: resolve them with their own operations first, before
+    // the Bot itself changes, so nothing acknowledged is sent again.
+    if (guarded && pendingTriggerPlan !== null) {
+      const resolved = await runTriggerPlan(
+        pendingTriggerPlan,
+        { triggers, removed: removedTriggers, revisions, botRevision },
+        reconcileSaved,
+      );
+      currentTriggers = resolved.triggers;
+      currentRemoved = resolved.removed;
+      revisions = resolved.revisions;
+      botRevision = resolved.botRevision;
+      carriedFailures = resolved.failures;
+      setTriggerRevisions(revisions);
+      setPinnedBotRevision(botRevision);
+      setPendingTriggerPlan(resolved.pending);
+      if (resolved.pending !== null) {
+        submissionPending.current = false;
+        commitDraftState(
+          {
+            triggers: currentTriggers,
+            removedTriggers: currentRemoved,
+            partialFailures: carriedFailures.map(triggerFailureRow),
+          },
+          false,
+        );
+        return;
+      }
+    }
+    const preparedTriggers = prepareTriggers(currentTriggers);
+    if (preparedTriggers === null) {
+      submissionPending.current = false;
+      commitDraftState(
+        {
+          triggers: currentTriggers,
+          removedTriggers: currentRemoved,
+          partialFailures: carriedFailures.map(triggerFailureRow),
+        },
+        false,
+      );
+      return;
+    }
+
+    // Plan before anything is written, so a trigger this editor cannot target safely stops the save.
+    const botWillSave = persistedBot === null || botDirty;
+    const carried = new Set(carriedFailures.map((failure) => failure.triggerId));
+    const sent = new Map<
+      ScheduledTaskId,
+      { readonly draft?: BotTriggerDraft; readonly title: string }
+    >();
+    const triggerPlan = guarded
+      ? planEditorTriggers({
+          planId: randomUUID(),
+          environmentId,
+          bot: botToSave,
+          expectedBotRevision: botWillSave ? undefined : botRevision,
+          revisions,
+          saves: preparedTriggers
+            .filter(({ draft }) => !carried.has(draft.id))
+            .map(({ draft, title, input }) => {
+              sent.set(draft.id, { draft, title });
+              return {
+                triggerId: draft.id,
+                title,
+                persisted: draft.persisted,
+                trigger: triggerDefinitionOf(input),
+              };
+            }),
+          removals: currentRemoved
+            .filter((entry) => !carried.has(entry.id))
+            .map((entry) => {
+              sent.set(entry.id, { title: entry.title });
+              return { triggerId: entry.id, title: entry.title };
+            }),
+          newOperationId: randomUUID,
+        })
+      : null;
+    if (triggerPlan?.kind === "stale" || triggerPlan?.kind === "invalid") {
+      submissionPending.current = false;
+      commitDraftState(
+        {
+          triggers: currentTriggers,
+          removedTriggers: currentRemoved,
+          partialFailures: carriedFailures.map(triggerFailureRow),
+        },
+        false,
+      );
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Trigger`,
+          description:
+            triggerPlan.kind === "stale"
+              ? gt`"${{ title: triggerPlan.title }}" changed since you opened this Bot. Close and reopen it to see the latest.`
+              : gt`These trigger changes can't be sent as entered.`,
+        }),
+      );
+      return;
+    }
 
     const selectedGroup = scopeGroups.find((group) =>
       group.memberProjects.some(
@@ -872,8 +1144,10 @@ function BotEditorForm({
             : String(squashAtomCommandFailure(failed)),
         };
       },
-      triggers: preparedTriggers,
-      removedTriggers,
+      // Current hosts take trigger changes as revision-checked steps below; only older hosts
+      // keep the unchecked upsert and delete.
+      triggers: guarded ? [] : preparedTriggers,
+      removedTriggers: guarded ? [] : currentRemoved,
       upsertTrigger: async (input): Promise<BotOperationOutcome> => {
         const res = await upsertTask({ environmentId, input });
         if (res._tag === "Success") return { ok: true };
@@ -896,39 +1170,22 @@ function BotEditorForm({
       },
     });
 
-    submissionPending.current = false;
-
     const nextBotDirty = execution.botSaved ? false : botDirty;
     if (execution.botSaved) {
       setPersistedBot(botToSave);
+      // This editor's own Bot save raised the revision to one it cannot read back.
+      botRevision = undefined;
+      setPinnedBotRevision(undefined);
     }
-    const savedSet =
-      execution.savedTriggerIds.length > 0 ? new Set(execution.savedTriggerIds) : null;
-    const nextTriggers =
-      savedSet !== null
-        ? triggers.map((item) =>
-            savedSet.has(item.id)
-              ? reconcileSavedBotTriggerDraft(
-                  item,
-                  savedScheduleById.get(item.id),
-                  savedTitleById.get(item.id),
-                )
-              : item,
-          )
-        : triggers;
-    const deletedSet =
-      execution.deletedTriggerIds.length > 0 ? new Set(execution.deletedTriggerIds) : null;
-    const nextRemovedTriggers =
-      deletedSet !== null
-        ? removedTriggers.filter((item) => !deletedSet.has(item.id))
-        : removedTriggers;
     if (execution.botError !== null) {
+      submissionPending.current = false;
       commitDraftState(
         {
           botDirty: nextBotDirty,
           botSaveError: execution.botError,
-          triggers: nextTriggers,
-          removedTriggers: nextRemovedTriggers,
+          triggers: currentTriggers,
+          removedTriggers: currentRemoved,
+          partialFailures: carriedFailures.map(triggerFailureRow),
         },
         false,
       );
@@ -941,17 +1198,74 @@ function BotEditorForm({
       );
       return;
     }
+
+    let nextTriggers = currentTriggers;
+    let nextRemovedTriggers = currentRemoved;
+    let failures: BotTriggerSaveFailure[] = carriedFailures.map(triggerFailureRow);
+    let unconfirmed = false;
+    if (triggerPlan?.kind === "planned") {
+      const store = browserBotMutationStore();
+      let stored = true;
+      try {
+        await store.begin(startBotMutationProgress(triggerPlan.plan), triggerPlan.credentials);
+      } catch {
+        stored = false;
+      }
+      if (stored) {
+        const run = { planId: triggerPlan.plan.planId, sent };
+        const settled = await runTriggerPlan(
+          run,
+          { triggers: currentTriggers, removed: currentRemoved, revisions, botRevision },
+          reconcileSaved,
+        );
+        nextTriggers = settled.triggers;
+        nextRemovedTriggers = settled.removed;
+        setTriggerRevisions(settled.revisions);
+        setPinnedBotRevision(settled.botRevision);
+        setPendingTriggerPlan(settled.pending);
+        unconfirmed = settled.pending !== null;
+        failures = [...failures, ...settled.failures.map(triggerFailureRow)];
+      } else {
+        failures = [
+          ...failures,
+          ...[...sent].map(([triggerId, entry]) => ({
+            triggerId,
+            title: entry.title,
+            action: entry.draft === undefined ? ("delete" as const) : ("upsert" as const),
+            message: gt`Progress could not be saved on this device, so nothing was sent.`,
+          })),
+        ];
+      }
+    } else if (!guarded) {
+      const savedSet = new Set(execution.savedTriggerIds);
+      nextTriggers = currentTriggers.map((item) =>
+        savedSet.has(item.id) ? reconcileSaved(item) : item,
+      );
+      const deletedSet = new Set(execution.deletedTriggerIds);
+      nextRemovedTriggers = currentRemoved.filter((item) => !deletedSet.has(item.id));
+      failures = [...failures, ...execution.failures];
+    }
+
+    submissionPending.current = false;
     commitDraftState(
       {
         botDirty: nextBotDirty,
         botSaveError: null,
         triggers: nextTriggers,
         removedTriggers: nextRemovedTriggers,
-        partialFailures: execution.failures,
+        partialFailures: failures,
       },
       false,
     );
-    if (execution.failures.length > 0) {
+    if (failures.length > 0) {
+      if (unconfirmed)
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: gt`Change not confirmed yet`,
+            description: gt`It is kept on this device. Click Retry save, or retry it from Settings › Bots.`,
+          }),
+        );
       return;
     }
     const designRequest = avatarDesignRequest(initialBot, form.avatarDescription);
@@ -1029,10 +1343,12 @@ function BotEditorForm({
     .join(" · ");
 
   const needsTaskPermission =
-    triggers.some((trigger) => trigger.dirty) || removedTriggers.length > 0;
+    triggers.some((trigger) => trigger.dirty) ||
+    removedTriggers.length > 0 ||
+    pendingTriggerPlan !== null;
   const saveDisabled =
     !canOperateBot ||
-    (needsTaskPermission && !canOperateTasks) ||
+    (needsTaskPermission && (!canOperateTasks || triggerWrites === "denied")) ||
     saving ||
     !connected ||
     !tasksQuery.data ||
@@ -1923,12 +2239,15 @@ export function BotTriggerDialog({
   environmentId,
   bot,
   task,
+  openedBotRevision,
   onUnsavedChangesChange,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly bot: UltraBot;
   readonly task: ScheduledTask | null;
+  /** The Bot's revision when the dialog opened; the write is pinned to it. */
+  readonly openedBotRevision?: number | undefined;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
   readonly onClose: () => void;
 }) {
@@ -1946,6 +2265,7 @@ export function BotTriggerDialog({
           environmentId={environmentId}
           bot={bot}
           task={task}
+          openedBotRevision={openedBotRevision}
           saving={saving}
           onSavingChange={setSaving}
           onUnsavedChangesChange={onUnsavedChangesChange}
@@ -1960,6 +2280,7 @@ function BotTriggerDialogForm({
   environmentId,
   bot,
   task,
+  openedBotRevision,
   saving,
   onSavingChange: setSaving,
   onUnsavedChangesChange,
@@ -1968,6 +2289,7 @@ function BotTriggerDialogForm({
   readonly environmentId: EnvironmentId;
   readonly bot: UltraBot;
   readonly task: ScheduledTask | null;
+  readonly openedBotRevision: number | undefined;
   readonly saving: boolean;
   readonly onSavingChange: (saving: boolean) => void;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
@@ -2000,6 +2322,11 @@ function BotTriggerDialogForm({
   const deleteTask = useAtomCommand(serverEnvironment.deleteScheduledTask, {
     label: "bot trigger delete",
   });
+  const canMutateBot = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  const runMutation = useBotMutationRunner();
+  // The revision this dialog was opened on; a save never overwrites a newer one.
+  const [openedRevisions] = useState(() => openedTriggerRevisions(task ? [task] : []));
+  const writePath = triggerWritePath({ catalog: tasksQuery.data, canMutate: canMutateBot });
   const webhookDenial = managedCapabilityDenial(
     useManagedPolicy(environmentId),
     "webhookTasks",
@@ -2036,6 +2363,92 @@ function BotTriggerDialogForm({
     .filter((entry) => entry.botId === bot.id)
     .map(taskToBotTriggerDraft);
 
+  // Revision-checked write with a durable operation; an unanswered send stays for a retry.
+  const saveGuarded = async (planned: EditorTriggerPlan, failureTitle: string) => {
+    if (planned.kind !== "planned") {
+      commitUnsavedState({ actionFailed: true });
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: failureTitle,
+          description:
+            planned.kind === "stale"
+              ? gt`This trigger changed since you opened it. Close and reopen it to see the latest.`
+              : gt`This change can't be sent as entered.`,
+        }),
+      );
+      return;
+    }
+    const { planId } = planned.plan;
+    const store = browserBotMutationStore();
+    submissionPending.current = true;
+    commitUnsavedState({ actionFailed: false }, true);
+    try {
+      await store.begin(startBotMutationProgress(planned.plan), planned.credentials);
+    } catch {
+      submissionPending.current = false;
+      commitUnsavedState({ actionFailed: true }, false);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: failureTitle,
+          description: gt`Progress could not be saved on this device, so nothing was sent.`,
+        }),
+      );
+      return;
+    }
+    const destination = botMutationDestination({
+      environmentId,
+      connected,
+      canMutate: canMutateBot,
+      catalog: tasksQuery.data ?? undefined,
+    });
+    const progress = await runMutation(planId, [destination]);
+    submissionPending.current = false;
+    const outcome = progress === null ? null : editorTriggerOutcomes(progress, [destination])[0];
+    if (outcome !== undefined && outcome !== null && outcome.kind !== "failed") {
+      commitUnsavedState({ actionFailed: false }, false);
+      onClose();
+      return;
+    }
+    if (outcome?.kind === "failed" && outcome.failure !== "unconfirmed") {
+      // Nothing was written; the draft stays here to correct and send as a new change.
+      await store.discard(planId);
+      commitUnsavedState({ actionFailed: true }, false);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: failureTitle,
+          description: triggerFailureText(gt, outcome, environment?.label ?? ""),
+        }),
+      );
+      return;
+    }
+    commitUnsavedState({ actionFailed: false }, false);
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: gt`Change not confirmed yet`,
+        description: gt`It is kept on this device. Retry it from Settings › Bots.`,
+      }),
+    );
+    onClose();
+  };
+
+  const planSingle = (
+    change: { readonly save: EditorTriggerSave } | { readonly removal: EditorTriggerRemoval },
+  ) =>
+    planEditorTriggers({
+      planId: randomUUID(),
+      environmentId,
+      bot,
+      expectedBotRevision: openedBotRevision,
+      revisions: openedRevisions,
+      saves: "save" in change ? [change.save] : [],
+      removals: "removal" in change ? [change.removal] : [],
+      newOperationId: randomUUID,
+    });
+
   const saveSingle = async (draft: BotTriggerDraft) => {
     if (
       !canOperate ||
@@ -2057,6 +2470,19 @@ function BotTriggerDialogForm({
         resolve: messages,
       },
     );
+    if (writePath === "waiting" || writePath === "denied") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not save trigger`,
+          description:
+            writePath === "denied"
+              ? gt`You can't change this Bot's triggers on ${{ host: environment?.label ?? "" }}.`
+              : gt`Still loading this Bot's triggers. Try again in a moment.`,
+        }),
+      );
+      return;
+    }
     const signatureResolution = resolveBotTriggerWebhookSignatureConflict(draft, liveTask);
     if (signatureResolution.kind === "conflict") {
       commitUnsavedState({ actionFailed: true });
@@ -2082,6 +2508,20 @@ function BotTriggerDialogForm({
       liveTask,
     });
     if (!input) return;
+    if (writePath === "guarded") {
+      await saveGuarded(
+        planSingle({
+          save: {
+            triggerId: draft.id,
+            title,
+            persisted: task !== null,
+            trigger: triggerDefinitionOf(input),
+          },
+        }),
+        gt`Could not save trigger`,
+      );
+      return;
+    }
     submissionPending.current = true;
     commitUnsavedState({ actionFailed: false }, true);
     const result = await upsertTask({ environmentId, input });
@@ -2105,6 +2545,14 @@ function BotTriggerDialogForm({
 
   const removeSingle = async () => {
     if (!task || !canOperate || !connected || submissionPending.current || saving) return;
+    if (writePath === "waiting" || writePath === "denied") return;
+    if (writePath === "guarded") {
+      await saveGuarded(
+        planSingle({ removal: { triggerId: task.id, title: task.title } }),
+        gt`Could not remove trigger`,
+      );
+      return;
+    }
     submissionPending.current = true;
     commitUnsavedState({ actionFailed: false }, true);
     const result = await deleteTask({ environmentId, input: { id: task.id } });
@@ -2139,7 +2587,9 @@ function BotTriggerDialogForm({
       timeZone={tasksQuery.data?.timeZone}
       offersOnce={offersOnce}
       webhookDenial={webhookDenial}
-      disabled={saving || !connected || !canOperate}
+      disabled={
+        saving || !connected || !canOperate || writePath === "waiting" || writePath === "denied"
+      }
       submitLabel={gt`Save trigger`}
       onUnsavedChangesChange={(dirty) => commitUnsavedState({ draftDirty: dirty })}
       onCancel={onClose}

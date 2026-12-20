@@ -258,6 +258,92 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
     }
   });
 
+  it("returns to the Fleet through Overview and Manage without discarding a dirty Bot editor", () => {
+    expect(selectedSettingsRowId({ name: "BotsManage", params: {} })).toBe("bots");
+    expect(selectedSettingsRowId({ name: "BotOverview", params: { logicalBotId: "l" } })).toBe(
+      "bots",
+    );
+    expect(
+      selectedSettingsRowId({ name: "BotConfigureReview", params: { logicalBotId: "l" } }),
+    ).toBe("bots");
+    const targetEnv = EnvironmentId.make("env-remote");
+    const target = parseBotSettingsTarget({ environmentId: targetEnv, botId: "bot-joker" })!;
+    const editor = (botId: string) => ({
+      key: `r-edit-${botId}`,
+      name: "ScheduledTask",
+      params: { environmentId: targetEnv, taskId: null, botAction: "edit", botId },
+    });
+    const plan = (
+      routes: { key: string; name: string; params?: Record<string, unknown> }[],
+      dirty: boolean,
+      unsavedConfiguration = false,
+    ) =>
+      planNitroBotSettingsNavigation({
+        target,
+        requestId: "req",
+        settingsStack: {
+          key: "settings-stack",
+          routes: [
+            { key: "r-settings", name: "Settings" },
+            { key: "r-bots", name: "Bots" },
+            ...routes,
+          ],
+        },
+        hasDirtyScheduledTaskEditor: dirty,
+        hasUnsavedBotConfiguration: unsavedConfiguration,
+      });
+    const params = { environmentId: targetEnv, botId: "bot-joker", requestId: "req" };
+    const overview = { key: "r-overview", name: "BotOverview", params: { logicalBotId: "l" } };
+    const manage = { key: "r-manage", name: "BotsManage" };
+
+    expect(plan([manage, overview], false)).toEqual({
+      kind: "pop-clean-editor-to-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    expect(plan([manage, overview, editor("bot-other")], false)).toEqual({
+      kind: "pop-clean-editor-to-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    // A dirty editor above the Fleet pages stays mounted; the request opens on top instead.
+    expect(plan([overview, editor("bot-other")], true)).toEqual({
+      kind: "push-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    // The exact host's editor is already open: focus it rather than reopening.
+    expect(plan([overview, editor("bot-joker")], true)).toEqual({ kind: "focus-tab" });
+    // A multi-host Configure draft or unfinished save stays mounted; a clean one pops.
+    const configure = { key: "r-configure", name: "BotConfigure", params: { logicalBotId: "l" } };
+    const review = { key: "r-review", name: "BotConfigureReview", params: { logicalBotId: "l" } };
+    expect(plan([overview, configure, review], false, true)).toEqual({
+      kind: "push-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    expect(plan([overview, configure, review], false, false)).toEqual({
+      kind: "pop-clean-editor-to-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    // A field screen may hold typed text that is not staged, so it never pops.
+    const field = {
+      key: "r-field",
+      name: "BotConfigureField",
+      params: { logicalBotId: "l", field: "name" },
+    };
+    expect(plan([overview, configure, field], false, false)).toEqual({
+      kind: "push-bots",
+      stackKey: "settings-stack",
+      params,
+    });
+    // A non-Bot page between keeps its state.
+    expect(
+      plan([overview, { key: "r-task", name: "ScheduledTask", params: { taskId: "t" } }], false),
+    ).toEqual({ kind: "push-bots", stackKey: "settings-stack", params });
+  });
+
   it("partitions Bots and owned triggers away from standalone Scheduled tasks (positive and negative)", () => {
     const bot: UltraBot = {
       id: "bot:release",

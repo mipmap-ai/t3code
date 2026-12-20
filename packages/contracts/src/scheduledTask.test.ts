@@ -112,4 +112,31 @@ describe("UltraBot cloud and skills contract", () => {
       decodeListResult({ tasks: [], botFeatures: { skills: true, cloud: false } }).botFeatures,
     ).toEqual({ skills: true, cloud: false });
   });
+
+  it("decodes field links from new hosts, older hosts and links a client does not know", () => {
+    const old = decodeListResult({
+      tasks: [],
+      botIdentities: [{ botId: "a", logicalBotId: "a", revision: 3 }],
+    });
+    expect(old.botIdentities?.[0]?.fieldLinks).toBeUndefined();
+    const newer = decodeListResult({
+      tasks: [],
+      botFeatures: { skills: true, cloud: false, fleetVersion: 1, configPatchVersion: 2 },
+      botIdentities: [
+        {
+          botId: "a",
+          logicalBotId: "a",
+          revision: 4,
+          fieldLinks: [
+            { field: "limitMinutes", linkGroupId: "group-1" },
+            { field: "futureField", linkGroupId: "group-2" },
+          ],
+        },
+      ],
+    });
+    expect(newer.botFeatures).toMatchObject({ fleetVersion: 1, configPatchVersion: 2 });
+    expect(newer.botIdentities?.[0]?.fieldLinks).toEqual([
+      { field: "limitMinutes", linkGroupId: "group-1" },
+    ]);
+  });
 });

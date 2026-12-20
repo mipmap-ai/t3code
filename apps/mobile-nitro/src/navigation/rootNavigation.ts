@@ -31,6 +31,7 @@ import {
   readScheduledTaskEditorSession,
   scheduledTaskEditorHasChanges,
 } from "../features/settings/scheduledTaskDraft.ts";
+import { hasUnsavedBotConfiguration } from "../features/settings/bots/botConfigureSession.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
 import type { TabRoutes } from "../routes.ts";
@@ -638,6 +639,7 @@ export function openAppLink(link: AppLink): void {
                     })),
                   },
             hasDirtyScheduledTaskEditor,
+            hasUnsavedBotConfiguration: hasUnsavedBotConfiguration(),
           });
           switch (plan.kind) {
             case "navigate-initial":

@@ -182,41 +182,78 @@ export function normalizeFriendlyBotTrigger(trigger: BotTriggerDraft): BotTrigge
   };
 }
 
-export function commitBotTriggerList(
-  triggers: ReadonlyArray<BotTriggerDraft>,
-  index: number,
-  updated: BotTriggerDraft,
-): ReadonlyArray<BotTriggerDraft> {
-  const normalized = normalizeFriendlyBotTrigger(updated);
-  if (index < 0 || index >= triggers.length) {
-    return [...triggers, { ...normalized, dirty: true }];
-  }
-  const previous = triggers[index]!;
-  const changed = botTriggerDraftSignature(previous) !== botTriggerDraftSignature(normalized);
-  const nextTrigger: BotTriggerDraft = {
-    ...normalized,
-    dirty: previous.dirty || changed,
-  };
-  return triggers.map((entry, idx) => (idx === index ? nextTrigger : entry));
+/** The trigger a nested editor opened with; apply and remove resolve it by ID, never by row. */
+export interface OpenedBotTrigger {
+  readonly original: BotTriggerDraft;
+  readonly isNew: boolean;
 }
 
-export function removeBotTriggerFromList(
+export type BotTriggerListEdit =
+  | {
+      readonly conflict: null;
+      readonly triggers: ReadonlyArray<BotTriggerDraft>;
+      readonly removed: ReadonlyArray<RemovedBotTrigger>;
+    }
+  | { readonly conflict: "missing" | "changed" };
+
+function sameBotTrigger(a: BotTriggerDraft, b: BotTriggerDraft): boolean {
+  return (
+    botTriggerDraftSignature(normalizeFriendlyBotTrigger(a)) ===
+    botTriggerDraftSignature(normalizeFriendlyBotTrigger(b))
+  );
+}
+
+/**
+ * Applies a nested edit to the trigger it was opened on. A trigger deleted or changed since the
+ * editor opened is a conflict, so an edit never lands on another row or revives a removal.
+ */
+export function commitBotTriggerEdit(
   triggers: ReadonlyArray<BotTriggerDraft>,
   removed: ReadonlyArray<RemovedBotTrigger>,
-  index: number,
+  opened: OpenedBotTrigger,
+  updated: BotTriggerDraft,
+): BotTriggerListEdit {
+  const { original } = opened;
+  if (updated.id !== original.id) return { conflict: "changed" };
+  const normalized = normalizeFriendlyBotTrigger(updated);
+  if (opened.isNew) {
+    if (triggers.some((entry) => entry.id === original.id)) return { conflict: "changed" };
+    if (removed.some((entry) => entry.id === original.id)) return { conflict: "missing" };
+    return { conflict: null, triggers: [...triggers, { ...normalized, dirty: true }], removed };
+  }
+  const current = triggers.find((entry) => entry.id === original.id);
+  if (!current) return { conflict: "missing" };
+  if (!sameBotTrigger(current, original)) return { conflict: "changed" };
+  const nextTrigger: BotTriggerDraft = {
+    ...normalized,
+    dirty:
+      current.dirty || botTriggerDraftSignature(current) !== botTriggerDraftSignature(normalized),
+  };
+  return {
+    conflict: null,
+    triggers: triggers.map((entry) => (entry.id === original.id ? nextTrigger : entry)),
+    removed,
+  };
+}
+
+export function removeBotTriggerEdit(
+  triggers: ReadonlyArray<BotTriggerDraft>,
+  removed: ReadonlyArray<RemovedBotTrigger>,
+  original: BotTriggerDraft,
   fallbackTitle: string,
-): {
-  readonly triggers: ReadonlyArray<BotTriggerDraft>;
-  readonly removed: ReadonlyArray<RemovedBotTrigger>;
-} {
-  const target = triggers[index];
-  if (!target) return { triggers, removed };
-  const nextTriggers = triggers.filter((_, idx) => idx !== index);
+): BotTriggerListEdit {
+  const current = triggers.find((entry) => entry.id === original.id);
+  if (!current) return { conflict: "missing" };
+  if (!sameBotTrigger(current, original)) return { conflict: "changed" };
   const nextRemoved =
-    target.persisted && !removed.some((entry) => entry.id === target.id)
-      ? [...removed, { id: target.id, title: target.name.trim() || fallbackTitle }]
+    current.persisted && !removed.some((entry) => entry.id === current.id)
+      ? [...removed, { id: current.id, title: current.name.trim() || fallbackTitle }]
       : removed;
-  return { triggers: nextTriggers, removed: nextRemoved };
+  return {
+    conflict: null,
+    triggers: triggers.filter((entry) => entry.id !== original.id),
+    removed: nextRemoved,
+  };
 }
 
 export interface SavedBotTriggerMeta {

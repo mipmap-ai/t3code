@@ -65,6 +65,7 @@ import {
 } from "./desktopLocal";
 import * as ConnectionStorage from "./storage";
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
+import { browserBotMutationStore } from "../state/botMutationStore";
 import { clientPresentationMetadata } from "./clientMetadata";
 import { m } from "../i18n/messages";
 
@@ -883,6 +884,13 @@ const layerEnvironmentOwnedDataCleanup = Layer.succeed(
       }).pipe(
         Effect.andThen(
           Effect.ignore(browserThreadTriageOutboxStore.clearEnvironment(environmentId)),
+        ),
+        Effect.andThen(
+          Effect.promise(() =>
+            browserBotMutationStore()
+              .dropEnvironment(environmentId)
+              .catch(() => undefined),
+          ),
         ),
       );
     }),

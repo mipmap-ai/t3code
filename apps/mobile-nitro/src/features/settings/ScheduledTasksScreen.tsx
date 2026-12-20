@@ -29,7 +29,13 @@ import {
   validateBotTriggerDraft,
   type BotTriggerDraft,
   type BotTriggerMode,
+  botTriggerToggleDefinition,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import {
+  botMutationDestination,
+  type BotMutationDestination,
+  type BotTriggerChange,
+} from "@t3tools/client-runtime/bot-mutations";
 import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import type { UltraBot, BotCommand, BotRun } from "@t3tools/contracts";
 import { randomUUID } from "../../platform/native.ts";
@@ -63,6 +69,7 @@ import {
   normalizeBotMcpToolName,
   ProjectId,
   resolveProjectProviderInstanceEnabled,
+  ScheduledTaskId,
   trimAsciiWhitespace,
   type EnvironmentId,
   type ScheduledTask,
@@ -114,26 +121,46 @@ import {
   applyBotSaveResult,
   availableBotSkills,
   botRecapText,
+  botTriggerConflictMessage,
   botTriggerDraftSignature,
   countInvalidBotTriggers,
   formatBotPartialSaveError,
   formatBotTriggerDetail,
   isBotFieldsDirty,
+  liveBotTriggerConflict,
   normalizeFriendlyBotTrigger,
   toggleBotSkill,
   type SavedBotTriggerMeta,
 } from "./botFormHelpers.ts";
-import { selectAutomationPageData, type AutomationListMode } from "./automationPages.ts";
+import { selectAutomationPageData } from "./automationPages.ts";
 import {
   botSettingsStatusNotice,
   isBotSettingsTargetSettled,
-  parseBotSettingsTarget,
   resolveBotSettingsTarget,
   shouldOpenBotSettingsTarget,
   type BotSettingsTargetSettlement,
   type ParsedBotSettingsTarget,
 } from "./botSettingsNavigation.ts";
 import { BotTriggerForm, WebhookScheduleDetails } from "./BotTriggerScreen.tsx";
+import { botChangeRunNotice, confirmBotRemoval } from "./bots/BotChangeScreen.tsx";
+import {
+  botChangeRunState,
+  discardBotChange,
+  retryBotChange,
+  submitBotChange,
+  type BotChangeRun,
+} from "./bots/botChanges.ts";
+import {
+  applyBotTriggerChangeResult,
+  botChangeRefusal,
+  botInstallationRevision,
+  botInstallationRunning,
+  botWriteAccess,
+  botWriteAccessText,
+  guardedTriggerChanges,
+  queuedTriggerIds,
+  type BotTriggerSubmission,
+} from "./bots/botChanges.logic.ts";
 import { ActionRow, Note, SettingsPage, Switch, TextBlock } from "./controls.tsx";
 import { EllipsisMenu } from "./EllipsisMenu.tsx";
 import { type SettingsTarget, settingsTargetsAtom } from "./EnvironmentPicker.tsx";
@@ -204,7 +231,7 @@ function alertFailure(title: string, result: AtomCommandResult<unknown, unknown>
   }
 }
 
-function BotSettingsTargetCoordinator(props: {
+export function BotSettingsTargetCoordinator(props: {
   readonly target: ParsedBotSettingsTarget;
   readonly settled: BotSettingsTargetSettlement | null;
   readonly onSettle: (settled: BotSettingsTargetSettlement) => void;
@@ -328,36 +355,7 @@ function BotSettingsTargetCoordinator(props: {
   );
 }
 
-export function BotsScreen() {
-  const route = useRoute();
-  const target = parseBotSettingsTarget(route.params as SettingsRoutes["Bots"], route.key);
-  const [settled, setSettled] = useState<BotSettingsTargetSettlement | null>(null);
-  return (
-    <AutomationListScreen
-      mode="bots"
-      targetBanner={
-        target ? (
-          <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />
-        ) : null
-      }
-      onUserOpenEditor={
-        target
-          ? () => setSettled({ requestKey: target.requestKey, outcome: "dismissed" })
-          : undefined
-      }
-    />
-  );
-}
-
 export function ScheduledTasksScreen() {
-  return <AutomationListScreen mode="scheduledTasks" />;
-}
-
-function AutomationListScreen(props: {
-  readonly mode: AutomationListMode;
-  readonly targetBanner?: ReactNode;
-  readonly onUserOpenEditor?: () => void;
-}) {
   const m = useMessages();
   const targets = useAtomValue(settingsTargetsAtom);
   const [now, setNow] = useState(Date.now);
@@ -367,26 +365,30 @@ function AutomationListScreen(props: {
   }, []);
   return (
     <SettingsPage>
-      {props.targetBanner}
       {targets.length === 0 ? (
-        <Note>
-          {props.mode === "bots"
-            ? m(msg("Connect an environment to view and create Bots."))
-            : m(msg("Connect an environment to view and create scheduled tasks."))}
-        </Note>
+        <Note>{m(msg("Connect an environment to view and create scheduled tasks."))}</Note>
       ) : null}
       {targets.map((target) => (
-        <EnvironmentTasks
-          key={target.environmentId}
-          mode={props.mode}
-          target={target}
-          now={now}
-          onUserOpenEditor={props.onUserOpenEditor}
-        />
+        <EnvironmentTasks key={target.environmentId} target={target} now={now} />
       ))}
     </SettingsPage>
   );
 }
+
+type BotRemoval =
+  | { readonly kind: "guarded"; readonly remove: () => void }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "blocked"; readonly reason: string };
+
+/** Revision-checked trigger writes, the plain commands on a host proven old, or none and why. */
+type BotTriggerWrites =
+  | {
+      readonly kind: "guarded";
+      readonly delete: () => Promise<void>;
+      readonly toggle: () => Promise<void>;
+    }
+  | { readonly kind: "legacy" }
+  | { readonly kind: "blocked"; readonly reason: string };
 
 function MobileBot({
   environmentId,
@@ -394,12 +396,18 @@ function MobileBot({
   allowed,
   onEdit,
   onTrigger,
+  removal,
 }: {
   environmentId: EnvironmentId;
   bot: UltraBot;
   allowed: boolean;
   onEdit: () => void;
   onTrigger: () => void;
+  /**
+   * Guarded removal confirms itself and checks the revision; the plain command is kept only for a
+   * host proven to predate reviewed changes. Blocked shows why removal is unavailable.
+   */
+  removal: BotRemoval;
 }) {
   const m = useMessages();
   const theme = useTheme();
@@ -515,10 +523,17 @@ function MobileBot({
           <ActionRow
             icon="bolt"
             title={confirm ? m(msg("Remove Bot and triggers")) : m(msg("Remove"))}
-            disabled={!allowed || busy}
-            onPress={() => (confirm ? void act({ type: "delete", id: bot.id }) : setConfirm(true))}
+            disabled={!allowed || busy || removal.kind === "blocked"}
+            onPress={() =>
+              removal.kind === "guarded"
+                ? removal.remove()
+                : removal.kind === "legacy" && confirm
+                  ? void act({ type: "delete", id: bot.id })
+                  : setConfirm(removal.kind === "legacy")
+            }
           />
-          {confirm ? (
+          {removal.kind === "blocked" ? <TextBlock lines={[removal.reason]} /> : null}
+          {confirm && removal.kind === "legacy" ? (
             <ActionRow
               icon="bolt"
               title={m(msg("Cancel"))}
@@ -577,54 +592,25 @@ function MobileBot({
     </View>
   );
 }
-function EnvironmentTasks(props: {
-  readonly mode: AutomationListMode;
-  readonly target: SettingsTarget;
+function TaskRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly task: ScheduledTask;
+  readonly timeZone: string | undefined;
   readonly now: number;
-  readonly onUserOpenEditor?: () => void;
+  readonly ownerPaused?: boolean;
+  readonly canOperate: boolean;
+  readonly onEdit: () => void;
+  /** A Bot trigger's pause, resume and delete; standalone tasks keep the plain commands. */
+  readonly writes?: BotTriggerWrites | undefined;
 }) {
   const m = useMessages();
   const locale = useLocale();
   const theme = useTheme();
-  const navigation = useNavigation<Navigation>();
-  const environmentId = props.target.environmentId;
-  const outdated = needsBotHostUpdate(props.target.serverConfig?.environment.databaseMigration);
-  const result = useAtomValue(tasksAtom(environmentId));
-  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
-  const data =
-    props.mode === "bots" && result._tag !== "Success"
-      ? null
-      : AsyncResult.getOrElse(result, () => null);
-  const {
-    bots,
-    triggersByBotId: triggers,
-    standaloneTasks: tasks,
-  } = selectAutomationPageData(props.mode, data);
-  const loadError =
-    result._tag === "Failure"
-      ? Cause.hasInterruptsOnly(result.cause)
-        ? m(msg("The connection dropped before the tasks loaded."))
-        : m(msg("Could not load scheduled tasks."))
-      : null;
-  const status =
-    loadError !== null
-      ? loadError
-      : data === null
-        ? m(msg("Loading tasks…"))
-        : tasks.length === 0
-          ? m(msg("No scheduled tasks yet."))
-          : null;
-  const botStatus =
-    loadError !== null
-      ? loadError
-      : data === null
-        ? m(msg("Loading…"))
-        : !outdated && bots.length === 0
-          ? m(msg("No Bots found"))
-          : null;
-
-  const act = async (task: ScheduledTask, action: "run" | "toggle" | "delete") => {
+  const { environmentId, task, canOperate } = props;
+  const writes = props.writes ?? { kind: "legacy" };
+  const act = async (action: "run" | "toggle" | "delete") => {
+    if (writes.kind === "guarded" && action !== "run") return writes[action]();
+    if (writes.kind === "blocked" && action !== "run") return;
     const input = { id: task.id };
     const outcome =
       action === "run"
@@ -650,18 +636,8 @@ function EnvironmentTasks(props: {
       outcome,
     );
   };
-  const edit = (task: ScheduledTask) => {
-    props.onUserOpenEditor?.();
-    navigation.push("ScheduledTask", {
-      environmentId,
-      taskId: task.id,
-      ...(task.botId ? { botId: task.botId } : {}),
-    });
-  };
-
-  const renderTask = (task: ScheduledTask, ownerPaused = false) => (
+  return (
     <View
-      key={task.id}
       layout={{
         flexDirection: "row",
         alignItems: "flex-start",
@@ -672,13 +648,13 @@ function EnvironmentTasks(props: {
         paddingBottom: 12,
       }}
     >
-      <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
+      <Pressable onPress={props.onEdit} layout={{ flex: 1, gap: 4 }}>
         <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
           {task.botId ? m(msg("Trigger")) + " · " : ""}
           {task.title}
         </Text>
         <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
-          {taskSummary(task, data?.timeZone, props.now, m, locale, ownerPaused)}
+          {taskSummary(task, props.timeZone, props.now, m, locale, props.ownerPaused === true)}
         </Text>
         {task.blockedByPolicy ? (
           <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
@@ -698,80 +674,234 @@ function EnvironmentTasks(props: {
           {
             id: "toggle",
             title: task.enabled ? m(msg("Pause")) : m(msg("Resume")),
-            disabled: !canOperate,
+            disabled: !canOperate || writes.kind === "blocked",
           },
           ...(task.schedule.type === "webhook"
             ? []
             : [{ id: "run", title: m(msg("Run now")), disabled: !canOperate }]),
-          { id: "delete", title: m(msg("Delete")), destructive: true, disabled: !canOperate },
+          {
+            id: "delete",
+            title: m(msg("Delete")),
+            destructive: true,
+            disabled: !canOperate || writes.kind === "blocked",
+          },
         ]}
         onSelect={(id) => {
-          if (id === "edit") edit(task);
+          if (id === "edit") props.onEdit();
           else if (id === "delete") {
             void showAlert(m(msg("Delete task?")), task.title, [
               { title: m(msg("Cancel")), style: "cancel" },
               { title: m(msg("Delete")), style: "destructive" },
             ]).then((choice) => {
-              if (choice === 1) void act(task, "delete");
+              if (choice === 1) void act("delete");
             });
-          } else if (id === "toggle" || id === "run") void act(task, id);
+          } else if (id === "toggle" || id === "run") void act(id);
         }}
       />
     </View>
   );
-  if (props.mode === "bots") {
+}
+
+/**
+ * One Bot on one host, with its existing actions, run history and triggers. Every action and the
+ * editor address this exact installation.
+ */
+export function BotInstallationActions(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+  readonly now: number;
+  readonly logicalBotId: string;
+  readonly environmentLabel: string;
+  /** Labels of this Bot's other installations in scope, which a removal here keeps. */
+  readonly otherLabels: readonly string[];
+  /** The Fleet reports a run in progress or queued here, so removal waits. */
+  readonly running: boolean;
+}) {
+  const m = useMessages();
+  const navigation = useNavigation<Navigation>();
+  const { environmentId } = props;
+  const connected =
+    useAtomValue(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
+  const result = useAtomValue(tasksAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canMutate = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  // A failed subscription retains its prior result. Do not seed a new editor from stale Bot rows.
+  const data = result._tag === "Success" ? result.value : null;
+  if (data === null) {
     return (
-      <GroupedSection title={props.target.label}>
-        {outdated ? <Note tone="danger">{m(botHostWarning)}</Note> : null}
-        <ActionRow
-          icon="plus"
-          title={m(msg("New Bot"))}
-          disabled={!canOperate || outdated}
-          onPress={() => {
-            props.onUserOpenEditor?.();
-            navigation.push("ScheduledTask", { environmentId, taskId: null, botAction: "new" });
-          }}
-        />
-        {botStatus === null ? null : (
-          <TextBlock
-            key="status"
-            lines={[botStatus]}
-            {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
-          />
-        )}
-        {bots.map((bot) => (
-          <View key={bot.id}>
-            <MobileBot
-              bot={bot}
-              environmentId={environmentId}
-              allowed={canOperate}
-              onEdit={() => {
-                props.onUserOpenEditor?.();
-                navigation.push("ScheduledTask", {
-                  environmentId,
-                  taskId: null,
-                  botAction: "edit",
-                  botId: bot.id,
-                });
-              }}
-              onTrigger={() => {
-                props.onUserOpenEditor?.();
-                navigation.push("ScheduledTask", {
-                  environmentId,
-                  taskId: null,
-                  botAction: "trigger",
-                  botId: bot.id,
-                });
-              }}
-            />
-            <View layout={{ paddingLeft: 18 }}>
-              {triggers.get(bot.id)?.map((task) => renderTask(task, !bot.enabled))}
-            </View>
-          </View>
-        ))}
-      </GroupedSection>
+      <TextBlock
+        lines={[
+          result._tag === "Failure"
+            ? Cause.hasInterruptsOnly(result.cause)
+              ? m(msg("The connection dropped before the tasks loaded."))
+              : m(msg("Could not load Bots"))
+            : m(msg("Loading…")),
+        ]}
+        {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
+      />
     );
   }
+  const bot = data.bots?.find((entry) => entry.id === props.botId);
+  if (bot === undefined) {
+    return (
+      <TextBlock
+        lines={[m(msg("This Bot was deleted or is not available in this environment."))]}
+      />
+    );
+  }
+  const triggers = data.tasks.filter((task) => task.botId === bot.id);
+  const revision = botInstallationRevision(data, bot.id);
+  const destination = botMutationDestination({
+    environmentId,
+    connected,
+    canMutate,
+    catalog: data,
+  });
+  const access = botWriteAccess(destination);
+  /** One reviewed trigger step; a refusal stays listed under unfinished changes. */
+  const submitTriggerChange = async (change: BotTriggerChange, failureTitle: string) => {
+    const destinations = [destination];
+    const outcome = await submitBotChange({
+      request: {
+        logicalBotId: props.logicalBotId,
+        hosts: [
+          {
+            kind: "triggers",
+            environmentId,
+            botId: bot.id,
+            ...(bot.cloudMode === undefined ? {} : { cloudMode: bot.cloudMode }),
+            changes: [change],
+          },
+        ],
+      },
+      label: bot.name,
+      destinations,
+    });
+    const state = botChangeRunState(outcome, destinations);
+    if (state?.view.complete) return;
+    const refusal = state === null ? null : botChangeRefusal(state.view, m);
+    void showAlert(failureTitle, refusal ?? botChangeRunNotice(outcome, m));
+  };
+  const blockedReason =
+    access === "guarded" || access === "legacy" ? null : botWriteAccessText(access, m);
+  const triggerWrites = (task: ScheduledTask): BotTriggerWrites => {
+    if (access === "legacy") return { kind: "legacy" };
+    const expectedRevision = task.revision;
+    if (blockedReason !== null || expectedRevision === undefined)
+      return { kind: "blocked", reason: blockedReason ?? m(msg("Reload this Bot to change it.")) };
+    return {
+      kind: "guarded",
+      delete: () =>
+        submitTriggerChange(
+          { type: "delete", triggerId: task.id, expectedRevision },
+          m(msg("Could not delete task")),
+        ),
+      toggle: async () => {
+        const trigger = botTriggerToggleDefinition(task);
+        if (trigger === null) {
+          // Not representable as a full trigger; the enable flag alone is still safe to flip.
+          const outcome = await runAtomCommand(
+            appAtomRegistry,
+            serverEnvironment.setScheduledTaskEnabled,
+            { environmentId, input: { id: task.id, enabled: !task.enabled } },
+          );
+          alertFailure(m(msg("Could not update task")), outcome);
+          return;
+        }
+        await submitTriggerChange(
+          { type: "update", triggerId: task.id, expectedRevision, trigger },
+          m(msg("Could not update task")),
+        );
+      },
+    };
+  };
+  const removal: BotRemoval =
+    props.running || botInstallationRunning(undefined, triggers)
+      ? { kind: "blocked", reason: m(msg("Wait for its runs to finish before removing it.")) }
+      : access === "legacy"
+        ? { kind: "legacy" }
+        : access === "guarded" && revision !== null
+          ? {
+              kind: "guarded",
+              remove: () =>
+                void confirmBotRemoval({
+                  navigation,
+                  resolve: m,
+                  logicalBotId: props.logicalBotId,
+                  name: bot.name,
+                  installations: [{ environmentId, botId: bot.id, revision }],
+                  labels: [props.environmentLabel],
+                  keeping: props.otherLabels,
+                }),
+            }
+          : { kind: "blocked", reason: blockedReason ?? m(msg("Reload this Bot to remove it.")) };
+  return (
+    <View>
+      <MobileBot
+        bot={bot}
+        environmentId={environmentId}
+        allowed={canOperate}
+        removal={removal}
+        onEdit={() =>
+          navigation.push("ScheduledTask", {
+            environmentId,
+            taskId: null,
+            botAction: "edit",
+            botId: bot.id,
+          })
+        }
+        onTrigger={() =>
+          navigation.push("ScheduledTask", {
+            environmentId,
+            taskId: null,
+            botAction: "trigger",
+            botId: bot.id,
+          })
+        }
+      />
+      <View layout={{ paddingLeft: 18 }}>
+        {triggers.map((task) => (
+          <TaskRow
+            key={task.id}
+            environmentId={environmentId}
+            task={task}
+            timeZone={data.timeZone}
+            now={props.now}
+            ownerPaused={!bot.enabled}
+            canOperate={canOperate}
+            writes={triggerWrites(task)}
+            onEdit={() =>
+              navigation.push("ScheduledTask", { environmentId, taskId: task.id, botId: bot.id })
+            }
+          />
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now: number }) {
+  const m = useMessages();
+  const navigation = useNavigation<Navigation>();
+  const environmentId = props.target.environmentId;
+  const result = useAtomValue(tasksAtom(environmentId));
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const data = AsyncResult.getOrElse(result, () => null);
+  const { standaloneTasks: tasks } = selectAutomationPageData("scheduledTasks", data);
+  const loadError =
+    result._tag === "Failure"
+      ? Cause.hasInterruptsOnly(result.cause)
+        ? m(msg("The connection dropped before the tasks loaded."))
+        : m(msg("Could not load scheduled tasks."))
+      : null;
+  const status =
+    loadError !== null
+      ? loadError
+      : data === null
+        ? m(msg("Loading tasks…"))
+        : tasks.length === 0
+          ? m(msg("No scheduled tasks yet."))
+          : null;
   return (
     <GroupedSection title={props.target.label}>
       {status === null ? null : (
@@ -781,7 +911,17 @@ function EnvironmentTasks(props: {
           {...(result._tag === "Failure" ? { tone: "danger" as const } : {})}
         />
       )}
-      {tasks.map((task) => renderTask(task))}
+      {tasks.map((task) => (
+        <TaskRow
+          key={task.id}
+          environmentId={environmentId}
+          task={task}
+          timeZone={data?.timeZone}
+          now={props.now}
+          canOperate={canOperate}
+          onEdit={() => navigation.push("ScheduledTask", { environmentId, taskId: task.id })}
+        />
+      ))}
       {canOperate ? (
         <ActionRow
           key="new"
@@ -840,11 +980,19 @@ export function ScheduledTaskScreen() {
             const botTriggerBaselines = Object.fromEntries(
               loadedTriggers.map((entry) => [entry.id, entry]),
             );
+            const botTriggerRevisions = Object.fromEntries(
+              data.tasks.flatMap((entry) =>
+                entry.botId === bot.id && entry.revision !== undefined
+                  ? [[entry.id, entry.revision] as const]
+                  : [],
+              ),
+            );
             return {
               botDraftId: bot.id,
               botBaseline: bot,
               botTriggers: loadedTriggers,
               botTriggerBaselines,
+              botTriggerRevisions,
               removedBotTriggerIds: [],
               botSaveFailure: null,
               botTriggerErrors: undefined,
@@ -1116,6 +1264,24 @@ function ScheduledTaskEditor(props: {
   const botBlocked =
     (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
   const owner = bots.find((bot) => bot.id === triggerBotId);
+  const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  // Reviewed steps when the host takes them; the older writes only on a host proven to predate them.
+  const botAccess = botWriteAccess(
+    botMutationDestination({
+      environmentId,
+      connected: !environmentUnavailable,
+      canMutate: canMutateBots,
+      catalog: tasksData ?? undefined,
+    }),
+  );
+  const guardedTriggerHost = botAccess === "guarded";
+  /** Refused plans stay recoverable until the plan that corrects them is written. */
+  const refusedPlansRef = useRef<string[]>([]);
+  const standalonePendingRef = useRef<{
+    readonly planId: string;
+    readonly signature: string;
+  } | null>(null);
+  const standaloneRevisionRef = useRef<number | null>(null);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const [customSkillInput, setCustomSkillInput] = useState("");
   const [skillInputRevision, setSkillInputRevision] = useState(0);
@@ -1240,6 +1406,156 @@ function ScheduledTaskEditor(props: {
   };
   const offerScratch = isBot && !projects.some((p) => p.isScratch);
 
+  const guardedDestinations = (envId: EnvironmentId): readonly BotMutationDestination[] => [
+    botMutationDestination({
+      environmentId: envId,
+      connected: !environmentUnavailable,
+      canMutate: canMutateBots,
+      catalog: tasksData ?? undefined,
+    }),
+  ];
+
+  /** Once a newer plan is written, refused plans it corrects are no longer needed. */
+  const supersedeRefusedPlans = async (outcome: BotChangeRun) => {
+    const written = outcome.kind === "ran" || (outcome.kind === "storage" && outcome.change);
+    if (!written) return;
+    const newer = outcome.change?.planId;
+    const refused = refusedPlansRef.current.filter((planId) => planId !== newer);
+    refusedPlansRef.current = refusedPlansRef.current.filter((planId) => planId === newer);
+    for (const planId of refused) await discardBotChange(planId).catch(() => undefined);
+  };
+
+  /**
+   * Applies a reviewed run to the editor draft. Refusals are shown on their triggers and their plan
+   * stays listed until a correction is written; unanswered steps keep the plan so the next save
+   * resends only those.
+   */
+  const settleGuardedTriggerRun = async (
+    outcome: BotChangeRun,
+    destinations: readonly BotMutationDestination[],
+    submissions: Readonly<Record<string, BotTriggerSubmission>>,
+  ): Promise<boolean> => {
+    const state = botChangeRunState(outcome, destinations);
+    const host = state?.change.progress.plan.hosts[0];
+    if (state === null || host === undefined) {
+      void showAlert(m(msg("Trigger")), botChangeRunNotice(outcome, m));
+      return false;
+    }
+    const steps =
+      state.view.hosts.find((entry) => entry.environmentId === host.environmentId)?.steps ?? [];
+    const applied = applyBotTriggerChangeResult(
+      readScheduledTaskEditorSession(sessionKey)?.draft ?? draft,
+      state.change.planId,
+      host,
+      steps,
+      submissions,
+      m,
+    );
+    updateDraft(() => applied.draft);
+    if (applied.refused > 0 && applied.unresolved === 0)
+      refusedPlansRef.current = [...refusedPlansRef.current, state.change.planId];
+    if (outcome.kind === "storage") {
+      void showAlert(m(msg("Partial save")), botChangeRunNotice(outcome, m));
+      return false;
+    }
+    if (applied.refused > 0 || applied.unresolved > 0) {
+      void showAlert(
+        m(msg("Partial save")),
+        applied.draft.botSaveFailure ?? botChangeRunNotice(outcome, m),
+      );
+      return false;
+    }
+    return true;
+  };
+
+  /**
+   * One trigger through a reviewed step, by the revision this editor opened on. An unanswered
+   * step is resent before anything newer, so a save never lands twice.
+   */
+  const saveStandaloneGuarded = async (input: {
+    readonly bot: UltraBot;
+    readonly trigger: BotTriggerDraft;
+    readonly title: string;
+    readonly schedule: ScheduledTaskUpsertInput["schedule"];
+  }) => {
+    const destinations = guardedDestinations(environmentId);
+    const signature = botTriggerDraftSignature(input.trigger);
+    let revision = standaloneRevisionRef.current ?? draft.task?.revision ?? null;
+    const stop = (message: string) => {
+      submissionPending.current = false;
+      setSaving(false);
+      void showAlert(m(msg("Trigger")), message);
+    };
+    const close = () => {
+      setSaving(false);
+      finishSaveAndClose();
+    };
+    submissionPending.current = true;
+    setSaving(true);
+    const pending = standalonePendingRef.current;
+    if (pending !== null) {
+      const retried = await retryBotChange(pending.planId, destinations);
+      const state = botChangeRunState(retried, destinations);
+      const step = state?.view.hosts[0]?.steps[0]?.state;
+      if (state === null || step === undefined || retried.kind === "storage")
+        return stop(botChangeRunNotice(retried, m));
+      if (step.kind === "pending" || step.kind === "uncertain")
+        return stop(botChangeRunNotice(retried, m));
+      standalonePendingRef.current = null;
+      if (step.kind !== "applied") {
+        refusedPlansRef.current = [...refusedPlansRef.current, pending.planId];
+        return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(retried, m));
+      }
+      revision = step.result.triggerRevision ?? revision;
+      standaloneRevisionRef.current = revision;
+      if (pending.signature === signature) return close();
+    }
+    const definition = {
+      title: input.title,
+      prompt: input.trigger.assignment.trim(),
+      enabled: input.trigger.enabled,
+      schedule: input.schedule,
+    };
+    const change: BotTriggerChange =
+      revision === null
+        ? { type: "create", trigger: definition, match: input.trigger.id }
+        : {
+            type: "update",
+            triggerId: input.trigger.id,
+            expectedRevision: revision,
+            trigger: definition,
+          };
+    const outcome = await submitBotChange({
+      request: {
+        logicalBotId: input.bot.id,
+        hosts: [
+          {
+            kind: "triggers",
+            environmentId,
+            botId: input.bot.id,
+            ...(input.bot.cloudMode === undefined ? {} : { cloudMode: input.bot.cloudMode }),
+            changes: [change],
+          },
+        ],
+      },
+      label: input.bot.name,
+      destinations,
+      newTriggerId: queuedTriggerIds([input.trigger.id], () => ScheduledTaskId.make(randomUUID())),
+    });
+    await supersedeRefusedPlans(outcome);
+    const state = botChangeRunState(outcome, destinations);
+    const step = state?.view.hosts[0]?.steps[0]?.state;
+    if (state === null || step === undefined) return stop(botChangeRunNotice(outcome, m));
+    if (step.kind === "applied" && outcome.kind === "ran") return close();
+    if (step.kind === "pending" || step.kind === "uncertain" || outcome.kind === "storage") {
+      standalonePendingRef.current = { planId: state.change.planId, signature };
+      return stop(botChangeRunNotice(outcome, m));
+    }
+    if (step.kind === "applied") return close();
+    refusedPlansRef.current = [...refusedPlansRef.current, state.change.planId];
+    return stop(botChangeRefusal(state.view, m) ?? botChangeRunNotice(outcome, m));
+  };
+
   const saveStandaloneTrigger = async (triggerDraft: BotTriggerDraft) => {
     if (
       !triggerBotId ||
@@ -1259,6 +1575,13 @@ function ScheduledTaskEditor(props: {
         : null);
     if (!projectId || !modelSelection) {
       void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    const liveConflict = standaloneTriggerInitial
+      ? liveBotTriggerConflict(standaloneTriggerInitial, tasksData?.tasks)
+      : null;
+    if (liveConflict !== null) {
+      void showAlert(m(msg("Trigger")), botTriggerConflictMessage(liveConflict, m));
       return;
     }
     const liveTask = tasksData?.tasks.find((entry) => entry.id === triggerDraft.id);
@@ -1324,6 +1647,23 @@ function ScheduledTaskEditor(props: {
     });
     if (!triggerInput) {
       void showAlert(m(msg("Trigger")), m(incompleteTrigger));
+      return;
+    }
+    if (botAccess === "denied" || botAccess === "unknown") {
+      void showAlert(m(msg("Trigger")), botWriteAccessText(botAccess, m));
+      return;
+    }
+    if (guardedTriggerHost) {
+      if (ownerBot === undefined || (draft.task !== null && draft.task.revision === undefined)) {
+        void showAlert(m(msg("Trigger")), m(msg("This Bot changed. Reopen it and try again.")));
+        return;
+      }
+      await saveStandaloneGuarded({
+        bot: ownerBot,
+        trigger: triggerToBuild,
+        title: resolvedTitle,
+        schedule: triggerInput.schedule,
+      });
       return;
     }
     submissionPending.current = true;
@@ -1479,6 +1819,104 @@ function ScheduledTaskEditor(props: {
           title: resolvedTitle,
           input: triggerInput,
         });
+      }
+      // A new Bot cannot overwrite anything, so only edits to an existing one need the guard.
+      const editsExisting = currentDraft.bot !== null && currentDraft.botBaseline != null;
+      if (editsExisting && (botAccess === "denied" || botAccess === "unknown")) {
+        void showAlert(m(msg("Bots")), botWriteAccessText(botAccess, m));
+        return;
+      }
+      const guarded =
+        editsExisting && guardedTriggerHost
+          ? guardedTriggerChanges({
+              triggers: preparedTriggers.map((prepared) => ({
+                trigger: prepared.draft,
+                title: prepared.title,
+                schedule: prepared.input.schedule,
+              })),
+              removed: currentDraft.removedBotTriggerIds ?? [],
+              revisions: currentDraft.botTriggerRevisions ?? {},
+            })
+          : null;
+      if (editsExisting && guardedTriggerHost && guarded === null) {
+        void showAlert(
+          m(msg("Bots")),
+          m(msg("Some triggers changed elsewhere. Reopen this Bot and try again.")),
+        );
+        return;
+      }
+      if (guarded !== null) {
+        submissionPending.current = true;
+        setSaving(true);
+        const finish = (closed: boolean) => {
+          submissionPending.current = false;
+          setSaving(false);
+          if (closed) finishSaveAndClose();
+        };
+        const destinations = guardedDestinations(currentEnvId);
+        const pendingChange = currentDraft.botPendingChange;
+        if (pendingChange) {
+          // Resend only what is still unanswered; a fully answered plan lets this save continue.
+          const retried = await retryBotChange(pendingChange.planId, destinations);
+          const settled = await settleGuardedTriggerRun(
+            retried,
+            destinations,
+            pendingChange.submissions,
+          );
+          finish(false);
+          if (settled) await save();
+          return;
+        }
+        if (isBotFieldsDirty(currentDraft.botBaseline, request.bot)) {
+          const saved = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
+            environmentId: currentEnvId,
+            input: { type: "save", create: false, bot: request.bot },
+          });
+          if (saved._tag === "Failure") {
+            finish(false);
+            void showAlert(
+              m(msg("Bots")),
+              isAtomCommandInterrupted(saved)
+                ? m(msg("Save was interrupted."))
+                : String(squashAtomCommandFailure(saved)),
+            );
+            return;
+          }
+          updateDraft((prev) => ({
+            ...prev,
+            bot: request.bot,
+            botBaseline: request.bot,
+            botDraftId: request.bot.id,
+          }));
+        }
+        if (guarded.changes.length === 0) {
+          finish(true);
+          return;
+        }
+        const outcome = await submitBotChange({
+          request: {
+            logicalBotId: request.bot.id,
+            hosts: [
+              {
+                kind: "triggers",
+                environmentId: currentEnvId,
+                botId: request.bot.id,
+                ...(request.bot.cloudMode === undefined
+                  ? {}
+                  : { cloudMode: request.bot.cloudMode }),
+                changes: guarded.changes,
+              },
+            ],
+          },
+          label: request.bot.name,
+          destinations,
+          newTriggerId: queuedTriggerIds(guarded.createIds, () =>
+            ScheduledTaskId.make(randomUUID()),
+          ),
+        });
+        await supersedeRefusedPlans(outcome);
+        finish(await settleGuardedTriggerRun(outcome, destinations, guarded.submissions));
+        return;
       }
       submissionPending.current = true;
       setSaving(true);
@@ -1873,7 +2311,7 @@ function ScheduledTaskEditor(props: {
               : m(msg("On demand only. Add a trigger to run this Bot automatically."))
           }
         >
-          {botTriggers.map((rawTrigger, index) => {
+          {botTriggers.map((rawTrigger) => {
             const trigger = normalizeFriendlyBotTrigger(rawTrigger);
             const liveTriggerTask = tasksData?.tasks.find((entry) => entry.id === trigger.id);
             const forecast = computeBotTriggerForecast(trigger, {
@@ -1907,7 +2345,8 @@ function ScheduledTaskEditor(props: {
                 onPress={() => {
                   if (disabled) return;
                   navigation.push("ScheduledTaskTrigger", {
-                    index,
+                    sessionKey,
+                    triggerId: trigger.id,
                     botName: draft.title,
                     environmentLabel,
                   });
@@ -1964,7 +2403,8 @@ function ScheduledTaskEditor(props: {
             disabled={disabled}
             onPress={() =>
               navigation.push("ScheduledTaskTrigger", {
-                index: -1,
+                sessionKey,
+                triggerId: null,
                 botName: draft.title,
                 environmentLabel,
               })

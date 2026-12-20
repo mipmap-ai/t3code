@@ -1,9 +1,12 @@
 import Animated from "react-native-reanimated";
-import { useState } from "react";
+import { use } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Image } from "expo-image";
-import { useIsFocused } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
+import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
+import { openSettings } from "../settings/settings-navigation";
+import { nextBotSettingsRequestId } from "@t3tools/client-runtime/bot-settings-target";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import {
   avatarAsset,
@@ -35,14 +38,15 @@ export function BotPortal({
   activity,
   compact = false,
 }: {
-  environmentId: EnvironmentId | null;
-  bot: Pick<UltraBot, "name" | "avatarDescription" | "avatar">;
+  environmentId: EnvironmentId;
+  bot: Pick<UltraBot, "id" | "name" | "avatarDescription" | "avatar">;
   activity: PortalActivity;
   compact?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const [large, setLarge] = useState(false);
+  const navigation = useNavigation();
+  const closeInspectorSheet = use(InspectorSheetContext);
   const focused = useIsFocused();
   const foreground = useAppActive();
   const reduced = useReduceMotionEnabled();
@@ -63,7 +67,7 @@ export function BotPortal({
       : pose === "work"
         ? art.workStill
         : art.idleStill;
-  const size = compact ? 48 : large ? 158 : 82;
+  const size = compact ? 48 : 82;
   const color = pose === "found" ? "#7affdc" : pose === "reply" ? "#ffa5df" : "#77ddff";
   return (
     <View style={{ alignItems: "center", paddingVertical: compact ? 4 : 12 }}>
@@ -80,10 +84,17 @@ export function BotPortal({
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={large ? gt`Shrink avatar` : gt`Enlarge avatar`}
-        accessibilityState={{ expanded: large }}
-        disabled={compact}
-        onPress={() => setLarge(!large)}
+        accessibilityLabel={gt`Edit Bot` + " · " + bot.name}
+        onPress={() => {
+          const open = () =>
+            openSettings(navigation, "SettingsBots", {
+              environmentId,
+              botId: bot.id,
+              requestId: nextBotSettingsRequestId(),
+            });
+          if (closeInspectorSheet) closeInspectorSheet(open);
+          else open();
+        }}
         style={{ alignItems: "center", gap: compact ? 2 : 6, maxWidth: "90%" }}
       >
         <View

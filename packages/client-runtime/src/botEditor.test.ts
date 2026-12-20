@@ -16,7 +16,6 @@ import {
   botChoices,
   botPreset,
   botSettings,
-  groupScopedBots,
   matchingBots,
   mobileBotPicker,
   normalizeBotSkills,
@@ -26,6 +25,7 @@ import {
   saveBot,
   shouldNavigateAfterBotSend,
 } from "./botEditor.ts";
+import { groupBotsByIdentity } from "./botIdentity.ts";
 
 const first = EnvironmentId.make("first");
 const second = EnvironmentId.make("second");
@@ -109,49 +109,32 @@ describe("Bot composer", () => {
     expect(activeSentBotMessage(sent, "thread-2")).toBeNull();
     expect(activeSentBotMessage(sent, "thread-1")).toBe(sent);
   });
-  it("groups mirrored and same-name bots across environments while keeping duplicates on one environment distinct", () => {
-    const grouped = groupScopedBots(
+  it("groups a renamed mirror across environments while different ids with the same name stay separate, even on one environment", () => {
+    const { bots, nameMatches } = groupBotsByIdentity(
       [
-        {
-          environmentId: first,
-          environment: "first",
-          bot,
-          triggers: [],
-          timeZone: undefined,
-          allowed: true,
-        },
-        {
-          environmentId: second,
-          environment: "second",
-          bot: { ...bot, id: "other-id", name: "  scout " },
-          triggers: [],
-          timeZone: undefined,
-          allowed: true,
-        },
-        {
-          environmentId: first,
-          environment: "first",
-          bot: { ...bot, id: "dup-1", name: "Dup" },
-          triggers: [],
-          timeZone: undefined,
-          allowed: true,
-        },
-        {
-          environmentId: first,
-          environment: "first",
-          bot: { ...bot, id: "dup-2", name: "Dup" },
-          triggers: [],
-          timeZone: undefined,
-          allowed: true,
-        },
+        { environmentId: first, bot },
+        { environmentId: second, bot: { ...bot, name: "Scout renamed" } },
+        { environmentId: second, bot: { ...bot, id: "other-id", name: "  scout " } },
+        { environmentId: first, bot: { ...bot, id: "dup-1", name: "Dup" } },
+        { environmentId: first, bot: { ...bot, id: "dup-2", name: "Dup" } },
       ],
-      second,
+      new Map(),
     );
-    expect(grouped).toHaveLength(3);
-    expect(grouped[0]?.entries.map((entry) => entry.environmentId)).toEqual([first, second]);
-    expect(grouped[0]?.representative.environmentId).toBe(second);
-    expect(grouped[1]?.entries).toHaveLength(1);
-    expect(grouped[2]?.entries).toHaveLength(1);
+    expect(
+      bots.map((entry) => [
+        entry.logicalBotId,
+        entry.installations.map((installation) => installation.environmentId),
+      ]),
+    ).toEqual([
+      ["dup-1", [first]],
+      ["dup-2", [first]],
+      ["other-id", [second]],
+      ["same-id", [first, second]],
+    ]);
+    expect(nameMatches).toEqual([
+      ["dup-1", "dup-2"],
+      ["other-id", "same-id"],
+    ]);
   });
 });
 

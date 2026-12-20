@@ -190,7 +190,7 @@ describe("settings scope navigation", () => {
 
 describe("scheduled task scope navigation", () => {
   it.each(["/settings/bots", "/settings/scheduled-tasks"] as const)(
-    "opens a link on its owning environment on %s, then clears the task when changing filters",
+    "opens a task link on %s without narrowing the scope, then clears the task when changing filters",
     async (to) => {
       const router = createSettingsRouter();
       await router.navigate({
@@ -201,16 +201,62 @@ describe("scheduled task scope navigation", () => {
         },
       });
       expect(router.state.matches.at(-1)?.search).toEqual({
-        machine: "remote-server",
         environmentId: "remote-server",
         taskId: "task-1",
       });
       await router.navigate({
         from: "/settings",
         to: router.state.location.pathname,
-        search: () => ({ machine: undefined, project: undefined, checkout: undefined }),
+        search: () => ({ machine: "remote-server", project: undefined, checkout: undefined }),
       });
-      expect(router.state.matches.at(-1)?.search).toEqual({});
+      expect(router.state.matches.at(-1)?.search).toEqual({ machine: "remote-server" });
     },
   );
+
+  it("opens an exact Bot link across the whole Fleet and keeps an explicit machine filter", async () => {
+    const router = createSettingsRouter();
+    await router.navigate({
+      to: "/settings/bots",
+      search: { environmentId: EnvironmentId.make("remote-server"), botId: "scout" },
+    });
+    expect(router.state.matches.at(-1)?.search).toEqual({
+      environmentId: "remote-server",
+      botId: "scout",
+    });
+
+    await router.navigate({
+      to: "/settings/bots",
+      search: {
+        machine: "laptop",
+        environmentId: EnvironmentId.make("remote-server"),
+        botId: "scout",
+      },
+    });
+    expect(router.state.matches.at(-1)?.search).toEqual({
+      machine: "laptop",
+      environmentId: "remote-server",
+      botId: "scout",
+    });
+  });
+
+  it("keeps the Bots page and its scope across Manage and Overview, and returns to Fleet from the sidebar", async () => {
+    const router = createSettingsRouter();
+    await router.navigate({ to: "/settings/bots", search: { machine: "laptop" } });
+    await router.navigate({
+      to: "/settings/bots",
+      search: { view: "manage" },
+    });
+    expect(router.state.matches.at(-1)?.search).toEqual({ machine: "laptop", view: "manage" });
+    await router.navigate({
+      to: "/settings/bots",
+      search: { view: "bot", logicalBotId: "scout" },
+    });
+    expect(router.state.matches.at(-1)?.search).toEqual({
+      machine: "laptop",
+      view: "bot",
+      logicalBotId: "scout",
+    });
+    await router.navigate({ to: "/settings/bots" });
+    expect(router.state.matches.at(-1)?.search).toEqual({ machine: "laptop" });
+  });
 });

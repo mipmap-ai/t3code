@@ -145,6 +145,15 @@ export function selectedSettingsRowId(
     case "ServerSettings":
       return typeof detail.params.page === "string" ? detail.params.page : null;
     case "Bots":
+    case "BotsManage":
+    case "BotOverview":
+    case "BotConfigure":
+    case "BotConfigureField":
+    case "BotConfigureReview":
+    case "BotNew":
+    case "BotNewTrigger":
+    case "BotNewReview":
+    case "BotChange":
       return "bots";
     case "ScheduledTasks":
       return "scheduled-tasks";

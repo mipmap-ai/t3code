@@ -72,6 +72,7 @@ import { runCachePersistence } from "./cachePersistence.ts";
 import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import { sameData } from "./sameData.ts";
 import { workflowRunRefreshKey } from "../workflows.ts";
+import { botFleetRefreshKey } from "../botFleet.ts";
 import {
   currentSession,
   isRpcClientError,
@@ -1914,6 +1915,10 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const scheduledTasksLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:scheduled-tasks:live",
+    tag: WS_METHODS.scheduledTasksSubscribe,
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -2222,9 +2227,16 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
-    scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:scheduled-tasks:live",
-      tag: WS_METHODS.scheduledTasksSubscribe,
+    scheduledTasksLive,
+    // One bounded read per host; read again when a Bot or its revision changes in the catalog.
+    botsFleet: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:fleet",
+      tag: WS_METHODS.botsFleet,
+      refreshIntervalMs: 60_000,
+      refreshTrigger: ({ environmentId }) => {
+        const live = scheduledTasksLive({ environmentId, input: {} });
+        return Atom.make((get) => botFleetRefreshKey(get(live)));
+      },
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
@@ -2576,6 +2588,18 @@ export function createServerEnvironmentAtoms<R, E>(
     botCommand: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:bot-command",
       tag: WS_METHODS.botCommand,
+    }),
+    patchBotConfig: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:patch-config",
+      tag: WS_METHODS.botsPatchConfig,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    mutateBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:mutate",
+      tag: WS_METHODS.botsMutate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
     }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",

@@ -129,7 +129,17 @@ import {
   SettingsEnvironmentSourceControlRouteScreen,
 } from "./features/settings/SettingsServerControlsRouteScreen";
 import { SettingsBotsTargetRouteScreen } from "./features/settings/BotSettingsTargetOpener";
+import { BotConfigureFieldScreen } from "./features/settings/bots/BotConfigureFieldScreen";
+import { BotConfigureReviewScreen } from "./features/settings/bots/BotConfigureReviewScreen";
+import { BotConfigureScreen } from "./features/settings/bots/BotConfigureScreen";
+import { BotHistoryScreen } from "./features/settings/bots/BotHistoryScreen";
+import { BotMutationScreen } from "./features/settings/bots/BotMutationScreen";
+import { BotNewScreen } from "./features/settings/bots/BotNewScreen";
+import { BotNewTriggerScreen } from "./features/settings/bots/BotNewTriggerScreen";
+import { BotOverviewScreen } from "./features/settings/bots/BotOverviewScreen";
+import { BotsManageScreen } from "./features/settings/bots/BotsManageScreen";
 import {
+  SettingsBotsRouteScreen,
   SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
@@ -214,6 +224,16 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsVoiceAdvanced: msg("Advanced"),
   SettingsFollowUp: msg({ context: "noun, settings page title" })`Chat`,
   SettingsBots: msg("Bots"),
+  SettingsBotsManage: msg("Manage Bots"),
+  SettingsBotOverview: msg("Bot"),
+  SettingsBotHistory: msg("Run history"),
+  SettingsBotConfigure: msg("Configure"),
+  SettingsBotConfigureField: msg("Configure"),
+  SettingsBotConfigureReview: msg("Review changes"),
+  SettingsBotNew: msg("New Bot"),
+  SettingsBotNewTrigger: msg("Trigger"),
+  SettingsBotMutation: msg("Bot changes"),
+  SettingsBotsByHost: msg("Bots by environment"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsScheduledTaskNew: msg("New scheduled task"),
   SettingsScheduledTaskEdit: msg("Edit scheduled task"),
@@ -412,6 +432,50 @@ const SETTINGS_SCREENS = {
   SettingsBots: createNativeStackScreen({
     screen: SettingsBotsTargetRouteScreen,
     linking: "settings/bots",
+    options: settingsPage(),
+  }),
+  SettingsBotsManage: createNativeStackScreen({
+    screen: BotsManageScreen,
+    linking: "settings/bots/manage",
+    options: settingsPage(),
+  }),
+  // Params name one logical Bot or one installation; a URL would replay them after they change.
+  SettingsBotOverview: createNativeStackScreen({
+    screen: BotOverviewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotHistory: createNativeStackScreen({
+    screen: BotHistoryScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigure: createNativeStackScreen({
+    screen: BotConfigureScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigureField: createNativeStackScreen({
+    screen: BotConfigureFieldScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotConfigureReview: createNativeStackScreen({
+    screen: BotConfigureReviewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNew: createNativeStackScreen({
+    screen: BotNewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNewTrigger: createNativeStackScreen({
+    screen: BotNewTriggerScreen,
+    options: settingsPage(),
+  }),
+  // A plan id names one reviewed change on this device; a URL would replay it elsewhere.
+  SettingsBotMutation: createNativeStackScreen({
+    screen: BotMutationScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotsByHost: createNativeStackScreen({
+    screen: SettingsBotsRouteScreen,
+    linking: "settings/bots/environments",
     options: settingsPage(),
   }),
   SettingsScheduledTasks: createNativeStackScreen({

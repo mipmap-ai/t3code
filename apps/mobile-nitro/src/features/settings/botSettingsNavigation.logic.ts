@@ -77,6 +77,8 @@ export function planNitroBotSettingsNavigation(input: {
       }
     | undefined;
   readonly hasDirtyScheduledTaskEditor: boolean;
+  /** A multi-host Bot edit with staged values or an unfinished save. */
+  readonly hasUnsavedBotConfiguration?: boolean;
 }): NitroBotSettingsNavigationPlan {
   const botParams: BotSettingsTargetRouteParams = {
     ...(input.target.kind === "target" ? { environmentId: input.target.environmentId } : {}),
@@ -106,13 +108,24 @@ export function planNitroBotSettingsNavigation(input: {
       params: botParams,
     };
   }
-  const below = topIndex > 0 ? stack.routes[topIndex - 1] : undefined;
-  if (
-    top?.name === "ScheduledTask" &&
-    top.params?.botAction === "edit" &&
-    below?.name === "Bots" &&
-    !input.hasDirtyScheduledTaskEditor
-  ) {
+  // Fleet pages above Bots hold no drafts, and a clean Bot editor loses nothing, so they pop. A
+  // field screen may hold typed text that is not staged yet, so it never pops.
+  const botsIndex = stack.routes.slice(0, topIndex).findLastIndex((route) => route.name === "Bots");
+  const above = botsIndex < 0 ? [] : stack.routes.slice(botsIndex + 1, topIndex + 1);
+  const poppable =
+    above.length > 0 &&
+    above.every(
+      (route) =>
+        route.name === "BotOverview" ||
+        route.name === "BotsManage" ||
+        route.name === "BotChange" ||
+        ((route.name === "BotConfigure" || route.name === "BotConfigureReview") &&
+          input.hasUnsavedBotConfiguration !== true) ||
+        (route.name === "ScheduledTask" &&
+          route.params?.botAction === "edit" &&
+          !input.hasDirtyScheduledTaskEditor),
+    );
+  if (poppable) {
     return {
       kind: "pop-clean-editor-to-bots",
       stackKey: stack.key,

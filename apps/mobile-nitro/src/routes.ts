@@ -11,6 +11,7 @@ import type {
   SourceControlProviderKind,
   ThreadId,
   TurnItemId,
+  UltraBotLinkableField,
 } from "@t3tools/contracts";
 
 /** The root stack: just the tabs. `Tabs` params open a screen in a tab's stack. */
@@ -349,6 +350,24 @@ export type SettingsRoutes = {
         readonly requestId?: string;
       }
     | undefined;
+  BotsManage: undefined;
+  /** One logical Bot across its hosts, by the Fleet's `logicalBotId`. */
+  BotOverview: { readonly logicalBotId: string; readonly name?: string };
+  /** One logical Bot's shared settings across its installations; `environmentId` preselects one. */
+  BotConfigure: {
+    readonly logicalBotId: string;
+    readonly name?: string;
+    readonly environmentId?: EnvironmentId;
+  };
+  BotConfigureField: { readonly logicalBotId: string; readonly field: UltraBotLinkableField };
+  BotConfigureReview: { readonly logicalBotId: string };
+  /** A New Bot draft across environments, held in memory by `draftKey` until saved or discarded. */
+  BotNew: { readonly draftKey: string };
+  /** One trigger of a New Bot draft by stable ID, or null to add one. */
+  BotNewTrigger: { readonly draftKey: string; readonly triggerId: string | null };
+  BotNewReview: { readonly draftKey: string };
+  /** One reviewed change's per-environment, per-step progress, by plan ID. */
+  BotChange: { readonly planId: string };
   ScheduledTasks: undefined;
   ScheduledTask: {
     readonly environmentId: EnvironmentId;
@@ -359,7 +378,10 @@ export type SettingsRoutes = {
   ScheduledTaskBranch: undefined;
   ScheduledTaskThread: undefined;
   ScheduledTaskTrigger: {
-    readonly index: number;
+    /** Editor session that owns the trigger list; edits never land in another open editor. */
+    readonly sessionKey: string;
+    /** Stable trigger ID, or null to add one. Never a list position, which can shift while open. */
+    readonly triggerId: string | null;
     readonly botName: string;
     readonly environmentLabel: string;
   };

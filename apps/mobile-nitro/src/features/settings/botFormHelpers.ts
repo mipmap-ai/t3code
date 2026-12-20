@@ -11,6 +11,7 @@ import {
   intervalFromEveryMs,
   intervalMinutesFromDraft,
   reconcileSavedBotTriggerDraft,
+  taskToBotTriggerDraft,
   type BotSaveExecutionResult,
   type BotTriggerDraft,
   type BotTriggerForecast,
@@ -23,6 +24,7 @@ import {
 import {
   botAutoSettle,
   type ModelSelection,
+  type ScheduledTask,
   type ScheduledTaskId,
   type ScheduledTaskUpsertSchedule,
   type ServerConfig,
@@ -64,6 +66,11 @@ export function botTriggerDraftSignature(trigger: BotTriggerDraft): string {
     trigger.coalesceKey,
     trigger.coalesceWindowSeconds,
     trigger.filters.map(({ path, op, value }) => [path, op, value]),
+    trigger.eventName ?? null,
+    trigger.eventRef ?? null,
+    trigger.eventDelayAmount ?? null,
+    trigger.eventDelayUnit ?? null,
+    trigger.eventCooldownSeconds ?? null,
   ]);
 }
 
@@ -206,6 +213,94 @@ export function removeBotTriggerFromList(
       ? [...removed, { id: target.id, title: target.name.trim() || fallbackTitle }]
       : removed;
   return { triggers: nextTriggers, removed: nextRemoved };
+}
+
+/** What an open trigger editor was showing, so its write lands on that trigger or nowhere. */
+export interface BotTriggerEditTarget {
+  readonly id: ScheduledTaskId;
+  /** `botTriggerDraftSignature` when the editor opened; null for a trigger being added. */
+  readonly originalSignature: string | null;
+}
+
+export type BotTriggerEditConflict = "removed" | "changed";
+
+export function botTriggerEditTarget(
+  trigger: BotTriggerDraft,
+  isNew: boolean,
+): BotTriggerEditTarget {
+  return { id: trigger.id, originalSignature: isNew ? null : botTriggerDraftSignature(trigger) };
+}
+
+function locateBotTriggerEdit(
+  triggers: ReadonlyArray<BotTriggerDraft>,
+  target: BotTriggerEditTarget,
+): { readonly index: number } | { readonly conflict: BotTriggerEditConflict } {
+  const index = triggers.findIndex((entry) => entry.id === target.id);
+  if (target.originalSignature === null) {
+    return index < 0 ? { index: -1 } : { conflict: "changed" };
+  }
+  if (index < 0) return { conflict: "removed" };
+  return botTriggerDraftSignature(triggers[index]!) === target.originalSignature
+    ? { index }
+    : { conflict: "changed" };
+}
+
+export function commitBotTriggerEdit(
+  triggers: ReadonlyArray<BotTriggerDraft>,
+  target: BotTriggerEditTarget,
+  updated: BotTriggerDraft,
+):
+  | { readonly triggers: ReadonlyArray<BotTriggerDraft> }
+  | { readonly conflict: BotTriggerEditConflict } {
+  if (updated.id !== target.id) return { conflict: "changed" };
+  const located = locateBotTriggerEdit(triggers, target);
+  if ("conflict" in located) return located;
+  return { triggers: commitBotTriggerList(triggers, located.index, updated) };
+}
+
+export function removeBotTriggerEdit(
+  triggers: ReadonlyArray<BotTriggerDraft>,
+  removed: ReadonlyArray<RemovedBotTrigger>,
+  target: BotTriggerEditTarget,
+  fallbackTitle: string,
+):
+  | {
+      readonly triggers: ReadonlyArray<BotTriggerDraft>;
+      readonly removed: ReadonlyArray<RemovedBotTrigger>;
+    }
+  | { readonly conflict: BotTriggerEditConflict } {
+  const located = locateBotTriggerEdit(triggers, target);
+  if ("conflict" in located) return located;
+  if (located.index < 0) return { triggers, removed };
+  return removeBotTriggerFromList(triggers, removed, located.index, fallbackTitle);
+}
+
+/** A saved trigger edited straight against its host: refuse when the host copy moved on. */
+export function liveBotTriggerConflict(
+  opened: BotTriggerDraft,
+  tasks: ReadonlyArray<ScheduledTask> | null | undefined,
+): BotTriggerEditConflict | null {
+  if (!opened.persisted || !tasks) return null;
+  const live = tasks.find((entry) => entry.id === opened.id);
+  if (!live) return "removed";
+  return botTriggerDraftSignature(taskToBotTriggerDraft(live)) === botTriggerDraftSignature(opened)
+    ? null
+    : "changed";
+}
+
+export function botTriggerConflictMessage(
+  conflict: BotTriggerEditConflict,
+  resolve: MessageResolver = mFallback,
+): string {
+  return conflict === "removed"
+    ? resolve(
+        msg("This trigger was removed while you were editing it. Your changes were not saved."),
+      )
+    : resolve(
+        msg(
+          "This trigger changed while you were editing it. Your changes were not saved. Reopen it to review the latest version.",
+        ),
+      );
 }
 
 export interface SavedBotTriggerMeta {

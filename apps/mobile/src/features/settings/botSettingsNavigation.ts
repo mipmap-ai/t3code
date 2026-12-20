@@ -26,6 +26,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { findLinkedRoute, updateLinkedRoute } from "../../lib/appLinking";
 import type { ScheduledTaskEditor } from "./scheduled-task-editor-state";
 import type { ScheduledTaskDraft } from "./scheduledTaskDraft";
+import { botTriggerRevisionsOf } from "./bots/botGuardedTriggers";
 
 export {
   isBotSettingsTargetSettled,
@@ -145,6 +146,7 @@ export function buildBotEditEditorState(input: {
 }): ScheduledTaskEditor {
   const loadedTriggers = input.triggers.map(taskToBotTriggerDraft);
   const botTriggerBaselines = Object.fromEntries(loadedTriggers.map((entry) => [entry.id, entry]));
+  const revisions = Object.entries(botTriggerRevisionsOf(input.triggers));
   return {
     environmentId: input.environmentId,
     environmentLabel: input.environmentLabel,
@@ -155,6 +157,7 @@ export function buildBotEditEditorState(input: {
       botBaseline: input.bot,
       botTriggers: loadedTriggers,
       botTriggerBaselines,
+      ...(revisions.length > 0 ? { botTriggerRevisions: Object.fromEntries(revisions) } : {}),
       removedBotTriggerIds: [],
       botSaveFailure: null,
       botTriggerErrors: undefined,

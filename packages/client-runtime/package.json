@@ -151,17 +151,49 @@
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"
     },
+    "./bot-configuration": {
+      "types": "./src/botConfiguration.ts",
+      "default": "./src/botConfiguration.ts"
+    },
+    "./bot-configuration-scope": {
+      "types": "./src/botConfigurationScope.ts",
+      "default": "./src/botConfigurationScope.ts"
+    },
+    "./bot-fleet": {
+      "types": "./src/botFleet.ts",
+      "default": "./src/botFleet.ts"
+    },
+    "./bot-fleet-health": {
+      "types": "./src/botFleetHealth.ts",
+      "default": "./src/botFleetHealth.ts"
+    },
     "./bot-editor": {
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"
+    },
+    "./bot-identity": {
+      "types": "./src/botIdentity.ts",
+      "default": "./src/botIdentity.ts"
     },
     "./bot-settings-navigation": {
       "types": "./src/botSettingsNavigation.ts",
       "default": "./src/botSettingsNavigation.ts"
     },
+    "./bot-mutations": {
+      "types": "./src/botMutations.ts",
+      "default": "./src/botMutations.ts"
+    },
+    "./bot-mutation-environments": {
+      "types": "./src/botMutationEnvironments.ts",
+      "default": "./src/botMutationEnvironments.ts"
+    },
     "./bot-trigger-draft": {
       "types": "./src/botTriggerDraft.ts",
       "default": "./src/botTriggerDraft.ts"
+    },
+    "./bot-trigger-preview": {
+      "types": "./src/botTriggerPreview.ts",
+      "default": "./src/botTriggerPreview.ts"
     },
     "./scheduled-task-destination": {
       "types": "./src/scheduledTaskDestination.ts",

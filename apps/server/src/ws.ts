@@ -168,6 +168,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import { makeBotFleet } from "./bots/BotFleet.ts";
 import * as BotAvatarService from "./bots/BotAvatarService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -2117,6 +2118,7 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const botFleet = yield* makeBotFleet;
       const botAvatars = yield* Effect.serviceOption(BotAvatarService.BotAvatarService);
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
@@ -3289,6 +3291,15 @@ export const layerWsRpc = (
               : Effect.fail(
                   new ScheduledTaskError({ message: "Bot avatars are unavailable on this host." }),
                 ),
+        [WS_METHODS.botsFleet]: (input) => botFleet.read(input),
+        [WS_METHODS.botsPatchConfig]: (input) =>
+          Effect.annotateCurrentSpan({ "bot.id": input.botId }).pipe(
+            Effect.andThen(botFleet.patch(input)),
+          ),
+        [WS_METHODS.botsMutate]: (input) =>
+          Effect.annotateCurrentSpan({ "bot.mutation.step": input.step.type }).pipe(
+            Effect.andThen(botFleet.mutate(input)),
+          ),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
         [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(

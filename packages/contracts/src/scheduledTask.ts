@@ -303,6 +303,8 @@ const UltraBotSkillName = TrimmedNonEmptyString.check(
   ),
 );
 
+export const UltraBotSkills = Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64));
+
 export const UltraBotCloudMode = Schema.Literals(["pinned", "any"]);
 export type UltraBotCloudMode = typeof UltraBotCloudMode.Type;
 
@@ -455,7 +457,7 @@ export const UltraBot = Schema.Struct({
   autoSettle: Schema.optional(Schema.Boolean),
   scheduling: Schema.Literals(["disabled", "self", "all"]),
   limitMinutes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
-  skills: Schema.optional(Schema.Array(UltraBotSkillName).check(Schema.isMaxLength(64))),
+  skills: Schema.optional(UltraBotSkills),
   cloudMode: Schema.optional(UltraBotCloudMode),
   notifications: Schema.optional(UltraBotNotificationPolicy),
   /** Environment-local: never part of the cloud projection. */
@@ -553,18 +555,78 @@ export const ScheduledTask = Schema.Struct({
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
   /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
   blockedByPolicy: Schema.optionalKey(Schema.String),
+  /**
+   * Rises with every change to what the trigger owns, including its webhook token and secret, and
+   * never repeats for a recreated id. Runs leave it alone. Absent from older hosts.
+   */
+  revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
 
 export const ScheduledTaskListInput = Schema.Struct({});
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
 
+/**
+ * A Bot's stable identity on its host. Mirrors share a logical id by reusing the Bot id; different
+ * ids are linked only by an explicit write, never by name. `revision` rises with every saved
+ * definition change, so a reader can tell which configuration it saw.
+ */
+/**
+ * Fields that can be kept in step across installations. Host-local choices (project, skills, MCP
+ * exposure, the provider instance inside `modelSelection`) and pause/cloud state never link.
+ */
+export const ULTRA_BOT_LINKABLE_FIELDS = [
+  "name",
+  "description",
+  "instructions",
+  "modelSelection",
+  "runtimeMode",
+  "interactionMode",
+  "threadMode",
+  "autoSettle",
+  "scheduling",
+  "limitMinutes",
+  "notifications",
+] as const;
+export const UltraBotLinkableField = Schema.Literals(ULTRA_BOT_LINKABLE_FIELDS);
+export type UltraBotLinkableField = typeof UltraBotLinkableField.Type;
+
+/** Opaque and client-chosen. Installations whose field carries the same id are linked for it. */
+export const UltraBotLinkGroupId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[A-Za-z0-9_.:-]+$/),
+);
+export type UltraBotLinkGroupId = typeof UltraBotLinkGroupId.Type;
+
+export const UltraBotFieldLink = Schema.Struct({
+  field: UltraBotLinkableField,
+  linkGroupId: UltraBotLinkGroupId,
+});
+export type UltraBotFieldLink = typeof UltraBotFieldLink.Type;
+
+export const UltraBotIdentity = Schema.Struct({
+  botId: TrimmedNonEmptyString,
+  logicalBotId: TrimmedNonEmptyString,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  /** Absent from hosts before field links. A link change raises `revision` like a value change. */
+  fieldLinks: Schema.optionalKey(ForwardCompatibleArray(UltraBotFieldLink)),
+});
+export type UltraBotIdentity = typeof UltraBotIdentity.Type;
+
 export const ScheduledTaskListResult = Schema.Struct({
   bots: Schema.optionalKey(ForwardCompatibleArray(UltraBot)),
+  /** Absent from hosts before Bot identities; readers then treat each Bot id as its own identity. */
+  botIdentities: Schema.optionalKey(ForwardCompatibleArray(UltraBotIdentity)),
   botFeatures: Schema.optionalKey(
     Schema.Struct({
       skills: Schema.Boolean,
       cloud: Schema.Boolean,
+      /** Newest `bots.fleet` version served. Absent from hosts without the Fleet read. */
+      fleetVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+      /** Newest `bots.patchConfig` version served, with field links. Absent from older hosts. */
+      configPatchVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+      /** Newest `bots.mutate` version served, with trigger revisions. Absent from older hosts. */
+      mutationVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
     }),
   ),
   tasks: ForwardCompatibleArray(ScheduledTask),

@@ -10,6 +10,8 @@ function SettingsBotsRoute() {
       environmentId={target.environmentId}
       taskId={target.taskId}
       botId={target.botId}
+      view={target.view}
+      logicalBotId={target.logicalBotId}
     />
   );
 }

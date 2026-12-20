@@ -20,6 +20,10 @@ export interface BotsSettingsSearch {
   environmentId?: EnvironmentId | undefined;
   taskId?: ScheduledTaskId | undefined;
   botId?: string | undefined;
+  /** The page under Fleet; absent is the Fleet itself. */
+  view?: "manage" | "bot" | "configure" | undefined;
+  /** The logical Bot `view: "bot"` shows; it names an identity, never one installation. */
+  logicalBotId?: string | undefined;
 }
 
 export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSettingsSearch {
@@ -28,6 +32,8 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   const hasEnvironmentId = Object.hasOwn(raw, "environmentId");
   const hasTaskId = Object.hasOwn(raw, "taskId");
   const hasBotId = Object.hasOwn(raw, "botId");
+  const hasView = Object.hasOwn(raw, "view");
+  const hasLogicalBotId = Object.hasOwn(raw, "logicalBotId");
   const environmentId = hasEnvironmentId
     ? Option.getOrUndefined(decodeEnvironmentId(raw.environmentId))
     : undefined;
@@ -35,10 +41,17 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   const decodedBotId = hasBotId ? Option.getOrUndefined(decodeBotId(raw.botId)) : undefined;
   // A Bot deep link requires the exact (environmentId, botId) pair and never competes with taskId.
   const botId = environmentId !== undefined && taskId === undefined ? decodedBotId : undefined;
+  const view =
+    raw.view === "manage" || raw.view === "bot" || raw.view === "configure" ? raw.view : undefined;
+  const logicalBotId = hasLogicalBotId
+    ? Option.getOrUndefined(decodeBotId(raw.logicalBotId))
+    : undefined;
   return {
     ...(hasEnvironmentId ? { environmentId } : {}),
     ...(hasTaskId ? { taskId } : {}),
     ...(hasBotId ? { botId } : {}),
+    ...(hasView ? { view } : {}),
+    ...(hasLogicalBotId ? { logicalBotId } : {}),
   };
 }
 
@@ -369,4 +382,40 @@ export function reconcileBotDeepLinkModal(input: {
     }
   }
   return { type: "none" };
+}
+
+interface ConfigurableInstallation {
+  readonly writable: boolean;
+  readonly health: { readonly environmentId: EnvironmentId };
+}
+
+/**
+ * Installations the host editor may open. Its legacy save replaces the whole Bot (name, models,
+ * MCP), so it edits one installation and never fans out; shared edits go through Configure.
+ */
+export function configureDestinations<Installation extends ConfigurableInstallation>(
+  installations: readonly Installation[],
+): readonly Installation[] {
+  return installations.filter((entry) => entry.writable);
+}
+
+export type ConfigureEntry<Installation> =
+  | { readonly kind: "configure" }
+  | { readonly kind: "edit"; readonly installation: Installation }
+  | null;
+
+/**
+ * Where Configure leads. A kept multi-host session (staged, reviewed or saving) always reopens, even
+ * when the scope now shows one installation or none the client can edit: its frozen save is only
+ * retried or discarded there.
+ */
+export function configureEntry<Installation extends ConfigurableInstallation>(
+  installations: readonly Installation[],
+  hasSession: boolean,
+): ConfigureEntry<Installation> {
+  if (hasSession) return { kind: "configure" };
+  const destinations = configureDestinations(installations);
+  if (installations.length > 1 && destinations.length > 0) return { kind: "configure" };
+  if (destinations.length === 1) return { kind: "edit", installation: destinations[0]! };
+  return null;
 }

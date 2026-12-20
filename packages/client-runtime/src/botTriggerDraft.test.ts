@@ -772,6 +772,22 @@ describe("botTriggerDraft", () => {
     expect(reconciled.signatureHeader).toBe("x-sig");
   });
 
+  it("keeps a Git ref only while the selected event uses it", () => {
+    const schedule = {
+      type: "event",
+      event: "git.remote_ref.updated",
+      ref: "refs/heads/main",
+      cooldownSeconds: 120,
+    } as const;
+    const draft = taskToBotTriggerDraft({ ...baseTask, schedule });
+    expect(botTriggerScheduleFromDraft(draft)).toEqual(schedule);
+    expect(botTriggerScheduleFromDraft({ ...draft, eventName: "host.disk.low" })).toEqual({
+      type: "event",
+      event: "host.disk.low",
+      cooldownSeconds: 120,
+    });
+  });
+
   it("supports optional event trigger delay offsets and defaults to no offset", () => {
     const emptyEvent = createEmptyBotTriggerDraft(() => "t-event", {
       mode: "event",
@@ -810,10 +826,9 @@ describe("botTriggerDraft", () => {
     });
     expect(legacyDraft.eventDelayAmount).toBe("");
     expect(legacyDraft.eventDelayUnit).toBe("minutes");
-    expect(botTriggerScheduleFromDraft(legacyDraft)).toEqual({
+    expect(botTriggerScheduleFromDraft({ ...legacyDraft, name: "Renamed", dirty: true })).toEqual({
       type: "event",
       event: "host.disk.low",
-      cooldownSeconds: 1800,
     });
 
     // Round-trip persisted delays in hours, minutes, and seconds

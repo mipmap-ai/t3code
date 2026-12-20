@@ -436,7 +436,8 @@ export function BotTriggerEditor(props: {
         >
           {(() => {
             const useTwoColumnModes =
-              scheduleRowWidth !== null && scheduleRowWidth < 310 && modeOptions.length > 2;
+              modeOptions.length > 2 &&
+              (scheduleRowWidth === null || scheduleRowWidth < 40 + modeOptions.length * 88);
             const handleSelectMode = (mode: BotTriggerMode) => {
               if (props.disabled) return;
               setTimePickerOpen(false);

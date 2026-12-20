@@ -16,9 +16,6 @@
 [data-bot-portal][data-pose="reply"] {
   --edge: #ffa5df;
 }
-[data-bot-portal][data-expanded="true"] {
-  --lens: min(184px, 26dvh);
-}
 [data-bot-portal] button {
   pointer-events: auto;
   display: flex;
@@ -26,10 +23,7 @@
   align-items: center;
   gap: 9px;
   max-width: 80%;
-  cursor: zoom-in;
-}
-[data-bot-portal][data-expanded="true"] button {
-  cursor: zoom-out;
+  cursor: pointer;
 }
 [data-bot-portal] strong {
   max-width: 100%;
@@ -166,7 +160,7 @@
   }
 }
 @media (max-height: 550px) {
-  [data-bot-portal]:not([data-expanded="true"]) {
+  [data-bot-portal] {
     --lens: 48px;
     padding-top: 7px;
   }

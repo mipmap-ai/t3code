@@ -5,6 +5,7 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
+  CLIENT_GUARDED_RPC_SCOPES,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -23,6 +24,7 @@ import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
+  ScheduledTaskError,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -46,6 +48,19 @@ describe("RPC authorization scopes", () => {
 
   it("requires thread operation permission for Bot changes, assignments and history", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.botCommand)).toBe(AuthOrchestrationOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsPatchConfig)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.botsPatchConfig]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsMutate)).toBe(AuthOrchestrationOperateScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.botsMutate]).toBe(AuthOrchestrationOperateScope);
+  });
+  it("shows the Bot Fleet to the same audience as the Bot list", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsFleet)).toBe(
+      requiredScopeForRpcMethod(WS_METHODS.scheduledTasksSubscribe),
+    );
   });
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
@@ -105,6 +120,53 @@ it("requires operate permission for tool updates even alongside a read-only chec
   );
   expect(requiredScopeForDeviceList({ updateTool: "hub" })).toBe(AuthOrchestrationOperateScope);
 });
+
+it.effect("lets a read-only session see the Bot Fleet but not patch a Bot", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.botsFleet | typeof WS_METHODS.botsPatchConfig
+        > => tag !== WS_METHODS.botsFleet && tag !== WS_METHODS.botsPatchConfig,
+      ),
+    );
+    const handled: Array<string> = [];
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          group.toLayerHandler(WS_METHODS.botsFleet, () =>
+            Effect.sync(() => handled.push("fleet")).pipe(
+              Effect.andThen(Effect.fail(new ScheduledTaskError({ message: "reached" }))),
+            ),
+          ),
+          group.toLayerHandler(WS_METHODS.botsPatchConfig, () =>
+            Effect.sync(() => handled.push("patch")).pipe(Effect.andThen(Effect.never)),
+          ),
+          RpcAuthorization.layer([AuthOrchestrationReadScope]),
+        ),
+      ),
+    );
+    const denied = yield* client[WS_METHODS.botsPatchConfig]({
+      version: 1,
+      operationId: "op",
+      botId: "bot",
+      expectedRevision: 1,
+      set: { limitMinutes: 5 },
+    }).pipe(Effect.flip);
+    expect(denied).toMatchObject({
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(handled).toEqual([]);
+    expect(
+      yield* client[WS_METHODS.botsFleet]({ version: 1, window: "24h" }).pipe(Effect.flip),
+    ).toMatchObject({ _tag: "ScheduledTaskError", message: "reached" });
+    expect(handled).toEqual(["fleet"]);
+  }),
+);
 
 describe("RPC scope middleware", () => {
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
