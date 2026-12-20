@@ -5,13 +5,17 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { createBotCommandAccessAtom } from "../features/settings/bots/botFleetPresentation";
+import { environmentPresentations } from "./presentation";
 import { serverEnvironment } from "./server";
 
 /** Fleet views keyed by `botFleetKey`, shared by the Bots Fleet, Manage and Overview pages. */
 export const botFleetAtoms = createBotFleetAtoms(serverEnvironment);
 
 /** Link membership on every enabled host, so a filtered Configure cannot strand a hidden member. */
-export const botConfigurationScopeAtoms = createBotConfigurationScopeAtom(serverEnvironment);
+export const botConfigurationScopeAtoms = createBotConfigurationScopeAtom(
+  serverEnvironment,
+  environmentPresentations.connectionPhaseAtom,
+);
 
 /** One window for every Bots page, so Fleet, Manage and Overview always describe the same span. */
 export const botFleetWindowAtom = Atom.make<BotFleetWindow>("7d").pipe(

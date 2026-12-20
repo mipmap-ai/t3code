@@ -15,6 +15,7 @@ import {
   type SharedBotField,
 } from "./botConfiguration.ts";
 import type { BotFleetAtomSources } from "./botFleet.ts";
+import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import { installationKey } from "./botIdentity.ts";
 
 /** Only where an installation is and what it links; a hidden Bot's values never leave its host. */
@@ -57,11 +58,16 @@ export const botConfigurationScopeKey = (environmentIds: Iterable<EnvironmentId>
 function scopeCatalog(
   environmentId: EnvironmentId,
   result: AsyncResult.AsyncResult<ScheduledTaskListResult, unknown>,
+  phase: EnvironmentConnectionPhase | undefined,
 ): BotScopeCatalog {
   // A failed refresh keeps the last catalog it read, so known members stay known.
   const catalog = Option.getOrUndefined(AsyncResult.value(result));
   if (catalog === undefined)
-    return { environmentId, installations: undefined, loading: !AsyncResult.isFailure(result) };
+    return {
+      environmentId,
+      installations: undefined,
+      loading: AsyncResult.isInitial(result) && (phase === "connected" || phase === "connecting"),
+    };
   const links = new Map(
     (catalog.botIdentities ?? []).map((identity) => [identity.botId, identity.fieldLinks]),
   );
@@ -81,11 +87,16 @@ function scopeCatalog(
  */
 export function createBotConfigurationScopeAtom(
   server: Pick<BotFleetAtomSources, "scheduledTasksLive">,
+  connectionPhaseAtom: (id: EnvironmentId) => Atom.Atom<EnvironmentConnectionPhase | undefined>,
 ) {
   return Atom.family((key: string) =>
     Atom.make((get): BotScopeCatalogs =>
       (JSON.parse(key) as EnvironmentId[]).map((environmentId) =>
-        scopeCatalog(environmentId, get(server.scheduledTasksLive({ environmentId, input: {} }))),
+        scopeCatalog(
+          environmentId,
+          get(server.scheduledTasksLive({ environmentId, input: {} })),
+          get(connectionPhaseAtom(environmentId)),
+        ),
       ),
     ).pipe(Atom.withLabel(`bot-configuration-scope:${key}`)),
   );

@@ -24,7 +24,10 @@ import { enabledBotEnvironments } from "./botConfigure.logic.ts";
 import { loadingBotFleetHosts } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
 
-const scopeCatalogs = createBotConfigurationScopeAtom(serverEnvironment);
+const scopeCatalogs = createBotConfigurationScopeAtom(
+  serverEnvironment,
+  environmentPresentations.connectionPhaseAtom,
+);
 
 /** Each installation host's live providers; a host whose config has not loaded is left out. */
 const providersByHost = Atom.family((key: string) =>

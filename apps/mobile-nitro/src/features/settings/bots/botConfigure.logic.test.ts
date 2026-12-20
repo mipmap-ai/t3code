@@ -501,9 +501,12 @@ const scopedConfiguration = (
   )!;
   const registry = AtomRegistry.make();
   const scopeCatalogs = registry.get(
-    createBotConfigurationScopeAtom({
-      scheduledTasksLive: ({ environmentId }) => Atom.make(live(environmentId)),
-    })(botConfigurationScopeKey(enabled.keys())),
+    createBotConfigurationScopeAtom(
+      {
+        scheduledTasksLive: ({ environmentId }) => Atom.make(live(environmentId)),
+      },
+      () => Atom.make("connected" as const),
+    )(botConfigurationScopeKey(enabled.keys())),
   );
   registry.dispose();
   return {

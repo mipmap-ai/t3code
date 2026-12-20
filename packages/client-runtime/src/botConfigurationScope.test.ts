@@ -84,9 +84,12 @@ const catalog = (
 type CatalogResult = AsyncResult.AsyncResult<ScheduledTaskListResult, unknown>;
 
 const readScope = (results: ReadonlyMap<EnvironmentId, CatalogResult>) => {
-  const atoms = createBotConfigurationScopeAtom({
-    scheduledTasksLive: ({ environmentId }) => Atom.make(results.get(environmentId)!),
-  });
+  const atoms = createBotConfigurationScopeAtom(
+    {
+      scheduledTasksLive: ({ environmentId }) => Atom.make(results.get(environmentId)!),
+    },
+    () => Atom.make("connected" as const),
+  );
   const registry = AtomRegistry.make();
   const value = registry.get(atoms(botConfigurationScopeKey(results.keys())));
   registry.dispose();
@@ -311,12 +314,16 @@ it("follows catalog changes and reads only each host's live catalog", () => {
     [envC, Atom.make<CatalogResult>(AsyncResult.initial(true))],
   ]);
   const asked: unknown[] = [];
-  const atoms = createBotConfigurationScopeAtom({
-    scheduledTasksLive: (target) => {
-      asked.push(target);
-      return live.get(target.environmentId)!;
+  const phase = Atom.make<"connected" | "offline" | "reconnecting" | "connecting">("connected");
+  const atoms = createBotConfigurationScopeAtom(
+    {
+      scheduledTasksLive: (target) => {
+        asked.push(target);
+        return live.get(target.environmentId)!;
+      },
     },
-  });
+    () => phase,
+  );
   const registry = AtomRegistry.make();
   const scope = atoms(botConfigurationScopeKey([envC, envA, envB, envA]));
   const hosts = scopedAB();
@@ -324,7 +331,18 @@ it("follows catalog changes and reads only each host's live catalog", () => {
   const issues = () => botConfigurationScopeIssues(draft, hosts, registry.get(scope));
 
   expect(issues()).toMatchObject([{ kind: "membership-unknown", environmentId: envC }]);
+  for (const state of ["offline", "reconnecting", "connecting", "connected"] as const) {
+    registry.set(phase, state);
+    expect(issues()).toMatchObject([
+      {
+        kind: "membership-unknown",
+        environmentId: envC,
+        loading: state === "connecting" || state === "connected",
+      },
+    ]);
+  }
   registry.set(live.get(envC)!, ok(catalog([{ links: linkedAC }])));
+  registry.set(phase, "offline");
   expect(issues()).toMatchObject([{ kind: "outside-scope", environmentId: envC }]);
   registry.set(live.get(envC)!, ok(catalog([{ links: { limitMinutes: "g9" } }])));
   expect(issues()).toEqual([]);
