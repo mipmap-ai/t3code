@@ -6,6 +6,8 @@ import {
   type BotFleetView,
 } from "@t3tools/client-runtime/bot-fleet";
 import { createBotConfigurationScopeAtom } from "@t3tools/client-runtime/bot-configuration-scope";
+import type { EnvironmentId, ServerProvider } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "./presentation";
 import { environmentAtomList } from "./environmentAtomList";
@@ -24,8 +26,20 @@ export const botConfigurationScopeAtom = createBotConfigurationScopeAtom(
   environmentPresentations.connectionPhaseAtom,
 );
 
-/** Each installation host's live providers, for model catalogs; ignores refresh timestamps. */
+/**
+ * A host's live providers, ignoring refresh timestamps; undefined until it reports any, so an
+ * unloaded catalog is never mistaken for one where no model is available.
+ */
+const reportedProvidersAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ReadonlyArray<ServerProvider> | undefined =>
+    get(serverEnvironment.providersValueAtom(environmentId)) === null
+      ? undefined
+      : get(providersIgnoringCheckedAtAtom(environmentId)),
+  ).pipe(Atom.withLabel(`web-bot-configuration-reported-providers:${environmentId}`)),
+);
+
+/** Each installation host's reported providers, for model catalogs. */
 export const botConfigurationProvidersAtom = environmentAtomList(
   "web-bot-configuration-providers",
-  providersIgnoringCheckedAtAtom,
+  reportedProvidersAtom,
 );

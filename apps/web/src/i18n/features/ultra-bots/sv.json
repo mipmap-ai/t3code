@@ -145,6 +145,7 @@
   "3359e6a3f4834f7b": ["Run data from ", ["host"], " is incomplete"],
   "34705db0d68dac23": ["On event · ", ["event"], " (+", ["delay"], ")"],
   "35ba446b79347ddf": "Ny bot",
+  "36dc830d2279c791": "No edit access · retry once you have access to end its link",
   "37303f3851f78a17": ["Bot · ", ["name"]],
   "37363eb887c07b2a": ["Couldn't load run history from ", ["hosts"], "."],
   "39ca41c35271387c": "At a time",
@@ -174,6 +175,10 @@
   "43cc3c49245031d9": "Use current values",
   "444f3419015e31c6": ["Next run ", ["when"]],
   "44c7dacc1dd37222": "What should this Bot do every time it wakes up?",
+  "44cad1b3c05a41e2": [
+    ["hosts"],
+    " can't be reached, so its link can't end yet. After it reconnects, choose Retry to finish. The edit stays incomplete until then."
+  ],
   "456af039e1dd3fe3": "Each Bot counts once, however many environments run it. Blocked means a job cannot run anywhere it is allowed to. Degraded means reduced capacity or a recent failure. Unknown means an environment has not reported enough to tell. Paused is a choice, not a problem. Completion measures whether runs finished, not whether their work landed.",
   "45f67a46dbf2e66f": "Discard edits to change environments",
   "46dd64bc4fee4c02": "New trigger",
@@ -184,6 +189,7 @@
   "483d9a5447ce30f9": "Fasta instruktioner gäller vid varje körning.",
   "48b51ccbd68ac426": "Redigera utlösare",
   "499f5e0160bec5ab": "Aktuell gren",
+  "4b13c094f5388cab": "Can't be reached · retry after it reconnects to end its link",
   "4bf971de5d4b9391": "Utlösaren har tagits bort eller tillhör ett annat projekt. Kontrollera projektfiltret.",
   "4d493a5565ad20f2": [["host"], " can no longer run this Bot."],
   "4df6045790bde52c": "Partial data · completion rate unavailable",
@@ -261,6 +267,7 @@
   "71b578af6a19f196": "Svar skickas till den aktuella sessionen.",
   "71bb13d2aac9d994": "Enter a description for the selection",
   "71f2936a8cb1bd0c": ["On event (", ["event"], ")"],
+  "722159dbe5ffb586": "Enter minutes for the selection",
   "7288ca18c1067a21": "Botten är inte tillgänglig",
   "733a4112cd65b23a": [["field"], " has a value environments can't store."],
   "73486ef05a5f495a": "applied once",
@@ -304,6 +311,11 @@
   "8402caf76310345b": ["Cooldown must be whole seconds from ", ["min"], " to ", ["max"], "."],
   "843c050ffa25833d": "Skriver",
   "853812510a47ecb8": "Timed out",
+  "85c71992a80c2054": [
+    "You can't edit Bots on ",
+    ["hosts"],
+    ", so its link can't end yet. Once you have access again, choose Retry to finish. The edit stays incomplete until then."
+  ],
   "8645cbf5da1e5658": "Increase interval",
   "86df38dc79ddadb3": [
     [
@@ -350,7 +362,6 @@
   ],
   "94ffbc69456d5dbb": ["On event (", ["event"], " · +", ["delay"], ")"],
   "95f5c023bd71d529": "Return to settings",
-  "960db27139da67d3": "Link ends when it reconnects",
   "9613d1442332dba5": [["host"], " reports runs on another timeline"],
   "9651257510d3709c": "Partial data",
   "96ae1a4686bba54a": "Optional assignment for this trigger",
@@ -364,10 +375,6 @@
   "9be1d7c9ef31f723": "Interval amount",
   "9c69e6f3251717a5": "Ultra event",
   "9d05421baf6e6d4b": "Lokalt",
-  "9dc18a15f8944eee": [
-    ["hosts"],
-    " can't be reached. Its link ends when it reconnects, and the edit stays incomplete until then."
-  ],
   "9e735f799fa2dfb1": "Choose a time and at least one day.",
   "9e8a8fbdd6a0acf5": [["count"], " per day"],
   "9ef8455e6cf766c3": "Advanced webhook options",
@@ -403,6 +410,7 @@
   "aeda01b6de02944d": "Add a skill name",
   "aee13a4b9524e51b": "Godkännandeläge",
   "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
+  "b053968cbdd9a706": "No limit",
   "b08d76138a9ffcfe": [
     [
       "count",
@@ -576,10 +584,10 @@
   "e6a303e4c6bade09": "Visa tråd",
   "e754d5b4c4979df6": "Save as paused",
   "e79053cddc661d7b": "Ingen bot",
+  "e791f21b9f7eaff4": "Reachable again · retry to end its link",
   "e8020e194fef6c8c": "Webhook",
   "e84150a13375d9e8": "Each trigger runs the Bot independently. You can also run it on demand.",
   "e845f17f3b7434e0": "Paused",
-  "e8a8f4a2398df9bd": "Blank for no limit",
   "ea29c90d02113508": "Off",
   "eaaf4b50b0452331": "selected environments linked",
   "eae67ee55f02ba4a": "Återställd",
