@@ -19,6 +19,7 @@ import {
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { nextScheduledRunAt, parseTimeOfDay } from "@t3tools/shared/scheduledTaskSchedule";
 import { mFallback, msg, part, plural, type M } from "gt-i18n";
 
 import { nextLocalHour, scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
@@ -397,8 +398,8 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     eventName: schedule.type === "event" ? schedule.event : "host.disk.low",
     eventRef: schedule.type === "event" ? (schedule.ref ?? "") : "",
     eventCooldownSeconds:
-      schedule.type === "event" && schedule.cooldownSeconds !== undefined
-        ? String(schedule.cooldownSeconds)
+      schedule.type === "event"
+        ? String(schedule.cooldownSeconds ?? "")
         : String(DEFAULT_EVENT_COOLDOWN_SECONDS),
     eventDelayAmount: eventDelay.amount,
     eventDelayUnit: eventDelay.unit,
@@ -414,12 +415,6 @@ export function hasAdvancedWebhookOptions(draft: BotTriggerDraft): boolean {
     draft.coalesceWindowSeconds.trim() !== "" ||
     draft.filters.length > 0
   );
-}
-
-function parseTimeOfDay(value: string): { readonly hour: number; readonly minute: number } | null {
-  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(value.trim());
-  if (!match) return null;
-  return { hour: Number(match[1]), minute: Number(match[2]) };
 }
 
 function dateFromMs(ms: number): Date {
@@ -663,7 +658,8 @@ export function botTriggerScheduleFromDraft(
     ) {
       return null;
     }
-    const eventRef = (draft.eventRef ?? "").trim();
+    const eventRef =
+      draft.eventName === "git.remote_ref.updated" ? (draft.eventRef ?? "").trim() : "";
     return {
       type: "event",
       event: draft.eventName ?? "host.disk.low",
@@ -736,25 +732,6 @@ export function botTriggerScheduleFromDraft(
       : {}),
     ...(filtersChanged ? { filters: parsedFilters.filters } : {}),
   };
-}
-
-function nextFixedTimeDate(
-  timeOfDay: string,
-  weekdays: ReadonlySet<number> | null,
-  from: DateTime.DateTime,
-): DateTime.DateTime | null {
-  const time = parseTimeOfDay(timeOfDay);
-  if (time === null) return null;
-  for (let offset = -1; offset <= 7; offset += 1) {
-    const targetDay = DateTime.add(from, { days: offset });
-    if (weekdays !== null && !weekdays.has(DateTime.toParts(targetDay).weekDay)) continue;
-    const candidate = DateTime.mutate(targetDay, (date) =>
-      date.setUTCHours(time.hour, time.minute, 0, 0),
-    );
-    if (DateTime.toEpochMillis(candidate) <= DateTime.toEpochMillis(from)) continue;
-    return candidate;
-  }
-  return null;
 }
 
 function resolveZone(timeZone: string | undefined): DateTime.TimeZone {
@@ -937,11 +914,15 @@ export function computeBotTriggerForecast(
             msg`${{ days: uniqueDays.map((day) => shortWeekday(day, locale)).join(", ") }} at ${{ time: timeText }}`,
           );
     const zone = resolveZone(options.timeZone);
-    const daySet = isDaily ? null : new Set(uniqueDays);
+    const schedule = {
+      type: "fixed_time",
+      timeOfDay: draft.timeOfDay,
+      weekdays: uniqueDays,
+    } as const;
     const runs: Date[] = [];
     let cursor: DateTime.DateTime = DateTime.setZone(DateTime.makeUnsafe(options.nowMs), zone);
     for (let index = 0; index < count; index += 1) {
-      const next = nextFixedTimeDate(draft.timeOfDay, daySet, cursor);
+      const next = nextScheduledRunAt(schedule, cursor);
       if (next === null) break;
       runs.push(DateTime.toDateUtc(next));
       cursor = next;

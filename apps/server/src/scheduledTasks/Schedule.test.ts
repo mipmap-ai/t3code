@@ -1,7 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import {
+  currentFixedTimeSlot,
+  isMissedFixedTimeRun,
+  isSameSchedule,
+  nextScheduledRunAt,
+} from "./Schedule.ts";
+
+const newYork = (iso: string) => DateTime.makeZonedUnsafe(iso, { timeZone: "America/New_York" });
 
 describe("scheduled task schedule calculation", () => {
   it("skips to the next matching fixed-time weekday", () => {
@@ -36,6 +43,31 @@ describe("scheduled task schedule calculation", () => {
       DateTime.makeZonedUnsafe(from, { timeZone: "America/New_York" }),
     );
     expect(next ? DateTime.formatIso(next) : null).toBe(expected);
+  });
+
+  it("runs a spring-forward wall time once, in the shifted hour", () => {
+    const schedule = { type: "fixed_time", timeOfDay: "02:30" } as const;
+    const first = nextScheduledRunAt(schedule, newYork("2026-03-08T05:00:00.000Z"));
+    expect(first ? DateTime.formatIso(first) : null).toBe("2026-03-08T07:30:00.000Z");
+    const second = first ? nextScheduledRunAt(schedule, first) : null;
+    expect(second ? DateTime.formatIso(second) : null).toBe("2026-03-09T06:30:00.000Z");
+  });
+
+  it("keeps a fixed-time slot on time for ten minutes", () => {
+    const schedule = { type: "fixed_time", timeOfDay: "09:00" } as const;
+    const dueAt = newYork("2026-07-06T13:00:00.000Z");
+    expect(isMissedFixedTimeRun(schedule, dueAt, newYork("2026-07-06T13:10:00.000Z"))).toBe(false);
+    expect(isMissedFixedTimeRun(schedule, dueAt, newYork("2026-07-06T13:10:00.001Z"))).toBe(true);
+    expect(
+      isMissedFixedTimeRun(
+        { type: "once", runAt: "2026-07-06T13:00:00.000Z" },
+        dueAt,
+        newYork("2026-07-07T13:00:00.000Z"),
+      ),
+    ).toBe(false);
+    const current = currentFixedTimeSlot(schedule, newYork("2026-07-07T13:05:00.000Z"));
+    expect(current ? DateTime.formatIso(current) : null).toBe("2026-07-07T13:00:00.000Z");
+    expect(currentFixedTimeSlot(schedule, newYork("2026-07-07T13:11:00.000Z"))).toBeNull();
   });
 
   it("compares schedules structurally", () => {

@@ -183,6 +183,10 @@
       "types": "./src/botTriggerDraft.ts",
       "default": "./src/botTriggerDraft.ts"
     },
+    "./bot-trigger-preview": {
+      "types": "./src/botTriggerPreview.ts",
+      "default": "./src/botTriggerPreview.ts"
+    },
     "./scheduled-task-destination": {
       "types": "./src/scheduledTaskDestination.ts",
       "default": "./src/scheduledTaskDestination.ts"
