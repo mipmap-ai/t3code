@@ -13,6 +13,7 @@ import {
   createEmptyBotTriggerDraft,
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { computeBotTriggerDraftPreview } from "@t3tools/client-runtime/bot-trigger-preview";
 import {
   EnvironmentId,
   ProjectId,
@@ -28,6 +29,7 @@ import { mFallback } from "gt-i18n";
 
 import {
   applyBotTriggerChangeResult,
+  botTriggerPreviewCopy,
   botRemovalRequest,
   createdHosts,
   decodeBotChangesFile,
@@ -975,5 +977,48 @@ describe("Nitro Bot write gates", () => {
         task({ type: "fixed_time", timeOfDay: "07:00", weekdays: [0, 1, 2, 3, 4, 5, 6] }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("Nitro trigger preview copy", () => {
+  const copyFor = (
+    draft: BotTriggerDraft,
+    bot: { readonly enabled: boolean; readonly cloudMode?: "pinned" | "any" },
+  ) =>
+    botTriggerPreviewCopy(
+      computeBotTriggerDraftPreview(draft, { nowMs: NOW, bot, hostTimeZone: "UTC" }),
+      { mode: draft.mode, nowMs: NOW, locale: "en-US", hostTimeZone: "UTC", resolve: mFallback },
+    );
+  const event = trigger("disk", { mode: "event", eventName: "host.disk.low" });
+  const webhook = trigger("hook", { mode: "webhook" });
+  const ownTimer = "This environment’s own timer, while its server is running.";
+  const watches = "This environment watches for the event itself, while its server is running.";
+
+  it("describes event triggers as watched on this environment, paused or cloud", () => {
+    expect(copyFor(event, { enabled: false })).toMatchObject({
+      state: "Bot paused · no automatic runs",
+      dispatch: watches,
+    });
+    expect(copyFor(event, { enabled: false, cloudMode: "any" }).dispatch).toBe(watches);
+    expect(copyFor(event, { enabled: true, cloudMode: "pinned" }).dispatch).toBe(watches);
+  });
+
+  it("describes webhook delivery by run mode, paused or not", () => {
+    expect(copyFor(webhook, { enabled: false }).dispatch).toBe(
+      "Requests go to this environment’s own webhook address, while its server is running.",
+    );
+    expect(copyFor(webhook, { enabled: false, cloudMode: "any" }).dispatch).toBe(
+      "Cloud passes each request to one eligible environment; which one is not known ahead.",
+    );
+    expect(copyFor(webhook, { enabled: true, cloudMode: "pinned" }).dispatch).toBe(
+      "Cloud passes each request only to this environment.",
+    );
+  });
+
+  it("keeps timed wording for timed triggers", () => {
+    expect(copyFor(trigger("hourly"), { enabled: false }).dispatch).toBe(ownTimer);
+    expect(copyFor(trigger("hourly"), { enabled: true, cloudMode: "any" }).dispatch).toBe(
+      "Cloud picks one eligible environment; which one is not known ahead.",
+    );
   });
 });

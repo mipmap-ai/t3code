@@ -359,6 +359,12 @@ describe("computeBotTriggerPreview eligibility", () => {
     });
     expect(disk.event).toMatchObject({ scope: "host", ref: null, cooldownSeconds: 60 });
     expect(disk.notes).toEqual(["event_skipped_while_running", "event_guard_state_unknown"]);
+    const paused = preview({
+      nowMs,
+      schedule: { type: "event", event: "host.disk.low" },
+      bot: { enabled: false, cloudMode: "any" },
+    });
+    expect(paused).toMatchObject({ state: "paused_bot", dispatch: "this_host" });
   });
 });
 

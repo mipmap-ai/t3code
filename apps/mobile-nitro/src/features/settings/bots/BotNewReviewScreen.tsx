@@ -246,6 +246,7 @@ export function BotNewReviewScreen() {
                 },
               );
               const copy = botTriggerPreviewCopy(preview, {
+                mode: trigger.mode,
                 nowMs,
                 locale,
                 hostTimeZone: context?.timeZone,

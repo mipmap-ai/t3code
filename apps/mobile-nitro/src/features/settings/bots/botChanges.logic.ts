@@ -1482,6 +1482,8 @@ export interface BotTriggerPreviewCopy {
 export function botTriggerPreviewCopy(
   preview: BotTriggerPreview,
   options: {
+    /** The draft's trigger mode; paused and blocked previews do not say which kind it is. */
+    readonly mode: BotTriggerDraft["mode"];
     readonly nowMs: number;
     readonly locale: string;
     readonly hostTimeZone: string | undefined;
@@ -1538,12 +1540,31 @@ export function botTriggerPreviewCopy(
         };
     }
   })();
-  const dispatch =
-    preview.dispatch === "cloud_any"
+  const dispatch = ((): string => {
+    if (options.mode === "event")
+      return resolve(
+        msg("This environment watches for the event itself, while its server is running."),
+      );
+    if (options.mode === "webhook")
+      return preview.dispatch === "cloud_any"
+        ? resolve(
+            msg(
+              "Cloud passes each request to one eligible environment; which one is not known ahead.",
+            ),
+          )
+        : preview.dispatch === "cloud_pinned"
+          ? resolve(msg("Cloud passes each request only to this environment."))
+          : resolve(
+              msg(
+                "Requests go to this environment’s own webhook address, while its server is running.",
+              ),
+            );
+    return preview.dispatch === "cloud_any"
       ? resolve(msg("Cloud picks one eligible environment; which one is not known ahead."))
       : preview.dispatch === "cloud_pinned"
         ? resolve(msg("Cloud times it and sends it only to this environment."))
         : resolve(msg("This environment’s own timer, while its server is running."));
+  })();
   const notes = preview.notes.flatMap((note): string[] => {
     switch (note) {
       case "interval_from_completion":

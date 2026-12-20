@@ -219,8 +219,15 @@ export function computeBotTriggerPreview(input: BotTriggerPreviewInput): BotTrig
   const count = Math.max(0, input.count ?? 3);
   const cloudMode = input.bot.cloudMode;
   const isCloud = cloudMode !== undefined;
+  // Event triggers always fire on the host that observes the event, even while paused.
   const dispatch: BotTriggerPreviewDispatch =
-    cloudMode === "any" ? "cloud_any" : cloudMode === "pinned" ? "cloud_pinned" : "this_host";
+    schedule?.type === "event"
+      ? "this_host"
+      : cloudMode === "any"
+        ? "cloud_any"
+        : cloudMode === "pinned"
+          ? "cloud_pinned"
+          : "this_host";
   const base = {
     dispatch,
     timeZone: null,
@@ -261,8 +268,6 @@ export function computeBotTriggerPreview(input: BotTriggerPreviewInput): BotTrig
     const isGit = schedule.event === "git.remote_ref.updated";
     return {
       ...base,
-      // Event triggers always fire on the host that observes the event.
-      dispatch: "this_host",
       state: "on_event",
       event: {
         event: schedule.event,
