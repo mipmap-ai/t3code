@@ -2595,6 +2595,12 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    mutateBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:mutate",
+      tag: WS_METHODS.botsMutate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",
       tag: WS_METHODS.scheduledTasksUpsert,
