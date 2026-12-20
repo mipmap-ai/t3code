@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  ThreadId,
   ProjectId,
   ProviderInstanceId,
   ScheduledTaskError,
@@ -15,6 +16,9 @@ import * as Path from "effect/Path";
 import * as ServerConfig from "../config.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import * as BotConversation from "./BotConversation.ts";
+import { avatarBrief } from "./avatarBrief.ts";
 import * as BotAvatarGenerator from "./BotAvatarGenerator.ts";
 import * as BotAvatarService from "./BotAvatarService.ts";
 import { nextBotAvatar, releasedAvatarAssets } from "./BotAvatars.ts";
@@ -211,3 +215,86 @@ it.effect("a video-only host animates the chosen uploaded tile without drawing a
     expect(saved.avatar?.clips.idle).toBeDefined();
   }).pipe(Effect.provide(layer));
 });
+
+it("only treats explicit requests and scoped visual revisions as avatar designs", () => {
+  expect(avatarBrief("Update your avatar: a tiny firefly")).toBe("a tiny firefly");
+  expect(avatarBrief("I want your avatar to be a skiing crab")).toBe("a skiing crab");
+  expect(avatarBrief("update your avatar")).toBe("");
+  expect(avatarBrief("make him blue")).toBeUndefined();
+  expect(avatarBrief("no, make him blue", "a slug")).toContain("a slug");
+  const crab = "a crab who loves skiing";
+  expect(
+    avatarBrief("hmm. not feelin g it give me new ones diesnt really look. like a crab", crab),
+  ).toBe(crab + "\nRevision: diesnt really look. like a crab");
+  for (const retry of [
+    "give me new ones",
+    "show me four different options",
+    "reroll!",
+    "another set please",
+  ]) {
+    expect(avatarBrief(retry)).toBeUndefined();
+    expect(avatarBrief(retry, crab)).toBe(crab);
+  }
+  expect(avatarBrief("give me new ones, brighter shells", crab)).toBe(
+    crab + "\nRevision: brighter shells",
+  );
+  expect(
+    avatarBrief(
+      "hmm. not feelin g it give me new ones diesnt really look. like a crab",
+      "i want a crab who loves skiing",
+    ),
+  ).toContain("i want a crab who loves skiing");
+  expect(avatarBrief("try again", "a slug")).toBe("a slug\nRevision: try again");
+  expect(avatarBrief("can you make it more cartoonish?", "a slug")).toContain("a slug");
+  for (const text of [
+    "run now",
+    "don't give me new ones",
+    "can you explain how to get new ones?",
+    "show me new files",
+    "try again with cleanup",
+    "regenerate the disk report",
+    "No, how much space is free?",
+    "How do I update your avatar?",
+    "what does your avatar look like?",
+    "thanks",
+  ]) {
+    expect(avatarBrief(text, "a slug")).toBeUndefined();
+  }
+});
+
+it.effect(
+  "the slug chat request saves four options on its own thread without running a job or animation",
+  () => {
+    const { layer, current, generated, animated } = setup();
+    return Effect.gen(function* () {
+      const { fs, path } = yield* harness;
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "avatar-chat-" });
+      generated.stills = yield* Effect.forEach([1, 2, 3, 4], (n) => {
+        const file = path.join(scratch, `option-${n}.webp`);
+        return fs.copyFile(`${ART}/room.webp`, file).pipe(Effect.as(file));
+      });
+      const threadId = ThreadId.make("thread:bot-chat:slug");
+      const conversation = yield* BotConversation.make;
+      const reply = yield* conversation.answerBotQuestion(
+        { kind: "chat", bot: current(), source: null },
+        { threadId, text: "Update your avatar. U are a slug" },
+      );
+      expect(reply).toContain("Choose");
+      expect(current().avatarDraft).toMatchObject({ threadId, description: "a slug" });
+      const first = current().avatarDraft?.options;
+      expect(first).toHaveLength(4);
+      const revision = yield* conversation.answerBotQuestion(
+        { kind: "chat", bot: current(), source: null },
+        { threadId, text: "hmm. not feelin g it give me new ones diesnt really look. like a slug" },
+      );
+      expect(revision).toContain("Choose");
+      expect(current().avatarDraft?.description).toBe(
+        "a slug\nRevision: diesnt really look. like a slug",
+      );
+      expect(current().avatarDraft?.options).toHaveLength(4);
+      expect(current().avatarDraft?.options).not.toEqual(first);
+      expect(current().avatar).toBeUndefined();
+      expect(animated).toEqual([]);
+    }).pipe(Effect.provide(layer), Effect.provideService(TextGeneration, {} as never));
+  },
+);

@@ -112,7 +112,7 @@ import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
-import { isBotJobContinuation } from "../bots/BotConversation.ts";
+import { isBotJobContinuation, isDirectUserInitiatedMessage } from "../bots/BotConversation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -8659,11 +8659,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       goalCommand === null
         ? resolveMessageDispatch(projection, command)
         : resolveMessageDispatchIntent(projection, command.dispatchMode, command.deliveryIntent);
-    // A Bot question must get its own read-only reply. Steering would deliver it directly to
-    // a job's live agent, bypassing the decision about whether to execute a job at all. Outside
-    // and MCP agents queue too; only the job's own continuations may steer.
+    // Outside and MCP agents still queue so BotConversation can reject them; direct user
+    // messages and the job's own continuations may steer an active Bot turn.
     if (
       !isBotJobContinuation(command) &&
+      !isDirectUserInitiatedMessage(command) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command)))
     ) {
@@ -14045,7 +14045,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
-      yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command))
+      !isDirectUserInitiatedMessage(queuedMessage) &&
+      (yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command)))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

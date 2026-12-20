@@ -6,18 +6,18 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { runMigrations } from "../Migrations.ts";
 
 it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))(
-  "142_UltraBotIdentityTelemetry",
+  "143_UltraBotIdentityTelemetry",
   (it) => {
     it.effect("backfills identities for existing Bots and keeps every run row", () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 141 });
+        yield* runMigrations({ toMigrationInclusive: 142 });
         yield* sql`INSERT INTO ultra_bots (id, definition) VALUES ('mirror', '{"name":"Scout"}'), ('other', '{"name":"Scout"}')`;
         yield* sql`INSERT INTO ultra_bot_runs (message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
         VALUES ('m1', 'mirror', 't1', 'r1', 'a', '2026-12-01T00:00:00.000Z', 'new_thread'),
                ('m2', 'deleted-bot', 't2', 'r2', 'a', '2026-12-02T00:00:00.000Z', 'new_thread')`;
 
-        yield* runMigrations({ toMigrationInclusive: 142 });
+        yield* runMigrations({ toMigrationInclusive: 143 });
 
         const identities =
           yield* sql`SELECT bot_id, logical_bot_id, revision FROM ultra_bot_identities ORDER BY bot_id`;

@@ -1338,7 +1338,7 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
         } as never,
         {
           id: MessageId.make(messageId),
-          threadId,
+          threadId: "id" in overrides ? overrides.id : threadId,
           role: "user",
           createdBy: "user",
           creationSource: "web",
@@ -1356,7 +1356,9 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
       }>`SELECT event_id, logical_bot_id, config_revision, run_id, payload_json
         FROM ultra_bot_telemetry_events ORDER BY event_id`;
 
-    expect((yield* resolve("message:question", "What did you do last time?"))?.kind).toBe("chat");
+    expect((yield* resolve("message:avatar", "Update your avatar: a tiny firefly"))?.kind).toBe(
+      "chat",
+    );
     expect(yield* facts()).toEqual([]);
 
     expect((yield* resolve("message:run", "run now"))?.kind).toBe("job");
@@ -1378,10 +1380,16 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
         limitMinutes: null,
       });
 
+    expect(yield* resolve("message:followup", "What did you do last time?")).toBeUndefined();
+    // A follow-up in a job thread goes straight to the provider. Check refusals in a fresh chat.
+    const fresh = ThreadId.make("thread:bot-chat:fresh");
+    yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${fresh},${bot.id},NULL)`;
     yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify({ ...bot, enabled: false })} WHERE id=${bot.id}`;
-    yield* Effect.flip(resolve("message:paused", "run now"));
+    yield* Effect.flip(resolve("message:paused", "run now", { id: fresh }));
     yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify(bot)} WHERE id=${bot.id}`;
-    yield* Effect.flip(resolve("message:permission", "run now", { runtimeMode: "full-access" }));
+    yield* Effect.flip(
+      resolve("message:permission", "run now", { id: fresh, runtimeMode: "full-access" }),
+    );
     const refusals = (yield* facts()).filter((fact) => fact.event_id.startsWith("bot.run.refused"));
     expect(
       refusals.map((fact) => [fact.event_id, fact.config_revision, JSON.parse(fact.payload_json)]),

@@ -73,11 +73,13 @@ interface MockCloudRecorder {
   readonly acks: UltraBotCloud.CloudAckRequest[];
   readonly nacks: UltraBotCloud.CloudNackRequest[];
   readonly renews?: Array<{
+    readonly commit?: boolean;
     readonly dispatchId: string;
     readonly leaseToken: string;
     readonly leaseMs?: number;
   }>;
   nextDispatches: UltraBotCloud.CloudPollDispatch[];
+  deferredReports?: number[];
   nextRejectedBotIds?: ReadonlyArray<string> | undefined;
   nextRejectedTaskIds?: ReadonlyArray<string> | undefined;
   failSync: boolean;
@@ -90,6 +92,7 @@ interface MockCloudRecorder {
         readonly dispatchId: string;
         readonly leaseToken: string;
         readonly leaseMs?: number;
+        readonly commit?: boolean;
       }) => Effect.Effect<void, UltraBotCloud.UltraBotCloudError> | undefined)
     | undefined;
 }
@@ -144,7 +147,11 @@ function makeMockCloud(
         if (recorder.onPoll) yield* recorder.onPoll(payload);
         const dispatches = recorder.nextDispatches;
         recorder.nextDispatches = [];
-        return { serverTimeMs: yield* Clock.currentTimeMillis, dispatches };
+        return {
+          serverTimeMs: yield* Clock.currentTimeMillis,
+          dispatches,
+          deferredReports: recorder.deferredReports ?? [],
+        };
       }),
     ack: (payload) =>
       Effect.suspend(() => {
@@ -559,7 +566,7 @@ it.effect(
         expect(afterLocalDue).toHaveLength(1);
         expect(afterLocalDue[0]?.model).toBe("local-model");
 
-        // Deliver a cloud scheduled dispatch; simulate first ack failing (host crash before ack), then re-delivery.
+        // A transient ACK failure retries without another wake. Redelivery remains idempotent.
         const dispatch: UltraBotCloud.CloudPollDispatch = {
           dispatchId: "sched:task:cloud:1782907260000",
           taskId: "task:cloud",
@@ -574,7 +581,9 @@ it.effect(
         recorder.nextDispatches = [dispatch];
         yield* runCloudTick;
 
-        expect(recorder.acks).toHaveLength(0);
+        expect(recorder.acks).toMatchObject([
+          { dispatchId: dispatch.dispatchId, outcome: "succeeded" },
+        ]);
         const afterCloudRun1 = yield* Ref.get(launches);
         expect(afterCloudRun1).toHaveLength(2);
         expect(afterCloudRun1[1]?.model).toBe("cloud-model");
@@ -593,6 +602,7 @@ it.effect(
         expect(yield* Ref.get(launches)).toHaveLength(2);
         expect((yield* service.find(ScheduledTaskId.make("task:cloud")))?.runCount).toBe(1);
         expect(recorder.acks).toMatchObject([
+          { dispatchId: dispatch.dispatchId, outcome: "succeeded" },
           { dispatchId: dispatch.dispatchId, outcome: "succeeded" },
         ]);
 
@@ -2252,7 +2262,8 @@ it.effect(
 
         // 1. Rejected renewals + expiry while blocked in pre-launch check MUST fence launch and ACK.
         let renewAttempt = 0;
-        recorder.onRenew = () => {
+        recorder.onRenew = (payload) => {
+          if (payload.commit) return Effect.void;
           renewAttempt += 1;
           if (renewAttempt === 1) return Effect.void;
           return Effect.fail(
@@ -2321,7 +2332,8 @@ it.effect(
         preLaunchEntered = yield* Deferred.make<void>();
         releasePreLaunch = yield* Deferred.make<void>();
         renewAttempt = 0;
-        recorder.onRenew = () => {
+        recorder.onRenew = (payload) => {
+          if (payload.commit) return Effect.void;
           renewAttempt += 1;
           if (renewAttempt === 1) return Effect.void;
           return Effect.fail(
@@ -2430,6 +2442,7 @@ it.effect(
         failSync: false,
         failAckOnce: false,
         onRenew: (payload) => {
+          if (payload.commit) return Effect.void;
           const count = (renewCounts.get(payload.dispatchId) ?? 0) + 1;
           renewCounts.set(payload.dispatchId, count);
           if (payload.dispatchId === "hook:fenced-2" && count > 1) {
@@ -2792,6 +2805,9 @@ it.effect(
           dispatchId: "sched:precommit-resched-2",
           retryable: true,
         });
+        expect(
+          recorder.renews?.some((r) => r.dispatchId === "sched:precommit-resched-2" && r.commit),
+        ).toBe(false);
         const afterPreCommit = yield* service.find(ScheduledTaskId.make("task:resched-any"));
         expect(afterPreCommit?.runCount).toBe(0);
         expect(afterPreCommit?.nextRunAt).toBe(dayAfterIso);
@@ -3142,4 +3158,123 @@ it.effect("keeps a replacement one-time timer when an earlier cloud launch finis
       });
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "cloud event observations wait for a lease and use only the executor's local prompt",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+      const recorder: MockCloudRecorder = {
+        syncs: [],
+        polls: [],
+        acks: [],
+        nacks: [],
+        nextDispatches: [],
+        failSync: false,
+        failAckOnce: false,
+      };
+      const { deps, launches, runCloudTick } = yield* makeHarness({
+        cloud: makeMockCloud(recorder),
+      });
+      const { bot, taskId, event, report } = yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bot = yield* decodeBot({
+          id: "bot:mirror",
+          name: "Mirror",
+          description: "",
+          instructions: "Local instructions.",
+          enabled: true,
+          projectId: "project:1",
+          modelSelection: { instanceId: "codex", model: "local-model" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          threadMode: "new_thread",
+          scheduling: "disabled",
+          limitMinutes: null,
+          cloudMode: "any",
+        });
+        yield* service.botCommand({ type: "save", bot, create: true });
+        const taskId = "task:mirror";
+        const event = {
+          type: "host.disk.low",
+          startedAt: 1000,
+          level: "severe",
+          freeBytes: 1024 ** 3,
+          recoveryBytes: null,
+        } as const;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            ...bot,
+            botId: bot.id,
+            id: taskId,
+            title: "Event",
+            prompt: "Local prompt",
+            schedule: { type: "event", event: event.type },
+            workspaceStrategy: { type: "root" },
+          }),
+        );
+        const report = { event: event.type, episodeKey: "host.disk.low:1000", observation: event };
+        yield* service.triggerEvent(report);
+        recorder.deferredReports = [0];
+        yield* runCloudTick;
+        expect(recorder.polls.at(-1)?.eventReports).toEqual([{ taskId, botId: bot.id, event }]);
+        return { bot, taskId, event, report };
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+      // Rebuild the scheduler over the same database with no in-memory observation.
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* TestClock.adjust("10 seconds");
+        recorder.deferredReports = [];
+        const newer = { ...event, startedAt: 1500 };
+        recorder.onPoll = () =>
+          service.triggerEvent({ ...report, observation: newer }).pipe(Effect.asVoid);
+        yield* runCloudTick;
+        recorder.onPoll = undefined;
+        expect(recorder.polls.at(-1)?.eventReports).toEqual([{ taskId, botId: bot.id, event }]);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        yield* TestClock.adjust("10 seconds");
+        const dispatch: UltraBotCloud.CloudPollDispatch = {
+          dispatchId: "dispatch:mirror",
+          taskId,
+          botId: bot.id,
+          kind: "event",
+          event,
+          scheduledFor: "2026-07-01T12:00:00.000Z",
+          attempt: 1,
+          leaseToken: "lease_token_1234567890abcdef",
+          leaseExpiresAt: "2026-07-01T12:03:00.000Z",
+        };
+        recorder.onRenew = ({ commit }) =>
+          commit
+            ? Effect.fail(new UltraBotCloud.UltraBotCloudError({ operation: "renew", status: 409 }))
+            : Effect.void;
+        recorder.nextDispatches = [dispatch];
+        yield* runCloudTick;
+        expect(recorder.polls.at(-1)?.eventReports).toEqual([
+          { taskId, botId: bot.id, event: newer },
+        ]);
+        expect(yield* Ref.get(launches)).toHaveLength(0);
+        expect(recorder.acks).toHaveLength(0);
+        yield* TestClock.adjust("10 seconds");
+        recorder.onRenew = undefined;
+        recorder.nextDispatches = [
+          { ...dispatch, attempt: 2, leaseToken: "lease_token_retry_abcdef1234" },
+        ];
+        yield* runCloudTick;
+        expect(recorder.polls.at(-1)?.eventReports).toEqual([]);
+        expect((yield* Ref.get(launches)).map((l) => l.text)).toEqual([
+          "Local prompt\n\n---\nEvent: host.disk.low\nLevel: severe\nFree space: ~1.0 GiB",
+        ]);
+        expect(recorder.acks).toMatchObject([
+          { dispatchId: "dispatch:mirror", outcome: "succeeded" },
+        ]);
+        yield* service.triggerEvent({ ...report, observation: { ...event, startedAt: 2000 } });
+        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
+        yield* TestClock.adjust("10 seconds");
+        yield* runCloudTick;
+        expect(recorder.polls.at(-1)?.eventReports).toEqual([]);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

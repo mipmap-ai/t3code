@@ -1,0 +1,13 @@
+{
+  "af9ff2d7661d3e82": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Markerar ", ["count"], " tråd som klar när den är färdig"],
+        "other": ["Markerar ", ["count"], " trådar som klara när de är färdiga"]
+      }
+    ]
+  ],
+  "bc86f1e1a0868881": "Klar när den är färdig"
+}

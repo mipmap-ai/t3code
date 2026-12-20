@@ -30,6 +30,8 @@ const MAX_TRIGGERS_PER_OWNER = 500;
 const MAX_TOTAL_TRIGGERS = 5000;
 const MAX_CLAIMS_PER_POLL = 10;
 const MAX_POLL_RESPONSE_BYTES = 2 * 1024 * 1024;
+// Give a healthy peer one default poll interval plus jitter before falling back.
+const PEER_GRACE_MS = 15_000;
 const DEFAULT_LEASE_MS = 120_000;
 const MIN_LEASE_MS = 30_000;
 const MAX_LEASE_MS = 600_000;
@@ -71,6 +73,7 @@ const ACK_OUTCOMES = new Set([
 ]);
 
 const SYNC_TOP_KEYS = new Set([
+  "partialInventory",
   "environmentId",
   "timeZone",
   "bots",
@@ -93,7 +96,46 @@ const SYNC_TRIGGER_KEYS = new Set([
   "webhookSecretChanged",
   "recreate",
 ]);
+// Only native event facts can cross hosts. Never forward a reporting peer's prompt.
+function normalizeEventReport(schedule, report, hostId) {
+  const data = report.event;
+  if (schedule.event !== data.type) return null;
+  if (data.type === "git.remote_ref.updated") {
+    const sha = (value) => typeof value === "string" && /^[a-f0-9]{40}$/i.test(value);
+    if (!sha(data.previousSha) || !sha(data.sha) || data.ref !== (schedule.ref ?? "HEAD"))
+      return null;
+    return {
+      key: data.sha.toLowerCase(),
+      details: { type: data.type, ref: data.ref, previousSha: data.previousSha, sha: data.sha },
+    };
+  }
+  const bytes = (value) => value === null || (Number.isSafeInteger(value) && value >= 0);
+  if (
+    data.type === "host.disk.low" &&
+    Number.isSafeInteger(data.startedAt) &&
+    data.startedAt >= 0 &&
+    ["elevated", "severe"].includes(data.level) &&
+    bytes(data.freeBytes) &&
+    bytes(data.recoveryBytes)
+  ) {
+    return {
+      targetHost: hostId,
+      key: [hostId, data.startedAt],
+      details: {
+        type: data.type,
+        startedAt: data.startedAt,
+        level: data.level,
+        freeBytes: data.freeBytes,
+        recoveryBytes: data.recoveryBytes,
+      },
+    };
+  }
+  return null;
+}
+
 const POLL_TOP_KEYS = new Set([
+  "eventReports",
+  "underPressure",
   "environmentId",
   "timeZone",
   "eligibleBotIds",
@@ -103,7 +145,7 @@ const POLL_TOP_KEYS = new Set([
 ]);
 const ACK_TOP_KEYS = new Set(["dispatchId", "leaseToken", "outcome", "error"]);
 const NACK_TOP_KEYS = new Set(["dispatchId", "leaseToken", "retryable", "retryAfterMs", "error"]);
-const RENEW_TOP_KEYS = new Set(["dispatchId", "leaseToken", "leaseMs"]);
+const RENEW_TOP_KEYS = new Set(["commit", "dispatchId", "leaseToken", "leaseMs"]);
 
 function jsonResponse(body, status = 200, extraHeaders) {
   return new Response(JSON.stringify(body), {
@@ -548,6 +590,7 @@ export class BotControlPlane {
         PRIMARY KEY (host_id, task_id)
       )
     `);
+    this.ensureColumn("host_trigger_eligibility", "last_event_slot", "INTEGER");
     this.ensureColumn("host_trigger_eligibility", "enabled", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn(
       "host_trigger_eligibility",
@@ -585,6 +628,8 @@ export class BotControlPlane {
     this.ensureColumn("dispatches", "acked_lease_token_hash", "TEXT");
     this.ensureColumn("dispatches", "trigger_revision", "INTEGER NOT NULL DEFAULT 1");
     this.ensureColumn("dispatches", "slot_key", "TEXT");
+    this.ensureColumn("dispatches", "committed_host_id", "TEXT");
+    this.ensureColumn("dispatches", "declined_host_id", "TEXT");
 
     // Migrate any legacy unhashed tombstone tables into permanent hashed ownership tables.
     const legacyTables = new Set(
@@ -1130,7 +1175,12 @@ export class BotControlPlane {
   async handleSync(hostId, payload) {
     const hostsConfig = this.getHostsConfig();
     if (!hostsConfig || !hostsConfig.has(hostId)) return emptyResponse(401);
-    if (!isPlainObject(payload) || !hasOnlyKeys(payload, SYNC_TOP_KEYS)) return emptyResponse(400);
+    if (
+      !isPlainObject(payload) ||
+      !hasOnlyKeys(payload, SYNC_TOP_KEYS) ||
+      (payload.partialInventory !== undefined && typeof payload.partialInventory !== "boolean")
+    )
+      return emptyResponse(400);
     const environmentId = payload.environmentId === undefined ? null : payload.environmentId;
     if (environmentId !== null && !isSafeId(environmentId)) return emptyResponse(400);
     const hostTimeZone = payload.timeZone ?? "UTC";
@@ -1492,6 +1542,13 @@ export class BotControlPlane {
             "UPDATE triggers SET next_run_at = NULL WHERE bot_id = ?",
             bot.botId,
           );
+          this.invalidateDispatches(
+            "bot_id = ? AND kind = 'event'",
+            [bot.botId],
+            now,
+            "disabled",
+            "Bot disabled.",
+          );
           this.fenceLeasedDispatches("bot_id = ?", [bot.botId], now, "Bot disabled.");
         }
 
@@ -1538,6 +1595,7 @@ export class BotControlPlane {
             )
             .toArray();
           if (
+            !payload.partialInventory &&
             botRow?.cloud_mode === "pinned" &&
             botRow.pinned_host_id === hostId &&
             botRow.owner_host_id === hostId
@@ -1666,7 +1724,8 @@ export class BotControlPlane {
              ON CONFLICT(host_id, task_id) DO UPDATE SET
                bot_id = excluded.bot_id,
                enabled = excluded.enabled,
-               schedule_fingerprint = excluded.schedule_fingerprint,
+               last_event_slot = CASE WHEN schedule_fingerprint = excluded.schedule_fingerprint THEN last_event_slot END,
+             schedule_fingerprint = excluded.schedule_fingerprint,
                updated_at = excluded.updated_at`,
             hostId,
             trigger.taskId,
@@ -1921,6 +1980,13 @@ export class BotControlPlane {
               );
             }
           } else if (!trigger.enabled) {
+            this.invalidateDispatches(
+              "task_id = ? AND kind = 'event'",
+              [trigger.taskId],
+              now,
+              "disabled",
+              "Trigger disabled.",
+            );
             this.fenceLeasedDispatches("task_id = ?", [trigger.taskId], now, "Trigger disabled.");
           }
         }
@@ -1931,6 +1997,7 @@ export class BotControlPlane {
            ON CONFLICT(host_id, task_id) DO UPDATE SET
              bot_id = excluded.bot_id,
              enabled = excluded.enabled,
+             last_event_slot = CASE WHEN schedule_fingerprint = excluded.schedule_fingerprint THEN last_event_slot END,
              schedule_fingerprint = excluded.schedule_fingerprint,
              updated_at = excluded.updated_at`,
           hostId,
@@ -1971,6 +2038,7 @@ export class BotControlPlane {
             )
             .toArray();
           if (
+            !payload.partialInventory &&
             botRow?.cloud_mode === "pinned" &&
             botRow.pinned_host_id === hostId &&
             botRow.owner_host_id === hostId
@@ -1996,6 +2064,95 @@ export class BotControlPlane {
 
     await this.scheduleNextAlarm(now, { hasMoreDue: syncResult.clock.hasMoreDue });
     return jsonResponse(syncResult.body);
+  }
+
+  enqueueEvent(hostId, allowedOwnersJson, report, now) {
+    const [row] = this.storage.sql
+      .exec(
+        `SELECT t.task_id, t.bot_id, t.generation, t.revision, t.schedule_json, t.last_enqueued_slot, ht.last_event_slot
+       FROM triggers t JOIN bots b ON b.bot_id = t.bot_id
+       JOIN host_bot_eligibility hb ON hb.bot_id = b.bot_id AND hb.host_id = ? AND hb.enabled = 1
+       JOIN host_trigger_eligibility ht ON ht.task_id = t.task_id AND ht.bot_id = b.bot_id
+         AND ht.host_id = hb.host_id AND ht.enabled = 1 AND ht.schedule_fingerprint = t.schedule_fingerprint
+       WHERE t.task_id = ? AND t.bot_id = ? AND t.schedule_type = 'event' AND t.enabled = 1 AND b.enabled = 1
+         AND b.owner_host_id IN (SELECT value FROM json_each(?))
+         AND (b.cloud_mode = 'any' OR (b.cloud_mode = 'pinned' AND b.pinned_host_id = ?))`,
+        hostId,
+        report.taskId,
+        report.botId,
+        allowedOwnersJson,
+        hostId,
+      )
+      .toArray();
+    if (!row) return false;
+    let schedule;
+    try {
+      schedule = JSON.parse(row.schedule_json);
+    } catch {
+      return false;
+    }
+    if (!validateSchedule(schedule)) return false;
+    const event = normalizeEventReport(schedule, report, hostId);
+    if (!event) return true;
+    // A machine-local episode must run on its source. Independent machines have independent cooldowns.
+    const target = event.targetHost ?? null;
+    const lastSlot = target === null ? row.last_enqueued_slot : row.last_event_slot;
+    if (lastSlot !== null && now < Number(lastSlot) + (schedule.cooldownSeconds ?? 1800) * 1000)
+      return true;
+    const slot = now + (schedule.delaySeconds ?? 0) * 1000;
+    const key = sha256Hex(
+      JSON.stringify(["event", row.task_id, row.generation, row.revision, event.key]),
+    );
+    const payload = JSON.stringify(event.details);
+    const inserted = this.storage.sql
+      .exec(
+        `INSERT OR IGNORE INTO dispatches(dispatch_id, task_id, bot_id, kind, scheduled_for, created_at,
+        expires_at, payload_json, payload_bytes, status, attempt_count, max_attempts, next_eligible_at,
+        trigger_revision, slot_key, committed_host_id)
+       SELECT ?, ?, ?, 'event', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM dispatches WHERE task_id = ? AND status IN ('pending','leased')
+         AND (? IS NULL OR committed_host_id = ?))
+       RETURNING dispatch_id`,
+        "dsp_" + this.randomHex(16),
+        row.task_id,
+        row.bot_id,
+        slot,
+        now,
+        slot + ONCE_RETENTION_MS,
+        payload,
+        NodeBuffer.Buffer.byteLength(payload),
+        DEFAULT_MAX_ATTEMPTS,
+        slot,
+        row.revision,
+        key,
+        target,
+        row.task_id,
+        target,
+        target,
+      )
+      .toArray();
+    if (!inserted.length) {
+      // Replays are complete. A distinct update blocked by outstanding work must stay on the reporter.
+      return (
+        this.storage.sql.exec("SELECT 1 FROM dispatches WHERE slot_key = ?", key).toArray().length >
+        0
+      );
+    }
+    if (target !== null) {
+      this.storage.sql.exec(
+        "UPDATE host_trigger_eligibility SET last_event_slot = ? WHERE task_id = ? AND host_id = ?",
+        slot,
+        row.task_id,
+        target,
+      );
+    } else {
+      this.storage.sql.exec(
+        "UPDATE triggers SET last_enqueued_slot = ? WHERE task_id = ?",
+        slot,
+        row.task_id,
+      );
+    }
+    return true;
   }
 
   async handlePoll(hostId, payload) {
@@ -2037,6 +2194,22 @@ export class BotControlPlane {
     const now = this.now();
     const uniqueBotIds = [...new Set(eligibleBotIds)];
     const uniqueTaskIds = [...new Set(eligibleTaskIds)];
+    if (payload.underPressure !== undefined && typeof payload.underPressure !== "boolean")
+      return emptyResponse(400);
+    const reports = payload.eventReports ?? [];
+    if (
+      !Array.isArray(reports) ||
+      reports.length > 32 ||
+      !reports.every(
+        (r) =>
+          isPlainObject(r) &&
+          uniqueTaskIds.includes(r.taskId) &&
+          uniqueBotIds.includes(r.botId) &&
+          isPlainObject(r.event),
+      )
+    ) {
+      return emptyResponse(400);
+    }
     const allowedOwnerIds = this.getAllowedOwnerHostIds(hostsConfig, hostId);
     const allowedOwnersJson = JSON.stringify(allowedOwnerIds);
 
@@ -2064,10 +2237,33 @@ export class BotControlPlane {
         "Host executor grant revoked.",
       );
 
+      // A committed job can only replay against its original host's receipt. Losing that
+      // host's authority must not leave an unclaimable job blocking the next occurrence.
+      this.invalidateDispatches(
+        `committed_host_id IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM bots b
+           JOIN host_bot_eligibility hb ON hb.bot_id = b.bot_id AND hb.host_id = dispatches.committed_host_id AND hb.enabled = 1
+           JOIN host_trigger_eligibility ht ON ht.host_id = hb.host_id AND ht.task_id = dispatches.task_id AND ht.enabled = 1
+           JOIN json_each(?) owners ON owners.key = b.owner_host_id
+           JOIN json_each(owners.value) executor ON executor.value = hb.host_id
+           WHERE b.bot_id = dispatches.bot_id AND (b.cloud_mode = 'any' OR b.pinned_host_id = hb.host_id)
+         )`,
+        [JSON.stringify(grants)],
+        now,
+        "failed",
+        "Committed executor no longer eligible.",
+      );
+
       const items = [];
       if (uniqueBotIds.length === 0 || uniqueTaskIds.length === 0 || allowedOwnerIds.length === 0) {
         return { clock, items };
       }
+
+      const deferredReports = [];
+      for (const [index, report] of reports.entries()) {
+        if (!this.enqueueEvent(hostId, allowedOwnersJson, report, now)) deferredReports.push(index);
+      }
+      const receipt = deferredReports.length ? { deferredReports } : {};
 
       // Bound eligible IDs and env-backed owner grants in SQL using json_each (single bind
       // parameter each, staying well below Durable Object SQLite's 100-parameter limit) and
@@ -2093,6 +2289,11 @@ export class BotControlPlane {
             AND hte.enabled = 1
             AND hte.schedule_fingerprint = t.schedule_fingerprint
            WHERE d.status = 'pending'
+             AND (d.kind <> 'event' OR ? = 1)
+             AND (d.committed_host_id IS NULL OR d.committed_host_id = ?)
+             AND (b.cloud_mode = 'pinned' OR d.committed_host_id IS NOT NULL OR d.expires_at <= ?
+                  OR ((? = 0 OR MAX(d.scheduled_for, d.next_eligible_at) <= ?) AND
+                      (d.declined_host_id IS NOT ? OR d.next_eligible_at <= ?)))
              AND d.next_eligible_at <= ?
              AND (d.expires_at IS NULL OR d.expires_at > ?)
              AND b.enabled = 1
@@ -2105,6 +2306,13 @@ export class BotControlPlane {
            LIMIT ?`,
           hostId,
           hostId,
+          payload.eventReports === undefined ? 0 : 1,
+          hostId,
+          now + PEER_GRACE_MS,
+          payload.underPressure ? 1 : 0,
+          now - PEER_GRACE_MS,
+          hostId,
+          now - PEER_GRACE_MS,
           now,
           now,
           allowedOwnersJson,
@@ -2118,7 +2326,7 @@ export class BotControlPlane {
       // Enforce actual UTF-8 response byte budget (including multi-byte Unicode IDs and JSON escaping)
       // BEFORE leasing each dispatch so overflowing items remain pending and untouched.
       let responseBytes = NodeBuffer.Buffer.byteLength(
-        JSON.stringify({ serverTimeMs: now, dispatches: [] }),
+        JSON.stringify({ serverTimeMs: now, dispatches: [], ...receipt }),
         "utf8",
       );
 
@@ -2133,7 +2341,7 @@ export class BotControlPlane {
         }
 
         let webhookPayload = null;
-        if (row.kind === "webhook") {
+        if (row.kind === "webhook" || row.kind === "event") {
           const [payloadRow] = this.storage.sql
             .exec(
               "SELECT payload_json FROM dispatches WHERE dispatch_id = ? AND status = 'pending'",
@@ -2158,7 +2366,8 @@ export class BotControlPlane {
           leaseExpiresAt: new Date(leaseExpiresAt).toISOString(),
         };
         if (webhookPayload !== null) {
-          item.webhook = webhookPayload;
+          if (row.kind === "event") item.event = webhookPayload;
+          else item.webhook = webhookPayload;
         }
         const itemBytes = NodeBuffer.Buffer.byteLength(JSON.stringify(item), "utf8");
         if (
@@ -2172,6 +2381,7 @@ export class BotControlPlane {
           .exec(
             `UPDATE dispatches
              SET status = 'leased',
+                 declined_host_id = NULL,
                  attempt_count = ?,
                  claimed_by_host_id = ?,
                  lease_token = ?,
@@ -2195,11 +2405,11 @@ export class BotControlPlane {
         items.push(item);
         responseBytes += sepBytes + itemBytes;
       }
-      return { clock, items };
+      return { clock, items, receipt };
     });
 
     await this.scheduleNextAlarm(now, { hasMoreDue: pollResult.clock.hasMoreDue });
-    return jsonResponse({ serverTimeMs: now, dispatches: pollResult.items });
+    return jsonResponse({ serverTimeMs: now, dispatches: pollResult.items, ...pollResult.receipt });
   }
 
   loadLeaseContext(hostId, dispatchId) {
@@ -2412,6 +2622,7 @@ export class BotControlPlane {
           .exec(
             `UPDATE dispatches
              SET status = 'pending',
+                 declined_host_id = claimed_by_host_id,
                  claimed_by_host_id = NULL,
                  lease_token = NULL,
                  lease_expires_at = NULL,
@@ -2483,6 +2694,7 @@ export class BotControlPlane {
       typeof payload.leaseToken !== "string" ||
       payload.leaseToken.length < 16 ||
       payload.leaseToken.length > 256 ||
+      (payload.commit !== undefined && typeof payload.commit !== "boolean") ||
       (payload.leaseMs !== undefined && !Number.isSafeInteger(payload.leaseMs))
     )
       return emptyResponse(400);
@@ -2526,7 +2738,8 @@ export class BotControlPlane {
       const updated = this.storage.sql
         .exec(
           `UPDATE dispatches
-           SET lease_expires_at = ?
+           SET lease_expires_at = ?,
+               committed_host_id = CASE WHEN ? = 1 THEN claimed_by_host_id ELSE committed_host_id END
            WHERE dispatch_id = ?
              AND status = 'leased'
              AND claimed_by_host_id = ?
@@ -2534,6 +2747,7 @@ export class BotControlPlane {
              AND lease_expires_at > ?
            RETURNING lease_expires_at`,
           leaseExpiresAt,
+          payload.commit ? 1 : 0,
           payload.dispatchId,
           hostId,
           row.lease_token,

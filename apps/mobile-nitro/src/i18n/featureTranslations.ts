@@ -189,6 +189,51 @@ const MOBILE_NITRO_FEATURE_CATALOGS: ReadonlyArray<MobileNitroFeatureCatalogEntr
     },
   },
   {
+    feature: "settle-when-done",
+    load: {
+      de: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/de.json", {
+          with: { type: "json" },
+        }),
+      es: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/es.json", {
+          with: { type: "json" },
+        }),
+      fr: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/fr.json", {
+          with: { type: "json" },
+        }),
+      ja: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/ja.json", {
+          with: { type: "json" },
+        }),
+      ko: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/ko.json", {
+          with: { type: "json" },
+        }),
+      pl: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/pl.json", {
+          with: { type: "json" },
+        }),
+      "pt-BR": () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/pt-BR.json", {
+          with: { type: "json" },
+        }),
+      ru: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/ru.json", {
+          with: { type: "json" },
+        }),
+      sv: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/sv.json", {
+          with: { type: "json" },
+        }),
+      zh: () =>
+        import("../../../mobile/src/i18n/features/settle-when-done/zh.json", {
+          with: { type: "json" },
+        }),
+    },
+  },
+  {
     feature: "thread-favorites",
     load: {
       de: () =>

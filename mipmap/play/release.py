@@ -263,6 +263,20 @@ def android_push_config():
     return path
 
 
+def release_jvm_args(android: Path) -> str:
+    # User Gradle properties take priority over Expo's project settings. Pass the
+    # release plugin's generated memory limits directly to this Gradle process.
+    lines = (android / "gradle.properties").read_text(encoding="utf-8").splitlines()
+    setting = "org.gradle.jvmargs="
+    values = [line.removeprefix(setting) for line in lines if line.startswith(setting)]
+    if len(values) != 1 or not re.fullmatch(
+        r"-Xmx[1-9][0-9]*m -XX:MaxMetaspaceSize=[1-9][0-9]*m -XX:-HeapDumpOnOutOfMemoryError",
+        values[0],
+    ):
+        raise ReleaseError("Expected Ultra's generated Gradle release memory settings")
+    return "-D" + setting + values[0]
+
+
 def build(code):
     mobile = ROOT / "apps/mobile"
     android = mobile / "android"
@@ -285,19 +299,43 @@ def build(code):
     }
     env.update(CI="1", EXPO_NO_DOTENV="1")
 
+    def sanitize(text):
+        with suppress(OSError):
+            secret = (HOME / "upload.pass").read_text(encoding="utf-8").strip()
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        return text
+
     def run(stage, command, directory):
         print(f"Ultra Play: {stage}", file=sys.stderr, flush=True)
-        result = subprocess.run(
-            command,
-            cwd=directory,
-            check=False,
-            env=env,
-            timeout=3600,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        logs_dir = HOME / "logs"
+        logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        slug = re.sub(r"[^a-z0-9]+", "-", stage.lower()).strip("-") or "stage"
+        log_path = logs_dir / f"build-{code}-{slug}.log"
+        fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as log_file:
+            result = subprocess.run(
+                command,
+                cwd=directory,
+                check=False,
+                env=env,
+                timeout=3600,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
         if result.returncode:
+            with suppress(OSError):
+                lines = [
+                    line
+                    for line in log_path.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
+                    if line.strip()
+                ]
+                tail = sanitize("\n".join(lines[-40:]))[-4000:]
+                if tail:
+                    print(tail, file=sys.stderr, flush=True)
             raise ReleaseError(f"{stage} failed (exit {result.returncode})")
 
     run("mobile tests", ["pnpm", "exec", "vp", "test", "run", *TESTS], mobile)
@@ -319,6 +357,8 @@ def build(code):
         "signed release",
         [
             "./gradlew",
+            "--no-daemon",
+            release_jvm_args(android),
             "-I",
             str(signing),
             "-PreactNativeArchitectures=arm64-v8a",

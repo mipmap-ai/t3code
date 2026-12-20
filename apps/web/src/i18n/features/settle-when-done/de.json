@@ -1,0 +1,34 @@
+{
+  "34d9eb71af3f80e2": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Erledigt nach Abschluss,",
+        "other": [["count"], " nach Abschluss erledigt,"]
+      }
+    ]
+  ],
+  "82d389a9ede43bcd": [
+    "Wird nach Abschluss erledigt: ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Thread"],
+        "other": [["count"], " Threads"]
+      }
+    ]
+  ],
+  "f6f658c6021efa0e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Thread"],
+        "other": [["count"], " Threads"]
+      }
+    ],
+    " bleibt aktiv"
+  ]
+}

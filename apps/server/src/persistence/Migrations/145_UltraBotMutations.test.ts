@@ -5,11 +5,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
 
-it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("144_UltraBotMutations", (it) => {
+it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("145_UltraBotMutations", (it) => {
   it.effect("starts existing tasks at revision 1 and ignores run-state writes", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 143 });
+      yield* runMigrations({ toMigrationInclusive: 144 });
       yield* sql`INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json,
         project_id, workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
         created_by, creation_source, created_at, updated_at, last_run_status, run_count)
@@ -21,7 +21,7 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("144_UltraBotMutation
         VALUES (NULL, 'Corrupt', 'P', 1, '{}', 'p', '{}', '{}', 'full-access', 'default', 'user',
           'web', '2026-01-01', '2026-01-01', 'never', 0)`;
 
-      yield* runMigrations({ toMigrationInclusive: 144 });
+      yield* runMigrations({ toMigrationInclusive: 145 });
 
       assert.deepStrictEqual(yield* sql`SELECT task_id FROM scheduled_task_revisions`, [
         { task_id: "t" },

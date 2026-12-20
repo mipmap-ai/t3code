@@ -3,6 +3,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   ScheduledTaskError,
+  type ThreadId,
   UltraBot,
   botAutoSettle,
 } from "@t3tools/contracts";
@@ -12,6 +13,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { BotAvatarService } from "./BotAvatarServiceTag.ts";
+import { avatarBrief } from "./avatarBrief.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { type BotRefusalReason, type BotRunOrigin, makeBotTelemetry } from "./BotTelemetry.ts";
 
@@ -58,9 +61,23 @@ export function isBotRunRequest(text: string, name: string): boolean {
   return target.length > 0 && (botName === target || botName.endsWith(" " + target));
 }
 
-export function isDirectUserInitiatedMessage(message: OrchestrationV2ConversationMessage): boolean {
+export function isDirectUserInitiatedMessage(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "createdBy"
+    | "creationSource"
+    | "notification"
+    | "scheduledTaskId"
+    | "senderThreadId"
+    | "linkedSender"
+    | "idleCompaction"
+    | "workflowScript"
+    | "delegatedCompletion"
+    | "context"
+  > & { readonly role?: OrchestrationV2ConversationMessage["role"] },
+): boolean {
   return (
-    message.role === "user" &&
+    (message.role === undefined || message.role === "user") &&
     message.createdBy === "user" &&
     (message.creationSource === "web" || message.creationSource === "mobile") &&
     message.notification === undefined &&
@@ -99,6 +116,46 @@ export function isBotJobContinuation(
   );
 }
 
+// Authorized t3_thread_send / t3_thread_send_attachments follow-ups from local or
+// full-access linked environments (already vetted by McpToolAccess.writesThreads).
+function isBotJobMcpFollowUp(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    | "id"
+    | "role"
+    | "createdBy"
+    | "creationSource"
+    | "scheduledTaskId"
+    | "workflowScript"
+    | "context"
+  >,
+): boolean {
+  return (
+    !message.id.startsWith("bot-message:") &&
+    message.role === "user" &&
+    message.createdBy === "agent" &&
+    message.creationSource === "mcp" &&
+    message.scheduledTaskId === undefined &&
+    message.workflowScript !== true &&
+    message.context?.guest === undefined
+  );
+}
+
+export const botChatMcpSendRejection = Effect.fn("BotConversation.mcpSendRejection")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [chat] = yield* sql<{ definition: string | null }>`
+    SELECT b.definition FROM ultra_bot_chats c
+    LEFT JOIN ultra_bots b ON b.id = c.bot_id WHERE c.thread_id = ${threadId}
+  `;
+  if (!chat && !threadId.startsWith("thread:bot-chat:")) return undefined;
+  if (!chat?.definition) return "This Bot is no longer available.";
+  const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${threadId} LIMIT 1`;
+  if (job) return undefined;
+  return `Thread "${threadId}" is a Bot chat thread with no active Bot job. Use t3_bots_manage with action "run" to start a Bot job instead of t3_thread_send.`;
+});
+
 type BotTurn =
   | { readonly kind: "job"; readonly instructions: string }
   | { readonly kind: "chat"; readonly bot: UltraBot; readonly source: string | null };
@@ -106,6 +163,7 @@ type BotTurn =
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const generator = yield* TextGeneration;
+  const avatars = yield* Effect.serviceOption(BotAvatarService);
   const fileSystem = yield* FileSystem.FileSystem;
   const telemetry = yield* makeBotTelemetry;
 
@@ -170,21 +228,21 @@ export const make = Effect.gen(function* () {
       if (!chat && !thread.id.startsWith("thread:bot-chat:")) return undefined;
       if (!chat?.definition)
         return yield* new ScheduledTaskError({ message: "This Bot is no longer available." });
-      if (isBotJobContinuation(message)) {
-        const [job] =
-          yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
-        if (job) return undefined;
-      }
-      const bot = yield* decodeBot(chat.definition);
+      const [job] = yield* sql`SELECT 1 FROM ultra_bot_runs WHERE thread_id = ${thread.id} LIMIT 1`;
       if (
-        !isDirectUserInitiatedMessage(message) ||
-        message.attachments.length ||
-        message.context?.records.length
+        job &&
+        (isBotJobContinuation(message) ||
+          isBotJobMcpFollowUp(message) ||
+          isDirectUserInitiatedMessage(message))
       ) {
+        return undefined;
+      }
+      if (!isDirectUserInitiatedMessage(message)) {
         return yield* new ScheduledTaskError({
           message: "Bot chat accepts direct text messages only.",
         });
       }
+      const bot = yield* decodeBot(chat.definition);
       if (
         thread.projectId !== bot.projectId ||
         !modelSelectionsEqual(run.modelSelection, bot.modelSelection)
@@ -193,9 +251,13 @@ export const make = Effect.gen(function* () {
           message: "The Bot's project or model changed. Select the Bot in a new chat.",
         });
       }
-      if (message.id.startsWith("bot-message:") || !isBotRunRequest(message.text, bot.name))
+      if (
+        avatarBrief(
+          message.text,
+          bot.avatarDraft?.threadId === thread.id ? bot.avatarDraft.description : undefined,
+        ) !== undefined
+      )
         return { kind: "chat", bot, source: chat.source };
-      // A "run now" typed in the Bot's chat is a composer request, like one sent from any thread.
       const origin: BotRunOrigin = "composer";
       const requestedAt = DateTime.formatIso(run.requestedAt);
       if (
@@ -282,9 +344,27 @@ export const make = Effect.gen(function* () {
 
   const answerBotQuestion = Effect.fn("BotConversation.answer")(function* (
     chat: Extract<BotTurn, { kind: "chat" }>,
-    message: OrchestrationV2ConversationMessage,
+    message: Pick<OrchestrationV2ConversationMessage, "threadId" | "text">,
   ) {
     const { bot } = chat;
+    // resolveBotTurn has already authenticated direct user text and bound it to this Bot.
+    const brief = avatarBrief(
+      message.text,
+      bot.avatarDraft?.threadId === message.threadId ? bot.avatarDraft.description : undefined,
+    );
+    if (brief !== undefined) {
+      if (!brief) return "What should my avatar look like?";
+      if (brief.length > 512) return "Please describe the avatar in 512 characters or fewer.";
+      if (avatars._tag === "None" || !avatars.value.hostGeneration)
+        return "Avatar design is unavailable on this host. Your current avatar is unchanged.";
+      return yield* avatars.value.proposeGenerated(bot.id, brief, message.threadId).pipe(
+        Effect.as("Choose one of the four designs to animate it, or tell me what to change."),
+        Effect.orElseSucceed(
+          () =>
+            "I couldn't create the four designs. Your current avatar is unchanged. Please try again.",
+        ),
+      );
+    }
     const recent = yield* sql<{ role: string; text: string }>`
     SELECT m.role, substr(json_extract(m.payload_json, '$.text'), 1, 2000) AS text
     FROM orchestration_v2_projection_messages m

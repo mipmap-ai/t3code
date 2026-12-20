@@ -1,0 +1,85 @@
+from __future__ import annotations
+
+from contextlib import redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from mipmap.testflight.desktop import host
+
+
+class TestCloudHost(unittest.TestCase):
+    def test_failed_assertion_survives_the_summary_without_private_values(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            shadow = Path(directory)
+            log = shadow / "work/run-123/evidence/logs/repo-checks/00-changed-files.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(
+                "unrelated output\n" * 50
+                + ("  error: [ConnectionTransientError: connection unavailable]\n" * 150)
+                + ("    ❯ context from browser warning\n" * 100)
+                + ("Error: unrelated fixture output\n" * 120)
+                + "\x1b[31m FAIL \x1b[0m Example.test.ts > preserves state\n"
+                + "AssertionError: expected 1 to equal 2\n"
+                + "token=private-value https://example.com/secret?signature=signed-value\n"
+                + "Bearer secret-value TESTTEAM01\n"
+                + "summary\n" * 100
+            )
+            output = io.StringIO()
+            with patch.dict(os.environ, ULTRA_SIGNING_TEAM_ID="TESTTEAM01"), redirect_stderr(output):
+                host.report_failed_command(shadow)
+            report = output.getvalue()
+            self.assertIn("FAIL  Example.test.ts > preserves state", report)
+            self.assertIn("AssertionError: expected 1 to equal 2", report)
+            self.assertLess(len(report.splitlines()), 40)
+            for sensitive in ("unrelated", "ConnectionTransientError", "private-value", "signed-value", "secret-value", "TESTTEAM01"):
+                self.assertNotIn(sensitive, report)
+
+    def test_upstream_and_checkout_must_match(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / "mipmap").mkdir()
+            base = {"version": "1.2.3", "commit": "1" * 40}
+            (repo / "mipmap/features.json").write_text(json.dumps({"bases": {"upstream": base}}))
+            with patch.object(host.subprocess, "check_output", return_value="2" * 40):
+                with self.assertRaisesRegex(ValueError, "checkout"):
+                    host.verify_base(repo, "3" * 40)
+            with patch.object(host.subprocess, "check_output", side_effect=[
+                "3" * 40, "2" * 40 + "\trefs/tags/v1.2.3",
+            ]):
+                with self.assertRaisesRegex(ValueError, "Upstream tag"):
+                    host.verify_base(repo, "3" * 40)
+
+    def test_host_must_match_verified_desktop(self) -> None:
+        receipt = dict(
+            verified=True, evidenceSummaryPassed=True, repoHead="a" * 40,
+            bundleSha256="b" * 64, artifactClass="local-test-unsigned",
+        )
+        with patch.object(host, "verify_channel", return_value=receipt) as verify:
+            host.check_channel(Path("."), "a" * 40, "b" * 64)
+            for key in receipt:
+                verify.return_value = {**receipt, key: None}
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    host.check_channel(Path("."), "a" * 40, "b" * 64)
+
+    def test_archive_step_keeps_the_host_out_of_the_app(self) -> None:
+        script = Path(host.__file__).with_name("archive-host.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            archive = repo / "Ultra Code.xcarchive"
+            app = archive / "Products/Applications/Ultra Code.app"
+            app.mkdir(parents=True)
+            env = {**os.environ, "SRCROOT": str(repo), "ARCHIVE_PATH": str(archive)}
+            self.assertNotEqual(subprocess.run([script], env=env).returncode, 0)
+            (repo / ".work").mkdir()
+            (repo / ".work/UltraHost.tar.gz").write_bytes(b"verified channel")
+            subprocess.run([script], env=env, check=True)
+            output = archive / "UltraHost.tar.gz"
+            self.assertEqual(output.read_bytes(), b"verified channel")
+            self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(app.iterdir()), [])

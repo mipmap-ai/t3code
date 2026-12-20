@@ -73,8 +73,11 @@ export const layer = Layer.effect(
         ? installed
         : undefined);
     const animator = path.join(NodeOS.homedir(), ".config", "ultra-bots", "avatar-animator");
+    const studio = path.join(NodeOS.homedir(), ".config", "ultra-bots", "avatar-studio");
+    const nativeStudio = yield* fileSystem.exists(studio).pipe(Effect.orElseSucceed(() => false));
     const command =
       generator ??
+      (nativeStudio ? studio : undefined) ??
       ((yield* fileSystem.exists(animator).pipe(Effect.orElseSucceed(() => false)))
         ? animator
         : undefined);
@@ -130,10 +133,10 @@ export const layer = Layer.effect(
         ? cause
         : new BotAvatarGeneratorError({ message: "The host avatar generator could not run." });
     return {
-      canDraw: Boolean(generator),
+      canDraw: Boolean(generator) || nativeStudio,
       canAnimate: true,
       stills: Effect.fn("BotAvatarGenerator.stills")(function* (description: string) {
-        if (!generator) return yield* unavailable;
+        if (!generator && !nativeStudio) return yield* unavailable;
         const dir = yield* run("stills", { description, count: BOT_AVATAR_OPTION_COUNT });
         const files = Array.from({ length: BOT_AVATAR_OPTION_COUNT }, (_, index) =>
           path.join(dir, `option-${index + 1}.webp`),

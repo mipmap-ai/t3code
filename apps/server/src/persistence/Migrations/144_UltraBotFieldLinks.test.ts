@@ -5,15 +5,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
 
-it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("143_UltraBotFieldLinks", (it) => {
+it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("144_UltraBotFieldLinks", (it) => {
   it.effect("keeps existing Bots and revisions, and drops links with their Bot", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 142 });
+      yield* runMigrations({ toMigrationInclusive: 143 });
       yield* sql`INSERT INTO ultra_bots (id, definition) VALUES ('a', '{"name":"A"}'), ('b', '{"name":"B"}')`;
       yield* sql`UPDATE ultra_bots SET definition = '{"name":"A2"}' WHERE id = 'a'`;
 
-      yield* runMigrations({ toMigrationInclusive: 143 });
+      yield* runMigrations({ toMigrationInclusive: 144 });
 
       assert.deepStrictEqual(
         yield* sql`SELECT bot_id, revision FROM ultra_bot_identities ORDER BY bot_id`,

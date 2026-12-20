@@ -2,7 +2,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { showThreadUndoNotice } from "./thread-undo-notice";
+import { showThreadUndoNotice, type ThreadUndoAction } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -17,7 +17,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { refreshArchivedThreadsForEnvironment } from "../archive/useArchivedThreadSnapshots";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "../../state/session";
 import { clearComposerDraft } from "../../state/use-composer-drafts";
@@ -143,6 +143,13 @@ function liveThread(thread: EnvironmentThreadShell): EnvironmentThreadShell {
       .get(environmentThreadShells.threadShellsAtom)
       .find((row) => row.id === thread.id && row.environmentId === thread.environmentId) ?? thread
   );
+}
+
+function settleUndoAction(threads: ReadonlyArray<EnvironmentThreadShell>): ThreadUndoAction {
+  return threads.every((thread) => liveThread(thread).runtime?.activeRunId != null)
+    ? "SettleQueued"
+    : // oxlint-disable-next-line t3code/no-untranslated-copy -- an undo action id, not copy
+      "Settled";
 }
 
 function useThreadActionExecutor(
@@ -327,6 +334,12 @@ export function useThreadListActions(): {
   const regenerateTitle = useAtomCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
+  const isThreadFavorite = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
+    appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)?.settings
+      ?.favoriteThreads?.[thread.id] === true;
   const snoozeInFlightThreadKeys = useRef(new Set<string>());
   const titleRegenerationInFlightThreadKeys = useRef(new Set<string>());
   const bulkDeleteInFlight = useRef(false);
@@ -334,7 +347,7 @@ export function useThreadListActions(): {
   const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
   const runUndoPlan = async (
     thread: EnvironmentThreadShell,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     plan: ThreadUndo.ThreadUndoPlan,
   ) => {
     let cancelledOnDevice = false;
@@ -401,6 +414,14 @@ export function useThreadListActions(): {
             }
             return true;
           }
+          case "favorite": {
+            const result = await updateServerSettings({
+              environmentId: thread.environmentId,
+              input: { patch: { favoriteThreads: { [thread.id]: true } } },
+            });
+            if (result._tag === "Failure") throw Cause.squash(result.cause);
+            return true;
+          }
         }
       },
       (result) => result,
@@ -408,7 +429,7 @@ export function useThreadListActions(): {
   };
   const offerUndo = (
     thread: EnvironmentThreadShell,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     claim: ReturnType<typeof ThreadUndo.begin>,
     plan: ThreadUndo.ThreadUndoPlan,
     sequence: number,
@@ -436,7 +457,7 @@ export function useThreadListActions(): {
       readonly claim: ReturnType<typeof ThreadUndo.begin>;
       readonly plan: ThreadUndo.ThreadUndoPlan;
     }>,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     sequence: number,
   ) => {
     const currentEntries = entries.filter((entry) => entry.claim.isCurrent());
@@ -477,7 +498,10 @@ export function useThreadListActions(): {
   };
   const settleThread = async (thread: EnvironmentThreadShell) => {
     const key = scopedThreadKey(thread.environmentId, thread.id);
-    const plan = ThreadUndo.planThreadUndo("settle", thread);
+    const plan = ThreadUndo.planThreadUndo("settle", {
+      ...thread,
+      isFavorite: isThreadFavorite(thread),
+    });
     const sequence = ThreadUndo.nextSequence();
     let claim: ReturnType<typeof ThreadUndo.begin> | undefined;
     const succeeded = await executeAction("settle", thread, () => {
@@ -486,7 +510,8 @@ export function useThreadListActions(): {
       claim = ThreadUndo.begin("settle", key);
     });
     if (claim) {
-      if (succeeded) offerUndo(thread, "Settled", claim, plan, sequence);
+      // The server holds a running thread's settle until its run ends.
+      if (succeeded) offerUndo(thread, settleUndoAction([thread]), claim, plan, sequence);
       else claim.finish();
     }
     return succeeded;
@@ -1017,7 +1042,10 @@ export function useThreadListActions(): {
     await Promise.all(
       eligible.map(async (thread) => {
         const key = scopedThreadKey(thread.environmentId, thread.id);
-        const plan = ThreadUndo.planThreadUndo("settle", thread);
+        const plan = ThreadUndo.planThreadUndo("settle", {
+          ...thread,
+          isFavorite: isThreadFavorite(thread),
+        });
         ThreadUndo.invalidate("pin", key);
         ThreadUndo.invalidate("snooze", key);
         const claim = ThreadUndo.begin("settle", key);
@@ -1033,7 +1061,9 @@ export function useThreadListActions(): {
         succeeded.push({ thread, claim, plan });
       }),
     );
-    if (succeeded.length > 0) offerBulkUndo(succeeded, "Settled", sequence);
+    if (succeeded.length > 0) {
+      offerBulkUndo(succeeded, settleUndoAction(succeeded.map((entry) => entry.thread)), sequence);
+    }
     if (failures.length > 0) {
       const count = failures.length;
       Dialog.alert(

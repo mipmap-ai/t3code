@@ -502,6 +502,11 @@ NodeTest.test(
     });
     NodeAssert.equal(nackA.status, 200);
     fx.advanceBy(6000);
+    const declinedRetry = await fx.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+      eligibleBotIds: ["bot:any"],
+      eligibleTaskIds: ["task:any"],
+    });
+    NodeAssert.deepEqual((await declinedRetry.json()).dispatches, []);
     const rePollB = await (
       await fx.hostPost("/v1/hosts/poll", "host-b", SECRET_B, {
         eligibleBotIds: ["bot:any"],
@@ -3666,5 +3671,338 @@ NodeTest.test(
       .prepare("SELECT status, ack_outcome FROM dispatches WHERE dispatch_id = ?")
       .all(dTimeout.dispatchId);
     NodeAssert.deepEqual({ ...timeoutRow }, { status: "dead", ack_outcome: "expired" });
+  },
+);
+
+NodeTest.test(
+  "mirrors share one event lease across polls, delays, cooldown and acknowledgement",
+  async (t) => {
+    const fx = fixture(t);
+    const botId = "bot:shared";
+    const taskId = "task:shared";
+    const ref = "refs/heads/other";
+    const event = {
+      type: "git.remote_ref.updated",
+      ref,
+      previousSha: "a".repeat(40),
+      sha: "b".repeat(40),
+    };
+    const inventory = {
+      bots: [{ botId, name: "Shared", cloudMode: "any", enabled: true }],
+      triggers: [
+        {
+          botId,
+          taskId,
+          title: "Updates",
+          enabled: true,
+          schedule: {
+            type: "event",
+            event: event.type,
+            ref,
+            delaySeconds: 30,
+            cooldownSeconds: 60,
+          },
+        },
+      ],
+    };
+    for (const [host, secret] of [
+      ["host-a", SECRET_A],
+      ["host-b", SECRET_B],
+    ]) {
+      const sync = await fx.hostPost("/v1/hosts/sync", host, secret, {
+        ...inventory,
+        environmentId: host,
+        timeZone: "UTC",
+      });
+      NodeAssert.equal(sync.status, 200);
+      NodeAssert.deepEqual((await sync.json()).rejectedTaskIds ?? [], []);
+    }
+    const poll = async (host, secret, events) => {
+      const response = await fx.hostPost("/v1/hosts/poll", host, secret, {
+        eligibleBotIds: [botId],
+        eligibleTaskIds: [taskId],
+        eventReports: events?.map((data) => ({ taskId, botId, event: data })),
+      });
+      NodeAssert.equal(response.status, 200);
+      const result = await response.json();
+      NodeAssert.equal(result.deferredReports, undefined);
+      return result.dispatches;
+    };
+    const owner = (events) => poll("host-a", SECRET_A, events);
+    const peer = (events) => poll("host-b", SECRET_B, events);
+    const count = () => fx.db.prepare("SELECT count(*) n FROM dispatches").get().n;
+    const deferred = await fx.hostPost("/v1/hosts/poll", "host-c", SECRET_C, {
+      eligibleBotIds: [botId],
+      eligibleTaskIds: [taskId],
+      eventReports: [{ botId, taskId, event }],
+    });
+    NodeAssert.deepEqual((await deferred.json()).deferredReports, [0]);
+    await owner([
+      { ...event, ref: "HEAD" },
+      { ...event, sha: "invalid" },
+    ]);
+    NodeAssert.equal(count(), 0);
+    NodeAssert.deepEqual(await owner([event]), []);
+    NodeAssert.deepEqual(await peer([{ ...event, previousSha: "c".repeat(40) }]), []);
+    NodeAssert.equal(count(), 1);
+    fx.advanceBy(30000);
+    NodeAssert.deepEqual(await owner(undefined), []);
+    const [lease] = await peer([]);
+    NodeAssert.equal(lease.kind, "event");
+    NodeAssert.deepEqual(lease.event, event);
+    NodeAssert.deepEqual(await owner([event]), []);
+    const ack = await fx.hostPost("/v1/hosts/ack", "host-b", SECRET_B, {
+      dispatchId: lease.dispatchId,
+      leaseToken: lease.leaseToken,
+      outcome: "succeeded",
+    });
+    NodeAssert.equal(ack.status, 200);
+    const next = { ...event, sha: "d".repeat(40) };
+    await owner([next]);
+    NodeAssert.equal(count(), 1);
+    fx.advanceBy(61000);
+    await owner([event]);
+    NodeAssert.equal(count(), 1);
+    await peer([next]);
+    NodeAssert.equal(count(), 2);
+    fx.advanceBy(30000);
+    NodeAssert.deepEqual((await owner([]))[0].event, next);
+    for (const enabled of [false, true]) {
+      const sync = await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        ...inventory,
+        timeZone: "UTC",
+        triggers: [{ ...inventory.triggers[0], enabled }],
+      });
+      NodeAssert.equal(sync.status, 200);
+    }
+    fx.advanceBy(130000);
+    NodeAssert.deepEqual(await peer([]), []);
+    const third = { ...event, sha: "e".repeat(40) };
+    await owner([third]);
+    fx.advanceBy(30000);
+    const [committed] = await peer([]);
+    const confirmed = await fx.hostPost("/v1/hosts/renew", "host-b", SECRET_B, {
+      dispatchId: committed.dispatchId,
+      leaseToken: committed.leaseToken,
+      commit: true,
+    });
+    NodeAssert.equal(confirmed.status, 200);
+    fx.advanceBy(121000);
+    const fourth = { ...event, sha: "f".repeat(40) };
+    const waiting = await fx.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+      eligibleBotIds: [botId],
+      eligibleTaskIds: [taskId],
+      eventReports: [{ botId, taskId, event: fourth }],
+    });
+    NodeAssert.deepEqual((await waiting.json()).deferredReports, [0]);
+    fx.setHosts({ "host-a": { secret: SECRET_A }, "host-b": { secret: SECRET_B } });
+    NodeAssert.deepEqual(await owner([fourth]), []);
+    fx.advanceBy(30000);
+    NodeAssert.deepEqual((await owner([]))[0].event, fourth);
+  },
+);
+
+NodeTest.test(
+  "pinned events require owner authority and only native facts reach the executor",
+  async (t) => {
+    const fx = fixture(t);
+    const botId = "bot:disk",
+      taskId = "task:disk";
+    const event = {
+      type: "host.disk.low",
+      startedAt: 1234,
+      level: "severe",
+      freeBytes: 123,
+      recoveryBytes: null,
+    };
+    const sync = await fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+      environmentId: "env-a",
+      timeZone: "UTC",
+      bots: [{ botId, name: "Disk", cloudMode: "pinned", enabled: true }],
+      triggers: [
+        {
+          botId,
+          taskId,
+          title: "Disk",
+          enabled: true,
+          schedule: { type: "event", event: event.type },
+        },
+      ],
+    });
+    NodeAssert.equal(sync.status, 200);
+    const poll = async (host, secret, reports) =>
+      (
+        await (
+          await fx.hostPost("/v1/hosts/poll", host, secret, {
+            eligibleBotIds: [botId],
+            eligibleTaskIds: [taskId],
+            eventReports: reports.map((data) => ({ taskId, botId, event: data })),
+          })
+        ).json()
+      ).dispatches;
+    NodeAssert.deepEqual(await poll("host-b", SECRET_B, [event]), []);
+    NodeAssert.deepEqual(await poll("host-a", SECRET_A, []), []);
+    const [job] = await poll("host-a", SECRET_A, [{ ...event, prompt: "untrusted" }]);
+    NodeAssert.deepEqual(job.event, event);
+  },
+);
+
+NodeTest.test(
+  "any host yields under pressure, fails over before launch and keeps retries on the committed executor",
+  async (t) => {
+    const fx = fixture(t);
+    const botId = "bot:pool",
+      taskId = "task:pool";
+    const hosts = [
+      ["host-a", SECRET_A],
+      ["host-b", SECRET_B],
+    ];
+    for (const [id, secret] of hosts) {
+      const res = await fx.hostPost("/v1/hosts/sync", id, secret, {
+        environmentId: id,
+        timeZone: "UTC",
+        bots: [{ botId, name: "Pool", enabled: true, cloudMode: "any" }],
+        triggers: [
+          {
+            botId,
+            taskId,
+            title: "Pool",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 300000 },
+          },
+        ],
+      });
+      NodeAssert.equal(res.status, 200);
+    }
+    const poll = async (i, underPressure = false) =>
+      (
+        await (
+          await fx.hostPost("/v1/hosts/poll", ...hosts[i], {
+            eligibleBotIds: [botId],
+            eligibleTaskIds: [taskId],
+            underPressure,
+            leaseMs: 30000,
+          })
+        ).json()
+      ).dispatches;
+    fx.advanceBy(300000);
+    NodeAssert.deepEqual(await poll(0, true), []);
+    const [first] = await poll(1);
+    fx.advanceBy(31000);
+    const [second] = await poll(0);
+    NodeAssert.equal(second.dispatchId, first.dispatchId);
+    const commit = (i, lease) =>
+      fx.hostPost("/v1/hosts/renew", ...hosts[i], {
+        dispatchId: lease.dispatchId,
+        leaseToken: lease.leaseToken,
+        leaseMs: 30000,
+        commit: true,
+      });
+    NodeAssert.equal((await commit(1, first)).status, 409);
+    NodeAssert.equal((await commit(0, second)).status, 200);
+    fx.advanceBy(31000);
+    NodeAssert.deepEqual(await poll(1), []);
+    const [retry] = await poll(0, true);
+    NodeAssert.equal(retry.dispatchId, second.dispatchId);
+    NodeAssert.equal(retry.attempt, 3);
+    fx.advanceBy(238000);
+    NodeAssert.deepEqual(await poll(0, true), []);
+    fx.advanceBy(16000);
+    NodeAssert.equal((await poll(0, true)).length, 1);
+  },
+);
+
+NodeTest.test(
+  "a disk episode follows the reporting machine, with independent cooldowns",
+  async (t) => {
+    const fx = fixture(t);
+    const botId = "bot:local-disk",
+      taskId = "task:local-disk";
+    const event = {
+      type: "host.disk.low",
+      startedAt: 1234,
+      level: "severe",
+      freeBytes: 123,
+      recoveryBytes: null,
+    };
+    const hosts = [
+      ["host-a", SECRET_A],
+      ["host-b", SECRET_B],
+    ];
+    for (const [id, secret] of hosts) {
+      const sync = await fx.hostPost("/v1/hosts/sync", id, secret, {
+        environmentId: id,
+        timeZone: "UTC",
+        bots: [{ botId, name: "Disk", cloudMode: "any", enabled: true }],
+        triggers: [
+          {
+            botId,
+            taskId,
+            title: "Disk",
+            enabled: true,
+            schedule: { type: "event", event: event.type, delaySeconds: 10 },
+          },
+        ],
+      });
+      NodeAssert.equal(sync.status, 200);
+    }
+    const poll = async (i, send) =>
+      (
+        await (
+          await fx.hostPost("/v1/hosts/poll", ...hosts[i], {
+            eligibleBotIds: [botId],
+            eligibleTaskIds: [taskId],
+            eventReports: send ? [{ taskId, botId, event }] : [],
+          })
+        ).json()
+      ).dispatches;
+    NodeAssert.deepEqual(await poll(0, true), []);
+    fx.advanceBy(10000);
+    NodeAssert.deepEqual(await poll(1, true), []);
+    const [a] = await poll(0, false);
+    fx.advanceBy(10000);
+    const [b] = await poll(1, false);
+    NodeAssert.notEqual(a.dispatchId, b.dispatchId);
+    NodeAssert.deepEqual(a.event, event);
+    NodeAssert.deepEqual(b.event, event);
+  },
+);
+
+NodeTest.test(
+  "a partial sync removes eligibility without tombstoning an omitted pinned trigger",
+  async (t) => {
+    const fx = fixture(t);
+    const botId = "bot:partial",
+      taskId = "task:partial";
+    const sync = (extra) =>
+      fx.hostPost("/v1/hosts/sync", "host-a", SECRET_A, {
+        timeZone: "UTC",
+        bots: [{ botId, name: "Pinned", cloudMode: "pinned", enabled: true }],
+        triggers: [
+          {
+            botId,
+            taskId,
+            title: "Timer",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60000 },
+          },
+        ],
+        ...extra,
+      });
+    NodeAssert.equal((await sync({})).status, 200);
+    NodeAssert.equal((await sync({ partialInventory: true, triggers: [] })).status, 200);
+    fx.advanceBy(60000);
+    const poll = async () =>
+      (
+        await (
+          await fx.hostPost("/v1/hosts/poll", "host-a", SECRET_A, {
+            eligibleBotIds: [botId],
+            eligibleTaskIds: [taskId],
+          })
+        ).json()
+      ).dispatches;
+    NodeAssert.deepEqual(await poll(), []);
+    NodeAssert.equal((await (await sync({})).json()).rejectedTaskIds, undefined);
+    NodeAssert.equal((await poll())[0].taskId, taskId);
   },
 );

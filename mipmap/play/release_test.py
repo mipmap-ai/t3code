@@ -311,15 +311,34 @@ class SourceAndBuildTests(unittest.TestCase):
             with self.assertRaises(runner.ReleaseError):
                 runner.android_push_config()
 
+    def test_release_memory_uses_only_the_generated_limits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "gradle.properties"
+            limits = "org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError"
+            config.write_text("org.gradle.parallel=true\n" + limits + "\n")
+            self.assertEqual(runner.release_jvm_args(root), "-D" + limits)
+            for invalid in ("", limits + "\n" + limits, limits + " -javaagent:unexpected"):
+                config.write_text(invalid)
+                with self.assertRaises(runner.ReleaseError):
+                    runner.release_jvm_args(root)
+
     def test_android_commands_use_only_release_environment_and_test_before_build(self):
         calls = []
 
         def run(command, **kwargs):
             calls.append((command, dict(kwargs["env"])))
+            if "prebuild" in command:
+                android = kwargs["cwd"] / "android"
+                android.mkdir(parents=True)
+                (android / "gradle.properties").write_text(
+                    "org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError\n"
+                )
             return subprocess.CompletedProcess(command, 0)
 
         with (
             tempfile.TemporaryDirectory() as directory,
+            patch.object(runner, "HOME", Path(directory)),
             patch.object(runner, "ROOT", Path(directory)),
             patch.object(
                 runner, "private_file", side_effect=lambda name: Path(directory) / name
@@ -339,6 +358,11 @@ class SourceAndBuildTests(unittest.TestCase):
         self.assertEqual(calls[0][0][:5], ["pnpm", "exec", "vp", "test", "run"])
         self.assertNotIn("ULTRA_ANDROID_PLAY", calls[0][1])
         self.assertIn("--no-install", calls[1][0])
+        self.assertIn("--no-daemon", calls[2][0])
+        self.assertIn(
+            "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError",
+            calls[2][0],
+        )
         self.assertIn(":app:bundleRelease", calls[2][0])
         self.assertIn("-PreactNativeArchitectures=arm64-v8a", calls[2][0])
         self.assertIn("-verify", calls[3][0])
@@ -351,6 +375,45 @@ class SourceAndBuildTests(unittest.TestCase):
                 env["ULTRA_ANDROID_GOOGLE_SERVICES_FILE"],
                 str(Path(directory) / "google-services.json"),
             )
+
+    def test_build_failure_surfaces_sanitized_log_tail_and_keeps_log_private(self):
+        def failing_run(command, **kwargs):
+            log_file = kwargs["stdout"]
+            if ":app:bundleRelease" in command:
+                log_file.write(
+                    b"FAILURE: java.lang.OutOfMemoryError: Java heap space (secret=top-secret-pw)\n"
+                )
+                return subprocess.CompletedProcess(command, 1)
+            return subprocess.CompletedProcess(command, 0)
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "upload.pass").write_text("top-secret-pw\n", encoding="utf-8")
+            (home / "upload.pass").chmod(0o600)
+            stderr = io.StringIO()
+            with (
+                patch.object(runner, "HOME", home),
+                patch.object(runner, "ROOT", home),
+                patch.object(runner, "release_jvm_args", return_value="-Dorg.gradle.jvmargs=-Xmx6144m"),
+                patch.object(runner, "private_file", side_effect=lambda name: home / name),
+                patch.dict(os.environ, {"JAVA_HOME": directory}),
+                patch.object(
+                    runner,
+                    "android_push_config",
+                    return_value=home / "google-services.json",
+                ),
+                patch("subprocess.run", side_effect=failing_run),
+                redirect_stderr(stderr),
+                self.assertRaisesRegex(runner.ReleaseError, "signed release failed \\(exit 1\\)"),
+            ):
+                runner.build(59)
+            err_text = stderr.getvalue()
+            self.assertIn("OutOfMemoryError: Java heap space", err_text)
+            self.assertIn("[REDACTED]", err_text)
+            self.assertNotIn("top-secret-pw", err_text)
+            log_path = home / "logs/build-59-signed-release.log"
+            self.assertTrue(log_path.is_file())
+            self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

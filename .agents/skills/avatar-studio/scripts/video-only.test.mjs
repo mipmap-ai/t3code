@@ -75,3 +75,18 @@ test("only explicit availability errors qualify for backup", (t) => {
     assert.throws(f.read, /Native generation failed/);
   }
 });
+test("stills require the native image tool and its own session image", (t) => {
+  const f = fixture(t);
+  f.init.tools = ["image_gen"];
+  f.call.name = "image_gen";
+  const home = NodePath.resolve(f.video, "../../../../..");
+  const sheet = join(NodePath.dirname(f.video), "..", "images", "sheet.jpg");
+  mkdirSync(NodePath.dirname(sheet));
+  writeFileSync(sheet, "image");
+  const read = () =>
+    mediaPath([f.init, { message: { content: [f.call, f.result] } }], undefined, home);
+  assert.throws(read, /output/);
+  f.result.content = JSON.stringify({ path: sheet });
+  assert.equal(read(), sheet);
+  assert.throws(f.read, /configuration/);
+});

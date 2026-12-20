@@ -51,6 +51,7 @@ import {
   type ScheduledTaskDeleteOptions,
   type ScheduledTaskUpsertOptions as UltraBotUpsertOptions,
 } from "./UltraBots.ts";
+import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import {
   type BotMutationRequest,
   BotMutationStop,
@@ -65,6 +66,7 @@ import {
   appendEventDetailsToPrompt,
   createEventTriggerGuardStore,
   type UltraBotEventDispatch,
+  formatEventDetails,
 } from "./UltraEventTriggers.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -232,6 +234,7 @@ interface CloudDispatchFence {
   readonly guardPreLaunch: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | CloudDispatchFenced, R>;
+  readonly confirmExecutor: Effect.Effect<void, CloudDispatchFenced>;
   readonly verifyBeforeCommit: Effect.Effect<void, CloudDispatchFenced>;
   readonly verifyInsideAdmissionTx: Effect.Effect<void, CloudDispatchFenced>;
 }
@@ -681,6 +684,7 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const cloud = yield* UltraBotCloud.UltraBotCloud;
+    const resources = yield* Effect.serviceOption(HostResources);
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
     const eventTriggerGuards = createEventTriggerGuardStore();
@@ -1493,7 +1497,7 @@ export const layer = Layer.effect(
       },
       slot?: DateTime.DateTime,
       cloudDispatch?: CloudDispatchFence,
-      eventPrompt?: string,
+      eventDetails?: string,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1555,7 +1559,10 @@ export const layer = Layer.effect(
         }
         const binding = active.botId ? yield* bots.load(active.botId) : undefined;
         // Cloud owns timing for cloud Bots; local timers never fire them.
-        if (trigger === "scheduled" && binding?.bot.cloudMode !== undefined) {
+        if (
+          (trigger === "scheduled" || trigger === "event") &&
+          binding?.bot.cloudMode !== undefined
+        ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
         if (trigger === "cloud_scheduled") {
@@ -1713,6 +1720,7 @@ export const layer = Layer.effect(
         // Final cloud dispatch fence at the last safe point before committing to execution.
         if (cloudDispatch !== undefined) {
           yield* cloudDispatch.verifyBeforeCommit;
+          yield* cloudDispatch.confirmExecutor;
         }
 
         if (webhook === undefined) {
@@ -1737,7 +1745,7 @@ export const layer = Layer.effect(
 
         yield* notifyChanged;
 
-        const prompt = webhook?.prompt ?? eventPrompt ?? active.prompt;
+        const prompt = webhook?.prompt ?? appendEventDetailsToPrompt(active.prompt, eventDetails);
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -3879,6 +3887,12 @@ export const layer = Layer.effect(
                   : Effect.fail(isScheduledTaskError(cause) ? cause : dedupeError(cause)),
               ),
             );
+          if (schedule.dedupe !== undefined && ingress._tag === "cloud") {
+            const confirmation = yield* Effect.result(ingress.fence.confirmExecutor);
+            if (Result.isFailure(confirmation)) {
+              return yield* releaseClaim({ _tag: "fenced" as const, fence: confirmation.failure });
+            }
+          }
           const deduped =
             schedule.dedupe === undefined
               ? "run"
@@ -4303,8 +4317,8 @@ export const layer = Layer.effect(
                 ORDER BY revision ASC, entity_type ASC, entity_id ASC, intent ASC
               `;
               const allBots = yield* bots.list();
-              const allRows = yield* sql<ScheduledTaskRow>`
-                SELECT
+              const allRows = yield* sql<ScheduledTaskRow & { pending_cloud_event: string | null }>`
+                SELECT pending_cloud_event,
                   task_id,
                   title,
                   prompt,
@@ -4647,6 +4661,9 @@ export const layer = Layer.effect(
           ): UltraBotCloud.CloudSyncRequest => ({
             environmentId: cloud.environmentId,
             timeZone,
+            ...(invalidBotReasons.size || invalidTaskReasons.size || deferredIntents
+              ? { partialInventory: true }
+              : {}),
             bots: validBots,
             triggers: currentTriggers,
             ...(deletedBotIds.length > 0 ? { deletedBotIds } : {}),
@@ -4851,10 +4868,15 @@ export const layer = Layer.effect(
         Effect.catch((cause) =>
           Ref.update(cloudRuntime, (state) => ({ ...state, lastSyncOk: false })).pipe(
             Effect.andThen(
-              Effect.logWarning("Ultra Bot cloud sync unavailable", {
-                operation: "sync",
-                status: UltraBotCloud.isUltraBotCloudError(cause) ? cause.status : undefined,
-              }),
+              Effect.logWarning(
+                UltraBotCloud.isUltraBotCloudError(cause) && cause.status === 400
+                  ? "Cloud Bot sync rejected. Check the control plane version and inventory."
+                  : "Ultra Bot cloud sync unavailable",
+                {
+                  operation: "sync",
+                  status: UltraBotCloud.isUltraBotCloudError(cause) ? cause.status : undefined,
+                },
+              ),
             ),
           ),
         ),
@@ -5011,7 +5033,13 @@ export const layer = Layer.effect(
 
         if (
           !taskChanged &&
-          ((dispatch.kind === "scheduled" && schedule.type === "webhook") ||
+          ((dispatch.kind === "scheduled" &&
+            (schedule.type === "webhook" || schedule.type === "event")) ||
+            (dispatch.kind === "event" &&
+              (schedule.type !== "event" ||
+                dispatch.event?.type !== schedule.event ||
+                (dispatch.event.type === "git.remote_ref.updated" &&
+                  dispatch.event.ref !== (schedule.ref ?? "HEAD")))) ||
             (dispatch.kind === "webhook" && schedule.type !== "webhook"))
         ) {
           return {
@@ -5155,69 +5183,72 @@ export const layer = Layer.effect(
             };
           });
 
-          const renewLeaseNow = renewPermit.withPermits(1)(
-            Effect.gen(function* () {
-              const local = yield* checkLeaseLocally;
-              if (!local.valid) return false;
-              const renewStartedAtServerMs = local.serverNowMs;
-              const renewResult = yield* Effect.raceFirst(
-                Effect.result(
-                  cloud.renew({
+          const renewLease = (commit: boolean) =>
+            renewPermit.withPermits(1)(
+              Effect.gen(function* () {
+                const local = yield* checkLeaseLocally;
+                if (!local.valid) return false;
+                const renewStartedAtServerMs = local.serverNowMs;
+                const renewResult = yield* Effect.raceFirst(
+                  Effect.result(
+                    cloud.renew({
+                      ...(commit ? { commit: true } : {}),
+                      dispatchId: dispatch.dispatchId,
+                      leaseToken: dispatch.leaseToken,
+                      leaseMs: cloud.leaseMs,
+                    }),
+                  ),
+                  Effect.sleep(Duration.millis(Math.max(1, local.remainingMs))).pipe(
+                    Effect.as("expired" as const),
+                  ),
+                );
+                if (renewResult === "expired") {
+                  yield* Effect.logWarning("Cloud dispatch lease expired while renewing", {
                     dispatchId: dispatch.dispatchId,
-                    leaseToken: dispatch.leaseToken,
-                    leaseMs: cloud.leaseMs,
-                  }),
-                ),
-                Effect.sleep(Duration.millis(Math.max(1, local.remainingMs))).pipe(
-                  Effect.as("expired" as const),
-                ),
-              );
-              if (renewResult === "expired") {
-                yield* Effect.logWarning("Cloud dispatch lease expired while renewing", {
+                    taskId: dispatch.taskId,
+                  });
+                  yield* markLeaseLost("Cloud dispatch lease expired.");
+                  return false;
+                }
+                if (Result.isSuccess(renewResult)) {
+                  const renewedExpiresAt = renewStartedAtServerMs + cloud.leaseMs;
+                  yield* Ref.update(leaseStateRef, (state) =>
+                    state.lost
+                      ? state
+                      : {
+                          ...state,
+                          expiresAtServerMs: renewedExpiresAt,
+                          consecutiveRenewFailures: 0,
+                        },
+                  );
+                  return !(yield* Ref.get(leaseStateRef)).lost;
+                }
+                const cause = renewResult.failure;
+                yield* Effect.logWarning("Cloud dispatch lease renewal failed", {
                   dispatchId: dispatch.dispatchId,
                   taskId: dispatch.taskId,
+                  status: cause.status,
                 });
-                yield* markLeaseLost("Cloud dispatch lease expired.");
+                const afterNowMs = yield* estimatedServerNowMs();
+                if (UltraBotCloud.isAuthoritativeLeaseRejection(cause)) {
+                  yield* markLeaseLost("Cloud dispatch lease rejected by Worker.");
+                } else if (afterNowMs >= local.state.expiresAtServerMs) {
+                  yield* markLeaseLost("Cloud dispatch lease expired during renewal.");
+                } else {
+                  yield* Ref.update(leaseStateRef, (state) =>
+                    state.lost
+                      ? state
+                      : {
+                          ...state,
+                          consecutiveRenewFailures: state.consecutiveRenewFailures + 1,
+                        },
+                  );
+                }
                 return false;
-              }
-              if (Result.isSuccess(renewResult)) {
-                const renewedExpiresAt = renewStartedAtServerMs + cloud.leaseMs;
-                yield* Ref.update(leaseStateRef, (state) =>
-                  state.lost
-                    ? state
-                    : {
-                        ...state,
-                        expiresAtServerMs: renewedExpiresAt,
-                        consecutiveRenewFailures: 0,
-                      },
-                );
-                return !(yield* Ref.get(leaseStateRef)).lost;
-              }
-              const cause = renewResult.failure;
-              yield* Effect.logWarning("Cloud dispatch lease renewal failed", {
-                dispatchId: dispatch.dispatchId,
-                taskId: dispatch.taskId,
-                status: cause.status,
-              });
-              const afterNowMs = yield* estimatedServerNowMs();
-              if (UltraBotCloud.isAuthoritativeLeaseRejection(cause)) {
-                yield* markLeaseLost("Cloud dispatch lease rejected by Worker.");
-              } else if (afterNowMs >= local.state.expiresAtServerMs) {
-                yield* markLeaseLost("Cloud dispatch lease expired during renewal.");
-              } else {
-                yield* Ref.update(leaseStateRef, (state) =>
-                  state.lost
-                    ? state
-                    : {
-                        ...state,
-                        consecutiveRenewFailures: state.consecutiveRenewFailures + 1,
-                      },
-                );
-              }
-              return false;
-            }),
-          );
+              }),
+            );
 
+          const renewLeaseNow = renewLease(false);
           const ensureLeaseValidForAck = Effect.gen(function* () {
             const local = yield* checkLeaseLocally;
             if (!local.valid) return false;
@@ -5263,7 +5294,22 @@ export const layer = Layer.effect(
               });
               return;
             }
-            yield* cloud.ack(ackPayload).pipe(Effect.ignore);
+            const first = yield* Effect.result(cloud.ack(ackPayload));
+            if (
+              Result.isSuccess(first) ||
+              UltraBotCloud.isAuthoritativeLeaseRejection(first.failure)
+            )
+              return;
+            if (yield* ensureLeaseValidForAck) {
+              yield* cloud.ack(ackPayload).pipe(
+                Effect.catch((cause) =>
+                  Effect.logWarning("Cloud Bot acknowledgement failed after retry", {
+                    dispatchId: dispatch.dispatchId,
+                    status: cause.status,
+                  }),
+                ),
+              );
+            }
           });
 
           const handleFencedDispatch = Effect.fnUntraced(function* (fence: CloudDispatchFenced) {
@@ -5391,6 +5437,7 @@ export const layer = Layer.effect(
             }
           });
 
+          let committed = false;
           const cloudDispatchFence: CloudDispatchFence = {
             dispatchId: dispatch.dispatchId,
             guardPreLaunch: <A, E, R>(
@@ -5404,6 +5451,19 @@ export const layer = Layer.effect(
                   ),
                 ),
               ),
+            confirmExecutor: Effect.gen(function* () {
+              // A retry after a lost ACK must reach the host that owns the durable message receipt.
+              if (ctx.polledCloudMode === "any" && !committed) {
+                if (!(yield* renewLease(true))) {
+                  return yield* new CloudDispatchFenced({
+                    kind: "lease_lost",
+                    reason: "Could not confirm the executing host.",
+                  });
+                }
+                committed = true;
+              }
+              yield* ensureCurrentLease;
+            }),
             verifyBeforeCommit: Effect.gen(function* () {
               const lease = yield* checkLeaseLocally;
               if (!lease.valid) {
@@ -5483,11 +5543,20 @@ export const layer = Layer.effect(
             }),
           };
 
-          if (dispatch.kind === "scheduled") {
+          if (dispatch.kind === "scheduled" || dispatch.kind === "event") {
             if (!(yield* validateAndRenewLease)) return;
             const runExit = yield* Effect.exit(
               withLeaseHeartbeat(
-                runTask(task, "cloud_scheduled", undefined, undefined, cloudDispatchFence),
+                runTask(
+                  task,
+                  "cloud_scheduled",
+                  undefined,
+                  undefined,
+                  cloudDispatchFence,
+                  dispatch.kind === "event" && dispatch.event
+                    ? formatEventDetails(dispatch.event)
+                    : undefined,
+                ),
               ),
             );
             if (Exit.isFailure(runExit)) {
@@ -5707,6 +5776,7 @@ export const layer = Layer.effect(
         },
       );
 
+      let nextReportIndex = 0;
       const runCloudTick = Effect.fn("ScheduledTaskService.runCloudTick", {
         attributes: routineSpan,
       })(function* () {
@@ -5827,24 +5897,74 @@ export const layer = Layer.effect(
         }
         if (eligibleTaskIds.length === 0) return;
 
+        const reports: Array<{ raw: string; report: UltraBotCloud.CloudEventReport }> = [];
+        // Rotate through the inventory so deferred observations cannot starve later triggers.
+        const rows = afterSnapshot.allRows;
+        for (let offset = 0; offset < rows.length; offset++) {
+          const index = (nextReportIndex + offset) % rows.length;
+          const row = rows[index]!;
+          if (
+            !row.pending_cloud_event ||
+            !row.bot_id ||
+            !polledTaskSnapshots.has(row.task_id) ||
+            row.last_run_error === CLOUD_SYNC_REJECTED_ERROR ||
+            row.last_run_error?.startsWith(CLOUD_SYNC_SKIPPED_PREFIX)
+          )
+            continue;
+          const pending = UltraBotCloud.decodePendingEvent(row.pending_cloud_event);
+          if (Option.isNone(pending) || nowMs - pending.value.observedAt > 86_400_000) {
+            yield* sql`UPDATE scheduled_tasks SET pending_cloud_event = NULL
+              WHERE task_id = ${row.task_id} AND pending_cloud_event = ${row.pending_cloud_event}`.pipe(
+              Effect.ignore,
+            );
+            continue;
+          }
+          reports.push({
+            raw: row.pending_cloud_event,
+            report: { taskId: row.task_id, botId: row.bot_id, event: pending.value.event },
+          });
+          if (reports.length === 32) {
+            nextReportIndex = index + 1;
+            break;
+          }
+        }
+        const pressure = Option.isSome(resources) ? yield* resources.value.readPressure : undefined;
         const polled = yield* cloud
           .poll({
             environmentId: cloud.environmentId,
             timeZone: pollTimeZone,
             eligibleBotIds: [...eligibleBotSet],
+            ...(pressure &&
+            [pressure.cpu, pressure.memory, pressure.io, pressure.disk].some(
+              (level) => level !== "none",
+            )
+              ? { underPressure: true }
+              : {}),
+            eventReports: reports.map(({ report }) => report),
             eligibleTaskIds,
             maxClaims: 1,
             leaseMs: cloud.leaseMs,
           })
           .pipe(
             Effect.catch((cause) =>
-              Effect.logWarning("Ultra Bot cloud poll unavailable", {
-                operation: "poll",
-                status: cause.status,
-              }).pipe(Effect.as(null)),
+              Effect.logWarning(
+                cause.status === 400
+                  ? "Cloud Bot poll rejected. Check the control plane version."
+                  : "Ultra Bot cloud poll unavailable",
+                {
+                  operation: "poll",
+                  status: cause.status,
+                },
+              ).pipe(Effect.as(null)),
             ),
           );
-        if (polled === null || polled.dispatches.length === 0) return;
+        if (polled === null) return;
+        for (const [index, { raw, report }] of reports.entries()) {
+          if (polled.deferredReports?.includes(index)) continue;
+          yield* sql`UPDATE scheduled_tasks SET pending_cloud_event = NULL
+            WHERE task_id = ${report.taskId} AND pending_cloud_event = ${raw}`.pipe(Effect.ignore);
+        }
+        if (polled.dispatches.length === 0) return;
 
         const pollReceivedAtMs = DateTime.toEpochMillis(yield* localNow);
         yield* Effect.forEach(
@@ -6115,6 +6235,34 @@ export const layer = Layer.effect(
         if (dispatch.ref !== undefined && (task.schedule.ref ?? "HEAD") !== dispatch.ref) {
           continue;
         }
+        if (task.botId !== undefined) {
+          const binding = yield* bots.load(task.botId).pipe(Effect.orElseSucceed(() => null));
+          if (!binding?.bot.enabled) {
+            skipped += 1;
+            continue;
+          }
+          if (binding.bot.cloudMode !== undefined) {
+            if (!cloud || !dispatch.observation) {
+              skipped += 1;
+              continue;
+            }
+            // Persist only the latest observation while offline. A poll may finish after a newer event arrives.
+            const pending = UltraBotCloud.encodePendingEvent({
+              event: dispatch.observation,
+              observedAt: nowMs,
+            });
+            const updated = yield* sql`UPDATE scheduled_tasks SET pending_cloud_event = ${pending}
+              WHERE task_id = ${task.id} AND bot_id = ${task.botId} AND created_at = ${task.createdAt}
+                AND updated_at = ${task.updatedAt} AND enabled = 1 AND EXISTS (
+                  SELECT 1 FROM ultra_bots WHERE id = ${task.botId}
+                  AND json_extract(definition, '$.enabled') = 1
+                  AND json_extract(definition, '$.cloudMode') = ${binding.bot.cloudMode}
+                ) RETURNING task_id`.pipe(Effect.orElseSucceed(() => []));
+            if (updated.length) triggered += 1;
+            else skipped += 1;
+            continue;
+          }
+        }
         const decision = eventTriggerGuards.check({
           taskId: task.id,
           schedule: task.schedule,
@@ -6134,8 +6282,7 @@ export const layer = Layer.effect(
         const delaySeconds = task.schedule.delaySeconds ?? 0;
         if (delaySeconds <= 0) {
           runningEventTaskIds.add(task.id);
-          const prompt = appendEventDetailsToPrompt(task.prompt, dispatch.details);
-          yield* runTask(task, "event", undefined, undefined, undefined, prompt).pipe(
+          yield* runTask(task, "event", undefined, undefined, undefined, dispatch.details).pipe(
             Effect.catchCause(() => Effect.void),
             Effect.ensuring(
               Effect.sync(() => {
@@ -6174,8 +6321,7 @@ export const layer = Layer.effect(
           const fireNowMs = DateTime.toEpochMillis(yield* localNow);
           eventTriggerGuards.recordDispatched(delayedTaskId, dispatch.episodeKey, fireNowMs);
           runningEventTaskIds.add(delayedTaskId);
-          const prompt = appendEventDetailsToPrompt(latest.prompt, dispatch.details);
-          yield* runTask(latest, "event", undefined, undefined, undefined, prompt).pipe(
+          yield* runTask(latest, "event", undefined, undefined, undefined, dispatch.details).pipe(
             Effect.catchCause(() => Effect.void),
             Effect.ensuring(
               Effect.sync(() => {

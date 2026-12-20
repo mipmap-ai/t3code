@@ -165,6 +165,20 @@ class UltraIosTestFlightTests(unittest.TestCase):
             },
         )
 
+    def test_automatic_signing_can_include_notifications_without_a_local_profile(self) -> None:
+        config = ios.UltraIosTestFlightConfig(
+            team_id="AB12CD34EF", enable_notification_extension=True,
+        )
+        self.assertEqual(config.prebuild_env({})["ULTRA_IOS_NOTIFICATION_EXTENSION"], "1")
+        self.assertEqual(config.target_requirements()[-1].bundle_id, "ai.mipmap.ultra.notifications")
+        self.assertEqual(config.target_profiles(), {})
+        self.assertNotIn("provisioningProfiles", config.build_export_options())
+        self.assertIn("ULTRA_CODE_SIGN_STYLE_UltraNotifications = Automatic", ios.render_archive_xcconfig(config))
+        with self.assertRaisesRegex(ios.IosTestFlightError, "notification service profile"):
+            ios.UltraIosTestFlightConfig(
+                signing_style="manual", enable_notification_extension=True,
+            ).validate()
+
     def test_notification_extension_has_independent_profile_and_entry_point(self) -> None:
         config = ios.UltraIosTestFlightConfig(
             team_id="AB12CD34EF",
