@@ -98,6 +98,11 @@ class UltraIosTestFlightConfig:
     widget_profile: str | None = None
     sharing_profile: str | None = None
     notification_profile: str | None = None
+    enable_notification_extension: bool = False
+
+    @property
+    def includes_notifications(self) -> bool:
+        return bool(self.notification_profile) or self.enable_notification_extension
 
     @property
     def notification_bundle_id(self) -> str:
@@ -155,6 +160,8 @@ class UltraIosTestFlightConfig:
         ):
             raise IosTestFlightError("Invalid notification service provisioning profile name.")
         if self.signing_style == "manual":
+            if self.enable_notification_extension and not self.notification_profile:
+                raise IosTestFlightError("Manual signing requires a notification service profile.")
             profiles = (
                 ("main_profile", self.main_profile),
                 ("widget_profile", self.widget_profile),
@@ -233,7 +240,7 @@ class UltraIosTestFlightConfig:
             ),
         )
 
-        if self.notification_profile:
+        if self.includes_notifications:
             targets += (
                 TargetRequirement(
                     target_name=NOTIFICATION_TARGET,
@@ -253,7 +260,7 @@ class UltraIosTestFlightConfig:
             "APP_VARIANT": "production",
             "ULTRA_IOS_TESTFLIGHT": "1",
             "EXPO_PUBLIC_ULTRA_IOS": "1",
-            "ULTRA_IOS_NOTIFICATION_EXTENSION": "1" if self.notification_profile else "0",
+            "ULTRA_IOS_NOTIFICATION_EXTENSION": "1" if self.includes_notifications else "0",
             "ULTRA_IOS_BUNDLE_ID": self.bundle_id,
             "EXPO_NO_GIT_STATUS": "1",
             "ULTRA_IOS_APPLE_SIGN_IN": "1" if self.apple_sign_in else "0",
@@ -600,7 +607,7 @@ def audit_generated_ios_project(
         pbxproj_path,
     ]
     notification_dir = ios_dir / NOTIFICATION_TARGET
-    if config.notification_profile:
+    if config.includes_notifications:
         required_files.extend(
             [notification_dir / "Info.plist", notification_dir / "NotificationService.swift"]
         )
@@ -758,7 +765,7 @@ def audit_generated_ios_project(
         "ExpoWidgetsTarget": widget_info,
         "expo-sharing-extension": share_info,
     }
-    if config.notification_profile:
+    if config.includes_notifications:
         info = _load_plist(notification_dir / "Info.plist")
         target_info_map[NOTIFICATION_TARGET] = info
         if info.get("NSExtension") != {
@@ -840,7 +847,7 @@ def build_plan(
             "bundleId": config.bundle_id,
             "widgetBundleId": config.widget_bundle_id,
             "sharingBundleId": config.sharing_bundle_id,
-            "notificationBundleId": config.notification_bundle_id if config.notification_profile else None,
+            "notificationBundleId": config.notification_bundle_id if config.includes_notifications else None,
             "appGroupId": config.app_group_id,
             "urlScheme": config.url_scheme,
             "deploymentTarget": ULTRA_IOS_DEPLOYMENT_TARGET,
