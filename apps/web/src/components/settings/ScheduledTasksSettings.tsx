@@ -158,7 +158,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { browserBotMutationStore } from "../../state/botMutationStore";
+import { browserBotMutationStore, TRIGGER_ROW_ACTION } from "../../state/botMutationStore";
 import { editorTriggerOutcomes, planTriggerRowAction } from "./botEditorTriggers.logic";
 import { useBotMutationRunner } from "./bots/useBotMutations";
 import { useSearchableSetting } from "./settingsSearch";
@@ -922,15 +922,19 @@ export function ScheduledTaskRow({
     const store = browserBotMutationStore();
     const { planId } = planned.plan;
     try {
-      await store.begin(startBotMutationProgress(planned.plan), planned.credentials);
+      await store.begin(
+        startBotMutationProgress(planned.plan),
+        planned.credentials,
+        TRIGGER_ROW_ACTION,
+      );
     } catch {
       showError(gt`Progress could not be saved on this device, so nothing was sent.`);
       return true;
     }
     const destinations = bot?.destination ? [bot.destination] : [];
     const progress = await runMutation(planId, destinations);
-    const outcome =
-      progress === null ? undefined : editorTriggerOutcomes(progress, destinations)[0];
+    if (progress === null) return true;
+    const outcome = editorTriggerOutcomes(progress, destinations)[0];
     if (outcome !== undefined && outcome.kind !== "failed") return true;
     if (outcome?.kind === "failed" && outcome.failure !== "unconfirmed") {
       // Nothing was written; the row already shows the host's current trigger.

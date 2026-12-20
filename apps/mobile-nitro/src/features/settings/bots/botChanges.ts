@@ -336,7 +336,10 @@ export async function submitBotChange(input: {
     return { kind: "storage", change: null };
   }
   for (const older of superseded) setCredentials(older.planId, null);
-  return run(change, input.destinations);
+  // Removing a connection during the first write may have pruned this plan.
+  const latest = appAtomRegistry.get(changesAtom).get(planId);
+  if (!latest) return { kind: "busy" };
+  return run(latest, input.destinations);
 }
 
 /** Resends only unresolved steps, with their own operations, against the destinations known now. */

@@ -24,7 +24,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createBotMutationStore, withoutEnvironment } from "../../../state/botMutationStore";
+import {
+  createBotMutationStore,
+  TRIGGER_ROW_ACTION,
+  withoutEnvironment,
+} from "../../../state/botMutationStore";
 import {
   applyTriggerEdit,
   buildCreateRequest,
@@ -414,6 +418,30 @@ describe("correcting after the created Bot changed", () => {
 });
 
 describe("store persistence", () => {
+  it("keeps the first row action in the row and exposes a lost reply for recovery", async () => {
+    const storage = memoryStorage();
+    const { planned } = plannedCreate(draftOf([hostWith(envA)]));
+    const store = createBotMutationStore(storage);
+    const { planId } = planned.plan;
+    await store.begin(startBotMutationProgress(planned.plan), new Map(), TRIGGER_ROW_ACTION);
+    const visible = () => store.getSnapshot().get(planId)?.context !== TRIGGER_ROW_ACTION;
+    expect(visible()).toBe(false);
+    const during: boolean[] = [];
+    await store.run(planId, {
+      destinations: [ready(envA)],
+      send: async () => {
+        during.push(visible());
+        throw new Error("lost reply");
+      },
+    });
+    expect(during).toEqual([false]);
+    expect(store.getSnapshot().has(planId)).toBe(true);
+    expect(visible()).toBe(true);
+    const restarted = createBotMutationStore(storage);
+    await restarted.load();
+    expect(restarted.getSnapshot().get(planId)?.recovered).toBe(true);
+  });
+
   it("recovers plans after a restart, drops invalid records and never stores credentials", async () => {
     const storage = memoryStorage();
     const signed = intervalTrigger("hook", {

@@ -32,6 +32,9 @@ export function webBotMutationStorage(storage: Storage): BotMutationStorage {
   };
 }
 
+// A trigger row owns its first attempt. Only unresolved work needs a recovery panel.
+export const TRIGGER_ROW_ACTION = Symbol("trigger row action");
+
 export interface BotMutationEntry {
   readonly progress: BotMutationProgress;
   /** In memory only; re-entered per destination after a restart. */
@@ -189,7 +192,13 @@ export function createBotMutationStore(storage: BotMutationStorage) {
       update(planId, () => null);
       return progress;
     }
-    update(planId, (value) => ({ ...value, progress, running: false, saveFailed }));
+    update(planId, (value) => ({
+      ...value,
+      progress,
+      running: false,
+      saveFailed,
+      context: value.context === TRIGGER_ROW_ACTION ? undefined : value.context,
+    }));
     return progress;
   };
 

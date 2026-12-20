@@ -18,7 +18,11 @@ import { useEffect, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
 import { useBotFleet } from "../../state/botFleet";
-import { browserBotMutationStore, useBotMutationEntries } from "../../state/botMutationStore";
+import {
+  browserBotMutationStore,
+  TRIGGER_ROW_ACTION,
+  useBotMutationEntries,
+} from "../../state/botMutationStore";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironment, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryList } from "../../state/query";
@@ -748,6 +752,7 @@ export function BotsSettings(target: {
   const recoveryList = [...mutationEntries.values()]
     .filter(
       (entry) =>
+        entry.context !== TRIGGER_ROW_ACTION &&
         !(
           showCreate &&
           (entry.progress.plan.planId === createSession?.planId ||

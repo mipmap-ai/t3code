@@ -253,6 +253,7 @@ export function BotNewReviewScreen() {
                 hostTimeZone: context?.timeZone,
                 resolve: m,
               });
+              const pausedPreview = !draft.enabled && copy.slots.length > 0;
               return (
                 <View
                   key={trigger.id}
@@ -269,12 +270,10 @@ export function BotNewReviewScreen() {
                   </Text>
                   <Text
                     fontSize={14}
-                    color={botChangeToneColor(theme, copy.tone)}
+                    color={botChangeToneColor(theme, pausedPreview ? "muted" : copy.tone)}
                     numberOfLines={0}
                   >
-                    {!draft.enabled && copy.slots.length > 0
-                      ? m(msg("Paused · estimated times if enabled now"))
-                      : copy.state}
+                    {pausedPreview ? m(msg("Paused · estimated times if enabled now")) : copy.state}
                   </Text>
                   {copy.slots.length > 0 ? (
                     <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
