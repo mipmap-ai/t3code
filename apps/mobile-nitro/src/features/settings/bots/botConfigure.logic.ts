@@ -60,15 +60,46 @@ export const hasBotConfigurationEdits = (draft: BotConfigurationDraft) =>
   Object.keys(draft.edits).length > 0;
 
 /**
- * Changes which installations the draft edits. Refused once a field is staged, so a staged edit can
- * never move to destinations the user did not pick it for, and never empties the selection.
+ * Enabled saved environments in every Settings scope, with their labels. The scope guard reads
+ * their catalogs for link membership and names hidden hosts with these labels, never their values.
+ */
+export function enabledBotEnvironments(
+  presentations: ReadonlyMap<
+    EnvironmentId,
+    { readonly entry: { readonly enabled: boolean; readonly target: { readonly label: string } } }
+  >,
+): ReadonlyMap<EnvironmentId, string> {
+  return new Map(
+    [...presentations]
+      .filter(([, presentation]) => presentation.entry.enabled)
+      .map(([environmentId, presentation]) => [environmentId, presentation.entry.target.label]),
+  );
+}
+
+/** Selected installations this view cannot write: gone, hidden by the Settings scope, or blocked. */
+export function unavailableBotSelection(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): string[] {
+  const editable = new Set(hosts.filter(canEditBotHost).map(botHostKey));
+  return draft.selected.filter((key) => !editable.has(key));
+}
+
+/**
+ * Changes which installations the draft edits. Once a field is staged the only change allowed is
+ * dropping an unavailable installation, which keeps the edits and their base; a staged edit never
+ * moves to destinations the user did not pick it for, and the selection never empties.
  */
 export function toggleBotSelection(
   draft: BotConfigurationDraft,
   hosts: readonly BotConfigurationHost[],
   key: string,
 ): BotConfigurationDraft | null {
-  if (hasBotConfigurationEdits(draft)) return null;
+  if (hasBotConfigurationEdits(draft)) {
+    if (!unavailableBotSelection(draft, hosts).includes(key) || draft.selected.length === 1)
+      return null;
+    return { ...draft, selected: draft.selected.filter((entry) => entry !== key) };
+  }
   const host = hosts.find((candidate) => botHostKey(candidate) === key);
   const selected = draft.selected.includes(key)
     ? draft.selected.filter((entry) => entry !== key)
@@ -83,14 +114,22 @@ export function toggleBotSelection(
   );
 }
 
-/** Keeps the staged edits but restarts from what each host holds now, for a fresh review. */
+/**
+ * Keeps the staged edits and every reviewed destination but restarts from what each host holds
+ * now, for a fresh review. A destination that vanished, left the view or lost permission stays
+ * selected, with its old base, so the review blocks on it until the user drops it.
+ */
 export function rebaseBotConfigurationDraft(
   draft: BotConfigurationDraft,
   hosts: readonly BotConfigurationHost[],
 ): BotConfigurationDraft {
-  const editable = new Set(hosts.filter(canEditBotHost).map(botHostKey));
-  const selected = draft.selected.filter((key) => editable.has(key));
-  return { ...createBotConfigurationDraft(hosts, selected), edits: draft.edits };
+  const fresh = createBotConfigurationDraft(hosts, draft.selected);
+  const base = new Map(fresh.base);
+  for (const key of draft.selected) {
+    const old = draft.base.get(key);
+    if (!base.has(key) && old !== undefined) base.set(key, old);
+  }
+  return { ...fresh, base, edits: draft.edits };
 }
 
 export type BotLinkState = "linked" | "partial" | "independent";
@@ -294,6 +333,20 @@ export function isBotReviewOutdated(
   hosts: readonly BotConfigurationHost[],
 ): boolean {
   return botReviewSignature(reviewBotConfiguration(draft, hosts, PREVIEW_IDS)) !== frozen.signature;
+}
+
+/**
+ * Reviewed installations a save would still write that `hosts` no longer shows, because the
+ * Settings scope narrowed or the Bot is gone. Nothing is sent until they are back in view.
+ */
+export function unseenBotReviewHosts(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress | null,
+  hosts: readonly BotConfigurationHost[],
+): string[] {
+  const visible = new Set(hosts.map(botHostKey));
+  const applied = new Set(progress?.applied ?? []);
+  return review.hosts.map(({ key }) => key).filter((key) => !applied.has(key) && !visible.has(key));
 }
 
 export type BotHostSaveState =

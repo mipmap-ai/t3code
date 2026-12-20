@@ -25,6 +25,7 @@ import {
   freezeBotReview,
   isBotReviewOutdated,
   rebaseBotConfigurationDraft,
+  unseenBotReviewHosts,
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds } from "./BotConfigureParts.tsx";
 import {
@@ -84,6 +85,8 @@ export function BotConfigureReviewScreen() {
   const review = frozen.review;
   const outdated = progress === null && !saving && isBotReviewOutdated(frozen, draft, hosts);
   const hidden = scopeIssues(draft);
+  // The Settings scope narrowed or the Bot went away after review; its writes wait until it is back.
+  const unseen = unseenBotReviewHosts(review, progress, hosts);
   const states = progress === null ? null : botSaveStates(review, progress);
   const needsReview = (progress?.needsReview.length ?? 0) > 0;
   // Values or links moved since editing began; only a fresh plan from current values can be sent.
@@ -98,7 +101,12 @@ export function BotConfigureReviewScreen() {
     ),
   );
   const canSend =
-    review.ready && review.hosts.length > 0 && !outdated && hidden.length === 0 && !saving;
+    review.ready &&
+    review.hosts.length > 0 &&
+    !outdated &&
+    hidden.length === 0 &&
+    unseen.length === 0 &&
+    !saving;
 
   const save = async () => {
     const outcome = await runBotConfigureSave(
@@ -159,6 +167,13 @@ export function BotConfigureReviewScreen() {
           {botScopeIssueText(issue, labelOfEnvironment, m)}
         </Note>
       ))}
+      {unseen.length > 0 ? (
+        <Note tone="danger">
+          {m(
+            msg`${{ hosts: list(unseen.map(labelOf)) }} is not in this view, so nothing is sent. Show it in Settings to save, or review again and remove it from this edit.`,
+          )}
+        </Note>
+      ) : null}
       {outdated ? (
         <Note tone="danger">
           {m(
@@ -241,7 +256,7 @@ export function BotConfigureReviewScreen() {
 
       <GroupedSection>
         <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>
-          {needsReview || drifted ? (
+          {needsReview || drifted || (progress !== null && unseen.length > 0) ? (
             <Button
               label={m(msg("Review again"))}
               tone="primary"

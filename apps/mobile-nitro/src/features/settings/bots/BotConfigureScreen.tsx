@@ -27,6 +27,7 @@ import {
   hasBotConfigurationEdits,
   initialBotSelection,
   toggleBotSelection,
+  unavailableBotSelection,
 } from "./botConfigure.logic.ts";
 import { BotValueRow, botConfigureIds, botHostBlockText } from "./BotConfigureParts.tsx";
 import {
@@ -75,6 +76,10 @@ export function BotConfigureScreen() {
       failure: null,
     });
   const selectedHosts = hosts.filter((host) => draft.selected.includes(botHostKey(host)));
+  const visibleKeys = new Set(hosts.map(botHostKey));
+  // Kept selected after a review so it blocks until the user drops it or brings it back in view.
+  const outOfView = draft.selected.filter((key) => !visibleKeys.has(key));
+  const unavailable = edited ? unavailableBotSelection(draft, hosts) : [];
   const firstSelected = selectedHosts[0];
   const preview = edited ? reviewBotConfiguration(draft, hosts, PREVIEW_IDS) : null;
   const affected = preview?.hosts.length ?? 0;
@@ -127,11 +132,17 @@ export function BotConfigureScreen() {
 
       <GroupedSection
         title={m(
-          msg`Editing ${{ selected: selectedHosts.length }} of ${{ total: hosts.length }} environments`,
+          msg`Editing ${{ selected: draft.selected.length }} of ${{ total: hosts.length + outOfView.length }} environments`,
         )}
-        {...(edited
-          ? { footer: m(msg("Review or discard your changes before changing environments.")) }
-          : {})}
+        {...(unavailable.length > 0
+          ? {
+              footer: m(
+                msg`${{ hosts: list(unavailable.map(labelOf)) }} cannot be saved from here. Show it in Settings, reconnect it, or remove it from this edit.`,
+              ),
+            }
+          : edited
+            ? { footer: m(msg("Review or discard your changes before changing environments.")) }
+            : {})}
       >
         {hosts.map((host) => {
           const key = botHostKey(host);
@@ -150,6 +161,21 @@ export function BotConfigureScreen() {
                   <View layout={{ width: 17 }} />
                 )
               }
+              disabled={saveStarted || toggled === null}
+              onPress={() => {
+                if (toggled !== null) persist(toggled);
+              }}
+            />
+          );
+        })}
+        {outOfView.map((key) => {
+          const toggled = toggleBotSelection(draft, hosts, key);
+          return (
+            <GroupedRow
+              key={key}
+              title={labelOf(key)}
+              subtitle={m(msg("Not in this view, or this Bot was removed"))}
+              accessory={<Icon name="checkmark" size={17} color={theme.primaryText} />}
               disabled={saveStarted || toggled === null}
               onPress={() => {
                 if (toggled !== null) persist(toggled);

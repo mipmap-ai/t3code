@@ -18,8 +18,10 @@ import { useMemo } from "react";
 import { msg } from "gt-i18n";
 
 import { useLocale, useMessages } from "../../../i18n/messages.ts";
+import { environmentPresentations } from "../../../state/environments.ts";
 import { serverEnvironment } from "../../../state/server.ts";
-import { environmentLabelLookup, loadingBotFleetHosts } from "./botFleetPresentation.logic.ts";
+import { enabledBotEnvironments } from "./botConfigure.logic.ts";
+import { loadingBotFleetHosts } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
 
 const scopeCatalogs = createBotConfigurationScopeAtom(serverEnvironment);
@@ -48,14 +50,18 @@ function providerModel(
 }
 
 /**
- * One logical Bot's installations as configuration hosts. It reads every enabled environment, not
- * the Settings scope, so a linked installation filtered out of view still guards the edit.
+ * One logical Bot's installations in the Settings scope (environments and project) as configuration
+ * hosts: the only installations Configure shows, reviews or writes. Link membership is checked
+ * against every enabled environment's catalog, so a linked installation the scope hides still
+ * blocks the edit; only its host's label is shown, never its values.
  */
 export function useBotConfiguration(logicalBotId: string) {
   const locale = useLocale();
   const m = useMessages();
   const onOff = (value: boolean) => (value ? m(msg("On")) : m(msg("Off")));
-  const { environments, view, rows } = useBotFleet({ scoped: false });
+  const { view, rows } = useBotFleet();
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const enabled = useMemo(() => enabledBotEnvironments(presentations), [presentations]);
   const loading = loadingBotFleetHosts(view);
   const row = rows.find((entry) => entry.logicalBotId === logicalBotId);
   const installationIds = (row?.health.installations ?? [])
@@ -63,22 +69,21 @@ export function useBotConfiguration(logicalBotId: string) {
     .toSorted()
     .join("\n");
   const providers = useAtomValue(providersByHost(installationIds));
-  const catalogs = useAtomValue(
-    scopeCatalogs(botConfigurationScopeKey(environments.map((entry) => entry.environmentId))),
-  );
+  const catalogs = useAtomValue(scopeCatalogs(botConfigurationScopeKey(enabled.keys())));
+  const labelOfEnvironment = (environmentId: EnvironmentId) =>
+    enabled.get(environmentId) ?? environmentId;
   const hosts = useMemo(
     () =>
       row === undefined
         ? []
         : botConfigurationHosts(row.health, view.hosts, providers).toSorted((left, right) =>
-            environmentLabelLookup(environments)(left.environmentId).localeCompare(
-              environmentLabelLookup(environments)(right.environmentId),
+            (enabled.get(left.environmentId) ?? left.environmentId).localeCompare(
+              enabled.get(right.environmentId) ?? right.environmentId,
               locale,
             ),
           ),
-    [row, view.hosts, providers, environments, locale],
+    [row, view.hosts, providers, enabled, locale],
   );
-  const labelOfEnvironment = environmentLabelLookup(environments);
   const labelOf = (key: string) => {
     const host = hosts.find((candidate) => botHostKey(candidate) === key);
     return labelOfEnvironment(host?.environmentId ?? (key.split("\0")[0] as EnvironmentId));
@@ -124,7 +129,6 @@ export function useBotConfiguration(logicalBotId: string) {
   return {
     row,
     hosts,
-    environments,
     loading,
     labelOf,
     labelOfEnvironment,

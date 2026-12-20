@@ -102,7 +102,8 @@ export function BotConfigureFieldScreen() {
   const warnings = impact?.issues.filter((issue) => !BLOCKING.has(issue.kind)) ?? [];
   const hidden =
     input === null ? [] : scopeIssues({ ...draft, edits: { [field]: { value, scope } } });
-  const canStage = !locked && impact !== null && impact.changes && blocking.length === 0;
+  const canStage =
+    !locked && impact !== null && impact.changes && blocking.length === 0 && hidden.length === 0;
   const selectedNames = list(selected.map(labelOf));
   const outsideNames = list(summary.outsideLinked.map(labelOf));
   const targets = botFieldTargets(hosts, selected, field, scope);

@@ -9,7 +9,12 @@ import {
 import type { BotConfigPatchResult } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
-import { hasBotConfigurationEdits, type FrozenBotReview } from "./botConfigure.logic.ts";
+import {
+  hasBotConfigurationEdits,
+  isBotReviewOutdated,
+  unseenBotReviewHosts,
+  type FrozenBotReview,
+} from "./botConfigure.logic.ts";
 
 /**
  * One logical Bot's multi-host edit. It outlives its screens so back, rotation, tab changes and a
@@ -75,8 +80,9 @@ export type BotConfigureSend = (patch: BotConfigurationPatch) => Promise<BotConf
 
 /**
  * Sends the frozen review, or resumes it with the previous progress on retry. One save at a time:
- * a second call while one runs does nothing, and nothing is sent while `blocked` (a link member
- * the review cannot see). A completed save clears the session.
+ * a second call while one runs does nothing. Nothing is sent while `blocked` (a link member the
+ * review cannot see), while a reviewed installation is out of view, or when the hosts moved since
+ * an unsent review. Only the session that started the save takes its result.
  */
 export async function runBotConfigureSave(
   logicalBotId: string,
@@ -88,26 +94,36 @@ export async function runBotConfigureSave(
 ): Promise<"complete" | "incomplete" | "skipped"> {
   const session = sessions.get(logicalBotId);
   if (session?.frozen == null || session.saving || blocked) return "skipped";
-  const { frozen, progress } = session;
+  const { frozen, progress, draft } = session;
+  if (progress === null && isBotReviewOutdated(frozen, draft, hosts)) return "skipped";
+  if (unseenBotReviewHosts(frozen.review, progress, hosts).length > 0) return "skipped";
   setBotConfigureSession(logicalBotId, { ...session, saving: true, failure: null });
+  const owned = () => {
+    const current = sessions.get(logicalBotId);
+    return current?.frozen === frozen ? current : null;
+  };
   try {
     const next = await saveBotConfiguration(frozen.review, hosts, send, ids, progress ?? undefined);
-    const current = sessions.get(logicalBotId) ?? session;
+    const current = owned();
     if (next.complete) {
-      sessions.delete(logicalBotId);
-      saved.set(logicalBotId, next.applied.length);
-      notify();
+      if (current !== null) {
+        sessions.delete(logicalBotId);
+        saved.set(logicalBotId, next.applied.length);
+        notify();
+      }
       return "complete";
     }
-    setBotConfigureSession(logicalBotId, { ...current, progress: next, saving: false });
+    if (current !== null)
+      setBotConfigureSession(logicalBotId, { ...current, progress: next, saving: false });
     return "incomplete";
   } catch (error) {
-    const current = sessions.get(logicalBotId) ?? session;
-    setBotConfigureSession(logicalBotId, {
-      ...current,
-      saving: false,
-      failure: describeError(error),
-    });
+    const current = owned();
+    if (current !== null)
+      setBotConfigureSession(logicalBotId, {
+        ...current,
+        saving: false,
+        failure: describeError(error),
+      });
     return "incomplete";
   }
 }
