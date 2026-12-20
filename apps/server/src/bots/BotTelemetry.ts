@@ -74,7 +74,13 @@ const millisBetween = (from: string | null, to: string | null) => {
   return Number.isFinite(ms) && ms >= 0 ? ms : null;
 };
 
-interface BotTelemetryEvent {
+/** The identity and configuration revision a fact describes; `null` revision means unknown. */
+export interface BotTelemetryIdentity {
+  readonly logicalBotId: string;
+  readonly configRevision: number | null;
+}
+
+interface BotTelemetryEvent extends BotTelemetryIdentity {
   readonly eventId: string;
   readonly kind: string;
   readonly occurredAt: string;
@@ -90,7 +96,10 @@ interface BotTelemetryEvent {
 export const makeBotTelemetry = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  /** Inserts once per event id; logical id and revision are read in the same statement. */
+  /**
+   * Inserts once per event id. Callers pass the identity the fact describes: execution facts use
+   * the one captured with the request, never the Bot's live revision.
+   */
   const record = Effect.fn("BotTelemetry.record")(function* (event: BotTelemetryEvent) {
     const recordedAt = DateTime.formatIso(yield* DateTime.now);
     const payload = yield* encodePayload(event.payload);
@@ -99,12 +108,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
         event_id, schema_version, kind, occurred_at, recorded_at, bot_id, logical_bot_id,
         config_revision, trigger_id, occurrence_id, execution_id, run_id, attempt_id, payload_json
       )
-      SELECT ${event.eventId}, ${BOT_TELEMETRY_SCHEMA_VERSION}, ${event.kind}, ${event.occurredAt},
-        ${recordedAt}, ${event.botId}, COALESCE(i.logical_bot_id, ${event.botId}), i.revision,
+      VALUES (${event.eventId}, ${BOT_TELEMETRY_SCHEMA_VERSION}, ${event.kind}, ${event.occurredAt},
+        ${recordedAt}, ${event.botId}, ${event.logicalBotId}, ${event.configRevision},
         ${event.triggerId ?? null}, ${event.occurrenceId ?? null}, ${event.executionId ?? null},
-        ${event.runId ?? null}, ${event.attemptId ?? null}, ${payload}
-      FROM (SELECT 1) LEFT JOIN ultra_bot_identities i ON i.bot_id = ${event.botId}
-      WHERE true
+        ${event.runId ?? null}, ${event.attemptId ?? null}, ${payload})
       ON CONFLICT (event_id) DO NOTHING`;
   });
 
@@ -120,27 +127,31 @@ export const makeBotTelemetry = Effect.gen(function* () {
     before: UltraBot | undefined,
     after: UltraBot,
   ) {
-    const [identity] = yield* sql<{ revision: number }>`
-      SELECT revision FROM ultra_bot_identities WHERE bot_id = ${after.id}`;
+    const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
+      SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${after.id}`;
     if (identity === undefined) return;
     yield* recordQuietly({
       eventId: `bot.config.revised:${after.id}:${identity.revision}`,
       kind: before === undefined ? "bot.config.created" : "bot.config.revised",
       occurredAt: DateTime.formatIso(yield* DateTime.now),
       botId: after.id,
+      logicalBotId: identity.logical_bot_id,
+      configRevision: identity.revision,
       payload: { changedFields: changedBotFields(before, after), enabled: after.enabled },
     });
   });
 
   const configDeleted = Effect.fn("BotTelemetry.configDeleted")(function* (botId: string) {
-    const [identity] = yield* sql<{ revision: number }>`
-      SELECT revision FROM ultra_bot_identities WHERE bot_id = ${botId}`;
+    const [identity] = yield* sql<{ logical_bot_id: string; revision: number }>`
+      SELECT logical_bot_id, revision FROM ultra_bot_identities WHERE bot_id = ${botId}`;
     if (identity === undefined) return;
     yield* recordQuietly({
       eventId: `bot.config.deleted:${botId}:${identity.revision}`,
       kind: "bot.config.deleted",
       occurredAt: DateTime.formatIso(yield* DateTime.now),
       botId,
+      logicalBotId: identity.logical_bot_id,
+      configRevision: identity.revision,
       payload: {},
     });
   });
@@ -157,6 +168,8 @@ export const makeBotTelemetry = Effect.gen(function* () {
     const rows = yield* sql<{
       message_id: string;
       bot_id: string;
+      logical_bot_id: string | null;
+      config_revision: number | null;
       task_id: string | null;
       invoker_thread_id: string | null;
       requested_at: string;
@@ -168,7 +181,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
       attempt_id: string | null;
       attempts: number;
     }>`
-      SELECT b.message_id, b.bot_id, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
+      SELECT b.message_id, b.bot_id, b.logical_bot_id, b.config_revision, b.task_id, b.invoker_thread_id, b.requested_at, b.timed_out,
         r.run_id, r.status, json_extract(r.payload_json, '$.startedAt') AS started_at,
         r.completed_at, json_extract(r.payload_json, '$.activeAttemptId') AS attempt_id,
         (SELECT COUNT(*) FROM orchestration_v2_projection_run_attempts a WHERE a.run_id = r.run_id) AS attempts
@@ -192,6 +205,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
             kind: "bot.run.terminal",
             occurredAt,
             botId: row.bot_id,
+            // Runs from before telemetry have no captured identity: keep the local id and leave
+            // the revision unknown rather than attribute them to today's configuration.
+            logicalBotId: row.logical_bot_id ?? row.bot_id,
+            configRevision: row.config_revision,
             triggerId: row.task_id,
             occurrenceId: row.message_id.startsWith(SCHEDULED_MESSAGE_PREFIX)
               ? row.message_id.slice(SCHEDULED_MESSAGE_PREFIX.length)

@@ -31,6 +31,7 @@ import { formatBotWakeText, isBotRunRequest } from "../bots/BotConversation.ts";
 import {
   type BotRefusalReason,
   type BotRunOrigin,
+  type BotTelemetryIdentity,
   botRunOccurrence,
   makeBotTelemetry,
 } from "../bots/BotTelemetry.ts";
@@ -279,10 +280,22 @@ export const makeBots = Effect.gen(function* () {
       }
     }
   });
-  const identities = Effect.fn("UltraBots.identities")(function* () {
-    return yield* sql<{ botId: string; logicalBotId: string; revision: number }>`
-      SELECT i.bot_id AS botId, i.logical_bot_id AS logicalBotId, i.revision
-      FROM ultra_bot_identities i JOIN ultra_bots b ON b.id = i.bot_id ORDER BY i.bot_id`;
+  /** Definitions and identities from one statement, so no revision pairs with another definition. */
+  const catalog = Effect.fn("UltraBots.catalog")(function* () {
+    const rows = yield* sql<{
+      definition: string;
+      botId: string;
+      logicalBotId: string | null;
+      revision: number | null;
+    }>`
+      SELECT b.definition, b.id AS botId, i.logical_bot_id AS logicalBotId, i.revision
+      FROM ultra_bots b LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id ORDER BY b.id`;
+    return {
+      bots: yield* Effect.forEach(rows, (row) => decode(row.definition)),
+      identities: rows.flatMap(({ botId, logicalBotId, revision }) =>
+        logicalBotId === null || revision === null ? [] : [{ botId, logicalBotId, revision }],
+      ),
+    };
   });
   const list = Effect.fn("UltraBots.list")(function* () {
     const rows = yield* sql<{ definition: string }>`SELECT definition FROM ultra_bots ORDER BY id`;
@@ -292,9 +305,16 @@ export const makeBots = Effect.gen(function* () {
     const [row] = yield* sql<{
       definition: string;
       thread_id: ThreadId | null;
-    }>`SELECT * FROM ultra_bots WHERE id=${id}`;
+      logical_bot_id: string | null;
+      revision: number | null;
+    }>`SELECT b.definition, b.thread_id, i.logical_bot_id, i.revision
+      FROM ultra_bots b LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id WHERE b.id=${id}`;
     if (!row) return yield* error("Bot no longer exists.");
-    return { bot: yield* decode(row.definition), threadId: row.thread_id };
+    const identity: BotTelemetryIdentity = {
+      logicalBotId: row.logical_bot_id ?? id,
+      configRevision: row.revision,
+    };
+    return { bot: yield* decode(row.definition), threadId: row.thread_id, identity };
   }, Effect.mapError(wrap));
 
   const authority = Effect.fn("UltraBots.authority")(function* (
@@ -382,7 +402,7 @@ export const makeBots = Effect.gen(function* () {
     composer?: Extract<BotCommand, { type: "message" }>,
     mcp?: BotMcpInvocation,
   ) {
-    const { bot, threadId } = yield* load(id);
+    const { bot, threadId, identity } = yield* load(id);
     const chat = composer !== undefined && !isBotRunRequest(assignment, bot.name);
     const origin: BotRunOrigin = mcp ? "mcp" : task ? "trigger" : composer ? "composer" : "manual";
     const occurrence = botRunOccurrence(messageId, task);
@@ -395,6 +415,7 @@ export const makeBots = Effect.gen(function* () {
               kind: "bot.run.refused",
               occurredAt: DateTime.formatIso(now),
               botId: id,
+              ...identity,
               triggerId: task?.id,
               occurrenceId: occurrence?.occurrenceId,
               executionId: messageId,
@@ -427,10 +448,11 @@ export const makeBots = Effect.gen(function* () {
     const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
     if (denial) return yield* refuse("policy", denial);
     const requestedAt = DateTime.formatIso(yield* DateTime.now);
-    const executionFact = (kind: string, runId?: RunId) => ({
+    const executionFact = (kind: string, anchor: BotTelemetryIdentity, runId?: RunId) => ({
       eventId: `${kind}:${messageId}`,
       kind,
       botId: id,
+      ...anchor,
       triggerId: task?.id,
       occurrenceId: occurrence?.occurrenceId,
       executionId: messageId,
@@ -472,8 +494,14 @@ export const makeBots = Effect.gen(function* () {
       bot_id: string;
       thread_id: ThreadId;
       run_id: string;
-    }>`SELECT bot_id,thread_id,run_id FROM ultra_bot_runs WHERE message_id=${messageId}`;
+      logical_bot_id: string | null;
+      config_revision: number | null;
+    }>`SELECT bot_id,thread_id,run_id,logical_bot_id,config_revision FROM ultra_bot_runs WHERE message_id=${messageId}`;
     if (prior && prior.bot_id !== id) return yield* error("Bot wake ownership changed.");
+    // A retried wake keeps describing the configuration its request captured.
+    const anchor: BotTelemetryIdentity = prior
+      ? { logicalBotId: prior.logical_bot_id ?? id, configRevision: prior.config_revision }
+      : identity;
     if (prior?.run_id)
       return { threadId: prior.thread_id, projectId, runId: RunId.make(prior.run_id) };
     const target =
@@ -503,10 +531,10 @@ export const makeBots = Effect.gen(function* () {
               return yield* error(
                 `This thread is already waiting on ${MAX_PENDING_BOT_MCP_RUNS} Bot runs. Wait for one to report back before starting another.`,
               );
-            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,invoker_thread_id,invoker_status)
-              VALUES(${messageId},${id},${target},'',${assignment},${null},${null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${mcp.invoker.threadId},'pending')`;
+            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,invoker_thread_id,invoker_status,logical_bot_id,config_revision)
+              VALUES(${messageId},${id},${target},'',${assignment},${null},${null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${mcp.invoker.threadId},'pending',${identity.logicalBotId},${identity.configRevision})`;
             yield* telemetry.record({
-              ...executionFact("bot.run.requested"),
+              ...executionFact("bot.run.requested", identity),
               occurredAt: requestedAt,
             });
           }),
@@ -514,10 +542,10 @@ export const makeBots = Effect.gen(function* () {
       } else {
         yield* sql.withTransaction(
           Effect.gen(function* () {
-            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle)
-              VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle})`;
+            yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes,private_context,auto_settle,logical_bot_id,config_revision)
+              VALUES(${messageId},${id},${target},'',${assignment},${task?.title ?? null},${task?.id ?? null},${requestedAt},${bot.threadMode},${bot.limitMinutes},${privateContext},${autoSettle},${identity.logicalBotId},${identity.configRevision})`;
             yield* telemetry.record({
-              ...executionFact("bot.run.requested"),
+              ...executionFact("bot.run.requested", identity),
               occurredAt: requestedAt,
             });
           }),
@@ -575,7 +603,7 @@ export const makeBots = Effect.gen(function* () {
       chat
         ? Effect.void
         : telemetry.recordQuietly({
-            ...executionFact("bot.run.dispatch_failed"),
+            ...executionFact("bot.run.dispatch_failed", anchor),
             occurredAt: DateTime.formatIso(now),
           }),
     );
@@ -590,7 +618,7 @@ export const makeBots = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* sql`UPDATE ultra_bot_runs SET run_id=${runId} WHERE message_id=${messageId}`;
         yield* telemetry.record({
-          ...executionFact("bot.run.dispatched", runId),
+          ...executionFact("bot.run.dispatched", anchor, runId),
           occurredAt: dispatchedAt,
         });
         if (bot.threadMode !== "new_thread")
@@ -1017,7 +1045,7 @@ export const makeBots = Effect.gen(function* () {
     expire,
     reconcileMcpCompletions,
     withBotLock,
-    identities,
+    catalog,
     sweepTelemetry: telemetry.sweepTerminalRuns,
   };
 });

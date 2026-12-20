@@ -2150,8 +2150,8 @@ export const layer = Layer.effect(
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
-      Effect.all([listRows(), bots.list(), bots.identities()]).pipe(
-        Effect.map(([tasks, definitions, identities]) => ({
+      Effect.all([listRows(), bots.catalog()]).pipe(
+        Effect.map(([tasks, { bots: definitions, identities }]) => ({
           tasks,
           ...(definitions.length ? { bots: definitions, botIdentities: identities } : {}),
           botFeatures: { skills: true, cloud: cloud !== null },

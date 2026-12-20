@@ -64,5 +64,9 @@ export default Effect.gen(function* () {
 
   // Terminal facts are observed after the fact; this marks runs already recorded.
   yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN terminal_recorded_at TEXT`;
+  // Identity and revision captured with the request, so later facts describe the configuration
+  // that ran rather than a later edit. Older runs keep NULL: their revision is unknown.
+  yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN logical_bot_id TEXT`;
+  yield* sql`ALTER TABLE ultra_bot_runs ADD COLUMN config_revision INTEGER`;
   yield* sql`CREATE INDEX ultra_bot_runs_terminal_pending ON ultra_bot_runs(requested_at) WHERE terminal_recorded_at IS NULL`;
 });

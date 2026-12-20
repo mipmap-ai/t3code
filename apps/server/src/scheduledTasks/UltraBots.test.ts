@@ -1001,7 +1001,7 @@ it.effect("records versioned execution and configuration facts once, without pro
       { type: "save", create: false, bot: { ...base, instructions: "Secret v2" } },
       noopResume,
     );
-    expect(yield* bots.identities()).toEqual([
+    expect((yield* bots.catalog()).identities).toEqual([
       { botId: base.id, logicalBotId: base.id, revision: 2 },
     ]);
 
@@ -1046,7 +1046,7 @@ it.effect("records versioned execution and configuration facts once, without pro
       ["bot.run.dispatched", 2],
       ["bot.run.refused", 3],
       ["bot.run.requested", 2],
-      ["bot.run.terminal", 3],
+      ["bot.run.terminal", 2],
     ]);
     expect(new Set(events.map((event) => event.logical_bot_id))).toEqual(new Set([base.id]));
     const facts = Object.fromEntries(events.map((event) => [event.kind, event]));
@@ -1076,7 +1076,7 @@ it.effect("records versioned execution and configuration facts once, without pro
     yield* bots.command({ type: "save", create: true, bot: mirror }, noopResume);
     yield* bots.command({ type: "delete", id: mirror.id }, noopResume);
     yield* bots.command({ type: "save", create: true, bot: mirror }, noopResume);
-    expect((yield* bots.identities()).find((entry) => entry.botId === mirror.id)).toEqual({
+    expect((yield* bots.catalog()).identities.find((entry) => entry.botId === mirror.id)).toEqual({
       botId: mirror.id,
       logicalBotId: mirror.id,
       revision: 2,
@@ -1089,5 +1089,89 @@ it.effect("records versioned execution and configuration facts once, without pro
       { kind: "bot.config.deleted", config_revision: 1 },
       { kind: "bot.config.created", config_revision: 2 },
     ]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("anchors execution facts to the identity and revision the request captured", () => {
+  let duringLaunch: Effect.Effect<void> = Effect.void;
+  const { layer } = makeTestLayer({ onLaunch: () => duringLaunch });
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const facts = (botId: string) => sql<{
+      kind: string;
+      logical_bot_id: string;
+      config_revision: number | null;
+    }>`SELECT kind, logical_bot_id, config_revision FROM ultra_bot_telemetry_events
+        WHERE bot_id=${botId} AND kind LIKE 'bot.run.%' ORDER BY kind`;
+    const completeRun = (threadId: string) =>
+      Effect.gen(function* () {
+        const [row] = yield* sql<{ run_id: string }>`
+          SELECT run_id FROM ultra_bot_runs WHERE thread_id=${threadId}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+          VALUES(${row!.run_id}, ${threadId}, 1, 'codex', 'completed', '2026-06-02T00:00:00.000Z', '2026-06-02T00:01:00.000Z', '{}')`;
+      });
+
+    // Another writer edits the Bot between the request and dispatch, and again before the sweep.
+    const edited = makeBot("bot-anchor-edit");
+    yield* bots.command({ type: "save", create: true, bot: edited }, noopResume);
+    duringLaunch =
+      sql`UPDATE ultra_bots SET definition=${JSON.stringify({ ...edited, instructions: "v2" })}
+      WHERE id=${edited.id}`.pipe(Effect.orDie, Effect.asVoid);
+    const run = yield* bots.command({ type: "run", id: edited.id, assignment: "Go" }, noopResume);
+    duringLaunch = Effect.void;
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...edited, instructions: "v3" } },
+      noopResume,
+    );
+    expect((yield* bots.catalog()).identities).toEqual([
+      { botId: edited.id, logicalBotId: edited.id, revision: 3 },
+    ]);
+    yield* completeRun(run.threadId!);
+    // Repeated sweeps add no second terminal fact and never re-anchor it.
+    yield* bots.sweepTelemetry();
+    yield* bots.command(
+      { type: "save", create: false, bot: { ...edited, instructions: "v4" } },
+      noopResume,
+    );
+    yield* bots.sweepTelemetry();
+    yield* bots.sweepTelemetry();
+    expect(yield* facts(edited.id)).toEqual([
+      { kind: "bot.run.dispatched", logical_bot_id: edited.id, config_revision: 1 },
+      { kind: "bot.run.requested", logical_bot_id: edited.id, config_revision: 1 },
+      { kind: "bot.run.terminal", logical_bot_id: edited.id, config_revision: 1 },
+    ]);
+
+    // A run requested before a delete and re-mirror keeps the deleted configuration's revision.
+    const mirror = makeBot("bot-anchor-mirror");
+    yield* bots.command({ type: "save", create: true, bot: mirror }, noopResume);
+    const mirrored = yield* bots.command(
+      { type: "run", id: mirror.id, assignment: "Go" },
+      noopResume,
+    );
+    yield* sql`UPDATE ultra_bot_identities SET logical_bot_id='fleet-scout' WHERE bot_id=${mirror.id}`;
+    yield* bots.command({ type: "delete", id: mirror.id }, noopResume);
+    // Saving refuses an id with run history, so the re-mirror writes the row directly.
+    yield* sql`INSERT INTO ultra_bots(id, definition) VALUES(${mirror.id}, ${JSON.stringify(mirror)})`;
+    yield* completeRun(mirrored.threadId!);
+    yield* bots.sweepTelemetry();
+    expect((yield* facts(mirror.id)).find((fact) => fact.kind === "bot.run.terminal")).toEqual({
+      kind: "bot.run.terminal",
+      logical_bot_id: mirror.id,
+      config_revision: 1,
+    });
+
+    // History from before telemetry has no request: unknown revision, local id, not the live link.
+    yield* sql`UPDATE ultra_bot_identities SET logical_bot_id='fleet-scout' WHERE bot_id=${mirror.id}`;
+    yield* sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+      VALUES('legacy-message', ${mirror.id}, 'thread:legacy', 'run-legacy', 'a', '2026-01-01T00:00:00.000Z', 'new_thread')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+      VALUES('run-legacy', 'thread:legacy', 1, 'codex', 'failed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:05:00.000Z', '{}')`;
+    yield* bots.sweepTelemetry();
+    const [legacy] = yield* sql`
+      SELECT logical_bot_id, config_revision FROM ultra_bot_telemetry_events
+      WHERE event_id='bot.run.terminal:legacy-message'`;
+    expect(legacy).toEqual({ logical_bot_id: mirror.id, config_revision: null });
   }).pipe(Effect.provide(layer));
 });

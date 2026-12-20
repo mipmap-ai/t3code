@@ -207,11 +207,14 @@ export const make = Effect.gen(function* () {
       const autoSettle = botAutoSettle(bot) ? 1 : 0;
       const [accepted] = yield* sql`
         INSERT INTO ultra_bot_runs(
-          message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context,auto_settle
+          message_id,bot_id,thread_id,run_id,assignment,requested_at,mode,limit_minutes,private_context,auto_settle,
+          logical_bot_id,config_revision
         )
         SELECT ${message.id}, b.id, c.thread_id, r.run_id, ${message.text},
-               ${DateTime.formatIso(run.requestedAt)}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}, ${autoSettle}
+               ${DateTime.formatIso(run.requestedAt)}, ${bot.threadMode}, ${bot.limitMinutes}, ${instructions}, ${autoSettle},
+               COALESCE(i.logical_bot_id, b.id), i.revision
         FROM ultra_bots b JOIN ultra_bot_chats c ON b.id = c.bot_id
+        LEFT JOIN ultra_bot_identities i ON i.bot_id = b.id
         JOIN orchestration_v2_projection_runs r ON r.thread_id = c.thread_id
         WHERE c.thread_id = ${thread.id} AND b.definition = ${chat.definition}
           AND r.run_id = ${run.id} AND r.status = 'starting'
