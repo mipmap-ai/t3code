@@ -882,6 +882,7 @@ export function BotTriggerForm(props: {
               disabled={props.disabled}
               menu={
                 <MenuOverlay
+                  accessibilityTitle={`${m(msg("Ultra event"))}, ${eventTypeDisplayLabel(working.eventName ?? "host.disk.low", m)}`}
                   items={ULTRA_BOT_EVENT_TYPES.map((eventType) => ({
                     id: eventType,
                     title: eventTypeDisplayLabel(eventType, m),
@@ -966,6 +967,7 @@ export function BotTriggerForm(props: {
                   <Icon name="chevron.down" size={14} color={theme.tertiary} />
                   {props.disabled ? null : (
                     <MenuOverlay
+                      accessibilityTitle={`${m(msg("Delay after event"))}, ${delayUnitDisplayLabel(working.eventDelayUnit ?? "minutes", singularDelay, m)}`}
                       items={EVENT_DELAY_UNITS.map((unit) => ({
                         id: unit,
                         title: delayUnitDisplayLabel(unit, singularDelay, m),
