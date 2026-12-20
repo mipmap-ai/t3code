@@ -263,6 +263,20 @@ def android_push_config():
     return path
 
 
+def release_jvm_args(android: Path) -> str:
+    # User Gradle properties take priority over Expo's project settings. Pass the
+    # release plugin's generated memory limits directly to this Gradle process.
+    lines = (android / "gradle.properties").read_text(encoding="utf-8").splitlines()
+    setting = "org.gradle.jvmargs="
+    values = [line.removeprefix(setting) for line in lines if line.startswith(setting)]
+    if len(values) != 1 or not re.fullmatch(
+        r"-Xmx[1-9][0-9]*m -XX:MaxMetaspaceSize=[1-9][0-9]*m -XX:-HeapDumpOnOutOfMemoryError",
+        values[0],
+    ):
+        raise ReleaseError("Expected Ultra's generated Gradle release memory settings")
+    return "-D" + setting + values[0]
+
+
 def build(code):
     mobile = ROOT / "apps/mobile"
     android = mobile / "android"
@@ -344,6 +358,7 @@ def build(code):
         [
             "./gradlew",
             "--no-daemon",
+            release_jvm_args(android),
             "-I",
             str(signing),
             "-PreactNativeArchitectures=arm64-v8a",
