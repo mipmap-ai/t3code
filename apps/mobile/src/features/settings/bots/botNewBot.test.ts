@@ -22,6 +22,7 @@ import {
   newBotRequest,
   newBotStepOrigins,
   putNewBotTrigger,
+  removeNewBotTrigger,
   splitUnsavedNewBotTrigger,
   startNewBotDraft,
   toggleNewBotHost,
@@ -85,8 +86,8 @@ function draftOn(cloudMode: NewBotCloudMode = "local"): NewBotDraft {
   });
 }
 
-function plan(draft: NewBotDraft) {
-  const built = newBotRequest(draft, contexts, {
+function plan(draft: NewBotDraft, visible = contexts) {
+  const built = newBotRequest(draft, visible, {
     planId: nextId("plan"),
     title: () => "Hourly",
     newOperationId: () => nextId("op"),
@@ -171,7 +172,10 @@ describe("New Bot across environments", () => {
     expect(Object.keys(draft.triggers[0]!.saved)).toEqual([envA]);
 
     // The correction recreates nothing that was saved: A is done, C only gets its trigger.
-    const second = plan(draft);
+    const visible = new Map(contexts);
+    visible.delete(envA);
+    expect(newBotIssues(draft, visible, NOW)).toEqual([]);
+    const second = plan(draft, visible);
     expect(second.plan.hosts.map((host) => host.environmentId)).toEqual([envB, envC]);
     expect(second.plan.hosts[0]!.steps.map((step) => step.step.type)).toEqual([
       "createBot",
@@ -246,6 +250,7 @@ describe("New Bot across environments", () => {
       ),
     };
     const corrected = applyNewBotProgress(draft, progress, first.origins);
+    expect(removeNewBotTrigger(corrected, corrected.triggers[0]!.key)).toBe(corrected);
     const second = plan(corrected);
     for (const host of second.plan.hosts)
       expect(host.steps.find((step) => step.step.type === "upsertTrigger")!.step).toMatchObject({

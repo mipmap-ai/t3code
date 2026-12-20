@@ -329,7 +329,9 @@ export function BotMutationScreen(props: StaticScreenProps<SettingsBotMutationPa
         {view.needsReview && !canCorrect && !running && !superseded ? (
           <Text textRole="footnote" className="px-1 text-foreground-muted">
             {botMutationHasUncertain(view)
-              ? gt`Retry the steps without an answer first, so nothing is applied twice.`
+              ? view.retryable
+                ? gt`Retry the steps without an answer first, so nothing is applied twice.`
+                : gt`Wait until the environments with unanswered requests are available, then retry before fixing refused steps.`
               : kind === "create"
                 ? gt`Stop this change, then finish the Bot from its page on each environment.`
                 : gt`Stop this change, then review again from current values.`}

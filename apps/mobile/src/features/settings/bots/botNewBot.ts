@@ -186,6 +186,7 @@ export function removeNewBotTrigger(draft: NewBotDraft, key: string): NewBotDraf
   if (!existing) return draft;
   if (newBotTriggerEditable(existing))
     return { ...draft, triggers: draft.triggers.filter((entry) => entry !== existing) };
+  if (draft.cloudMode === "any") return draft;
   // Saved copies stay; only the destinations still waiting for it are dropped.
   const hosts = existing.hosts.filter((host) => existing.saved[host] !== undefined);
   if (hosts.length === 0)
@@ -384,9 +385,10 @@ export function newBotRequest(
   const hosts: BotMutationHostRequest[] = [];
   const origins: { environmentId: EnvironmentId; keys: string[] }[] = [];
   for (const host of selectedHosts(draft)) {
+    const owed = newBotTriggersFor(draft, host.environmentId);
+    if (host.created && owed.length === 0) continue;
     const context = contexts.get(host.environmentId);
     if (context === undefined) return null;
-    const owed = newBotTriggersFor(draft, host.environmentId);
     const triggers: { trigger: BotTriggerDefinition; match?: string }[] = [];
     for (const trigger of owed) {
       const forHost = newBotTriggerForHost(trigger, host.environmentId);
