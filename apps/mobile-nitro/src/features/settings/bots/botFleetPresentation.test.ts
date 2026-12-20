@@ -21,6 +21,7 @@ import {
   installationRowState,
   loadingBotFleetHosts,
   scopeBotFleetEnvironments,
+  scopeBotFleetTargets,
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
@@ -431,6 +432,21 @@ describe("Nitro Bot Fleet presentation", () => {
     ]);
     expect(scopeBotFleetEnvironments(hosts, undefined)).toEqual([]);
     expect(scopeBotFleetEnvironments(hosts, null)).toBe(hosts);
+  });
+
+  it("offers New Bot only on connected hosts in the scoped Fleet", () => {
+    const connectedTargets = [{ environmentId: air }, { environmentId: mini }];
+    const selectedAirDropped: BotFleetEnvironment[] = [
+      { environmentId: air, label: "MacBook Air", connected: false },
+    ];
+    expect(scopeBotFleetTargets(connectedTargets, selectedAirDropped)).toEqual([]);
+    expect(scopeBotFleetTargets(connectedTargets, [])).toEqual([]);
+
+    const projectHosts = scopeBotFleetEnvironments(environments, {
+      members: [member(mini, "app")],
+    });
+    expect(scopeBotFleetTargets(connectedTargets, projectHosts)).toEqual([{ environmentId: mini }]);
+    expect(scopeBotFleetTargets(connectedTargets, environments)).toEqual(connectedTargets);
   });
 
   it("counts only the chosen project's Bots across hosts, and every Bot unfiltered", () => {

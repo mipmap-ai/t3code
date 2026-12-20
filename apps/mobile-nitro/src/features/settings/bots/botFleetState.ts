@@ -9,11 +9,12 @@ import { useLocale } from "../../../i18n/messages.ts";
 import { environmentPresentations } from "../../../state/environments.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { serverEnvironment } from "../../../state/server.ts";
-import { settingsTargetsAtom, useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
+import { useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
 import { newBotTargets } from "./botNavigation.ts";
 import {
   buildBotFleetRows,
   scopeBotFleetEnvironments,
+  scopeBotFleetTargets,
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
@@ -54,7 +55,6 @@ export function useBotFleet() {
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const { selectedIds, selectedTargets, selectedProjectKey, projectGroups } =
     useSettingsScopeFilter();
-  const allTargets = useAtomValue(settingsTargetsAtom);
   const window = useBotFleetWindow();
   const locale = useLocale();
   const project =
@@ -96,13 +96,6 @@ export function useBotFleet() {
     () => buildBotFleetRows(view, environments, locale),
     [view, environments, locale],
   );
-  const scopedTargets = selectedTargets.length > 0 ? selectedTargets : allTargets;
-  const creatable = newBotTargets(
-    project === null
-      ? scopedTargets
-      : scopedTargets.filter((target) =>
-          environments.some((entry) => entry.environmentId === target.environmentId),
-        ),
-  );
+  const creatable = newBotTargets(scopeBotFleetTargets(selectedTargets, environments));
   return { environments, window, view, rows, creatable };
 }

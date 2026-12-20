@@ -70,6 +70,17 @@ export function scopeBotFleetEnvironments<T extends BotFleetEnvironment>(
   });
 }
 
+/** Settings targets that can take a new Bot: only connected hosts among the scoped Fleet environments. */
+export function scopeBotFleetTargets<T extends { readonly environmentId: EnvironmentId }>(
+  targets: readonly T[],
+  environments: readonly BotFleetEnvironment[],
+): readonly T[] {
+  const connected = new Set(
+    environments.filter((entry) => entry.connected).map((entry) => entry.environmentId),
+  );
+  return targets.filter((target) => connected.has(target.environmentId));
+}
+
 /** Hosts whose first or window-switch reads are in flight; their missing-runs gaps are not yet warnings. */
 export function loadingBotFleetHosts(view: BotFleetView): ReadonlySet<EnvironmentId> {
   return new Set(view.hosts.filter((host) => host.loading).map((host) => host.environmentId));
