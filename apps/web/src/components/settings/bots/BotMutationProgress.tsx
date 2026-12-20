@@ -12,7 +12,13 @@ import { cn } from "../../../lib/utils";
 import { browserBotMutationStore, type BotMutationEntry } from "../../../state/botMutationStore";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
-import { canCorrect, planKind, stepStatus, type BotStepStatus } from "./botMutations.logic";
+import {
+  canCorrect,
+  hasUnresolved,
+  planKind,
+  stepStatus,
+  type BotStepStatus,
+} from "./botMutations.logic";
 import { BotsPane, BotsPaneHeader } from "./BotsParts";
 
 /**
@@ -45,6 +51,13 @@ export function BotMutationProgress({
   const inScope = new Set(destinations.map((destination) => destination.environmentId));
   const kind = planKind(progress.plan);
   const correctable = canCorrect(view) && onCorrect !== undefined;
+  // Refused steps wait for a new review until nothing here is left to send or to answer.
+  const correctLater = view.needsReview && onCorrect !== undefined && hasUnresolved(view);
+  const mirrorHosts = new Map<string, number>();
+  for (const host of progress.plan.hosts)
+    for (const step of host.steps)
+      if (host.cloudAny && step.match !== undefined)
+        mirrorHosts.set(step.match, (mirrorHosts.get(step.match) ?? 0) + 1);
   const settled = view.hosts.filter((host) =>
     host.steps.every(({ state }) => state.kind === "applied"),
   ).length;
@@ -93,6 +106,10 @@ export function BotMutationProgress({
                     >
                       <span className="min-w-0 truncate text-foreground">
                         {plannedStep ? stepLabel(gt, plannedStep, visible) : step.key}
+                        {plannedStep?.match !== undefined &&
+                        (mirrorHosts.get(plannedStep.match) ?? 0) > 1
+                          ? ` · ${gt`cloud mirror`}`
+                          : ""}
                       </span>
                       <span className={cn("min-w-0", statusTone(status))}>
                         {statusText(gt, status, plannedStep?.step.type ?? step.type)}
@@ -117,6 +134,14 @@ export function BotMutationProgress({
           );
         })}
       </ul>
+      {correctLater && !running ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          <T>
+            Finish the unfinished steps first: retry them, or enter what they ask for. Then fix what
+            was refused.
+          </T>
+        </p>
+      ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {view.retryable || entry.saveFailed ? (
           <Button size="xs" disabled={running} onClick={onRetry}>

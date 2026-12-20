@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { botCloudModeLabels } from "@t3tools/client-runtime/bot-editor";
 import {
+  botMutationView,
   planBotMutation,
   startBotMutationProgress,
   type BotMutationDestination,
@@ -62,12 +64,21 @@ import { useSettingsScope } from "../SettingsScopeContext";
 import { RUNTIME_MODE_LABELS } from "./botConfigure.logic";
 import { BotMutationProgress } from "./BotMutationProgress";
 import {
+  applyTriggerEdit,
   buildCreateRequest,
+  copyTriggerTo,
   correctCreateDraft,
+  createContextOf,
   createHostReadiness,
+  createPlanId,
   emptyCreateHost,
-  isCreateContext,
+  hasUnresolved,
   linkPlanToDrafts,
+  mirrorKeyOf,
+  mirrorPeers,
+  mirrorZoneDifferences,
+  triggerCopyKind,
+  type BotCreateCloudMode,
   type BotCreateContext,
   type BotCreateDraft,
   type BotCreateHost,
@@ -85,7 +96,11 @@ export interface BotCreateSession {
   readonly stage: "edit" | "review";
   /** The reviewed plan this setup sent; its progress lives in the mutation store. */
   readonly planId: string | null;
+  /** The settled plan this correction replaces. It is removed only once the new plan is stored. */
+  readonly supersedes?: string | undefined;
 }
+
+const CLOUD_MODES: readonly BotCreateCloudMode[] = ["local", "pinned", "any"];
 
 const createProvidersAtom = environmentAtomList(
   "web-bot-create-providers",
@@ -171,6 +186,7 @@ export function BotCreate({
     return {
       providers,
       settings,
+      cloud: catalogs.get(environmentId)?.botFeatures?.cloud === true,
       timeZone: catalogs.get(environmentId)?.timeZone,
       offersOnce: config?.environment.capabilities.oneTimeSchedules === true,
       webhookDenial: managedCapabilityDenial(policy, "webhookTasks", messages),
@@ -187,7 +203,7 @@ export function BotCreate({
       providerInstanceEntriesFor(facts.providers, facts.settings, project?.id ?? null),
     );
   };
-  const titleOf = (host: BotCreateHost, trigger: BotTriggerDraft) =>
+  const ownTitle = (host: BotCreateHost, trigger: BotTriggerDraft) =>
     resolveBotTriggerTitle(trigger, host.triggers, {
       nowMs,
       timeZone: hostFacts(host.environmentId).timeZone,
@@ -195,12 +211,39 @@ export function BotCreate({
       timestampFormat,
       resolve: messages,
     });
+  // Mirrors are sent under their first copy's title, so every view shows that one.
+  const titleOf = (host: BotCreateHost, trigger: BotTriggerDraft) => {
+    const key = trigger.mode === "event" ? undefined : mirrorKeyOf(routed, host, trigger);
+    if (key !== undefined)
+      for (const lead of routed.hosts) {
+        const leadTrigger = lead.triggers.find(
+          (entry) => entry.mode !== "event" && mirrorKeyOf(routed, lead, entry) === key,
+        );
+        if (leadTrigger) return ownTitle(lead, leadTrigger);
+      }
+    return ownTitle(host, trigger);
+  };
+  // A correction of existing installations follows the cloud mode the first one really has.
+  const liveBot = draft.hosts.every((host) => host.created)
+    ? draft.hosts
+        .map((host) =>
+          catalogs.get(host.environmentId)?.bots?.find((bot) => bot.id === draft.logicalBotId),
+        )
+        .find((bot) => bot !== undefined)
+    : undefined;
   // A host without a chosen project uses its first project in scope; Review names it.
   const effectiveDraft: BotCreateDraft = {
     ...draft,
+    cloudMode: liveBot ? (liveBot.cloudMode ?? "local") : draft.cloudMode,
     hosts: draft.hosts.map((host) =>
       host.projectId ? host : { ...host, projectId: defaultProjectId(host.environmentId) },
     ),
+  };
+  // The user's draft, routed by the cloud mode that will really be sent.
+  const routed: BotCreateDraft = { ...draft, cloudMode: effectiveDraft.cloudMode };
+  const previewBot = {
+    enabled: true,
+    ...(effectiveDraft.cloudMode === "local" ? {} : { cloudMode: effectiveDraft.cloudMode }),
   };
   const contextFor = (environmentId: EnvironmentId): BotCreateHostContext | undefined => {
     const host = effectiveDraft.hosts.find((entry) => entry.environmentId === environmentId);
@@ -217,6 +260,7 @@ export function BotCreate({
           nowMs,
           resolve: messages,
         }) ?? undefined,
+      cloud: facts.cloud,
     };
   };
   const built = buildCreateRequest(effectiveDraft, {
@@ -254,6 +298,12 @@ export function BotCreate({
         return gt`Choose a project on ${{ host: environmentLabel(issue.environmentId) }}.`;
       case "model":
         return gt`Choose a model on ${{ host: environmentLabel(issue.environmentId) }}.`;
+      case "cloud":
+        return gt`Cloudflare dispatch is not configured on ${{ host: environmentLabel(issue.environmentId) }}. Choose Local or leave it out.`;
+      case "mirror":
+        return gt`“${{ title: issue.title }}” differs between ${{ hosts: issue.environmentIds.map(environmentLabel).join(", ") }}. Mirrored triggers must match exactly.`;
+      case "mirror_secret":
+        return gt`The signing secrets for “${{ title: issue.title }}” differ between ${{ hosts: issue.environmentIds.map(environmentLabel).join(", ") }}. Enter the same secret on each.`;
       case "runtime":
         return `${environmentLabel(issue.environmentId)}: ${issue.message}`;
       case "trigger":
@@ -305,7 +355,7 @@ export function BotCreate({
   }
 
   if (entry !== undefined) {
-    const context = isCreateContext(entry.context) ? entry.context : null;
+    const context = createContextOf(entry);
     return (
       <BotMutationProgress
         entry={entry}
@@ -315,12 +365,13 @@ export function BotCreate({
         onRetry={() => void run(entry.progress.plan.planId, destinations).then(landResult)}
         onCorrect={
           context
-            ? () => {
-                const next = correctCreateDraft(context, entry.progress);
-                void browserBotMutationStore()
-                  .discard(entry.progress.plan.planId)
-                  .then(() => onSessionChange({ draft: next, stage: "edit", planId: null }));
-              }
+            ? () =>
+                onSessionChange({
+                  draft: correctCreateDraft(context, entry.progress),
+                  stage: "edit",
+                  planId: null,
+                  supersedes: entry.progress.plan.planId,
+                })
             : undefined
         }
         onDiscarded={() => onSessionChange({ ...session, stage: "edit", planId: null })}
@@ -330,7 +381,7 @@ export function BotCreate({
 
   const send = async () => {
     if (!built.ok || sending) return;
-    const planId = randomUUID();
+    const planId = createPlanId(randomUUID());
     const request = { ...built.request, planId };
     const planned = planBotMutation(request, {
       newOperationId: randomUUID,
@@ -351,13 +402,10 @@ export function BotCreate({
       draft: effectiveDraft,
       links: linkPlanToDrafts(planned.plan, built.triggerOrder),
     };
+    const store = browserBotMutationStore();
     setSending(true);
     try {
-      await browserBotMutationStore().begin(
-        startBotMutationProgress(planned.plan),
-        planned.credentials,
-        context,
-      );
+      await store.begin(startBotMutationProgress(planned.plan), planned.credentials, context);
     } catch {
       setSending(false);
       toastManager.add(
@@ -369,13 +417,49 @@ export function BotCreate({
       );
       return;
     }
-    onSessionChange({ ...session, planId });
+    // The replaced plan stays until this one is stored, and while any step there is unresolved.
+    const replaced = session.supersedes === undefined ? undefined : entries.get(session.supersedes);
+    if (replaced && !hasUnresolved(botMutationView(replaced.progress, [])))
+      await store.discard(replaced.progress.plan.planId).catch(() => undefined);
+    onSessionChange({ draft: session.draft, stage: session.stage, planId });
     const progress = await run(planId, destinations);
     setSending(false);
     landResult(progress);
   };
 
   const selected = new Set(draft.hosts.map((host) => host.environmentId));
+  const zoneDifferences = mirrorZoneDifferences(
+    effectiveDraft,
+    (environmentId) => hostFacts(environmentId).timeZone,
+  );
+  const unknownZone = gt`zone unknown`;
+  const withZone = (environmentId: EnvironmentId) =>
+    `${environmentLabel(environmentId)} (${
+      scheduleTimeZoneLabel(hostFacts(environmentId).timeZone) ?? unknownZone
+    })`;
+  // Most environments have no Cloudflare dispatch; the choice appears only where it can apply.
+  const offersCloud =
+    effectiveDraft.cloudMode !== "local" ||
+    hosts.some((host) => hostFacts(host.environmentId).cloud);
+  const cloudModeHint: Record<BotCreateCloudMode, string> = {
+    local: gt`Each environment runs its own triggers while it is online. Copies run independently.`,
+    pinned: gt`Each environment's timed triggers are scheduled in the cloud and dispatched only to that environment.`,
+    any: gt`Timed triggers are scheduled in the cloud and run once on any eligible environment holding a mirror. Event triggers still start from each environment's own events.`,
+  };
+  const mirrorText = (host: BotCreateHost, trigger: BotTriggerDraft): string | null => {
+    if (effectiveDraft.cloudMode === "local") return null;
+    if (trigger.mode === "event") return gt`Starts from this environment's own events`;
+    if (effectiveDraft.cloudMode !== "any") return null;
+    const peers = mirrorPeers(effectiveDraft, host.environmentId, trigger);
+    return peers.length > 0
+      ? gt`Mirrored on ${{ hosts: peers.map(environmentLabel).join(", ") }}`
+      : gt`Only this environment can run it`;
+  };
+  const needsSecret = (trigger: BotTriggerDraft) =>
+    trigger.mode === "webhook" &&
+    trigger.signatureEnabled &&
+    !trigger.signatureSecret.trim() &&
+    !trigger.hasStoredSecret;
   const readinessText: Record<Exclude<CreateHostReadiness, "ready">, string> = {
     offline: gt`Offline`,
     outdated: gt`Needs update`,
@@ -400,6 +484,20 @@ export function BotCreate({
               </T>
             )}
           </p>
+          {offersCloud ? (
+            <p className="mt-1 text-xs text-foreground">
+              {`${messages(botCloudModeLabels[effectiveDraft.cloudMode])} · ${cloudModeHint[effectiveDraft.cloudMode]}`}
+            </p>
+          ) : null}
+          {zoneDifferences.length > 0 ? (
+            <ul role="status" className="mt-2 space-y-0.5 text-xs text-warning-foreground">
+              {zoneDifferences.map((difference) => (
+                <li key={difference.triggerId}>
+                  {gt`${{ hosts: difference.environmentIds.map(withZone).join(", ") }} keep different time zones. A mirrored fixed-time trigger runs once in the cloud, so its time cannot match every environment's clock.`}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <ul className="mt-3 space-y-3">
             {effectiveDraft.hosts.map((host) => {
               const readiness = readinessOf(host.environmentId);
@@ -434,23 +532,30 @@ export function BotCreate({
                     </p>
                   ) : (
                     <ul className="space-y-0.5">
-                      {host.triggers.map((trigger) => (
-                        <li key={trigger.id} className="text-xs text-foreground">
-                          {gt`Add trigger “${{ title: titleOf(host, trigger) }}”`}
-                          <span className="text-muted-foreground">
-                            {` · ${gt`after you resume the Bot:`} ${previewText(
-                              gt,
-                              computeBotTriggerDraftPreview(trigger, {
-                                nowMs,
-                                bot: { enabled: true },
-                                hostTimeZone: facts.timeZone,
-                                webhookPolicyBlock: facts.webhookDenial,
-                              }),
-                              { nowMs, locale, timestampFormat, resolve: messages },
-                            )}`}
-                          </span>
-                        </li>
-                      ))}
+                      {host.triggers.map((trigger) => {
+                        const mirror = mirrorText(host, trigger);
+                        return (
+                          <li key={trigger.id} className="text-xs text-foreground">
+                            {gt`Add trigger “${{ title: titleOf(host, trigger) }}”`}
+                            <span className="text-muted-foreground">
+                              {` · ${gt`after you resume the Bot:`} ${previewText(
+                                gt,
+                                computeBotTriggerDraftPreview(trigger, {
+                                  nowMs,
+                                  bot: previewBot,
+                                  hostTimeZone: facts.timeZone,
+                                  webhookPolicyBlock: facts.webhookDenial,
+                                }),
+                                { nowMs, locale, timestampFormat, resolve: messages },
+                              )}`}
+                              {mirror ? ` · ${mirror}` : ""}
+                              {trigger.signatureEnabled && trigger.mode === "webhook"
+                                ? ` · ${gt`signing secret entered for this environment only`}`
+                                : ""}
+                            </span>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </li>
@@ -539,6 +644,40 @@ export function BotCreate({
               </SelectPopup>
             </Select>
           </div>
+          {offersCloud ? (
+            <div className="space-y-1.5">
+              <Label>
+                <T>Cloudflare execution</T>
+              </Label>
+              <Select<BotCreateCloudMode>
+                value={effectiveDraft.cloudMode}
+                disabled={correction}
+                onValueChange={(value) => {
+                  if (value) update({ cloudMode: value });
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-auto min-w-44"
+                  aria-label={gt`Cloudflare execution`}
+                >
+                  <SelectValue>
+                    {messages(botCloudModeLabels[effectiveDraft.cloudMode])}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {CLOUD_MODES.map((mode) => (
+                    <SelectItem key={mode} value={mode} label={messages(botCloudModeLabels[mode])}>
+                      {messages(botCloudModeLabels[mode])}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                {cloudModeHint[effectiveDraft.cloudMode]}
+              </p>
+            </div>
+          ) : null}
         </div>
       </BotsPane>
 
@@ -590,7 +729,15 @@ export function BotCreate({
                     <span className="min-w-0 truncate text-sm text-foreground">{host.label}</span>
                   </label>
                   <span className="shrink-0 text-xs text-muted-foreground">
-                    {readiness === "ready" ? gt`Starts paused` : readinessText[readiness]}
+                    {readiness !== "ready"
+                      ? readinessText[readiness]
+                      : effectiveDraft.cloudMode !== "local" && !hostFacts(host.environmentId).cloud
+                        ? gt`Cloudflare not configured`
+                        : `${gt`Starts paused`}${
+                            hostFacts(host.environmentId).timeZone
+                              ? ` · ${scheduleTimeZoneLabel(hostFacts(host.environmentId).timeZone)}`
+                              : ""
+                          }`}
                   </span>
                   {readiness === "unsupported" && onUseSingleHostEditor ? (
                     <InlineButton
@@ -607,7 +754,8 @@ export function BotCreate({
           <p className="mt-2 text-xs text-muted-foreground">
             <T>
               Creates one Bot with a paused installation on each chosen environment. Choose each
-              environment's project, model and triggers below. No triggers or secrets are copied.
+              environment's project, model and triggers below. Triggers are copied only when you
+              ask, and secrets never are.
             </T>
           </p>
         </BotsPane>
@@ -733,9 +881,19 @@ export function BotCreate({
                 {host.triggers.map((trigger) => {
                   const preview = computeBotTriggerDraftPreview(trigger, {
                     nowMs,
-                    bot: { enabled: true },
+                    bot: previewBot,
                     hostTimeZone: facts.timeZone,
                     webhookPolicyBlock: facts.webhookDenial,
+                  });
+                  const mirror = mirrorText(host, trigger);
+                  const targets = others.flatMap((other) => {
+                    const kind = triggerCopyKind(
+                      routed,
+                      host.environmentId,
+                      trigger,
+                      other.environmentId,
+                    );
+                    return kind === "present" ? [] : [{ environmentId: other.environmentId, kind }];
                   });
                   return (
                     <li
@@ -757,6 +915,14 @@ export function BotCreate({
                             }),
                           }}`}
                         </span>
+                        {mirror ? (
+                          <span className="block text-xs text-muted-foreground">{mirror}</span>
+                        ) : null}
+                        {needsSecret(trigger) ? (
+                          <span className="block text-xs text-warning-foreground">
+                            <T>Enter this environment's signing secret. It is never copied.</T>
+                          </span>
+                        ) : null}
                       </span>
                       <InlineButton
                         tone="muted"
@@ -770,24 +936,20 @@ export function BotCreate({
                       >
                         <T>Edit</T>
                       </InlineButton>
-                      {others.length > 0 ? (
+                      {targets.length > 0 ? (
                         <Select<EnvironmentId>
                           value={null}
                           onValueChange={(target) => {
                             if (!target) return;
-                            const destination = draft.hosts.find(
-                              (entry) => entry.environmentId === target,
-                            );
-                            if (!destination) return;
-                            // Each environment signs with its own secret, entered there.
-                            const copy: BotTriggerDraft = {
-                              ...trigger,
-                              id: ScheduledTaskId.make(randomUUID()),
-                              signatureSecret: "",
-                              dirty: true,
-                              persisted: false,
-                            };
-                            updateHost(target, { triggers: [...destination.triggers, copy] });
+                            update({
+                              hosts: copyTriggerTo(
+                                routed,
+                                host.environmentId,
+                                trigger,
+                                target,
+                                ScheduledTaskId.make(randomUUID()),
+                              ).hosts,
+                            });
                           }}
                         >
                           <SelectTrigger
@@ -798,15 +960,21 @@ export function BotCreate({
                             <SelectValue>{gt`Copy to…`}</SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
-                            {others.map((other) => (
-                              <SelectItem
-                                key={other.environmentId}
-                                value={other.environmentId}
-                                label={environmentLabel(other.environmentId)}
-                              >
-                                {environmentLabel(other.environmentId)}
-                              </SelectItem>
-                            ))}
+                            {targets.map((target) => {
+                              const label =
+                                target.kind === "mirror"
+                                  ? gt`Mirror on ${{ host: environmentLabel(target.environmentId) }}`
+                                  : gt`Copy to ${{ host: environmentLabel(target.environmentId) }}`;
+                              return (
+                                <SelectItem
+                                  key={target.environmentId}
+                                  value={target.environmentId}
+                                  label={label}
+                                >
+                                  {label}
+                                </SelectItem>
+                              );
+                            })}
                           </SelectPopup>
                         </Select>
                       ) : null}
@@ -817,7 +985,14 @@ export function BotCreate({
             )}
             {others.length > 0 && host.triggers.some((trigger) => trigger.signatureEnabled) ? (
               <p className="mt-1 text-xs text-muted-foreground">
-                <T>Copies never include a signing secret. Enter it on each environment.</T>
+                {effectiveDraft.cloudMode === "any" ? (
+                  <T>
+                    Copies never include a signing secret. Enter it on each environment; mirrors
+                    need the same secret on every copy.
+                  </T>
+                ) : (
+                  <T>Copies never include a signing secret. Enter it on each environment.</T>
+                )}
               </p>
             ) : null}
           </BotsPane>
@@ -860,6 +1035,16 @@ export function BotCreate({
           }}
         >
           <DialogPopup className="max-w-xl">
+            {!editing.isNew &&
+            mirrorPeers(routed, editing.environmentId, editing.draft).length > 0 ? (
+              <p className="px-6 pt-4 text-xs text-muted-foreground">
+                {gt`Changes also apply to the mirrors on ${{
+                  hosts: mirrorPeers(routed, editing.environmentId, editing.draft)
+                    .map(environmentLabel)
+                    .join(", "),
+                }}. Each keeps its own signing secret.`}
+              </p>
+            ) : null}
             <BotTriggerDraftEditor
               environmentId={editing.environmentId}
               botName={draft.name.trim() || gt`New Bot`}
@@ -886,14 +1071,7 @@ export function BotCreate({
                     }
               }
               onApply={(next) => {
-                const marked = { ...next, dirty: true, persisted: false };
-                updateHost(editing.environmentId, {
-                  triggers: editing.isNew
-                    ? [...editingHost.triggers, marked]
-                    : editingHost.triggers.map((trigger) =>
-                        trigger.id === marked.id ? marked : trigger,
-                      ),
-                });
+                update({ hosts: applyTriggerEdit(routed, editing.environmentId, next).hosts });
                 setEditing(null);
               }}
             />
@@ -967,6 +1145,13 @@ export function previewText(
       return `${day} ${time}`.trim();
     })
     .join(", ");
+  // Never names which environment wins a cloud-any run.
+  const route =
+    preview.dispatch === "cloud_pinned"
+      ? ` · ${gt`scheduled in the cloud for this environment`}`
+      : preview.dispatch === "cloud_any"
+        ? ` · ${gt`scheduled in the cloud, run by one eligible environment`}`
+        : "";
   switch (preview.state) {
     case "invalid":
       return gt`Fix this trigger before saving.`;
@@ -979,7 +1164,7 @@ export function previewText(
     case "scheduled":
     case "due":
     case "running":
-      return zone ? gt`Next ${{ slots }} · ${{ zone }}` : gt`Next ${{ slots }}`;
+      return (zone ? gt`Next ${{ slots }} · ${{ zone }}` : gt`Next ${{ slots }}`) + route;
     case "consumed":
       return gt`Already ran.`;
     case "elapsed":
@@ -987,9 +1172,11 @@ export function previewText(
     case "unscheduled":
       return gt`No next run.`;
     case "on_request":
-      return preview.webhook?.signed
-        ? gt`Runs on each signed webhook request. The URL appears after saving.`
-        : gt`Runs on each webhook request. The URL appears after saving.`;
+      return (
+        (preview.webhook?.signed
+          ? gt`Runs on each signed webhook request. The URL appears after saving.`
+          : gt`Runs on each webhook request. The URL appears after saving.`) + route
+      );
     case "on_event":
       return preview.event?.event === "git.remote_ref.updated"
         ? gt`Runs when ${{ ref: preview.event.ref ?? "HEAD" }} changes on the remote, as seen by this environment.`

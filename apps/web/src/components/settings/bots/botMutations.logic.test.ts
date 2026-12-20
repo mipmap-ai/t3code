@@ -10,6 +10,7 @@ import {
 } from "@t3tools/client-runtime/bot-mutations";
 import {
   createEmptyBotTriggerDraft,
+  validateBotTriggerDraft,
   type BotTriggerDraft,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
@@ -25,13 +26,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createBotMutationStore, withoutEnvironment } from "../../../state/botMutationStore";
 import {
+  applyTriggerEdit,
   buildCreateRequest,
   canCorrect,
+  copyTriggerTo,
   correctCreateDraft,
   createBotDraft,
+  createContextOf,
   createHostReadiness,
+  createPlanId,
   emptyCreateHost,
+  hasUnresolved,
   linkPlanToDrafts,
+  mirrorPeers,
+  mirrorZoneDifferences,
   removalRequest,
   stepStatus,
   triggerEditRequest,
@@ -69,6 +77,7 @@ const context = (environmentId: EnvironmentId): BotCreateHostContext => ({
   defaultModel: model,
   runtimeDenial: undefined,
   triggerError: undefined,
+  cloud: true,
 });
 
 const hostWith = (environmentId: EnvironmentId, triggers: BotTriggerDraft[] = []) => ({
@@ -488,6 +497,367 @@ describe("removal and exact-host trigger requests", () => {
         canMutate: true,
         catalog: { tasks: [], botFeatures: { skills: true, cloud: true } },
       }).mutationVersion,
+    ).toBeNull();
+  });
+});
+
+describe("cloud modes and mirrors", () => {
+  const titleOf = (_host: unknown, trigger: BotTriggerDraft) =>
+    trigger.name || `Trigger ${trigger.id}`;
+  const mirrored = () => {
+    let draft: BotCreateDraft = {
+      ...draftOf([
+        hostWith(envA, [intervalTrigger("m1")]),
+        hostWith(envB),
+        hostWith(envC, [intervalTrigger("e1", { mode: "event", eventName: "host.disk.low" })]),
+      ]),
+      cloudMode: "any",
+    };
+    const source = draft.hosts[0]!.triggers[0]!;
+    draft = copyTriggerTo(draft, envA, source, envB, ScheduledTaskId.make("m1-b"));
+    draft = copyTriggerTo(draft, envA, source, envC, ScheduledTaskId.make("m1-c"));
+    return draft;
+  };
+
+  it("shares one id per mirror, keeps events and local copies independent, and copies no secret", () => {
+    const draft = mirrored();
+    expect(mirrorPeers(draft, envA, draft.hosts[0]!.triggers[0]!)).toEqual([envB, envC]);
+    const { planned } = plannedCreate(draft);
+    const ids = planned.plan.hosts.map((host) =>
+      host.steps.flatMap(({ step }) => (step.type === "upsertTrigger" ? [step.triggerId] : [])),
+    );
+    const [mirrorA] = ids[0]!;
+    expect(ids[1]).toEqual([mirrorA]);
+    expect(ids[2]).toHaveLength(2);
+    expect(ids[2]).toContain(mirrorA);
+    const eventId = ids[2]!.find((id) => id !== mirrorA);
+    expect(eventId).toBeDefined();
+    expect(
+      planned.plan.hosts.every(
+        (host) =>
+          host.cloudAny &&
+          host.steps[0]?.step.type === "createBot" &&
+          host.steps[0].step.bot.cloudMode === "any",
+      ),
+    ).toBe(true);
+
+    const local = { ...mirrored(), cloudMode: "local" as const };
+    const signed = intervalTrigger("hook", {
+      mode: "webhook",
+      signatureEnabled: true,
+      signatureTouched: true,
+      signatureSecret: "only-on-a",
+    });
+    const copied = copyTriggerTo(
+      { ...local, hosts: [hostWith(envA, [signed]), hostWith(envB)] },
+      envA,
+      signed,
+      envB,
+      ScheduledTaskId.make("hook-b"),
+    );
+    const copy = copied.hosts[1]!.triggers[0]!;
+    expect(copy.signatureSecret).toBe("");
+    expect(copied.hosts[1]!.mirrors).toEqual({});
+    const localPlan = plannedCreate({
+      ...local,
+      hosts: local.hosts.map((host) => ({
+        ...host,
+        triggers: host.triggers.filter((trigger) => trigger.mode !== "event"),
+      })),
+    }).planned.plan;
+    const localIds = localPlan.hosts.flatMap((host) =>
+      host.steps.flatMap(({ step }) => (step.type === "upsertTrigger" ? [step.triggerId] : [])),
+    );
+    expect(new Set(localIds).size).toBe(localIds.length);
+  });
+
+  it("carries an edit to every mirror while each keeps its own id and secret", () => {
+    const draft = mirrored();
+    const withSecret: BotCreateDraft = {
+      ...draft,
+      hosts: draft.hosts.map((host) =>
+        host.environmentId === envB
+          ? {
+              ...host,
+              triggers: host.triggers.map((trigger) => ({ ...trigger, signatureSecret: "b-own" })),
+            }
+          : host,
+      ),
+    };
+    const edited = applyTriggerEdit(withSecret, envA, {
+      ...withSecret.hosts[0]!.triggers[0]!,
+      intervalAmount: "45",
+      name: "Sweep",
+    });
+    const b = edited.hosts[1]!.triggers[0]!;
+    expect(b).toMatchObject({
+      id: "m1-b",
+      intervalAmount: "45",
+      name: "Sweep",
+      signatureSecret: "b-own",
+    });
+    const event = edited.hosts[2]!.triggers.find((trigger) => trigger.mode === "event")!;
+    expect(event.intervalAmount).toBe("15");
+  });
+
+  it("flags mismatched mirrors, differing secrets and hosts without cloud dispatch", () => {
+    const draft = mirrored();
+    const drifted: BotCreateDraft = {
+      ...draft,
+      hosts: draft.hosts.map((host) =>
+        host.environmentId === envB
+          ? { ...host, triggers: host.triggers.map((trigger) => ({ ...trigger, enabled: false })) }
+          : host,
+      ),
+    };
+    const built = buildCreateRequest(drifted, {
+      planId: "p",
+      context: (environmentId) =>
+        environmentId === envC ? { ...context(envC), cloud: false } : context(environmentId),
+      titleOf,
+    });
+    expect(!built.ok && built.issues).toEqual([
+      { kind: "cloud", environmentId: envC },
+      { kind: "mirror", title: "Trigger m1", environmentIds: [envA, envB, envC] },
+    ]);
+
+    const hook = (id: string, secret: string) =>
+      intervalTrigger(id, {
+        mode: "webhook",
+        signatureEnabled: true,
+        signatureTouched: true,
+        signatureSecret: secret,
+      });
+    const secrets: BotCreateDraft = {
+      ...draftOf([
+        { ...hostWith(envA, [hook("h", "one")]) },
+        { ...hostWith(envB, [hook("h-b", "two")]), mirrors: { "h-b": "h" } },
+      ]),
+      cloudMode: "any",
+    };
+    const refused = buildCreateRequest(secrets, { planId: "p", context, titleOf });
+    expect(!refused.ok && refused.issues).toEqual([
+      { kind: "mirror_secret", title: "Trigger h", environmentIds: [envA, envB] },
+    ]);
+  });
+
+  it("names fixed-time mirrors whose hosts keep different time zones", () => {
+    let draft: BotCreateDraft = {
+      ...draftOf([hostWith(envA, [intervalTrigger("f", { mode: "fixed" })]), hostWith(envB)]),
+      cloudMode: "any",
+    };
+    draft = copyTriggerTo(
+      draft,
+      envA,
+      draft.hosts[0]!.triggers[0]!,
+      envB,
+      ScheduledTaskId.make("f-b"),
+    );
+    const zones: Record<string, string> = { [envA]: "America/New_York", [envB]: "Europe/London" };
+    expect(mirrorZoneDifferences(draft, (id) => zones[id])).toEqual([
+      { triggerId: "f", environmentIds: [envA, envB] },
+    ]);
+    expect(mirrorZoneDifferences(draft, () => "UTC")).toEqual([]);
+  });
+});
+
+describe("correcting a cloud-any create", () => {
+  async function runPartial() {
+    let draft: BotCreateDraft = {
+      ...draftOf([
+        hostWith(envA, [intervalTrigger("m1")]),
+        hostWith(envB),
+        hostWith(envC, [intervalTrigger("e1", { mode: "event" })]),
+      ]),
+      cloudMode: "any",
+    };
+    const source = draft.hosts[0]!.triggers[0]!;
+    draft = copyTriggerTo(draft, envA, source, envB, ScheduledTaskId.make("m1-b"));
+    draft = copyTriggerTo(draft, envA, source, envC, ScheduledTaskId.make("m1-c"));
+    const built = buildCreateRequest(draft, {
+      planId: createPlanId("one"),
+      context,
+      titleOf: (_host, trigger) => trigger.name || "Sweep",
+    });
+    if (!built.ok) throw new Error(JSON.stringify(built.issues));
+    const planned = planBotMutation(built.request, counterIds("p1"));
+    if (!planned.ok) throw new Error(JSON.stringify(planned.issues));
+    const links = linkPlanToDrafts(planned.plan, built.triggerOrder);
+    const storage = memoryStorage();
+    const store = createBotMutationStore(storage);
+    await store.begin(startBotMutationProgress(planned.plan), planned.credentials, {
+      kind: "create",
+      draft,
+      links,
+    } satisfies BotCreateContext);
+    const progress = await store.run(planned.plan.planId, {
+      destinations: [ready(envA), ready(envB), ready(envC)],
+      send: async (environmentId, input) => {
+        if (environmentId === envB && input.step.type === "createBot")
+          return refused(input, "Project is archived");
+        if (environmentId === envC && links.get(input.operationId) === "m1-c")
+          return refused(input, "Cloud is busy");
+        return applied(environmentId, input, environmentId === envC ? 7 : 1);
+      },
+    });
+    const mirrorId = planned.plan.hosts[0]!.steps[1]!.step;
+    if (mirrorId.type !== "upsertTrigger") throw new Error("expected trigger");
+    return { draft, links, progress: progress!, storage, mirrorId: mirrorId.triggerId };
+  }
+
+  const expectCorrection = (corrected: BotCreateDraft, mirrorId: ScheduledTaskId) => {
+    expect(corrected.cloudMode).toBe("any");
+    expect(
+      corrected.hosts.map((host) => ({
+        environmentId: host.environmentId,
+        created: host.created,
+        botRevision: host.botRevision,
+        triggers: host.triggers.length,
+      })),
+    ).toEqual([
+      { environmentId: envB, created: false, botRevision: undefined, triggers: 1 },
+      { environmentId: envC, created: true, botRevision: 7, triggers: 1 },
+    ]);
+    const next = buildCreateRequest(corrected, {
+      planId: createPlanId("two"),
+      context,
+      titleOf: (_host, trigger) => trigger.name || "Changed title",
+    });
+    if (!next.ok) throw new Error(JSON.stringify(next.issues));
+    const replan = planBotMutation(next.request, counterIds("p2"));
+    if (!replan.ok) throw new Error(JSON.stringify(replan.issues));
+    const [b, c] = replan.plan.hosts;
+    expect(b!.steps.map(({ step }) => step.type)).toEqual(["createBot", "upsertTrigger"]);
+    expect(c!.steps).toHaveLength(1);
+    for (const host of [b!, c!]) {
+      const trigger = host.steps.at(-1)!.step;
+      expect(trigger.type === "upsertTrigger" && trigger.triggerId).toBe(mirrorId);
+      expect(trigger.type === "upsertTrigger" && trigger.trigger.title).toBe("Sweep");
+    }
+    const cStep = c!.steps[0]!.step;
+    expect(cStep.type === "upsertTrigger" && cStep.expectedBotRevision).toBe(7);
+  };
+
+  it("keeps the cloud mode, the exact mirror id and the created Bot's revision", async () => {
+    const { draft, links, progress, mirrorId } = await runPartial();
+    expectCorrection(correctCreateDraft({ kind: "create", draft, links }, progress), mirrorId);
+  });
+
+  it("rebuilds the same correction from the stored plan alone after a restart", async () => {
+    const { storage, progress, mirrorId } = await runPartial();
+    const restarted = createBotMutationStore(storage);
+    await restarted.load();
+    const entry = restarted.getSnapshot().get(progress.plan.planId)!;
+    expect(entry.context).toBeUndefined();
+    const context = createContextOf(entry);
+    expect(context).not.toBeNull();
+    const view = botMutationView(entry.progress, [ready(envA), ready(envB), ready(envC)]);
+    expect(canCorrect(view)).toBe(true);
+    expectCorrection(correctCreateDraft(context!, entry.progress), mirrorId);
+  });
+
+  it("asks again for a signing secret per host and sends the same definition after a restart", async () => {
+    const signed = intervalTrigger("hook", {
+      mode: "webhook",
+      name: "Deploy hook",
+      signatureEnabled: true,
+      signatureTouched: true,
+      signatureHeader: "x-hub-signature-256",
+      signaturePrefix: "sha256=",
+      signatureSecret: "first-secret",
+      maxDeliveryAgeMinutes: "5",
+    });
+    const { planned } = plannedCreate(draftOf([hostWith(envA, [signed, intervalTrigger("i")])]));
+    const storage = memoryStorage();
+    const store = createBotMutationStore(storage);
+    await store.begin(
+      startBotMutationProgress({ ...planned.plan, planId: createPlanId("signed") }),
+      planned.credentials,
+    );
+    await store.run(createPlanId("signed"), {
+      destinations: [ready(envA)],
+      send: async (environmentId, input) =>
+        input.step.type === "upsertTrigger" && input.step.trigger.schedule.type === "webhook"
+          ? refused(input, "Webhooks are off on this host")
+          : applied(environmentId, input),
+    });
+    expect([...storage.values()].join("")).not.toContain("first-secret");
+
+    const restarted = createBotMutationStore(storage);
+    await restarted.load();
+    const entry = restarted.getSnapshot().get(createPlanId("signed"))!;
+    const corrected = correctCreateDraft(createContextOf(entry)!, entry.progress);
+    expect(corrected.hosts).toHaveLength(1);
+    const [host] = corrected.hosts;
+    expect(host!.created).toBe(true);
+    const [hook] = host!.triggers;
+    expect(hook).toMatchObject({
+      name: "Deploy hook",
+      signatureEnabled: true,
+      signatureSecret: "",
+    });
+    expect(validateBotTriggerDraft(hook!)).toBe("Enter the signature header and secret.");
+
+    const again = buildCreateRequest(
+      {
+        ...corrected,
+        hosts: [{ ...host!, triggers: [{ ...hook!, signatureSecret: "entered-again" }] }],
+      },
+      { planId: createPlanId("fix"), context, titleOf: (_host, trigger) => trigger.name },
+    );
+    if (!again.ok) throw new Error(JSON.stringify(again.issues));
+    const original = planned.plan.hosts[0]!.steps[1]!.step;
+    const resent = again.request.hosts[0]!;
+    expect(resent.kind === "triggers" && resent.changes[0]).toEqual({
+      type: "create",
+      trigger: {
+        ...(original.type === "upsertTrigger" ? original.trigger : {}),
+        schedule: {
+          type: "webhook",
+          signature: {
+            header: "x-hub-signature-256",
+            encoding: "hex",
+            prefix: "sha256=",
+            secret: "entered-again",
+          },
+          maxDeliveryAgeMinutes: 5,
+        },
+      },
+    });
+  });
+
+  it("waits for unresolved steps before a new review, and ignores plans that create nothing", async () => {
+    const { planned } = plannedCreate(draftOf([hostWith(envA), hostWith(envB)]));
+    const progress: BotMutationProgress = {
+      plan: planned.plan,
+      records: new Map([
+        [
+          planned.plan.hosts[0]!.steps[0]!.operationId,
+          {
+            status: "answered" as const,
+            result: refused(
+              {
+                version: BOT_MUTATION_VERSION,
+                operationId: planned.plan.hosts[0]!.steps[0]!.operationId,
+                step: planned.plan.hosts[0]!.steps[0]!.step,
+              },
+              "No",
+            ),
+          },
+        ],
+      ]),
+    };
+    const view = botMutationView(progress, [ready(envA), ready(envB)]);
+    expect(view.needsReview).toBe(true);
+    expect(hasUnresolved(view)).toBe(true);
+    expect(canCorrect(view)).toBe(false);
+    const removal = planBotMutation(
+      removalRequest("remove-2", "logical-1", [{ environmentId: envA, botId: "b", revision: 1 }]),
+      counterIds("r"),
+    );
+    expect(
+      removal.ok &&
+        createContextOf({ progress: startBotMutationProgress(removal.plan), context: undefined }),
     ).toBeNull();
   });
 });
