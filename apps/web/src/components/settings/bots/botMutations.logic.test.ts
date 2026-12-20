@@ -33,6 +33,7 @@ import {
   correctCreateDraft,
   createBotDraft,
   createContextOf,
+  createCorrectionSession,
   createHostReadiness,
   createPlanId,
   emptyCreateHost,
@@ -753,7 +754,12 @@ describe("correcting a cloud-any create", () => {
     expect(context).not.toBeNull();
     const view = botMutationView(entry.progress, [ready(envA), ready(envB), ready(envC)]);
     expect(canCorrect(view)).toBe(true);
-    expectCorrection(correctCreateDraft(context!, entry.progress), mirrorId);
+    const session = createCorrectionSession(entry);
+    expect(session?.supersedes).toBe(progress.plan.planId);
+    expectCorrection(session!.draft, mirrorId);
+    expect(
+      createCorrectionSession({ ...entry, progress: startBotMutationProgress(progress.plan) }),
+    ).toBeNull();
   });
 
   it("asks again for a signing secret per host and sends the same definition after a restart", async () => {

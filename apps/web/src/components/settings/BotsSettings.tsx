@@ -36,11 +36,10 @@ import { BotConfigure, ConfigureOutOfView } from "./bots/BotConfigure";
 import { BotCreate, type BotCreateSession } from "./bots/BotCreate";
 import { BotMutationProgress } from "./bots/BotMutationProgress";
 import {
-  correctCreateDraft,
+  createCorrectionSession,
   createBotDraft,
   createHostReadiness,
   emptyCreateHost,
-  isCreateContext,
   planKind,
 } from "./bots/botMutations.logic";
 import { hasKeptConfigureSession, type ConfigureSession } from "./bots/botConfigure.logic";
@@ -457,15 +456,14 @@ export function BotsSettings(target: {
   const environmentLabel = (environmentId: EnvironmentId) =>
     environmentLabels.get(environmentId) ?? gt`Unavailable environment`;
   // Names come only from what the current scope shows; a hidden host never names the Bot.
-  const mutationTitle = (plan: BotMutationPlan, draftName: string | undefined) => {
+  const mutationTitle = (plan: BotMutationPlan) => {
     const row = rows.find((entry) => entry.logicalBotId === plan.logicalBotId);
     const inScope = new Set(environments.map((entry) => entry.environmentId));
     const created = plan.hosts
       .filter((host) => inScope.has(host.environmentId))
       .flatMap((host) => host.steps)
       .find((step) => step.step.type === "createBot")?.step;
-    const name =
-      draftName?.trim() || row?.name || (created?.type === "createBot" ? created.bot.name : "");
+    const name = row?.name || (created?.type === "createBot" ? created.bot.name : "");
     switch (planKind(plan)) {
       case "create":
         return name ? gt`Setting up “${{ name }}”` : gt`Setting up a new Bot`;
@@ -748,19 +746,40 @@ export function BotsSettings(target: {
 
   // Unfinished reviewed changes stay reachable in every scope; hidden hosts show no values.
   const recoveryList = [...mutationEntries.values()]
-    .filter((entry) => !(showCreate && entry.progress.plan.planId === createSession?.planId))
+    .filter(
+      (entry) =>
+        !(
+          showCreate &&
+          (entry.progress.plan.planId === createSession?.planId ||
+            entry.progress.plan.planId === createSession?.supersedes)
+        ),
+    )
     .map((entry) => {
-      const context = isCreateContext(entry.context) ? entry.context : null;
+      const correction =
+        createSession === null || createSession.planId === entry.progress.plan.planId
+          ? createCorrectionSession(entry)
+          : null;
       return (
         <BotMutationProgress
           key={entry.progress.plan.planId}
           entry={entry}
-          title={mutationTitle(entry.progress.plan, context?.draft.name)}
+          title={mutationTitle(entry.progress.plan)}
           destinations={destinations}
           environmentLabel={environmentLabel}
+          onDiscarded={() =>
+            setCreateSession((current) =>
+              current?.planId === entry.progress.plan.planId ||
+              current?.supersedes === entry.progress.plan.planId
+                ? null
+                : current,
+            )
+          }
           onRetry={() =>
             void runMutation(entry.progress.plan.planId, destinations).then((progress) => {
-              if (progress !== null && !mutationEntriesHas(progress.plan.planId))
+              if (progress !== null && !mutationEntriesHas(progress.plan.planId)) {
+                setCreateSession((current) =>
+                  current?.planId === progress.plan.planId ? null : current,
+                );
                 toastManager.add(
                   stackedThreadToast({
                     type: "success",
@@ -768,18 +787,14 @@ export function BotsSettings(target: {
                     description: gt`All steps saved.`,
                   }),
                 );
+              }
             })
           }
           onCorrect={
-            context
+            correction
               ? () => {
-                  const draft = correctCreateDraft(context, entry.progress);
-                  void browserBotMutationStore()
-                    .discard(entry.progress.plan.planId)
-                    .then(() => {
-                      setCreateSession({ draft, stage: "edit", planId: null });
-                      setCreateOpen(true);
-                    });
+                  setCreateSession(correction);
+                  setCreateOpen(true);
                 }
               : undefined
           }

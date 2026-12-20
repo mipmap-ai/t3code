@@ -67,8 +67,7 @@ import {
   applyTriggerEdit,
   buildCreateRequest,
   copyTriggerTo,
-  correctCreateDraft,
-  createContextOf,
+  createCorrectionSession,
   createHostReadiness,
   createPlanId,
   emptyCreateHost,
@@ -355,7 +354,7 @@ export function BotCreate({
   }
 
   if (entry !== undefined) {
-    const context = createContextOf(entry);
+    const correctionSession = createCorrectionSession(entry);
     return (
       <BotMutationProgress
         entry={entry}
@@ -363,18 +362,8 @@ export function BotCreate({
         destinations={destinations}
         environmentLabel={environmentLabel}
         onRetry={() => void run(entry.progress.plan.planId, destinations).then(landResult)}
-        onCorrect={
-          context
-            ? () =>
-                onSessionChange({
-                  draft: correctCreateDraft(context, entry.progress),
-                  stage: "edit",
-                  planId: null,
-                  supersedes: entry.progress.plan.planId,
-                })
-            : undefined
-        }
-        onDiscarded={() => onSessionChange({ ...session, stage: "edit", planId: null })}
+        onCorrect={correctionSession ? () => onSessionChange(correctionSession) : undefined}
+        onDiscarded={onCancel}
       />
     );
   }

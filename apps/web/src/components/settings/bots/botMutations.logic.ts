@@ -1,4 +1,5 @@
 import {
+  botMutationView,
   type BotMutationDestination,
   type BotMutationHold,
   type BotMutationPlan,
@@ -626,6 +627,19 @@ export function createContextOf(entry: {
   return plan.planId.startsWith(CREATE_PLAN_PREFIX) || planKind(plan) === "create"
     ? createContextFromPlan(plan)
     : null;
+}
+
+/** Keep the original recovery record until the reviewed replacement is on disk. */
+export function createCorrectionSession(entry: Parameters<typeof createContextOf>[0]) {
+  if (!canCorrect(botMutationView(entry.progress, []))) return null;
+  const context = createContextOf(entry);
+  if (!context) return null;
+  return {
+    draft: correctCreateDraft(context, entry.progress),
+    stage: "edit" as const,
+    planId: null,
+    supersedes: entry.progress.plan.planId,
+  };
 }
 
 /**
