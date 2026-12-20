@@ -15,13 +15,17 @@ import { m } from "../../../i18n/messages";
 import {
   beginBotConfigureSave,
   botConfigureReviewExit,
+  botConfigureReviewOutdated,
   botFieldScopeIssues,
   botFieldScopes,
   botHostSaveState,
   botModelOptionValues,
   botPendingRepairs,
   botRemainingHosts,
+  botRepairReach,
+  botReviewSignature,
   botScopeIssueText,
+  botTextCandidate,
   canSendBotConfiguration,
   changeBotConfigureDraft,
   defaultBotFieldScope,
@@ -66,11 +70,12 @@ const host = (
     links?: BotFieldLinks;
     status?: BotConfigurationHost["status"];
     models?: BotConfigurationHost["models"];
+    revision?: number;
   } = {},
 ): BotConfigurationHost => ({
   environmentId,
   bot: bot(options.bot),
-  revision: 3,
+  revision: options.revision ?? 3,
   configPatchVersion: 1,
   links: options.links ?? {},
   status: options.status ?? "ready",
@@ -395,13 +400,14 @@ describe("session transitions", () => {
 
   it("starts a save only for a sendable review with no scope issues", () => {
     const session = open();
-    expect(beginBotConfigureSave(session, 0)).toMatchObject({ saving: true });
-    expect(beginBotConfigureSave(open({ saving: true }), 0)).toBeNull();
-    expect(beginBotConfigureSave(session, 1)).toBeNull();
-    expect(beginBotConfigureSave(open({ review: null }), 0)).toBeNull();
+    expect(beginBotConfigureSave(session, hosts, 0)).toMatchObject({ saving: true });
+    expect(beginBotConfigureSave(open({ saving: true }), hosts, 0)).toBeNull();
+    expect(beginBotConfigureSave(session, hosts, 1)).toBeNull();
+    expect(beginBotConfigureSave(open({ review: null }), hosts, 0)).toBeNull();
     expect(
       beginBotConfigureSave(
         { ...session, progress: answered(session, { needsReview: [key(envA)] }) },
+        hosts,
         0,
       ),
     ).toBeNull();
@@ -483,5 +489,163 @@ describe("link repairs", () => {
         review,
       }),
     ).toBe(1);
+  });
+});
+
+describe("review freshness before the first send", () => {
+  // A and B are selected and linked on name; C is a third installation outside the selection.
+  const hosts = [
+    host(envA, { links: { name: "g1" } }),
+    host(envB, { links: { name: "g1" } }),
+    host(envC),
+  ];
+  const staged = editBotField(
+    createBotConfigurationDraft(hosts, [key(envA), key(envB)]),
+    "name",
+    "New",
+    "linked",
+  );
+  let counter = 0;
+  const uuids = {
+    newGroupId: () => `group-${++counter}`,
+    newOperationId: () => `op-${++counter}`,
+  };
+  const frozen = (): BotConfigureSession => ({
+    logicalBotId: "scout",
+    draft: staged,
+    review: reviewBotConfiguration(staged, hosts, uuids),
+    progress: null,
+    saving: false,
+  });
+  const replace = (environmentId: EnvironmentId, next: BotConfigurationHost) =>
+    hosts.map((entry) => (entry.environmentId === environmentId ? next : entry));
+
+  it("matches the live plan when nothing moved, whatever ids or host order it was planned with", () => {
+    const session = frozen();
+    expect(botConfigureReviewOutdated(session, hosts)).toBe(false);
+    expect(botConfigureReviewOutdated(session, [...hosts].reverse())).toBe(false);
+    expect(beginBotConfigureSave(session, hosts, 0)).toMatchObject({ saving: true });
+  });
+
+  it("ignores a freshly generated link group but not a different existing one", () => {
+    const split = [host(envA), host(envB), host(envC)];
+    const draft = editBotField(
+      createBotConfigurationDraft(split, [key(envA), key(envB)]),
+      "name",
+      "New",
+      "linked",
+    );
+    const first = reviewBotConfiguration(draft, split, uuids);
+    const second = reviewBotConfiguration(draft, split, uuids);
+    expect(first.patches[0]?.input.links?.[0]?.linkGroupId).not.toBe(
+      second.patches[0]?.input.links?.[0]?.linkGroupId,
+    );
+    expect(botReviewSignature(first)).toBe(botReviewSignature(second));
+
+    const regrouped = split.map((entry) => ({ ...entry, links: { name: "g9" } }));
+    expect(botReviewSignature(reviewBotConfiguration(draft, regrouped, uuids))).not.toBe(
+      botReviewSignature(first),
+    );
+  });
+
+  it.each([
+    ["changes revision", host(envB, { links: { name: "g1" }, revision: 4 })],
+    ["loses permission", host(envB, { links: { name: "g1" }, status: "denied" })],
+    ["stops reporting settings", host(envB, { links: { name: "g1" }, status: "stale" })],
+    ["goes offline", host(envB, { links: { name: "g1" }, status: "offline" })],
+    ["changes its value", host(envB, { links: { name: "g1" }, bot: { name: "Renamed" } })],
+    ["leaves the link group", host(envB)],
+  ])("refuses to send when host B %s, keeping the edits for a fresh review", (_label, moved) => {
+    const session = frozen();
+    const live = replace(envB, moved);
+    expect(botConfigureReviewOutdated(session, live)).toBe(true);
+    expect(beginBotConfigureSave(session, live, 0)).toBeNull();
+
+    const again = reviewBotConfigureAgain(session, live, uuids);
+    expect(again.draft.edits).toBe(staged.edits);
+    expect(again.draft.selected).toEqual(staged.selected);
+    expect(botConfigureReviewOutdated(again, live)).toBe(false);
+  });
+
+  it("refuses to send when a host outside the selection joins a touched link group", () => {
+    const live = replace(envC, host(envC, { links: { name: "g1" } }));
+    expect(botConfigureReviewOutdated(frozen(), live)).toBe(true);
+    expect(beginBotConfigureSave(frozen(), live, 0)).toBeNull();
+  });
+
+  it("refuses to send when a selected installation leaves the view", () => {
+    const live = hosts.filter((entry) => entry.environmentId !== envB);
+    expect(botConfigureReviewOutdated(frozen(), live)).toBe(true);
+    expect(beginBotConfigureSave(frozen(), live, 0)).toBeNull();
+  });
+
+  it("does not re-plan a partial save: Retry keeps the exact review it already sent", () => {
+    const session = frozen();
+    const review = session.review!;
+    const partial: BotConfigureSession = {
+      ...session,
+      progress: {
+        results: new Map(),
+        deferred: [],
+        retry: [review.patches[1]!],
+        needsReview: [],
+        applied: [key(envA)],
+        complete: false,
+        review,
+      },
+    };
+    const live = replace(envB, host(envB, { links: { name: "g1" }, revision: 4 }));
+    expect(botConfigureReviewOutdated(partial, live)).toBe(false);
+    expect(beginBotConfigureSave(partial, live, 0)?.review).toBe(review);
+    expect(reviewBotConfigureAgain(partial, live, uuids)).toBe(partial);
+  });
+});
+
+describe("clearing typed fields", () => {
+  it("stages nothing over differing values until the user types or taps Clear", () => {
+    expect(botTextCandidate("limitMinutes", "", false)).toBeNull();
+    expect(botTextCandidate("description", "", false)).toBeNull();
+  });
+
+  it("clears the limit to unlimited and the description to empty once chosen", () => {
+    expect(botTextCandidate("limitMinutes", "", true)).toEqual({ value: undefined });
+    expect(botTextCandidate("description", "", true)).toEqual({ value: "" });
+    expect(botTextCandidate("limitMinutes", "30", true)).toEqual({ value: 30 });
+    expect(botTextCandidate("limitMinutes", "soon", true)).toBeNull();
+  });
+
+  it("writes a clear only to hosts that still hold a value", () => {
+    const hosts = [host(envA, { bot: { limitMinutes: 20 } }), host(envB)];
+    const draft = createBotConfigurationDraft(hosts, [key(envA), key(envB)]);
+    const preview = previewBotFieldEdit(draft, hosts, "limitMinutes", undefined, "once");
+    expect(preview.selectedChanged).toEqual([key(envA)]);
+    const review = reviewBotConfiguration(
+      editBotField(draft, "limitMinutes", undefined, "once"),
+      hosts,
+      ids,
+    );
+    expect(review.patches.map((patch) => patch.input)).toMatchObject([
+      { botId: "scout", clear: ["limitMinutes"] },
+    ]);
+  });
+});
+
+describe("deferred repair reach", () => {
+  const repair = {
+    environmentId: envC,
+    botId: "scout",
+    links: [{ field: "name" as const, from: "g1" }],
+  };
+
+  it("tells a denied survivor apart from an offline or vanished one", () => {
+    const at = (status: BotConfigurationHost["status"]) => [
+      host(envA),
+      host(envC, { links: { name: "g1" }, status }),
+    ];
+    expect(botRepairReach(repair, at("denied"))).toBe("denied");
+    expect(botRepairReach(repair, at("offline"))).toBe("offline");
+    expect(botRepairReach(repair, at("stale"))).toBe("stale");
+    expect(botRepairReach(repair, at("ready"))).toBe("ready");
+    expect(botRepairReach(repair, [host(envA)])).toBe("missing");
   });
 });

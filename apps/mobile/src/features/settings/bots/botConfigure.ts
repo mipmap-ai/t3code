@@ -10,6 +10,7 @@ import {
   type BotConfigurationProgress,
   type BotConfigurationReview,
   type BotFieldScope,
+  type BotLinkRepair,
   type BotReviewIssue,
   type SharedBotField,
   type SharedBotModel,
@@ -250,16 +251,80 @@ export function reviewBotConfigureAgain(
   return { ...session, draft, review: reviewBotConfiguration(draft, hosts, ids), progress: null };
 }
 
+/** Object keys sorted and maps as sorted entries, so equal plans always serialize the same. */
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) => {
+    if (entry instanceof Map)
+      return [...entry].sort(([left], [right]) => (String(left) < String(right) ? -1 : 1));
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    return Object.fromEntries(
+      Object.entries(entry).sort(([left], [right]) => (left < right ? -1 : 1)),
+    );
+  });
+}
+
+const sortedBy = <T>(entries: readonly T[], keyOf: (entry: T) => string) =>
+  [...entries].sort((left, right) => (keyOf(left) < keyOf(right) ? -1 : 1));
+
+/**
+ * Everything a review would send and every host it was checked against, without its generated
+ * ids: operation ids are dropped and a link group no host held when reviewed reads as `new`.
+ */
+export function botReviewSignature(review: BotConfigurationReview): string {
+  const known = new Set([...review.baseLinks.values()].flatMap((links) => Object.values(links)));
+  const group = (id: string | null | undefined) =>
+    id === null || id === undefined || known.has(id) ? (id ?? null) : "new";
+  return stableJson({
+    ready: review.ready,
+    issues: sortedBy(review.issues.map(stableJson), (entry) => entry),
+    hosts: sortedBy(review.hosts, (host) => host.key).map((host) => ({
+      ...host,
+      links: host.links.map((link) => ({ ...link, to: group(link.to) })),
+    })),
+    patches: sortedBy(review.patches, (patch) =>
+      installationKey(patch.environmentId, patch.input.botId),
+    ).map(({ environmentId, input: { operationId: _operationId, ...input } }) => ({
+      environmentId,
+      input: {
+        ...input,
+        links: input.links?.map((link) => ({ ...link, linkGroupId: group(link.linkGroupId) })),
+      },
+    })),
+    deferred: sortedBy(review.deferred, (repair) =>
+      installationKey(repair.environmentId, repair.botId),
+    ),
+    baseLinks: review.baseLinks,
+  });
+}
+
+/**
+ * Whether the live hosts would no longer get exactly the review on screen: a revision, value,
+ * link membership, permission or availability moved, or an installation left the view. Only
+ * checked before the first send; a partial save retries its exact review instead.
+ */
+export function botConfigureReviewOutdated(
+  session: BotConfigureSession,
+  hosts: readonly BotConfigurationHost[],
+) {
+  if (session.review === null || session.progress !== null) return false;
+  return (
+    botReviewSignature(previewBotConfiguration(session.draft, hosts)) !==
+    botReviewSignature(session.review)
+  );
+}
+
 /** The session marked saving, or null when Save may not send now. */
 export function beginBotConfigureSave(
   session: BotConfigureSession,
+  hosts: readonly BotConfigurationHost[],
   scopeIssueCount: number,
 ): BotConfigureSession | null {
   if (
     session.saving ||
     session.review === null ||
     scopeIssueCount > 0 ||
-    !canSendBotConfiguration(session.review, session.progress)
+    !canSendBotConfiguration(session.review, session.progress) ||
+    botConfigureReviewOutdated(session, hosts)
   )
     return null;
   return { ...session, saving: true };
@@ -288,6 +353,18 @@ export const botPendingRepairs = (
   review: BotConfigurationReview,
   progress: BotConfigurationProgress | null,
 ) => progress?.deferred ?? review.deferred;
+
+export type BotRepairReach = "ready" | "missing" | "unsupported" | "stale" | "offline" | "denied";
+
+/** Why a deferred link repair cannot be sent now, or `ready` once Retry can reach its host. */
+export function botRepairReach(
+  repair: BotLinkRepair,
+  hosts: readonly BotConfigurationHost[],
+): BotRepairReach {
+  const key = installationKey(repair.environmentId, repair.botId);
+  const host = hosts.find((entry) => botHostKey(entry) === key);
+  return host === undefined ? "missing" : (botHostBlock(host) ?? "ready");
+}
 
 /** Installations Retry still has to reach; a lost repair is both retried and deferred. */
 export function botRemainingHosts(progress: BotConfigurationProgress) {
@@ -411,6 +488,25 @@ export function previewBotFieldEdit<F extends SharedBotField>(
       (issue) => (issue.kind === "required" || issue.kind === "invalid") && issue.field === field,
     )?.kind,
   };
+}
+
+/** Fields where an empty value is a real choice: no runtime limit, or no description. */
+export const botFieldClearable = (field: SharedBotField) =>
+  field === "limitMinutes" || field === "description";
+
+/**
+ * The value a typed field would stage. Over differing values nothing is staged until the user
+ * types or taps Clear, so opening a mixed field never clears it; blank text clears the limit.
+ */
+export function botTextCandidate(
+  field: SharedBotField,
+  text: string,
+  entered: boolean,
+): { readonly value: unknown } | null {
+  if (!entered) return null;
+  if (field !== "limitMinutes") return { value: text };
+  const limit = parseBotLimit(text);
+  return limit === "invalid" ? null : { value: limit };
 }
 
 /** Blank clears to unlimited; anything but a positive whole number is invalid. */

@@ -27,14 +27,15 @@ import { SettingsSection } from "../components/SettingsSection";
 import {
   beginBotConfigureSave,
   botConfigureReviewExit,
+  botConfigureReviewOutdated,
   botFieldLabels,
-  botHostBlock,
   botHostSaveState,
   botLinkPeersAfter,
   botMissingSelection,
   botNeedsReviewReason,
   botPendingRepairs,
   botRemainingHosts,
+  botRepairReach,
   botReviewIssueText,
   botScopeIssueText,
   canSendBotConfiguration,
@@ -87,8 +88,10 @@ export function BotConfigureReviewScreen(
   const save = async () => {
     const current = readBotConfigureSession();
     if (current?.logicalBotId !== logicalBotId || current.review === null) return;
+    // Refused when the hosts moved since this review was shown: nothing is sent until it is redone.
     const started = beginBotConfigureSave(
       current,
+      hosts,
       botConfigurationScopeIssues(current.draft, hosts, catalogs).length,
     );
     if (started === null) return;
@@ -268,7 +271,8 @@ export function BotConfigureReviewScreen(
       ...review.hosts.filter((host) => !host.outsideSelection),
       ...review.hosts.filter((host) => host.outsideSelection),
     ];
-    const drift = review.issues.some(isBotDriftIssue);
+    const outdated = !saving && botConfigureReviewOutdated(session, hosts);
+    const drift = !outdated && review.issues.some(isBotDriftIssue);
     const missingSelection = botMissingSelection(session.draft, hosts);
     const needsReview = (progress?.needsReview.length ?? 0) > 0;
     const done =
@@ -276,9 +280,10 @@ export function BotConfigureReviewScreen(
       (review.ready && review.hosts.length === 0 && review.deferred.length === 0);
     const remaining = progress ? botRemainingHosts(progress) : 0;
     const repairs = botPendingRepairs(review, progress);
-    const live = new Map(
-      hosts.map((host) => [installationKey(host.environmentId, host.bot.id), host]),
-    );
+    const retryHint = (host: string) =>
+      progress
+        ? gt`${{ host }} is connected again. Retry to end its link.`
+        : gt`${{ host }} is connected again. Its link ends when you save.`;
     return (
       <>
         <Text textRole="footnote" className="px-1 text-foreground-muted">
@@ -288,6 +293,21 @@ export function BotConfigureReviewScreen(
               ? gt`Some changes are not saved yet. Your draft is kept, and saved environments are not sent again.`
               : gt`Check the values and links for each environment before saving.`}
         </Text>
+        {outdated ? (
+          <SettingsSection title={gt`Settings changed since this review`}>
+            <View className="gap-3 px-4 py-3">
+              <Text textRole="footnote" className="text-foreground">
+                {gt`An environment changed its settings, links, permission or connection after this review was prepared. Nothing has been sent. Review again to compare your edits with the newest settings; your edits are kept.`}
+              </Text>
+              <Button
+                tone="primary"
+                size="compact"
+                label={gt`Review again`}
+                onPress={reviewAgain}
+              />
+            </View>
+          </SettingsSection>
+        ) : null}
         {review.issues.length + scopeIssues.length > 0 ? (
           <SettingsSection title={gt`Before you can save`}>
             <View className="gap-2 px-4 py-3">
@@ -333,12 +353,20 @@ export function BotConfigureReviewScreen(
         {repairs.length > 0 ? (
           <SettingsSection
             title={gt`Links still to remove`}
-            footer={gt`These environments keep their values. The edit finishes once their links are removed.`}
+            footer={gt`These environments keep their values. The edit finishes once their links are removed; nothing retries on its own.`}
           >
             {repairs.map((repair, index) => {
               const key = installationKey(repair.environmentId, repair.botId);
-              const host = live.get(key);
-              const connected = host !== undefined && botHostBlock(host) === undefined;
+              const host = hostLabel(key);
+              const reach = botRepairReach(repair, hosts);
+              const text = {
+                ready: retryHint(host),
+                offline: gt`${{ host }} is offline. Retry after it reconnects to end its link.`,
+                denied: gt`You do not have permission to change Bots on ${{ host }}. Retry after your access is restored to end its link.`,
+                stale: gt`${{ host }} has not reported its current settings. Retry once it has to end its link.`,
+                unsupported: gt`${{ host }} must be updated before its link can be removed.`,
+                missing: gt`${{ host }} no longer shows this Bot. Retry after it is back to end its link.`,
+              }[reach];
               return (
                 <Text
                   key={key}
@@ -349,11 +377,7 @@ export function BotConfigureReviewScreen(
                       : "px-4 py-3 text-foreground"
                   }
                 >
-                  {!connected
-                    ? gt`${{ host: hostLabel(key) }} is offline. Its link ends when you retry after it reconnects.`
-                    : progress
-                      ? gt`${{ host: hostLabel(key) }} is connected again. Retry to end its link.`
-                      : gt`${{ host: hostLabel(key) }} is connected again. Its link ends when you save.`}
+                  {text}
                 </Text>
               );
             })}
@@ -375,7 +399,10 @@ export function BotConfigureReviewScreen(
               label={progress ? gt`Retry ${{ count: remaining }} remaining` : gt`Save changes`}
               loading={saving}
               disabled={
-                saving || scopeIssues.length > 0 || !canSendBotConfiguration(review, progress)
+                saving ||
+                outdated ||
+                scopeIssues.length > 0 ||
+                !canSendBotConfiguration(review, progress)
               }
               onPress={() => void save()}
             />

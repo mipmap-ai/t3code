@@ -24,6 +24,7 @@ import { SettingsSection } from "../components/SettingsSection";
 import {
   botConfigureLocked,
   botFieldChoices,
+  botFieldClearable,
   botFieldLabels,
   botFieldPeers,
   botFieldScopeIssues,
@@ -37,6 +38,7 @@ import {
   formatBotFieldValue,
   parseBotLimit,
   previewBotFieldEdit,
+  botTextCandidate,
   summarizeBotField,
 } from "./botConfigure";
 import { updateBotConfigure, useBotConfiguration } from "./botConfigureSession";
@@ -98,15 +100,14 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
 
   const usesText = TEXT_FIELDS.has(field) || field === "limitMinutes";
   const limit = field === "limitMinutes" ? parseBotLimit(text) : undefined;
-  const candidate: { readonly value: unknown } | null = usesText
-    ? touched || seeded !== null
-      ? field === "limitMinutes"
-        ? limit === "invalid"
-          ? null
-          : { value: limit }
-        : { value: text }
-      : null
-    : picked;
+  const entered = touched || seeded !== null;
+  const candidate = usesText ? botTextCandidate(field, text, entered) : picked;
+  // Clearing is an explicit choice: a mixed field stays untouched until typed in or cleared.
+  const canClear = botFieldClearable(field) && (!entered || text !== "");
+  const clear = () => {
+    setTouched(true);
+    setText("");
+  };
   const scopes = botFieldScopes(hosts, selected, field);
   const activeScope = scopes.includes(scope) ? scope : "once";
   const preview =
@@ -285,9 +286,13 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
                   field === "limitMinutes"
                     ? invalid
                       ? gt`Enter a whole number of minutes, or leave blank for unlimited.`
-                      : gt`Leave blank for unlimited.`
-                    : !summary.same && !touched
-                      ? gt`The selected environments differ. Type a value to use on all of them.`
+                      : !entered
+                        ? gt`The selected environments differ. Enter minutes or choose Unlimited to use on all of them.`
+                        : gt`Leave blank for unlimited.`
+                    : !entered
+                      ? field === "description"
+                        ? gt`The selected environments differ. Type a value or clear it to use on all of them.`
+                        : gt`The selected environments differ. Type a value to use on all of them.`
                       : preview?.invalid
                         ? gt`${{ field: label }} needs a value.`
                         : undefined
@@ -313,6 +318,16 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
                     textAlignVertical={field === "instructions" ? "top" : "auto"}
                     className={field === "instructions" ? "min-h-32" : undefined}
                   />
+                  {canClear ? (
+                    <View className="mt-3 flex-row">
+                      <Button
+                        tone="secondary"
+                        size="compact"
+                        label={field === "limitMinutes" ? gt`Unlimited` : gt`Clear description`}
+                        onPress={clear}
+                      />
+                    </View>
+                  ) : null}
                 </View>
               </SettingsSection>
             ) : null}
