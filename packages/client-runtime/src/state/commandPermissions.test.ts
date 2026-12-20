@@ -148,44 +148,48 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete, WS_METHODS.botsPatchConfig])(
-    "uses the target grant for both availability and execution of %s",
+  it.effect.each([
+    WS_METHODS.scheduledTasksDelete,
+    WS_METHODS.botsPatchConfig,
+    WS_METHODS.botsMutate,
+  ])("uses the target grant for both availability and execution of %s", (method) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const permissions = createCommandPermissions(runtime, method);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(permissions.permissionAtom(env))).toBe(true);
+      expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
+      yield* permissions.authorize(registry, env);
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(permissions.permissionAtom(other))).toBe(false);
+      const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
+      expect(denied._tag).toBe("EnvironmentAuthorizationError");
+    }),
+  );
+  it.effect.each([WS_METHODS.botsPatchConfig, WS_METHODS.botsMutate])(
+    "%s takes more than the read that shows the Fleet",
     (method) =>
       Effect.gen(function* () {
         const registry = yield* setup;
-        const permissions = createCommandPermissions(runtime, method);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(permissions.permissionAtom(env))).toBe(true);
-        expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
-        yield* permissions.authorize(registry, env);
-        registry.set(sessions(other), AsyncResult.success(grant(false)));
-        expect(registry.get(permissions.permissionAtom(other))).toBe(false);
-        const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
-        expect(denied._tag).toBe("EnvironmentAuthorizationError");
+        const patch = createCommandPermissions(runtime, method);
+        const fleet = createCommandPermissions(runtime, WS_METHODS.botsFleet);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [AuthOrchestrationReadScope],
+            permissions: [AuthOrchestrationReadScope],
+          }),
+        );
+        // The host enforces the Fleet read itself; the client never withholds it.
+        expect(fleet.requiredScopes()).toEqual([]);
+        expect(registry.get(patch.permissionAtom(env))).toBe(false);
+        const denied = yield* patch.authorize(registry, env).pipe(Effect.flip);
+        expect(denied).toMatchObject({
+          _tag: "EnvironmentAuthorizationError",
+          requiredScope: AuthOrchestrationOperateScope,
+        });
       }),
-  );
-  it.effect("patching a Bot's configuration takes more than the read that shows the Fleet", () =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const patch = createCommandPermissions(runtime, WS_METHODS.botsPatchConfig);
-      const fleet = createCommandPermissions(runtime, WS_METHODS.botsFleet);
-      registry.set(
-        sessions(env),
-        AsyncResult.success({
-          ...grant(false),
-          scopes: [AuthOrchestrationReadScope],
-          permissions: [AuthOrchestrationReadScope],
-        }),
-      );
-      // The host enforces the Fleet read itself; the client never withholds it.
-      expect(fleet.requiredScopes()).toEqual([]);
-      expect(registry.get(patch.permissionAtom(env))).toBe(false);
-      const denied = yield* patch.authorize(registry, env).pipe(Effect.flip);
-      expect(denied).toMatchObject({
-        _tag: "EnvironmentAuthorizationError",
-        requiredScope: AuthOrchestrationOperateScope,
-      });
-    }),
   );
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {
