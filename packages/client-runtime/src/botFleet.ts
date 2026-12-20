@@ -25,6 +25,8 @@ export interface BotFleetQuery {
   readonly environments: readonly {
     readonly environmentId: EnvironmentId;
     readonly connected: boolean;
+    /** Only Bots in these projects count; absent counts every Bot, empty counts none. */
+    readonly projectIds?: readonly string[] | undefined;
   }[];
   readonly window: BotFleetWindow;
   /** IANA zone for day buckets, normally the viewer's. */
@@ -53,6 +55,8 @@ export interface BotFleetView extends BotFleetHealth {
 export interface BotFleetSource {
   readonly environmentId: EnvironmentId;
   readonly connected: boolean;
+  /** Only Bots in these projects count; absent counts every Bot, empty counts none. */
+  readonly projectIds?: readonly string[] | undefined;
   readonly catalog: AsyncResult.AsyncResult<ScheduledTaskListResult, unknown>;
   /** Null when no read was asked of the host. */
   readonly fleet: AsyncResult.AsyncResult<BotFleetResult, unknown> | null;
@@ -78,19 +82,27 @@ export const botFleetKey = (query: BotFleetQuery) =>
   JSON.stringify([
     [...query.environments]
       .sort((left, right) => (left.environmentId < right.environmentId ? -1 : 1))
-      .map((entry) => [entry.environmentId, entry.connected]),
+      .map((entry) =>
+        entry.projectIds === undefined
+          ? [entry.environmentId, entry.connected]
+          : [entry.environmentId, entry.connected, [...entry.projectIds].sort()],
+      ),
     query.window,
     query.timeZone ?? null,
   ]);
 
 function parseBotFleetKey(key: string): BotFleetQuery {
   const [environments, window, timeZone] = JSON.parse(key) as [
-    [EnvironmentId, boolean][],
+    [EnvironmentId, boolean, string[]?][],
     BotFleetWindow,
     string | null,
   ];
   return {
-    environments: environments.map(([environmentId, connected]) => ({ environmentId, connected })),
+    environments: environments.map(([environmentId, connected, projectIds]) => ({
+      environmentId,
+      connected,
+      ...(projectIds === undefined ? {} : { projectIds }),
+    })),
     window,
     ...(timeZone === null ? {} : { timeZone }),
   };
@@ -179,6 +191,7 @@ export function buildBotFleet(
     if (catalog === undefined) continue;
     identities.set(source.environmentId, catalog.botIdentities);
     for (const bot of catalog.bots ?? []) {
+      if (source.projectIds !== undefined && !source.projectIds.includes(bot.projectId)) continue;
       installations.push({
         environmentId: source.environmentId,
         bot,
@@ -201,12 +214,14 @@ export function createBotFleetAtoms(server: BotFleetAtomSources) {
   return Atom.family((key: string) =>
     Atom.make((get) => {
       const query = parseBotFleetKey(key);
-      const sources = query.environments.map(({ environmentId, connected }): BotFleetSource => {
+      const sources = query.environments.map((host): BotFleetSource => {
+        const { environmentId, connected } = host;
         const catalog = get(server.scheduledTasksLive({ environmentId, input: {} }));
         const input = botFleetReadInput(Option.getOrUndefined(AsyncResult.value(catalog)), query);
         return {
           environmentId,
           connected,
+          projectIds: host.projectIds,
           catalog,
           // A disconnected host is stale and never counted, so it needs no Fleet subscription.
           fleet:

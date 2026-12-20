@@ -29,13 +29,13 @@ const AT = "2026-12-20T12:00:00.000Z";
 const decodeCatalog = Schema.decodeUnknownSync(ScheduledTaskListResult);
 const decodeFleet = Schema.decodeUnknownSync(BotFleetResult);
 
-const definition = (id: string) => ({
+const definition = (id: string, projectId = "project") => ({
   id,
   name: "Scout",
   description: "",
   instructions: "Look around",
   enabled: true,
-  projectId: "project",
+  projectId,
   modelSelection: { instanceId: "codex", model: "gpt-test" },
   runtimeMode: "approval-required",
   interactionMode: "default",
@@ -72,12 +72,12 @@ const task = (id: string, botId: string, overrides: Record<string, unknown> = {}
 
 /** A `scheduledTasks.subscribe` value as a host sends it, decoded through the wire schema. */
 const catalog = (
-  bots: readonly { id: string; logicalBotId?: string; revision?: number }[],
+  bots: readonly { id: string; logicalBotId?: string; revision?: number; projectId?: string }[],
   features?: { fleetVersion?: number; configPatchVersion?: number },
   tasks: readonly ReturnType<typeof task>[] = [],
 ) =>
   decodeCatalog({
-    bots: bots.map((bot) => definition(bot.id)),
+    bots: bots.map((bot) => definition(bot.id, bot.projectId)),
     ...(features === undefined
       ? {}
       : {
@@ -463,6 +463,124 @@ it("asks each host for one bounded Fleet read, only when it serves one", () => {
     [mini, true],
     [old, false],
   ]);
+  registry.dispose();
+});
+
+it("counts only Bots in each host's chosen projects", () => {
+  const view = buildBotFleet(
+    [
+      source({
+        environmentId: mini,
+        projectIds: ["alpha"],
+        catalog: AsyncResult.success(
+          catalog(
+            [
+              { id: "scout-mini", logicalBotId: "scout", projectId: "alpha" },
+              // Same name, unrelated identity, outside the chosen project.
+              { id: "other", projectId: "beta" },
+            ],
+            { fleetVersion: 1 },
+            [task("hourly", "other", { projectId: "beta" })],
+          ),
+        ),
+        fleet: AsyncResult.success(fleetRead(["scout-mini", "other"], 3)),
+      }),
+      source({
+        environmentId: air,
+        projectIds: ["gamma"],
+        catalog: AsyncResult.success(
+          catalog([{ id: "scout-air", logicalBotId: "scout", projectId: "gamma" }], {
+            fleetVersion: 1,
+          }),
+        ),
+        fleet: AsyncResult.success(fleetRead(["scout-air"], 2)),
+      }),
+      source({
+        environmentId: old,
+        projectIds: [],
+        catalog: AsyncResult.success(
+          catalog([{ id: "scout-old", logicalBotId: "scout" }], { fleetVersion: 1 }),
+        ),
+        fleet: AsyncResult.success(fleetRead(["scout-old"], 7)),
+      }),
+    ],
+    query,
+  );
+
+  expect(view.bots.map((bot) => bot.logicalBotId)).toEqual(["scout"]);
+  expect(view.bots[0]!.installations.map((entry) => [entry.environmentId, entry.botId])).toEqual([
+    [air, "scout-air"],
+    [mini, "scout-mini"],
+  ]);
+  expect(view.nameMatches).toEqual([]);
+  expect(view.totals).toMatchObject({
+    bots: 1,
+    installations: 2,
+    hosts: 3,
+    complete: true,
+    states: { healthy: 1 },
+    runs: { completed: 5, complete: true },
+  });
+  expect(view.hosts.map((host) => host.environmentId)).toEqual([mini, air, old]);
+});
+
+it("keeps project filters in the Fleet key and the hosts it reads", () => {
+  const unfiltered = { environmentId: mini, connected: true };
+  const base = { window: "24h", timeZone: "UTC" } as const;
+  expect(botFleetKey({ ...base, environments: [unfiltered] })).toBe(
+    JSON.stringify([[[mini, true]], "24h", "UTC"]),
+  );
+  expect(botFleetKey({ ...base, environments: [{ ...unfiltered, projectIds: undefined }] })).toBe(
+    botFleetKey({ ...base, environments: [unfiltered] }),
+  );
+  expect(botFleetKey({ ...base, environments: [{ ...unfiltered, projectIds: ["b", "a"] }] })).toBe(
+    botFleetKey({ ...base, environments: [{ ...unfiltered, projectIds: ["a", "b"] }] }),
+  );
+  expect(botFleetKey({ ...base, environments: [{ ...unfiltered, projectIds: [] }] })).not.toBe(
+    botFleetKey({ ...base, environments: [unfiltered] }),
+  );
+
+  const catalogs = new Map([
+    [
+      mini,
+      catalog(
+        [
+          { id: "scout", projectId: "alpha" },
+          { id: "other", projectId: "beta" },
+        ],
+        { fleetVersion: 1 },
+      ),
+    ],
+    [air, catalog([{ id: "scout-air", projectId: "alpha" }], { fleetVersion: 1 })],
+  ]);
+  const asked: EnvironmentId[] = [];
+  const atoms = createBotFleetAtoms({
+    scheduledTasksLive: ({ environmentId }) =>
+      Atom.make(AsyncResult.success(catalogs.get(environmentId)!)),
+    botsFleet: ({ environmentId }) => {
+      asked.push(environmentId);
+      return Atom.make(AsyncResult.success(fleetRead(["scout", "other", "scout-air"], 1)));
+    },
+    patchBotConfig: { permissionAtom: () => Atom.make(false) },
+  });
+  const registry = AtomRegistry.make();
+  const view = registry.get(
+    atoms(
+      botFleetKey({
+        ...base,
+        environments: [
+          { ...unfiltered, projectIds: ["alpha"] },
+          { environmentId: air, connected: true, projectIds: [] },
+        ],
+      }),
+    ),
+  );
+  expect(view.bots.map((bot) => bot.installations.map((entry) => entry.botId))).toEqual([
+    ["scout"],
+  ]);
+  expect(view.totals).toMatchObject({ hosts: 2, runs: { completed: 1 } });
+  // Filtering never adds a read: each host still gets its one Fleet read.
+  expect(asked.sort()).toEqual([air, mini]);
   registry.dispose();
 });
 
