@@ -48,9 +48,11 @@ import {
   newBotTriggerForHost,
   pendingNewBotHosts,
   refusedCreateHosts,
+  restoreSupersededBotChanges,
   setNewBotTriggerSecret,
   setNewBotTriggerSigned,
   splitNewBotTrigger,
+  supersedeBotChanges,
   type BotChange,
   type BotPendingTriggerChange,
   type NewBotDraft,
@@ -427,8 +429,8 @@ describe("Nitro New Bot corrections", () => {
   });
 
   /** A saves everything; B refuses the Bot; C creates the Bot (revision 7) but refuses Nightly. */
-  async function abc() {
-    const first = submitted(draft(), "plan-1", [envA, envB, envC]);
+  async function abc(planId = "plan-1") {
+    const first = submitted(draft(), planId, [envA, envB, envC]);
     const progress = await runWith(
       first.progress,
       ready(envA, envB, envC),
@@ -524,6 +526,105 @@ describe("Nitro New Bot corrections", () => {
 
     expect(again.created).toEqual([{ environmentId: envC, botRevision: 7 }]);
     expectCorrection(again, change.progress);
+  });
+
+  it("replaces the corrected plan in its first write, so a restart before any reply leaves one", async () => {
+    const { change: first } = await abc();
+    // Same Bot, but not the plan this correction came from.
+    const { change: unrelated } = await abc("plan-u");
+    const corrected = newBotDraftFromChange(restarted(first), restoreOptions())!;
+    const planned = submitted(corrected, "plan-2", [envB, envC]);
+    const second = asChange(planned.progress, planned.triggerKeys);
+    const open = new Map([first, unrelated].map((change) => [change.planId, change]));
+    const replaced = supersedeBotChanges({
+      current: open,
+      change: second,
+      superseded: [first],
+      running: new Set(),
+      destinations: ready(envA, envB, envC),
+    })!;
+    // The cache file as the app writes it: first the replacement, then each checkpoint over it.
+    let file = encodeBotChangesFile(replaced.values());
+    let atFirstSend: string | undefined;
+    const unanswered: BotMutationInput[] = [];
+    await runBotMutationPlan(second.progress, {
+      destinations: ready(envB, envC),
+      persist: async (progress) => {
+        file = encodeBotChangesFile(
+          new Map(replaced).set(second.planId, { ...second, progress }).values(),
+        );
+      },
+      send: async (_, input) => {
+        atFirstSend ??= file;
+        unanswered.push(input);
+        throw new Error("connection dropped");
+      },
+    });
+
+    const recovered = decodeBotChangesFile(atFirstSend);
+    expect(open.size).toBe(2);
+    expect(recovered.map((change) => change.planId)).toEqual(["plan-u", "plan-2"]);
+    const restored = recovered.find((change) => change.planId === "plan-2")!;
+    // Unanswered, so there is nothing to correct until a retry settles it.
+    expect(newBotDraftFromChange(restored, restoreOptions())).toBeNull();
+    expect(unanswered.map((input) => input.step.type)).toEqual(["createBot", "upsertTrigger"]);
+
+    const retried: { environmentId: EnvironmentId; input: BotMutationInput }[] = [];
+    const done = await runWith(restored.progress, ready(envB, envC), (environmentId, input) => {
+      retried.push({ environmentId, input });
+      return result(input, "applied", 2, environmentId === envC ? 7 : 4);
+    });
+
+    expect(botMutationView(done, ready(envB, envC)).complete).toBe(true);
+    // The same operations, bot and trigger IDs go again, and C's Bot is never created twice.
+    expect(
+      unanswered.map(
+        (input) => retried.find((entry) => entry.input.operationId === input.operationId)?.input,
+      ),
+    ).toEqual(unanswered);
+    expect(retried.filter((entry) => entry.environmentId === envC)).toMatchObject([
+      { input: { step: { type: "upsertTrigger", botId: "scout", expectedBotRevision: 7 } } },
+    ]);
+  });
+
+  it("keeps the corrected plan when it moved on since review or the first write fails", async () => {
+    const { change: first } = await abc();
+    const planned = submitted(newBotDraftFromChange(first, restoreOptions())!, "plan-2", [
+      envB,
+      envC,
+    ]);
+    const second = asChange(planned.progress, planned.triggerKeys);
+    const open = new Map([[first.planId, first]]);
+    const supersede = (overrides: Partial<Parameters<typeof supersedeBotChanges>[0]>) =>
+      supersedeBotChanges({
+        current: open,
+        change: second,
+        superseded: [first],
+        running: new Set(),
+        destinations: ready(envA, envB, envC),
+        ...overrides,
+      });
+    const lone = submitted({ ...draft(), hosts: draft().hosts.slice(0, 1) }, "plan-w", [envA]);
+    const waiting = asChange(
+      await runWith(lone.progress, ready(envA), (_, input) =>
+        input.step.type === "createBot" ? result(input, "applied") : null,
+      ),
+      lone.triggerKeys,
+    );
+
+    expect(supersede({ superseded: [restarted(first)] })).toBeNull();
+    expect(supersede({ current: new Map() })).toBeNull();
+    expect(supersede({ running: new Set([first.planId]) })).toBeNull();
+    expect(
+      supersede({ current: new Map([[waiting.planId, waiting]]), superseded: [waiting] }),
+    ).toBeNull();
+    const otherBot = submitted({ ...draft(), logicalBotId: "other" }, "plan-o", [envA, envB, envC]);
+    expect(supersede({ change: asChange(otherBot.progress, otherBot.triggerKeys) })).toBeNull();
+
+    // A failed first write sends nothing and puts back exactly what was there.
+    const restored = restoreSupersededBotChanges(supersede({})!, second.planId, [first]);
+    expect([...restored]).toEqual([[first.planId, first]]);
+    expect(restored.get(first.planId)).toBe(first);
   });
 
   it("does not rebuild a change that is still sending or is not a New Bot", async () => {

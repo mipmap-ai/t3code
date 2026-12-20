@@ -31,6 +31,8 @@ import {
   decodeBotChangesFile,
   encodeBotChangesFile,
   newBotStepKeys,
+  restoreSupersededBotChanges,
+  supersedeBotChanges,
   type BotChange,
   type NewBotRequest,
 } from "./botChanges.logic.ts";
@@ -163,6 +165,7 @@ async function send(environmentId: EnvironmentId, input: BotMutationInput) {
 
 export type BotChangeRun =
   | { readonly kind: "ran"; readonly change: BotChange; readonly view: BotMutationView }
+  /** This change, or one it corrects, is sending or moved on since review. */
   | { readonly kind: "busy" }
   /** Progress could not be written, so nothing more was sent. */
   | { readonly kind: "storage"; readonly change: BotChange | null }
@@ -206,6 +209,11 @@ export async function submitBotChange(input: {
   readonly newTriggerId?: () => ScheduledTaskId;
   /** A New Bot request's trigger order, recorded so a restart can rebuild its correction. */
   readonly origins?: NewBotRequest["origins"];
+  /**
+   * The exact settled changes this one corrects, as read at review. They leave the file in the
+   * same write that first records this change; if any moved on since, nothing is planned.
+   */
+  readonly supersedes?: readonly BotChange[];
 }): Promise<BotChangeRun> {
   const planId = randomUUID();
   const planned = planBotMutation(
@@ -219,7 +227,6 @@ export async function submitBotChange(input: {
   const triggerKeys =
     input.origins === undefined ? undefined : newBotStepKeys(planned.plan, input.origins);
   if (triggerKeys === null) return { kind: "issues", issues: [] };
-  setCredentials(planId, planned.credentials);
   const change: BotChange = {
     planId,
     label: input.label,
@@ -227,12 +234,30 @@ export async function submitBotChange(input: {
     progress: startBotMutationProgress(planned.plan),
     ...(triggerKeys === undefined ? {} : { triggerKeys }),
   };
+  const superseded = input.supersedes ?? [];
+  await loadBotChanges();
+  const next = supersedeBotChanges({
+    current: appAtomRegistry.get(changesAtom),
+    change,
+    superseded,
+    running: appAtomRegistry.get(runningAtom),
+    destinations: input.destinations,
+  });
+  if (next === null) return { kind: "busy" };
+  setCredentials(planId, planned.credentials);
+  appAtomRegistry.set(changesAtom, next);
   try {
-    await putChange(change);
+    await writeChanges();
   } catch {
-    await dropChange(planId).catch(() => undefined);
+    appAtomRegistry.set(
+      changesAtom,
+      restoreSupersededBotChanges(appAtomRegistry.get(changesAtom), planId, superseded),
+    );
+    setCredentials(planId, null);
+    await writeChanges().catch(() => undefined);
     return { kind: "storage", change: null };
   }
+  for (const older of superseded) setCredentials(older.planId, null);
   return run(change, input.destinations);
 }
 

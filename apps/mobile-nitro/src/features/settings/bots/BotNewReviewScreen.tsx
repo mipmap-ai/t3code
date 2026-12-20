@@ -31,7 +31,7 @@ import {
   pendingNewBotHosts,
   sharedTimeZone,
 } from "./botChanges.logic.ts";
-import { discardBotChange, readBotChange, submitBotChange } from "./botChanges.ts";
+import { readBotChange, submitBotChange } from "./botChanges.ts";
 import { newBotIssueText } from "./BotNewScreen.tsx";
 import {
   dropNewBotDraft,
@@ -80,16 +80,18 @@ export function BotNewReviewScreen() {
   const create = async () => {
     const built = newBotRequest(draft, titles, contexts);
     if (built === null || saving) return;
-    // An earlier attempt still sending could make the same Bot or trigger twice.
-    const unsettled = plansForDraft(draftKey).some((planId) => {
+    const earlier = plansForDraft(draftKey).flatMap((planId) => {
       const older = readBotChange(planId);
-      return older !== null && !botChangeSettled(botMutationView(older.progress, destinations));
+      return older === null ? [] : [older];
     });
-    if (unsettled) {
+    const unsentEarlier = () =>
       void showAlert(
         m(msg("Review")),
         m(msg("An earlier save still has steps waiting. Retry or finish those first.")),
       );
+    // An earlier attempt still sending could make the same Bot or trigger twice.
+    if (earlier.some((older) => !botChangeSettled(botMutationView(older.progress, destinations)))) {
+      unsentEarlier();
       return;
     }
     setSaving(true);
@@ -98,6 +100,7 @@ export function BotNewReviewScreen() {
       origins: built.origins,
       label: draft.name.trim(),
       destinations,
+      supersedes: earlier,
     });
     setSaving(false);
     if (run.kind === "issues") {
@@ -107,19 +110,16 @@ export function BotNewReviewScreen() {
       );
       return;
     }
-    if (run.kind === "busy") return;
+    if (run.kind === "busy") {
+      unsentEarlier();
+      return;
+    }
     if (run.kind === "storage" && run.change === null) {
       void showAlert(m(msg("Not sent")), botChangeRunNotice(run, m));
       return;
     }
     const { change } = run;
     if (change === null) return;
-    // The correction is written, so earlier attempts with nothing left to send can go.
-    for (const planId of plansForDraft(draftKey)) {
-      const older = readBotChange(planId);
-      if (older !== null && botChangeSettled(botMutationView(older.progress, destinations)))
-        void discardBotChange(planId);
-    }
     if (run.kind === "ran" && run.view.complete) dropNewBotDraft(draftKey);
     else {
       linkPlanToDraft(change.planId, draftKey);

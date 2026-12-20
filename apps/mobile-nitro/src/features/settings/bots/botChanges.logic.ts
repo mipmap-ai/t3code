@@ -136,6 +136,44 @@ export function botChangeSettled(view: BotMutationView): boolean {
   return !view.retryable && !view.waiting;
 }
 
+/**
+ * The open changes with `change` recorded in place of the exact settled changes it corrects, for
+ * the one write made before anything is sent. Null when any of them moved on since review: changed,
+ * gone, sending, for another Bot or no longer settled.
+ */
+export function supersedeBotChanges(input: {
+  readonly current: ReadonlyMap<string, BotChange>;
+  readonly change: BotChange;
+  readonly superseded: readonly BotChange[];
+  readonly running: ReadonlySet<string>;
+  readonly destinations: readonly BotMutationDestination[];
+}): ReadonlyMap<string, BotChange> | null {
+  const { current, change, superseded } = input;
+  const stale = superseded.some(
+    (older) =>
+      current.get(older.planId) !== older ||
+      input.running.has(older.planId) ||
+      older.progress.plan.logicalBotId !== change.progress.plan.logicalBotId ||
+      !botChangeSettled(botMutationView(older.progress, input.destinations)),
+  );
+  if (stale) return null;
+  const next = new Map(current);
+  for (const older of superseded) next.delete(older.planId);
+  return next.set(change.planId, change);
+}
+
+/** Undoes {@link supersedeBotChanges} after its write failed, keeping anything else that moved. */
+export function restoreSupersededBotChanges(
+  current: ReadonlyMap<string, BotChange>,
+  planId: string,
+  superseded: readonly BotChange[],
+): ReadonlyMap<string, BotChange> {
+  const next = new Map(current);
+  next.delete(planId);
+  for (const older of superseded) if (!next.has(older.planId)) next.set(older.planId, older);
+  return next;
+}
+
 // ── Feature detection ───────────────────────────────────────────────────────
 
 export function botMutationsSupported(catalog: ScheduledTaskListResult | null | undefined) {
