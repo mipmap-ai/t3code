@@ -21,7 +21,7 @@ export interface BotsSettingsSearch {
   taskId?: ScheduledTaskId | undefined;
   botId?: string | undefined;
   /** The page under Fleet; absent is the Fleet itself. */
-  view?: "manage" | "bot" | undefined;
+  view?: "manage" | "bot" | "configure" | undefined;
   /** The logical Bot `view: "bot"` shows; it names an identity, never one installation. */
   logicalBotId?: string | undefined;
 }
@@ -41,7 +41,8 @@ export function validateBotsSettingsSearch(raw: Record<string, unknown>): BotsSe
   const decodedBotId = hasBotId ? Option.getOrUndefined(decodeBotId(raw.botId)) : undefined;
   // A Bot deep link requires the exact (environmentId, botId) pair and never competes with taskId.
   const botId = environmentId !== undefined && taskId === undefined ? decodedBotId : undefined;
-  const view = raw.view === "manage" || raw.view === "bot" ? raw.view : undefined;
+  const view =
+    raw.view === "manage" || raw.view === "bot" || raw.view === "configure" ? raw.view : undefined;
   const logicalBotId = hasLogicalBotId
     ? Option.getOrUndefined(decodeBotId(raw.logicalBotId))
     : undefined;
@@ -389,21 +390,11 @@ interface ConfigurableInstallation {
 }
 
 /**
- * Configure edits exactly one installation until a scoped multi-host editor exists: a legacy save
- * replaces the whole Bot (name, models, MCP), so it must never fan out across mirrors.
+ * Installations the host editor may open. Its legacy save replaces the whole Bot (name, models,
+ * MCP), so it edits one installation and never fans out; shared edits go through Configure.
  */
 export function configureDestinations<Installation extends ConfigurableInstallation>(
   installations: readonly Installation[],
 ): readonly Installation[] {
   return installations.filter((entry) => entry.writable);
-}
-
-/** The chosen host only; a host that vanished or lost access resolves to nothing, never a peer. */
-export function resolveConfigureDestination<Installation extends ConfigurableInstallation>(
-  installations: readonly Installation[],
-  environmentId: EnvironmentId,
-): Installation | undefined {
-  return configureDestinations(installations).find(
-    (entry) => entry.health.environmentId === environmentId,
-  );
 }

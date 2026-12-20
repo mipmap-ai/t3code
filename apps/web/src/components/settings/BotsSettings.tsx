@@ -24,9 +24,11 @@ import { expectsPrimaryEnvironment } from "../../state/shell";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { botDirectoryPermissionsAtom, botDirectoryTasksAtom } from "./BotDirectory";
 import { BotEditorDialog, BotTriggerDialog } from "./BotEditorDialog";
+import { BotConfigure } from "./bots/BotConfigure";
+import type { ConfigureSession } from "./bots/botConfigure.logic";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
 import {
@@ -52,7 +54,6 @@ import {
   configureDestinations,
   reconcileBotDeepLinkModal,
   resolveBotDeepLink,
-  resolveConfigureDestination,
   resolveTriggerDeepLink,
 } from "./botsSettings.logic";
 import { ScheduledTaskRow } from "./ScheduledTasksSettings";
@@ -77,7 +78,7 @@ export function BotsSettings(target: {
   readonly environmentId?: EnvironmentId | undefined;
   readonly taskId?: ScheduledTaskId | undefined;
   readonly botId?: string | undefined;
-  readonly view?: "manage" | "bot" | undefined;
+  readonly view?: "manage" | "bot" | "configure" | undefined;
   readonly logicalBotId?: string | undefined;
 }) {
   const setting = useSearchableSetting();
@@ -269,6 +270,21 @@ export function BotsSettings(target: {
   }
 
   const [fleetWindow, setFleetWindow] = useState<BotFleetWindow>("7d");
+  // Multi-host Configure drafts per logical Bot, kept while the user moves between Bots pages.
+  const [configureSessions, setConfigureSessions] = useState<ReadonlyMap<string, ConfigureSession>>(
+    () => new Map(),
+  );
+  const updateConfigureSession =
+    (logicalBotId: string) =>
+    (update: (current: ConfigureSession | undefined) => ConfigureSession | null | undefined) =>
+      setConfigureSessions((current) => {
+        const value = update(current.get(logicalBotId));
+        if (value === undefined) return current;
+        const next = new Map(current);
+        if (value === null) next.delete(logicalBotId);
+        else next.set(logicalBotId, value);
+        return next;
+      });
   const [manageFilter, setManageFilter] = useState<ManageFilter>(EMPTY_MANAGE_FILTER);
   const connectedIds = connectedEnvironments.map((entry) => entry.environmentId);
   const connectedKey = environmentIdsKey(connectedIds);
@@ -368,9 +384,24 @@ export function BotsSettings(target: {
           ? rest
           : next.kind === "manage"
             ? { ...rest, view: "manage" as const }
-            : { ...rest, view: "bot" as const, logicalBotId: next.logicalBotId },
+            : { ...rest, view: next.kind, logicalBotId: next.logicalBotId },
     });
   };
+
+  // A save can finish after the user left; only a Configure page still showing this Bot moves on.
+  const returnFromConfigure = (logicalBotId: string) => {
+    void navigate({
+      to: "/settings/bots",
+      search: (previous) =>
+        previous.view === "configure" && previous.logicalBotId === logicalBotId
+          ? { ...previous, view: "bot" as const }
+          : previous,
+      replace: true,
+    });
+  };
+  const enabledEnvironmentIds = allEnvironments
+    .filter((entry) => entry.entry.enabled)
+    .map((entry) => entry.environmentId);
 
   const closeModal = () => {
     setBotModal(null);
@@ -517,11 +548,12 @@ export function BotsSettings(target: {
       revision: 0,
       dirty: false,
     });
-  // One writable host edits directly; several send the row to its Overview, where Configure asks which.
-  const configureFromManage = (row: BotRow) => {
+  // A Bot on several environments configures them together; one installation edits in place.
+  const configure = (row: BotRow) => {
     const destinations = configureDestinations(row.installations);
-    if (destinations.length === 1) editInstallation(destinations[0]!);
-    else if (destinations.length > 1) openView({ kind: "bot", logicalBotId: row.logicalBotId });
+    if (row.installations.length > 1 && destinations.length > 0)
+      openView({ kind: "configure", logicalBotId: row.logicalBotId });
+    else if (destinations.length === 1) editInstallation(destinations[0]!);
   };
   const editTrigger = (environmentId: EnvironmentId, owner: UltraBot, task: ScheduledTask | null) =>
     setBotModal({
@@ -536,7 +568,7 @@ export function BotsSettings(target: {
     });
 
   const overviewRow =
-    pageView.kind === "bot"
+    pageView.kind === "bot" || pageView.kind === "configure"
       ? rows.find((row) => row.logicalBotId === pageView.logicalBotId)
       : undefined;
   const crumbs: BotsCrumb[] =
@@ -554,7 +586,16 @@ export function BotsSettings(target: {
               label: gt`Manage Bots`,
               onSelect: () => openView({ kind: "manage" }),
             },
-            { key: "bot", label: overviewRow?.name ?? gt`Bot` },
+            {
+              key: "bot",
+              label: overviewRow?.name ?? gt`Bot`,
+              ...(pageView.kind === "configure"
+                ? { onSelect: () => openView({ kind: "bot", logicalBotId: pageView.logicalBotId }) }
+                : {}),
+            },
+            ...(pageView.kind === "configure"
+              ? [{ key: "configure" as const, label: gt`Configure` }]
+              : []),
           ];
   const headerActions =
     scope.kind === "unavailable" ? null : pageView.kind === "fleet" ? (
@@ -566,14 +607,15 @@ export function BotsSettings(target: {
       </>
     ) : pageView.kind === "manage" ? (
       newBotButton
-    ) : overviewRow ? (
-      <ConfigureButton
-        destinations={configureDestinations(overviewRow.installations)}
-        onChoose={(environmentId) => {
-          const destination = resolveConfigureDestination(overviewRow.installations, environmentId);
-          if (destination) editInstallation(destination);
-        }}
-      />
+    ) : overviewRow && pageView.kind === "bot" ? (
+      <Button
+        size="xs"
+        variant="default"
+        disabled={configureDestinations(overviewRow.installations).length === 0}
+        onClick={() => configure(overviewRow)}
+      >
+        <T>Configure</T>
+      </Button>
     ) : null;
 
   const anyOutdated = connectedEnvironments.some((entry) =>
@@ -587,7 +629,7 @@ export function BotsSettings(target: {
     .filter((entry) => entry.link === "reconnecting")
     .map((entry) => entry.label);
   const overviewMissing =
-    pageView.kind === "bot" && overviewRow === undefined
+    (pageView.kind === "bot" || pageView.kind === "configure") && overviewRow === undefined
       ? overviewFallback(
           fleet,
           hostLinks.map((entry) => entry.link),
@@ -703,12 +745,36 @@ export function BotsSettings(target: {
                   filter={manageFilter}
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
-                  onConfigure={configureFromManage}
+                  onConfigure={configure}
                   loading={loadingHosts.size > 0 || connectionsPending}
                   notices={notices}
                   nameMatchCount={fleet.nameMatches.flat().length}
                 />
-              ) : pageView.kind === "bot" ? (
+              ) : pageView.kind === "configure" && overviewRow ? (
+                <>
+                  {notices}
+                  <BotConfigure
+                    key={overviewRow.logicalBotId}
+                    row={overviewRow}
+                    fleetHosts={fleet.hosts}
+                    enabledEnvironmentIds={enabledEnvironmentIds}
+                    session={configureSessions.get(overviewRow.logicalBotId)}
+                    updateSession={updateConfigureSession(overviewRow.logicalBotId)}
+                    onOpenHostSettings={editInstallation}
+                    onSaved={(keys) => {
+                      toastManager.add(
+                        stackedThreadToast({
+                          type: "success",
+                          title: gt`Bot settings saved`,
+                          description: gt`Saved on ${{ count: keys.length }} environments.`,
+                        }),
+                      );
+                      returnFromConfigure(overviewRow.logicalBotId);
+                    }}
+                    onBack={() => openView({ kind: "bot", logicalBotId: overviewRow.logicalBotId })}
+                  />
+                </>
+              ) : pageView.kind === "bot" || pageView.kind === "configure" ? (
                 <>
                   {notices}
                   {overviewRow ? (
@@ -830,49 +896,5 @@ export function BotsSettings(target: {
         />
       ) : null}
     </SettingsPageContainer>
-  );
-}
-
-function ConfigureButton({
-  destinations,
-  onChoose,
-}: {
-  readonly destinations: readonly BotRowInstallation[];
-  readonly onChoose: (environmentId: EnvironmentId) => void;
-}) {
-  const only = destinations.length === 1 ? destinations[0] : undefined;
-  if (destinations.length <= 1) {
-    return (
-      <Button
-        size="xs"
-        variant="default"
-        disabled={!only}
-        onClick={only ? () => onChoose(only.health.environmentId) : undefined}
-      >
-        <T>Configure</T>
-      </Button>
-    );
-  }
-  return (
-    <Menu>
-      <MenuTrigger render={<Button size="xs" variant="default" />}>
-        <T>Configure</T>
-      </MenuTrigger>
-      <MenuPopup align="end">
-        <MenuGroup>
-          <MenuGroupLabel>
-            <T>Edit on</T>
-          </MenuGroupLabel>
-          {destinations.map((entry) => (
-            <MenuItem
-              key={entry.health.environmentId}
-              onClick={() => onChoose(entry.health.environmentId)}
-            >
-              {entry.label}
-            </MenuItem>
-          ))}
-        </MenuGroup>
-      </MenuPopup>
-    </Menu>
   );
 }

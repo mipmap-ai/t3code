@@ -426,6 +426,11 @@ describe("Bots navigation state", () => {
       kind: "bot",
       logicalBotId: "1",
     });
+    expect(resolveBotsView({ view: "configure" })).toEqual({ kind: "fleet" });
+    expect(resolveBotsView({ view: "configure", logicalBotId: "1" })).toEqual({
+      kind: "configure",
+      logicalBotId: "1",
+    });
   });
 
   it("filters Manage by status, environment and any installation's name or trigger", () => {

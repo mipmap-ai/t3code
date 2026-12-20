@@ -90,7 +90,16 @@ const state = vi.hoisted(() => ({
   tasksByEnv: null as Map<string, ScheduledTask[]> | null,
   botsByEnv: null as Map<string, UltraBot[]> | null,
   selectedEnvironmentId: null as EnvironmentId | null,
-  botFeatures: undefined as { readonly skills: boolean; readonly cloud: boolean } | undefined,
+  botFeatures: undefined as
+    | {
+        readonly skills: boolean;
+        readonly cloud: boolean;
+        readonly configPatchVersion?: number;
+      }
+    | undefined,
+  botIdentities: undefined as ScheduledTaskListResult["botIdentities"],
+  canPatch: false,
+  patch: vi.fn(),
   secondary: false,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
@@ -127,6 +136,9 @@ function setup() {
   state.botsByEnv = null;
   state.selectedEnvironmentId = null;
   state.botFeatures = undefined;
+  state.botIdentities = undefined;
+  state.canPatch = false;
+  state.patch.mockReset();
   state.secondary = false;
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
@@ -176,10 +188,12 @@ function fleetCatalog(
     tasks: state.tasksByEnv ? (state.tasksByEnv.get(id) ?? []) : state.tasks,
     bots: state.botsByEnv ? (state.botsByEnv.get(id) ?? []) : state.bots,
     ...(state.botFeatures ? { botFeatures: state.botFeatures } : {}),
+    ...(state.botIdentities ? { botIdentities: state.botIdentities } : {}),
   } as ScheduledTaskListResult);
 }
 
-vi.mock(import("../../state/botFleet"), () => ({
+vi.mock(import("../../state/botFleet"), async (original) => ({
+  ...(await original()),
   useBotFleet: (query: BotFleetQuery) =>
     buildBotFleet(
       query.environments.map((host) => ({
@@ -188,7 +202,7 @@ vi.mock(import("../../state/botFleet"), () => ({
         projectIds: host.projectIds,
         catalog: fleetCatalog(host.environmentId, host.connected),
         fleet: null,
-        canPatch: false,
+        canPatch: state.canPatch,
       })),
       query,
     ),
@@ -253,6 +267,11 @@ vi.mock(import("../../state/server"), async (original) => {
       botCommand: {
         ...actual.serverEnvironment.botCommand,
         run: state.bot,
+        permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
+      },
+      patchBotConfig: {
+        ...actual.serverEnvironment.patchBotConfig,
+        run: state.patch,
         permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
       },
       upsertScheduledTask: {
@@ -1791,11 +1810,18 @@ describe("BotsSettings", () => {
     it("configures one chosen installation of the identity, leaving its mirror and same-name Bots untouched", async () => {
       setupIdentities();
       await using routed = await renderRoutedBots("/settings/bots?view=bot&logicalBotId=1");
-      const { screen } = routed;
+      const { screen, router } = routed;
       await screen.getByRole("button", { name: "Configure", exact: true }).click();
-      // Two writable hosts run this identity, so Configure asks which instead of saving to both.
-      await expect.element(page.getByRole("menuitem", { name: "Laptop" })).toBeVisible();
-      await page.getByRole("menuitem", { name: "Secondary" }).click();
+      // Two hosts run this identity, so Configure edits them together; neither host takes shared
+      // patches here, so each one's own editor is the way in and nothing fans out.
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({ view: "configure", logicalBotId: "1" }),
+      );
+      await expect
+        .element(screen.getByText("Needs an update to edit with other environments").first())
+        .toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+      await screen.getByRole("button", { name: "Open Scout settings on Secondary" }).click();
       await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
       const instructions = page.getByRole("textbox", { name: "Standing instructions" });
       await expect.element(instructions).toHaveValue("Ranger instructions");
@@ -1841,6 +1867,61 @@ describe("BotsSettings", () => {
       // The mirrored identity still spans both hosts: the link filtered nothing.
       await expect.element(screen.getByText("2 of 2 enabled")).toBeVisible();
       expect(screen.getByText("Scout", { exact: true }).elements()).toHaveLength(2);
+      expect(state.bot).not.toHaveBeenCalled();
+    });
+
+    it("saves a shared runtime limit only to the selected installations, one revision-checked patch each", async () => {
+      setupIdentities();
+      state.botsByEnv = new Map([
+        [environmentId, [state.botsByEnv!.get(secondaryId)![0]!]],
+        [secondaryId, [{ ...state.botsByEnv!.get(secondaryId)![0]!, limitMinutes: 30 }]],
+      ]);
+      state.botFeatures = { skills: true, cloud: true, configPatchVersion: 1 };
+      state.botIdentities = [{ botId: "1", logicalBotId: "1", revision: 3 }];
+      state.canPatch = true;
+      state.patch.mockImplementation(
+        (_context: unknown, request: { readonly input: { readonly operationId: string } }) =>
+          Effect.succeed({
+            status: "applied",
+            version: 1,
+            operationId: request.input.operationId,
+            botId: "1",
+            revision: 4,
+            changedFields: ["limitMinutes"],
+            linkChangedFields: [],
+            appliedAt: "2026-12-20T00:00:00.000Z",
+            replayed: false,
+          }),
+      );
+      await using routed = await renderRoutedBots("/settings/bots?view=configure&logicalBotId=1");
+      const { screen, router } = routed;
+      await screen.getByRole("button", { name: "Edit Runtime limit" }).click();
+      await userEvent.fill(screen.getByLabelText("New runtime limit"), "60");
+      await screen.getByRole("button", { name: "Use changes" }).click();
+      await screen.getByRole("button", { name: "Review changes" }).click();
+      await expect.element(screen.getByText("Value changes").first()).toBeVisible();
+      expect(state.patch).not.toHaveBeenCalled();
+      await screen.getByRole("button", { name: "Save changes" }).click();
+      await vi.waitFor(() => expect(state.patch).toHaveBeenCalledTimes(2));
+      const sent = state.patch.mock.calls.map((call) => {
+        const request = call[1] as {
+          readonly environmentId: EnvironmentId;
+          readonly input: Record<string, unknown>;
+        };
+        const { operationId: _operation, ...input } = request.input;
+        return [request.environmentId, input];
+      });
+      expect(sent.toSorted(([left], [right]) => String(left).localeCompare(String(right)))).toEqual(
+        [environmentId, secondaryId]
+          .toSorted((left, right) => left.localeCompare(right))
+          .map((id) => [
+            id,
+            { version: 1, botId: "1", expectedRevision: 3, set: { limitMinutes: 60 } },
+          ]),
+      );
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "1" }),
+      );
       expect(state.bot).not.toHaveBeenCalled();
     });
 

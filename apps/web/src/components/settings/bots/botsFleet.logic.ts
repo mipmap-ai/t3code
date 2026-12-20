@@ -21,18 +21,18 @@ import { msg, type Msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../../i18n/messages";
 
-/** The Bots page: the Fleet, the Manage list, or one logical Bot's Overview. */
+/** The Bots page: the Fleet, the Manage list, one logical Bot's Overview, or its Configure page. */
 export type BotsView =
   | { readonly kind: "fleet" }
   | { readonly kind: "manage" }
-  | { readonly kind: "bot"; readonly logicalBotId: string };
+  | { readonly kind: "bot" | "configure"; readonly logicalBotId: string };
 
 export function resolveBotsView(search: {
-  readonly view?: "manage" | "bot" | undefined;
+  readonly view?: "manage" | "bot" | "configure" | undefined;
   readonly logicalBotId?: string | undefined;
 }): BotsView {
-  if (search.view === "bot" && search.logicalBotId !== undefined)
-    return { kind: "bot", logicalBotId: search.logicalBotId };
+  if ((search.view === "bot" || search.view === "configure") && search.logicalBotId !== undefined)
+    return { kind: search.view, logicalBotId: search.logicalBotId };
   if (search.view === "manage") return { kind: "manage" };
   return { kind: "fleet" };
 }

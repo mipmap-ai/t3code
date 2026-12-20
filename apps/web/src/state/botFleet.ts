@@ -5,8 +5,10 @@ import {
   type BotFleetQuery,
   type BotFleetView,
 } from "@t3tools/client-runtime/bot-fleet";
+import { createBotConfigurationScopeAtom } from "@t3tools/client-runtime/bot-configuration-scope";
 
-import { serverEnvironment } from "./server";
+import { environmentAtomList } from "./environmentAtomList";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "./server";
 
 const botFleetAtoms = createBotFleetAtoms(serverEnvironment);
 
@@ -14,3 +16,12 @@ const botFleetAtoms = createBotFleetAtoms(serverEnvironment);
 export function useBotFleet(query: BotFleetQuery): BotFleetView {
   return useAtomValue(botFleetAtoms(botFleetKey(query)));
 }
+
+/** Link membership on every enabled host while a multi-host Configure draft is open. */
+export const botConfigurationScopeAtom = createBotConfigurationScopeAtom(serverEnvironment);
+
+/** Each installation host's live providers, for model catalogs; ignores refresh timestamps. */
+export const botConfigurationProvidersAtom = environmentAtomList(
+  "web-bot-configuration-providers",
+  providersIgnoringCheckedAtAtom,
+);

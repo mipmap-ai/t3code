@@ -1,7 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { configureDestinations, resolveConfigureDestination } from "./botsSettings.logic";
+import { configureDestinations } from "./botsSettings.logic";
 
 const laptop = EnvironmentId.make("laptop");
 const secondary = EnvironmentId.make("secondary");
@@ -23,11 +23,5 @@ describe("Configure destinations", () => {
       installation(laptop, true),
       installation(secondary, true),
     ]);
-  });
-
-  it("resolves exactly the chosen host and never substitutes a peer", () => {
-    expect(resolveConfigureDestination(installations, secondary)).toBe(installations[2]);
-    expect(resolveConfigureDestination(installations, readOnly)).toBeUndefined();
-    expect(resolveConfigureDestination([installation(laptop, true)], secondary)).toBeUndefined();
   });
 });

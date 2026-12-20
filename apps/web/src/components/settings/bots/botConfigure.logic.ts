@@ -1,0 +1,582 @@
+import {
+  botHostKey,
+  compareBotField,
+  createBotConfigurationDraft,
+  reviewBotConfiguration,
+  type BotConfigurationDraft,
+  type BotConfigurationHost,
+  type BotConfigurationProgress,
+  type BotConfigurationReview,
+  type BotFieldScope,
+  type BotHostReview,
+  type BotLinkRepair,
+  type BotReviewIssue,
+  type SharedBotField,
+  type SharedBotModel,
+  type SharedBotValues,
+} from "@t3tools/client-runtime/bot-configuration";
+import { botNotificationLabels, schedulingLabels } from "@t3tools/client-runtime/bot-editor";
+import { installationKey } from "@t3tools/client-runtime/bot-identity";
+import {
+  BOT_CONFIG_PATCH_VERSION,
+  type EnvironmentId,
+  type ProviderInteractionMode,
+  type ProviderOptionDescriptor,
+  type RuntimeMode,
+  type ScheduledTaskThreadMode,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { msg, type Msg } from "gt-react";
+
+import type { MessageResolver } from "../../../i18n/messages";
+
+/** One multi-host Configure draft, kept per logical Bot so leaving the page keeps it. */
+export interface ConfigureSession {
+  readonly draft: BotConfigurationDraft;
+  readonly stage: "edit" | "review";
+  /** Frozen when Review opens: its destinations, revisions and operation ids are what Save sends. */
+  readonly review: BotConfigurationReview | null;
+  readonly progress: BotConfigurationProgress | null;
+  readonly saving: boolean;
+}
+
+/**
+ * Shared fields by section. Description is legacy and hidden like in the host editor; project,
+ * skills, MCP tool, avatar, cloud and pause stay in each environment's own editor.
+ */
+export const CONFIGURE_SECTIONS: readonly {
+  readonly key: string;
+  readonly title: string | Msg;
+  readonly fields: readonly SharedBotField[];
+}[] = [
+  { key: "general", title: msg("General"), fields: ["name"] },
+  {
+    key: "model",
+    title: msg("Model & instructions"),
+    fields: ["modelSelection", "interactionMode", "instructions"],
+  },
+  { key: "execution", title: msg("Execution"), fields: ["runtimeMode", "limitMinutes"] },
+  { key: "conversation", title: msg("Conversation"), fields: ["threadMode", "autoSettle"] },
+  { key: "permissions", title: msg("Permissions"), fields: ["scheduling"] },
+  { key: "notifications", title: msg("Notifications"), fields: ["notifications"] },
+];
+
+const FIELD_ORDER = CONFIGURE_SECTIONS.flatMap((section) => section.fields);
+
+export const FIELD_LABELS: Record<SharedBotField, string | Msg> = {
+  name: msg("Name"),
+  description: msg("Description"),
+  instructions: msg("Standing instructions"),
+  modelSelection: msg("Model"),
+  runtimeMode: msg("Approval mode"),
+  interactionMode: msg("Interaction mode"),
+  threadMode: msg("Conversation"),
+  autoSettle: msg("Auto-settle after run"),
+  scheduling: msg("Schedule permissions"),
+  limitMinutes: msg("Runtime limit"),
+  notifications: msg("Mobile push"),
+};
+
+export const RUNTIME_MODE_LABELS: Record<RuntimeMode, string | Msg> = {
+  "approval-required": msg("Approval required"),
+  "auto-accept-edits": msg("Auto-accept edits"),
+  auto: msg("Auto"),
+  "full-access": msg("Full access"),
+};
+
+export const INTERACTION_MODE_LABELS: Record<ProviderInteractionMode, string | Msg> = {
+  default: msg({ context: "Bot interaction mode" })`Default`,
+  plan: msg({ context: "Bot interaction mode" })`Plan`,
+};
+
+export const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string | Msg> = {
+  new_thread: msg("New thread each run"),
+  continue: msg("One thread, continuing the conversation"),
+  fresh_session: msg("One thread, fresh session each run"),
+};
+
+/** The choices a select field offers; free-text and model fields have none. */
+export const FIELD_CHOICES: Partial<Record<SharedBotField, Record<string, string | Msg>>> = {
+  runtimeMode: RUNTIME_MODE_LABELS,
+  interactionMode: INTERACTION_MODE_LABELS,
+  threadMode: THREAD_MODE_LABELS,
+  scheduling: schedulingLabels,
+  notifications: botNotificationLabels,
+};
+
+export type HostAvailability = "ready" | "unsupported" | "stale" | "offline" | "denied";
+
+/** Mirrors the planner: only a current, reachable, permitted host can be written. */
+export function hostAvailability(host: BotConfigurationHost): HostAvailability {
+  if (
+    host.revision === undefined ||
+    host.configPatchVersion === undefined ||
+    host.configPatchVersion < BOT_CONFIG_PATCH_VERSION
+  )
+    return "unsupported";
+  return host.status;
+}
+
+/** Every host this client can write starts selected; Review still shows each destination. */
+export function initialConfigureSelection(hosts: readonly BotConfigurationHost[]): string[] {
+  return hosts.filter((host) => hostAvailability(host) === "ready").map(botHostKey);
+}
+
+export function startConfigureSession(hosts: readonly BotConfigurationHost[]): ConfigureSession {
+  return {
+    draft: createBotConfigurationDraft(hosts, initialConfigureSelection(hosts)),
+    stage: "edit",
+    review: null,
+    progress: null,
+    saving: false,
+  };
+}
+
+/** A fresh base from live hosts that keeps the edits and selection, after an explicit refresh. */
+export function rebaseConfigureDraft(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): BotConfigurationDraft {
+  return { ...createBotConfigurationDraft(hosts, draft.selected), edits: draft.edits };
+}
+
+/** Changes the selection only while no field editor is open; the last host cannot be removed. */
+export function toggleConfigureHost(draft: BotConfigurationDraft, key: string) {
+  if (draft.selected.includes(key)) {
+    if (draft.selected.length === 1) return draft;
+    return { ...draft, selected: draft.selected.filter((entry) => entry !== key) };
+  }
+  return { ...draft, selected: [...draft.selected, key] };
+}
+
+export type FieldLinkState = "linked" | "partial" | "independent";
+
+export interface ConfigureFieldState {
+  /** Values among the selected hosts, each with the hosts holding it. */
+  readonly values: readonly { readonly value: unknown; readonly keys: readonly string[] }[];
+  readonly differs: boolean;
+  readonly link: FieldLinkState;
+  /** Every host sharing the selection's link group when `linked`, the selected ones included. */
+  readonly linkedKeys: readonly string[];
+  /** Linked hosts outside the selection that a `withLinked` edit would also write. */
+  readonly outsideLinked: readonly string[];
+}
+
+export function configureFieldState(
+  hosts: readonly BotConfigurationHost[],
+  selected: readonly string[],
+  field: SharedBotField,
+): ConfigureFieldState {
+  const chosen = hosts.filter((host) => selected.includes(botHostKey(host)));
+  const comparison = compareBotField(chosen, field);
+  const groupOf = (key: string) => hosts.find((host) => botHostKey(host) === key)?.links[field];
+  const membersOf = (group: string | undefined) =>
+    group === undefined
+      ? []
+      : hosts.filter((host) => host.links[field] === group).map((host) => botHostKey(host));
+  const groups = new Set(chosen.map((host) => host.links[field]));
+  const [only] = groups;
+  const linked =
+    chosen.length > 0 && groups.size === 1 && only !== undefined && membersOf(only).length > 1;
+  const outsideLinked = [
+    ...new Set(
+      chosen.flatMap((host) =>
+        membersOf(host.links[field]).filter((key) => !selected.includes(key)),
+      ),
+    ),
+  ];
+  const anyLinked = chosen.some((host) => membersOf(groupOf(botHostKey(host))).length > 1);
+  return {
+    values: comparison.values,
+    differs: comparison.differs,
+    link: linked ? "linked" : anyLinked ? "partial" : "independent",
+    linkedKeys: linked ? membersOf(only) : [],
+    outsideLinked,
+  };
+}
+
+/** Starts linked only when the selection is exactly one existing link group. */
+export function defaultFieldScope(state: ConfigureFieldState, selected: readonly string[]) {
+  return selected.length > 1 &&
+    state.link === "linked" &&
+    state.linkedKeys.length === selected.length
+    ? ("linked" as const)
+    : ("once" as const);
+}
+
+export function scopeChoices(state: ConfigureFieldState, selected: readonly string[]) {
+  return [
+    "once",
+    ...(selected.length > 1 ? (["linked"] as const) : []),
+    ...(state.outsideLinked.length > 0 ? (["withLinked"] as const) : []),
+  ] satisfies BotFieldScope[];
+}
+
+const PREVIEW_IDS = { newGroupId: () => "preview", newOperationId: () => "preview" };
+
+export interface FieldPreview {
+  /** Hosts the edit writes, selected or not. */
+  readonly hosts: readonly BotHostReview[];
+  /** Selected hosts whose value changes. */
+  readonly changes: readonly string[];
+  /** Hosts outside the selection whose value changes (only under `withLinked`). */
+  readonly alsoChanges: readonly string[];
+  /** Hosts outside the selection whose link ends, their value untouched. */
+  readonly linkEnds: readonly string[];
+  /** Value problems for this field alone; host and drift issues are shown at Review. */
+  readonly invalid: "required" | "invalid" | null;
+  readonly noop: boolean;
+}
+
+/** What staging one field would do, from the real planner with only that edit in the draft. */
+export function previewFieldEdit<F extends SharedBotField>(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+  field: F,
+  value: SharedBotValues[F],
+  scope: BotFieldScope,
+): FieldPreview {
+  const review = reviewBotConfiguration(
+    { ...draft, edits: { [field]: { value, scope } } },
+    hosts,
+    PREVIEW_IDS,
+  );
+  const invalid = review.issues.find(
+    (issue): issue is Extract<BotReviewIssue, { kind: "required" | "invalid" }> =>
+      issue.kind === "required" || issue.kind === "invalid",
+  );
+  return {
+    hosts: review.hosts,
+    changes: review.hosts
+      .filter((host) => !host.outsideSelection && !host.linkOnly)
+      .map((host) => host.key),
+    alsoChanges: review.hosts
+      .filter((host) => host.outsideSelection && !host.linkOnly)
+      .map((host) => host.key),
+    linkEnds: review.hosts
+      .filter((host) => host.outsideSelection && host.linkOnly)
+      .filter((host) => host.links.some((link) => link.to === null))
+      .map((host) => host.key),
+    invalid: invalid?.kind ?? null,
+    noop: review.hosts.length === 0,
+  };
+}
+
+/** The draft as a review that is never sent, for live counts and to spot changes after Review. */
+export function previewReview(
+  draft: BotConfigurationDraft,
+  hosts: readonly BotConfigurationHost[],
+): BotConfigurationReview {
+  return reviewBotConfiguration(draft, hosts, PREVIEW_IDS);
+}
+
+/**
+ * What a review would write, without its generated ids. A frozen review whose fingerprint no
+ * longer matches the live hosts must be reviewed again before anything is sent.
+ */
+export function reviewFingerprint(
+  review: BotConfigurationReview,
+  hosts: readonly BotConfigurationHost[],
+): string {
+  const existing = new Set(hosts.flatMap((host) => Object.values(host.links)));
+  const revisions = new Map(
+    review.patches.map((patch) => [
+      installationKey(patch.environmentId, patch.input.botId),
+      patch.input.expectedRevision,
+    ]),
+  );
+  return JSON.stringify([
+    review.ready,
+    review.issues,
+    review.hosts.map((host) => [
+      host.key,
+      revisions.get(host.key) ?? null,
+      host.outsideSelection,
+      host.values.map(({ field, from, to }) => [field, from ?? null, to ?? null]),
+      host.links.map(({ field, from, to }) => [
+        field,
+        from ?? null,
+        to === null ? null : existing.has(to) ? to : "new",
+      ]),
+    ]),
+    review.deferred.map((repair) => [repair.environmentId, repair.botId, repair.links]),
+  ]);
+}
+
+export interface ModelChoice {
+  readonly model: string;
+  readonly name: string;
+  /** Selected hosts whose provider instance reports models without this one. */
+  readonly missingOn: readonly string[];
+}
+
+function providerFor(
+  host: BotConfigurationHost,
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+) {
+  return providers
+    .get(host.environmentId)
+    ?.find((provider) => provider.instanceId === host.bot.modelSelection.instanceId);
+}
+
+export function modelName(
+  hosts: readonly BotConfigurationHost[],
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+  model: string,
+): string {
+  for (const host of hosts) {
+    const name = providerFor(host, providers)?.models.find((entry) => entry.slug === model)?.name;
+    if (name) return name;
+  }
+  return model;
+}
+
+/** Models the selected hosts' own provider instances offer, plus the ones they run now. */
+export function modelChoices(
+  hosts: readonly BotConfigurationHost[],
+  selected: readonly string[],
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+): ModelChoice[] {
+  const chosen = hosts.filter((host) => selected.includes(botHostKey(host)));
+  const slugs = new Set<string>();
+  for (const host of chosen) {
+    for (const entry of host.models ?? []) slugs.add(entry.model);
+    slugs.add(host.bot.modelSelection.model);
+  }
+  return [...slugs]
+    .map((model) => ({
+      model,
+      name: modelName(chosen, providers, model),
+      missingOn: chosen
+        .filter((host) => host.models !== undefined)
+        .filter((host) => !host.models!.some((entry) => entry.model === model))
+        .map(botHostKey),
+    }))
+    .toSorted((left, right) => left.name.localeCompare(right.name));
+}
+
+/** The chosen model's provider options, as the first selected host offering it describes them. */
+export function modelOptionDescriptors(
+  hosts: readonly BotConfigurationHost[],
+  selected: readonly string[],
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+  model: string,
+): readonly ProviderOptionDescriptor[] {
+  for (const host of hosts) {
+    if (!selected.includes(botHostKey(host))) continue;
+    const entry = providerFor(host, providers)?.models.find(
+      (candidate) => candidate.slug === model,
+    );
+    const descriptors = entry?.capabilities?.optionDescriptors;
+    if (descriptors && descriptors.length > 0) return descriptors;
+  }
+  return [];
+}
+
+/** Sets one provider option, or drops it to use the provider's default. */
+export function withModelOption(
+  value: SharedBotModel,
+  id: string,
+  choice: string | boolean | undefined,
+): SharedBotModel {
+  const options = (value.options ?? []).filter((option) => option.id !== id);
+  const next = choice === undefined ? options : [...options, { id, value: choice }];
+  return next.length > 0 ? { model: value.model, options: next } : { model: value.model };
+}
+
+export interface DisplayContext {
+  readonly resolve: MessageResolver;
+  readonly modelName: (model: string) => string;
+  readonly optionLabel?: ((id: string, value: string | boolean) => string) | undefined;
+}
+
+export function displayFieldValue(
+  field: SharedBotField,
+  value: unknown,
+  context: DisplayContext,
+): string {
+  const { resolve } = context;
+  switch (field) {
+    case "modelSelection": {
+      const { model, options = [] } = value as SharedBotModel;
+      const label = context.optionLabel;
+      return [
+        context.modelName(model),
+        ...options.map((option) =>
+          label ? label(option.id, option.value) : `${option.id}: ${String(option.value)}`,
+        ),
+      ].join(" · ");
+    }
+    case "limitMinutes":
+      return value === undefined
+        ? resolve(msg("Unlimited"))
+        : resolve(msg`${{ minutes: value as number }} min`);
+    case "autoSettle":
+      return value === undefined
+        ? resolve(msg("Follows conversation mode"))
+        : value
+          ? resolve(msg({ context: "Bot setting" })`On`)
+          : resolve(msg({ context: "Bot setting" })`Off`);
+    case "notifications":
+      return resolve(
+        botNotificationLabels[(value as keyof typeof botNotificationLabels) ?? "attention"],
+      );
+    case "name":
+    case "description":
+    case "instructions": {
+      const text = String(value ?? "").trim();
+      return text === "" ? resolve(msg("None")) : text;
+    }
+    default: {
+      const choices = FIELD_CHOICES[field];
+      const label = choices?.[value as string];
+      return label === undefined ? String(value) : resolve(label);
+    }
+  }
+}
+
+export interface ReviewCell {
+  readonly key: string;
+  readonly outsideSelection: boolean;
+  /** Null when the host keeps this field as it is. */
+  readonly change: {
+    readonly from: unknown;
+    readonly to: unknown;
+    readonly valueChanges: boolean;
+    readonly linkFrom: readonly string[];
+    readonly linkTo: readonly string[];
+  } | null;
+  /** The value it holds now, for unchanged hosts. */
+  readonly current: unknown;
+  readonly currentLinks: readonly string[];
+}
+
+export interface ReviewRow {
+  readonly field: SharedBotField;
+  readonly cells: readonly ReviewCell[];
+}
+
+/**
+ * The review per field, with every installation of the Bot in its own column so unchanged hosts
+ * are visibly untouched, and link membership spelled out before and after.
+ */
+export function reviewRows(
+  review: BotConfigurationReview,
+  hosts: readonly BotConfigurationHost[],
+  current: (key: string, field: SharedBotField) => unknown,
+): ReviewRow[] {
+  const byKey = new Map(review.hosts.map((host) => [host.key, host]));
+  const keys = hosts.map(botHostKey);
+  const changedFields = new Set(
+    review.hosts.flatMap((host) => [...host.values, ...host.links].map(({ field }) => field)),
+  );
+  const linkNow = (key: string, field: SharedBotField) =>
+    hosts.find((host) => botHostKey(host) === key)?.links[field];
+  const linkAfter = (key: string, field: SharedBotField) => {
+    const change = byKey.get(key)?.links.find((link) => link.field === field);
+    return change === undefined ? linkNow(key, field) : (change.to ?? undefined);
+  };
+  const peers = (
+    key: string,
+    group: string | undefined,
+    linkOf: typeof linkNow,
+    field: SharedBotField,
+  ) =>
+    group === undefined
+      ? []
+      : keys.filter((other) => other !== key && linkOf(other, field) === group);
+  return FIELD_ORDER.filter((field) => changedFields.has(field)).map((field) => ({
+    field,
+    cells: keys.map((key): ReviewCell => {
+      const host = byKey.get(key);
+      const value = host?.values.find((entry) => entry.field === field);
+      const link = host?.links.find((entry) => entry.field === field);
+      const before = linkNow(key, field);
+      return {
+        key,
+        outsideSelection: host?.outsideSelection ?? false,
+        change:
+          value === undefined && link === undefined
+            ? null
+            : {
+                from: value?.from ?? current(key, field),
+                to: value === undefined ? current(key, field) : value.to,
+                valueChanges: value !== undefined,
+                linkFrom: peers(key, before, linkNow, field),
+                linkTo: peers(key, linkAfter(key, field), linkAfter, field),
+              },
+        current: current(key, field),
+        currentLinks: peers(key, before, linkNow, field),
+      };
+    }),
+  }));
+}
+
+export type ProgressState =
+  | { readonly kind: "saved" }
+  | { readonly kind: "pending" }
+  | { readonly kind: "conflict" }
+  | { readonly kind: "rejected"; readonly message: string }
+  | { readonly kind: "moved" }
+  | { readonly kind: "waiting" };
+
+/** Each written or repaired host's place in a save. */
+export function progressRows(
+  review: BotConfigurationReview,
+  progress: BotConfigurationProgress,
+): { readonly key: string; readonly linkOnly: boolean; readonly state: ProgressState }[] {
+  const repairKey = (repair: BotLinkRepair) => installationKey(repair.environmentId, repair.botId);
+  const keys = [
+    ...new Set([...review.hosts.map((host) => host.key), ...review.deferred.map(repairKey)]),
+  ];
+  return keys.map((key) => {
+    const result = progress.results.get(key);
+    const waiting =
+      progress.deferred.some((repair) => repairKey(repair) === key) &&
+      !progress.retry.some(
+        (patch) => installationKey(patch.environmentId, patch.input.botId) === key,
+      );
+    const state: ProgressState = progress.applied.includes(key)
+      ? { kind: "saved" }
+      : progress.needsReview.includes(key)
+        ? result?.status === "conflict"
+          ? { kind: "conflict" }
+          : result?.status === "rejected"
+            ? { kind: "rejected", message: result.message }
+            : { kind: "moved" }
+        : waiting
+          ? { kind: "waiting" }
+          : { kind: "pending" };
+    return {
+      key,
+      linkOnly: review.hosts.find((host) => host.key === key)?.linkOnly ?? true,
+      state,
+    };
+  });
+}
+
+/** Retry resends only unanswered steps, and only while nothing needs a fresh review. */
+export function canRetrySave(progress: BotConfigurationProgress): boolean {
+  return (
+    !progress.complete &&
+    progress.needsReview.length === 0 &&
+    (progress.retry.length > 0 || progress.deferred.length > 0)
+  );
+}
+
+/** A provider option's descriptor as any host offering the model describes it. */
+export function findOptionDescriptor(
+  hosts: readonly BotConfigurationHost[],
+  providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>,
+  model: string,
+  id: string,
+): ProviderOptionDescriptor | undefined {
+  for (const host of hosts) {
+    const entry = providerFor(host, providers)?.models.find(
+      (candidate) => candidate.slug === model,
+    );
+    const descriptor = entry?.capabilities?.optionDescriptors?.find((option) => option.id === id);
+    if (descriptor) return descriptor;
+  }
+  return undefined;
+}
