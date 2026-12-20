@@ -311,11 +311,29 @@ class SourceAndBuildTests(unittest.TestCase):
             with self.assertRaises(runner.ReleaseError):
                 runner.android_push_config()
 
+    def test_release_memory_uses_only_the_generated_limits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "gradle.properties"
+            limits = "org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError"
+            config.write_text("org.gradle.parallel=true\n" + limits + "\n")
+            self.assertEqual(runner.release_jvm_args(root), "-D" + limits)
+            for invalid in ("", limits + "\n" + limits, limits + " -javaagent:unexpected"):
+                config.write_text(invalid)
+                with self.assertRaises(runner.ReleaseError):
+                    runner.release_jvm_args(root)
+
     def test_android_commands_use_only_release_environment_and_test_before_build(self):
         calls = []
 
         def run(command, **kwargs):
             calls.append((command, dict(kwargs["env"])))
+            if "prebuild" in command:
+                android = kwargs["cwd"] / "android"
+                android.mkdir(parents=True)
+                (android / "gradle.properties").write_text(
+                    "org.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError\n"
+                )
             return subprocess.CompletedProcess(command, 0)
 
         with (
@@ -341,6 +359,10 @@ class SourceAndBuildTests(unittest.TestCase):
         self.assertNotIn("ULTRA_ANDROID_PLAY", calls[0][1])
         self.assertIn("--no-install", calls[1][0])
         self.assertIn("--no-daemon", calls[2][0])
+        self.assertIn(
+            "-Dorg.gradle.jvmargs=-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:-HeapDumpOnOutOfMemoryError",
+            calls[2][0],
+        )
         self.assertIn(":app:bundleRelease", calls[2][0])
         self.assertIn("-PreactNativeArchitectures=arm64-v8a", calls[2][0])
         self.assertIn("-verify", calls[3][0])
@@ -372,6 +394,7 @@ class SourceAndBuildTests(unittest.TestCase):
             with (
                 patch.object(runner, "HOME", home),
                 patch.object(runner, "ROOT", home),
+                patch.object(runner, "release_jvm_args", return_value="-Dorg.gradle.jvmargs=-Xmx6144m"),
                 patch.object(runner, "private_file", side_effect=lambda name: home / name),
                 patch.dict(os.environ, {"JAVA_HOME": directory}),
                 patch.object(
