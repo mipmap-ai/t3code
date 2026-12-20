@@ -2,7 +2,7 @@ import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
-import { showThreadUndoNotice } from "./thread-undo-notice";
+import { showThreadUndoNotice, type ThreadUndoAction } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -143,6 +143,13 @@ function liveThread(thread: EnvironmentThreadShell): EnvironmentThreadShell {
       .get(environmentThreadShells.threadShellsAtom)
       .find((row) => row.id === thread.id && row.environmentId === thread.environmentId) ?? thread
   );
+}
+
+function settleUndoAction(threads: ReadonlyArray<EnvironmentThreadShell>): ThreadUndoAction {
+  return threads.every((thread) => liveThread(thread).runtime?.activeRunId != null)
+    ? "SettleQueued"
+    : // oxlint-disable-next-line t3code/no-untranslated-copy -- an undo action id, not copy
+      "Settled";
 }
 
 function useThreadActionExecutor(
@@ -334,7 +341,7 @@ export function useThreadListActions(): {
   const archiveThread = (thread: EnvironmentThreadShell) => executeAction("archive", thread);
   const runUndoPlan = async (
     thread: EnvironmentThreadShell,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     plan: ThreadUndo.ThreadUndoPlan,
   ) => {
     let cancelledOnDevice = false;
@@ -408,7 +415,7 @@ export function useThreadListActions(): {
   };
   const offerUndo = (
     thread: EnvironmentThreadShell,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     claim: ReturnType<typeof ThreadUndo.begin>,
     plan: ThreadUndo.ThreadUndoPlan,
     sequence: number,
@@ -436,7 +443,7 @@ export function useThreadListActions(): {
       readonly claim: ReturnType<typeof ThreadUndo.begin>;
       readonly plan: ThreadUndo.ThreadUndoPlan;
     }>,
-    action: "Settled" | "Snoozed" | "Unpinned",
+    action: ThreadUndoAction,
     sequence: number,
   ) => {
     const currentEntries = entries.filter((entry) => entry.claim.isCurrent());
@@ -486,7 +493,8 @@ export function useThreadListActions(): {
       claim = ThreadUndo.begin("settle", key);
     });
     if (claim) {
-      if (succeeded) offerUndo(thread, "Settled", claim, plan, sequence);
+      // The server holds a running thread's settle until its run ends.
+      if (succeeded) offerUndo(thread, settleUndoAction([thread]), claim, plan, sequence);
       else claim.finish();
     }
     return succeeded;
@@ -1033,7 +1041,9 @@ export function useThreadListActions(): {
         succeeded.push({ thread, claim, plan });
       }),
     );
-    if (succeeded.length > 0) offerBulkUndo(succeeded, "Settled", sequence);
+    if (succeeded.length > 0) {
+      offerBulkUndo(succeeded, settleUndoAction(succeeded.map((entry) => entry.thread)), sequence);
+    }
     if (failures.length > 0) {
       const count = failures.length;
       Dialog.alert(

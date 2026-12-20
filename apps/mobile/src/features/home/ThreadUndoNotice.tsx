@@ -113,26 +113,36 @@ export function ThreadUndoNotice(props: {
                 other: part`Settled ${{ count: noticeCount }} threads`,
               },
             )}`
-          : notice.action === "Snoozed"
+          : notice.action === "SettleQueued"
             ? gt`${plural(
                 { count: noticeCount },
                 {
-                  one: part`Snoozed ${{ count: noticeCount }} thread`,
-                  other: part`Snoozed ${{ count: noticeCount }} threads`,
+                  one: part`Will settle ${{ count: noticeCount }} thread when done`,
+                  other: part`Will settle ${{ count: noticeCount }} threads when done`,
                 },
               )}`
-            : gt`${plural(
-                { count: noticeCount },
-                {
-                  one: part`Unpinned ${{ count: noticeCount }} thread`,
-                  other: part`Unpinned ${{ count: noticeCount }} threads`,
-                },
-              )}`
+            : notice.action === "Snoozed"
+              ? gt`${plural(
+                  { count: noticeCount },
+                  {
+                    one: part`Snoozed ${{ count: noticeCount }} thread`,
+                    other: part`Snoozed ${{ count: noticeCount }} threads`,
+                  },
+                )}`
+              : gt`${plural(
+                  { count: noticeCount },
+                  {
+                    one: part`Unpinned ${{ count: noticeCount }} thread`,
+                    other: part`Unpinned ${{ count: noticeCount }} threads`,
+                  },
+                )}`
         : notice.action === "Settled"
           ? gt`Settled thread`
-          : notice.action === "Snoozed"
-            ? gt`Snoozed thread`
-            : gt`Unpinned thread`;
+          : notice.action === "SettleQueued"
+            ? gt`Settles when done`
+            : notice.action === "Snoozed"
+              ? gt`Snoozed thread`
+              : gt`Unpinned thread`;
   return (
     <View
       key={hasSelectionBar ? "selection-bar" : instance.key}
