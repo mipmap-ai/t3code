@@ -17,7 +17,11 @@ import { installationKey, type BotInstallation, type LogicalBot } from "./botIde
 export type BotHealthState = "unknown" | "blocked" | "degraded" | "healthy";
 
 type Visibility = "host_unseen" | "host_stale" | "host_denied" | "host_offline" | "data_unreported";
-/** `dispatch_failed`: a trigger could not start its run. `run_failed`: a started run did not finish its task. */
+/**
+ * `data_unreported`: a live host has not reported this Bot's triggers or runs, so a problem may be
+ * hidden. `dispatch_failed`: a trigger could not start its run. `run_failed`: a started run did not
+ * finish its task.
+ */
 export type BotHealthCause = Visibility | "policy_blocked" | "dispatch_failed" | "run_failed";
 
 /**
@@ -130,7 +134,10 @@ export interface BotFleetTotals {
   readonly installations: number;
   /** Every observed host, including hosts with no installations. */
   readonly hosts: number;
-  /** False when any host's Bot data is missing, stale, denied or offline. */
+  /**
+   * Every host's catalog is live: false when any is missing, stale, denied or offline. Says nothing
+   * about run evidence, which `runs.complete` covers.
+   */
   readonly complete: boolean;
   readonly states: Readonly<Record<BotHealthState, number>>;
   readonly paused: number;
@@ -306,6 +313,8 @@ interface Evaluated {
   readonly hidden: Visibility | null;
   readonly counts: HostCounts;
   readonly row: BotFleetBot | undefined;
+  /** Why this installation has no counts or evidence; empty when its host reported it. */
+  readonly unreported: readonly BotCoverageGap[];
   readonly revision: number | null;
 }
 interface Copy {
@@ -334,11 +343,18 @@ function evaluateLogicalBot(
   const evaluated: Evaluated[] = bot.installations.map((installation) => {
     const host = visibilityOf(hosts.get(installation.environmentId));
     const counts = countsByHost(installation.environmentId);
+    const row = counts.rows.get(installation.bot.id);
     return {
       installation,
       hidden: host ?? (installation.triggers === undefined ? "data_unreported" : null),
       counts,
-      row: counts.rows.get(installation.bot.id),
+      row,
+      unreported:
+        counts.read === null
+          ? counts.gaps
+          : row === undefined
+            ? [counts.read.coverage.truncatedBots > 0 ? "truncated" : "unreported"]
+            : [],
       revision:
         bot.revisions.get(installationKey(installation.environmentId, installation.bot.id)) ?? null,
     };
@@ -454,6 +470,11 @@ function evaluateLogicalBot(
       issue(at, "run_failed", "degraded", problem.triggerId, problem.outcome, outdated);
     }
   }
+  // Without run evidence a live host's problems are unknown, not cleared. Paused Bots raise none.
+  for (const at of evaluated) {
+    if (at.hidden === null && at.installation.bot.enabled && at.row === undefined)
+      issue(at, "data_unreported", "unknown", null, at.unreported[0] ?? null);
+  }
 
   for (const at of evaluated) {
     const cause = at.hidden;
@@ -478,7 +499,7 @@ function evaluateLogicalBot(
   const installations = evaluated.map((at) => {
     const { installation, counts, row, revision } = at;
     const own = issues.filter((entry) => entry.environmentId === installation.environmentId);
-    const reported = counts.read !== null && row !== undefined;
+    const reported = row !== undefined;
     const part: StatsPart = reported
       ? {
           ...row.totals,
@@ -487,16 +508,7 @@ function evaluateLogicalBot(
           buckets: counts.aligned ? row.buckets : [],
           gaps: counts.gaps,
         }
-      : {
-          ...emptyCounts(),
-          active: 0,
-          queued: 0,
-          buckets: [],
-          gaps:
-            counts.read === null
-              ? counts.gaps
-              : [counts.read.coverage.truncatedBots > 0 ? "truncated" : "unreported"],
-        };
+      : { ...emptyCounts(), active: 0, queued: 0, buckets: [], gaps: at.unreported };
     parts.set(at, part);
     return {
       environmentId: installation.environmentId,
@@ -553,8 +565,8 @@ function evaluateLogicalBot(
 
 /**
  * Health per installation, per logical Bot, and for the Fleet, from each host's catalog and
- * Fleet read. Hidden hosts are unknown, never failures; a job is blocked only when every eligible
- * host is known to be unable to run it. Counts come only from live hosts, and every reason they
+ * Fleet read. Hidden hosts and missing run evidence are unknown, never failures or healthy; a job
+ * is blocked only when every eligible host is known to be unable to run it. Counts come only from live hosts, and every reason they
  * may miss executions is named in `gaps`.
  */
 export function evaluateBotFleetHealth(

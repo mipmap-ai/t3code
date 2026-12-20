@@ -318,6 +318,63 @@ it("treats lost, refused and unseen hosts as unknown, and unusable reads as gaps
   });
 });
 
+it("keeps a Bot unknown, never healthy, while its Fleet read is failing", () => {
+  const withTask = catalog([{ id: "scout" }], { fleetVersion: 1 }, [task("hourly", "scout")]);
+  const run = (executionId: string, outcome: string, occurredAt: string) => ({
+    executionId,
+    outcome,
+    occurredAt,
+    triggerId: "hourly",
+    origin: "schedule",
+    configRevision: 1,
+  });
+  const view = (fleet: BotFleetSource["fleet"]) =>
+    buildBotFleet(
+      [source({ environmentId: mini, catalog: AsyncResult.success(withTask), fleet })],
+      query,
+    );
+  const failing = AsyncResult.success(
+    fleetRead(["scout"], 0, 1, {
+      totals: { ...fleetRead(["scout"], 0).bots[0]!.totals, failed: 1 },
+      lastProblem: run("h1", "failed", "2026-12-20T11:00:00.000Z"),
+    }),
+  );
+  expect(view(failing).bots[0]).toMatchObject({
+    state: "degraded",
+    issues: [{ cause: "run_failed", taskId: "hourly" }],
+  });
+
+  // The refresh fails: the last answer no longer counts, and its problem is not forgotten as healthy.
+  const unknown = {
+    state: "unknown",
+    issues: [{ cause: "data_unreported", state: "unknown", taskId: null, detail: "unavailable" }],
+    runs: { complete: false, completionRate: null },
+  };
+  const lost = view(
+    AsyncResult.failure(Cause.fail("timeout"), { previousSuccess: Option.some(failing) }),
+  );
+  expect(lost.bots[0]).toMatchObject(unknown);
+  // The catalog is fully seen, but the run evidence is not.
+  expect(lost.totals).toMatchObject({
+    complete: true,
+    states: { healthy: 0, unknown: 1 },
+    runs: { complete: false },
+  });
+
+  const recovered = AsyncResult.success(
+    fleetRead(["scout"], 1, 1, {
+      latest: run("h2", "completed", "2026-12-20T11:30:00.000Z"),
+      lastCompleted: run("h2", "completed", "2026-12-20T11:30:00.000Z"),
+      lastProblem: run("h1", "failed", "2026-12-20T11:00:00.000Z"),
+    }),
+  );
+  expect(view(recovered).bots[0]).toMatchObject({ state: "healthy", issues: [] });
+
+  // A first read that fails, or has not answered yet, is just as unknown.
+  expect(view(AsyncResult.failure(Cause.fail("timeout"))).bots[0]).toMatchObject(unknown);
+  expect(view(AsyncResult.initial(true)).bots[0]).toMatchObject(unknown);
+});
+
 it("asks each host for one bounded Fleet read, only when it serves one", () => {
   const catalogs = new Map([
     [mini, catalog([{ id: "scout" }], { fleetVersion: 3, configPatchVersion: 1 })],

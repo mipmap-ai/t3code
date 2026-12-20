@@ -97,6 +97,8 @@ const live = (read: BotHostObservation["fleet"] = "unsupported"): BotHostObserva
 const offline: BotHostObservation = { reach: "offline", fleet: "unsupported" };
 const denied: BotHostObservation = { reach: "denied", fleet: "unsupported" };
 const stale: BotHostObservation = { reach: "stale", fleet: "unsupported" };
+/** A live host whose Fleet read reports these Bots with no runs. */
+const reporting = (...botIds: readonly string[]) => live(fleet(botIds.map((id) => row(id))));
 
 const bot = (id: string, overrides: Partial<UltraBot> = {}): UltraBot => ({
   id,
@@ -184,7 +186,7 @@ it("blocks pinned and host-local jobs on an offline host but only reduces mirror
     ],
     [
       [mini, offline],
-      [air, live()],
+      [air, reporting("scout")],
     ],
   );
   expect(withEvent.bots[0]!.state).toBe("blocked");
@@ -197,7 +199,7 @@ it("blocks pinned and host-local jobs on an offline host but only reduces mirror
     [install(mini, scout, { triggers: [hourly] }), install(air, scout, { triggers: [hourly] })],
     [
       [mini, offline],
-      [air, live()],
+      [air, reporting("scout")],
     ],
   );
   expect(
@@ -218,7 +220,7 @@ it("fails over only to mirrors holding the same enabled trigger", () => {
       ],
       [
         [mini, offline],
-        [air, live()],
+        [air, reporting("scout")],
       ],
     ).bots[0]!.state;
 
@@ -242,7 +244,7 @@ it("fails over only to mirrors holding the same enabled trigger", () => {
     ],
     [
       [mini, offline],
-      [air, live()],
+      [air, reporting("scout")],
     ],
   );
   expect(pinnedMirror.bots[0]!.issues).toMatchObject([
@@ -472,8 +474,12 @@ it("keeps an older host's mirror in health without counting it", () => {
       [air, undefined],
     ]),
   );
+  // Every catalog is live, but the older host's runs are unknown rather than assumed fine.
   expect(result.totals).toMatchObject({ bots: 1, installations: 2, hosts: 2, complete: true });
-  expect(result.bots[0]!.state).toBe("healthy");
+  expect(result.bots[0]).toMatchObject({
+    state: "unknown",
+    issues: [{ environmentId: air, cause: "data_unreported", detail: "unsupported" }],
+  });
   expect(
     result.bots[0]!.installations.map((entry) => [
       entry.revision,
@@ -699,6 +705,74 @@ it("ignores run problems from deleted, disabled or spent triggers", () => {
       evidence: { lastProblem: { triggerId: "once", outcome: "failed" } },
     });
   }
+});
+
+it("marks a live host's missing run evidence unknown and keeps what the catalog confirms", () => {
+  const sweep = trigger("sweep");
+  const health = (observation: BotHostObservation, definition = bot("local"), triggers = [sweep]) =>
+    evaluate([install(mini, definition, { triggers })], [[mini, observation]]);
+  const missing = (detail: string) => ({
+    state: "unknown",
+    issues: [{ cause: "data_unreported", state: "unknown", taskId: null, detail }],
+  });
+
+  expect(health(live("unavailable")).bots[0]).toMatchObject(missing("unavailable"));
+  expect(health(live("unsupported")).bots[0]).toMatchObject(missing("unsupported"));
+  expect(health(live(fleet([]))).bots[0]).toMatchObject(missing("unreported"));
+  const truncated = { truncatedBots: 1, gaps: ["truncated"] };
+  expect(
+    health(live(fleet([], { coverage: { ...fleet([]).coverage, complete: false, ...truncated } })))
+      .bots[0],
+  ).toMatchObject(missing("truncated"));
+
+  // Unknown run evidence never hides a known blocked trigger.
+  const blocked = health(live("unavailable"), bot("local"), [
+    trigger("sweep", { blockedByPolicy: "Project is archived" }),
+  ]);
+  expect(blocked.bots[0]).toMatchObject({
+    state: "blocked",
+    issues: [
+      { cause: "policy_blocked", state: "blocked", taskId: "sweep" },
+      { cause: "data_unreported", state: "unknown", detail: "unavailable" },
+    ],
+  });
+
+  // The catalog alone still says this mirror can take the job.
+  const failover = evaluate(
+    [install(mini, scout, { triggers: [hourly] }), install(air, scout, { triggers: [hourly] })],
+    [
+      [mini, offline],
+      [air, live("unavailable")],
+    ],
+  ).bots[0]!;
+  expect(failover.issues).toMatchObject([
+    { environmentId: air, cause: "data_unreported", state: "unknown" },
+    { environmentId: mini, cause: "host_offline", state: "degraded", taskId: "hourly" },
+  ]);
+
+  // A paused Bot raises no run problems, so missing evidence hides nothing.
+  expect(health(live("unavailable"), bot("local", { enabled: false })).bots[0]).toMatchObject({
+    state: "healthy",
+    paused: true,
+    issues: [],
+  });
+
+  // A reported Bot with no runs is healthy and fully counted.
+  const quiet = health(live(fleet([row("local")])));
+  expect(quiet.bots[0]).toMatchObject({
+    state: "healthy",
+    issues: [],
+    runs: { total: 0, gaps: [], complete: true, completionRate: null },
+  });
+  expect(quiet.totals).toMatchObject({ complete: true, runs: { complete: true } });
+
+  // `totals.complete` covers catalogs; run evidence completeness is `runs.complete`.
+  expect(health(live("unavailable")).totals).toMatchObject({
+    complete: true,
+    states: { healthy: 0, unknown: 1 },
+    runs: { gaps: ["unavailable"], complete: false, completionRate: null },
+    affectedHosts: [mini],
+  });
 });
 
 it("keeps dispatch failures from the live catalog apart from run problems", () => {
