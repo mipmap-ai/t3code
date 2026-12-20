@@ -1160,7 +1160,10 @@ export function newBotDraftFromChange(
       };
       const applied = answeredApplied(progress, host.steps[0]!.operationId);
       if (applied?.botRevision !== undefined)
-        created.push({ environmentId: host.environmentId, botRevision: applied.botRevision });
+        created.push({
+          environmentId: host.environmentId,
+          botRevision: Math.max(applied.botRevision, reported.get(host.environmentId) ?? 0),
+        });
     } else if (first?.type === "upsertTrigger" && first.expectedBotRevision !== undefined)
       created.push({
         environmentId: host.environmentId,

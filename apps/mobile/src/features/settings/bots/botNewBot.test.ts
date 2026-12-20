@@ -226,6 +226,19 @@ describe("New Bot across environments", () => {
     const pinned = (planned: ReturnType<typeof plan>) =>
       planned.plan.hosts.map((host) => [host.environmentId, host.steps[0]!.step]);
 
+    const samePlan = plan(draftOn());
+    const conflictAtCreation = await runOn(samePlan, (environmentId, input) =>
+      environmentId === envA && input.step.type === "upsertTrigger"
+        ? botConflict(input)
+        : answer(input, "applied"),
+    );
+    for (const corrected of [
+      applyNewBotProgress(draftOn(), conflictAtCreation, samePlan.origins),
+      restart(conflictAtCreation),
+    ]) {
+      expect(pinned(plan(corrected))).toMatchObject([[envA, { expectedBotRevision: 9 }]]);
+    }
+
     const first = plan(draftOn());
     const created = await runOn(first, (environmentId, input) =>
       environmentId === envA && input.step.type === "upsertTrigger"

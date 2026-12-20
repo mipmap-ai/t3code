@@ -315,7 +315,7 @@ export function BotCreate({
   const correction = draft.hosts.some((host) => host.created);
   // Approval mode is sent only with a Bot's creation, so it stays editable while any host lacks one.
   const createdHosts = draft.hosts.filter((host) => host.created);
-  const runtimeLocked = createdHosts.length === draft.hosts.length;
+  const runtimeLocked = correction && createdHosts.length === draft.hosts.length;
   const landResult = (progress: Awaited<ReturnType<typeof run>>) => {
     if (progress === null) return;
     const done = progress.plan.hosts.every((host) =>

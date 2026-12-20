@@ -496,12 +496,14 @@ export function applyNewBotProgress(
   return {
     ...draft,
     hosts: draft.hosts.map((host) => {
-      const botRevision = created.get(host.environmentId);
-      if (botRevision !== undefined) return { ...host, created: true, botRevision };
-      const current = reported.get(host.environmentId);
-      return host.created && current !== undefined && current > host.botRevision
-        ? { ...host, botRevision: current }
-        : host;
+      const revision =
+        created.get(host.environmentId) ?? (host.created ? host.botRevision : undefined);
+      if (revision === undefined) return host;
+      return {
+        ...host,
+        created: true,
+        botRevision: Math.max(revision, reported.get(host.environmentId) ?? 0),
+      };
     }),
     triggers: draft.triggers.map((trigger) => {
       const saved = savedTriggers.get(trigger.key);
@@ -624,7 +626,11 @@ export function newBotDraftFromProgress(
       };
       if (result?.status === "applied") {
         if (result.botRevision === undefined) return null;
-        hosts.push({ ...settings, created: true, botRevision: result.botRevision });
+        hosts.push({
+          ...settings,
+          created: true,
+          botRevision: Math.max(result.botRevision, reported.get(host.environmentId) ?? 0),
+        });
       } else hosts.push({ ...settings, created: false });
       owed = rest;
     } else {

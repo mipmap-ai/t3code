@@ -532,6 +532,30 @@ describe("Nitro New Bot corrections", () => {
     expectCorrection(again, change.progress);
   });
 
+  it("uses the conflict revision when a Bot changes before its first trigger lands", async () => {
+    const first = submitted(draft(), "first", [envA, envB, envC]);
+    const progress = await runWith(
+      first.progress,
+      ready(envA, envB, envC),
+      (environmentId, input) =>
+        environmentId === envC && input.step.type === "upsertTrigger"
+          ? {
+              ...(result(input, "conflict") as Extract<BotMutationResult, { status: "conflict" }>),
+              target: "bot",
+              expectedRevision: 7,
+              currentRevision: 9,
+            }
+          : result(input, "applied", 2, 7),
+    );
+    const change = asChange(progress, first.triggerKeys);
+    for (const corrected of [
+      applyNewBotProgress(draft(), change),
+      newBotDraftFromChange(restarted(change), restoreOptions())!,
+    ]) {
+      expect(corrected.created).toContainEqual({ environmentId: envC, botRevision: 9 });
+    }
+  });
+
   it("pins later corrections to a changed Bot's reported revision, live and after a restart", async () => {
     const { change } = await abc();
     const live = applyNewBotProgress(draft(), change);
