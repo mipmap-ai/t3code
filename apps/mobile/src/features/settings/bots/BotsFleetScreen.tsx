@@ -1,4 +1,5 @@
 import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
+import { BOT_MUTATION_VERSION } from "@t3tools/contracts";
 import type { LogicalBotHealth } from "@t3tools/client-runtime/bot-fleet-health";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -55,6 +56,8 @@ import {
   BotStatusLabel,
   useBotPalette,
 } from "./BotFleetVisuals";
+import { BotMutationsPendingSection } from "./BotMutationsPendingSection";
+import { useOpenNewBot } from "./BotNewScreen";
 import { useBotEditorLaunch, type BotEditorHost } from "./useBotEditorLaunch";
 import { useBotFleet } from "./useBotFleet";
 
@@ -73,23 +76,48 @@ const COLLAPSED_ROWS = 3;
 export function useCreateBotMenu(
   fleet: ReturnType<typeof useBotFleet>,
   onCreate: (host: BotEditorHost) => void,
+  onOpen?: () => void,
 ): AppBarMenu | null {
   const gt = useGT();
+  const openNewBot = useOpenNewBot();
   if (fleet.creatableHosts.length === 0) return null;
+  // Reviewed multi-environment creates need hosts that serve `bots.mutate`; the per-host
+  // entries below keep the exact-host editor for every other host.
+  const reviewed = fleet.creatableHosts.some(
+    (host) =>
+      (fleet.catalogs.get(host.environmentId)?.botFeatures?.mutationVersion ?? 0) >=
+      BOT_MUTATION_VERSION,
+  );
   return {
     title: gt`New Bot`,
     icon: "plus",
-    items: fleet.creatableHosts.map((host) => {
-      const outdated = needsBotHostUpdate(host.serverConfig?.environment.databaseMigration);
-      return {
-        id: `create:${host.environmentId}`,
-        title: host.label,
-        icon: ENVIRONMENT_MACHINE_SYMBOLS[fleet.hostKind(host.environmentId)],
-        subtitle: outdated ? gt`Update this environment to create Bots` : undefined,
-        disabled: outdated,
-        onPress: () => onCreate(host),
-      };
-    }),
+    items: [
+      ...(reviewed
+        ? [
+            {
+              id: "create:reviewed",
+              title: gt`On one or more environments…`,
+              icon: "server.rack",
+              subtitle: gt`Choose environments, settings and triggers, then review`,
+              onPress: () => {
+                onOpen?.();
+                openNewBot();
+              },
+            },
+          ]
+        : []),
+      ...fleet.creatableHosts.map((host) => {
+        const outdated = needsBotHostUpdate(host.serverConfig?.environment.databaseMigration);
+        return {
+          id: `create:${host.environmentId}`,
+          title: host.label,
+          icon: ENVIRONMENT_MACHINE_SYMBOLS[fleet.hostKind(host.environmentId)],
+          subtitle: outdated ? gt`Update this environment to create Bots` : undefined,
+          disabled: outdated,
+          onPress: () => onCreate(host),
+        };
+      }),
+    ],
   };
 }
 
@@ -113,7 +141,11 @@ export function BotsFleetScreen(props: {
   const palette = useBotPalette();
   const environmentMenu = useSettingsEnvironmentMenu();
   const editor = useBotEditorLaunch(props.onUserOpenEditor);
-  const createMenu = useCreateBotMenu(fleet, (host) => editor.createBot(host));
+  const createMenu = useCreateBotMenu(
+    fleet,
+    (host) => editor.createBot(host),
+    props.onUserOpenEditor,
+  );
   const emptyCreateMenu = fleet.canCreateBot ? createMenu : null;
   const [selected, setSelected] = useState<{ window: string; index: number } | null>(null);
   const [filter, setFilter] = useState<BotDisplayStatus | null>(null);
@@ -451,6 +483,7 @@ export function BotsFleetScreen(props: {
       >
         {props.targetBanner}
         {content}
+        <BotMutationsPendingSection />
         <SettingsSection>
           <NavRow
             first

@@ -39,7 +39,13 @@ import {
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
 import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
-import type { UltraBot, BotCommand, BotRun, ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  UltraBot,
+  BotCommand,
+  BotMutationStep,
+  BotRun,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import { uuidv4 as randomUUID } from "../../lib/uuid";
 import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -47,6 +53,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
+  BOT_MUTATION_VERSION,
   clampManagedRuntimeMode,
   managedRuntimeModeDenial,
   normalizeBotMcpToolName,
@@ -148,6 +155,14 @@ import {
   type SavedBotTriggerMeta,
 } from "./botFormHelpers";
 import { buildBotEditEditorState } from "./botSettingsNavigation";
+import {
+  canGuardBotTriggerWrites,
+  guardedTriggerDelete,
+  guardedTriggerOutcome,
+  guardedTriggerUpsert,
+  mergeTriggerRevisions,
+  withoutNulls,
+} from "./bots/botGuardedTriggers";
 import { BotTriggerEditor } from "./components/BotTriggerEditor";
 import { ScheduledTaskPromptField } from "./components/ScheduledTaskPromptField";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
@@ -1062,6 +1077,62 @@ function TaskForm({
     label: "scheduled task delete",
     reportFailure: false,
   });
+  // Hosts that serve `bots.mutate` refuse a trigger write when the host copy moved since opening.
+  const canMutateBots = useAtomValue(serverEnvironment.mutateBot.permissionAtom(environmentId));
+  const mutateBot = useAtomCommand(serverEnvironment.mutateBot, {
+    label: "Bot trigger",
+    reportFailure: false,
+  });
+  // The same step keeps its operation id, so retrying an unanswered save replays its receipt.
+  const triggerOperationIds = useRef(new Map<string, string>());
+  const triggerOperationId = (step: BotMutationStep) => {
+    const key = JSON.stringify(step);
+    let id = triggerOperationIds.current.get(key);
+    if (id === undefined) {
+      id = randomUUID();
+      triggerOperationIds.current.set(key, id);
+    }
+    return id;
+  };
+  const sendGuardedTrigger = async (
+    step: BotMutationStep,
+    revisions: Record<string, number | null>,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }> => {
+    const input = { version: BOT_MUTATION_VERSION, operationId: triggerOperationId(step), step };
+    const result = await mutateBot({ environmentId, input });
+    if (result._tag === "Failure")
+      return {
+        ok: false,
+        error: isAtomCommandInterrupted(result)
+          ? m(msg("Save was interrupted."))
+          : String(squashAtomCommandFailure(result)),
+      };
+    const outcome = guardedTriggerOutcome(result.value);
+    const triggerId =
+      input.step.type === "upsertTrigger" || input.step.type === "deleteTrigger"
+        ? input.step.triggerId
+        : null;
+    if (triggerId === null) return { ok: false, error: m(msg("Save was interrupted.")) };
+    if (outcome.ok) {
+      revisions[triggerId] = input.step.type === "deleteTrigger" ? null : outcome.revision;
+      return { ok: true };
+    }
+    // A trigger someone else already removed is the outcome a removal wanted.
+    if (input.step.type === "deleteTrigger" && outcome.reason === "missing") {
+      revisions[triggerId] = null;
+      return { ok: true };
+    }
+    if (outcome.reason === "refused") return { ok: false, error: outcome.message };
+    return {
+      ok: false,
+      error:
+        outcome.reason === "changed"
+          ? gt`This trigger changed on another device since you opened it, or already exists. Nothing was written; reopen it to review.`
+          : outcome.reason === "missing"
+            ? gt`This trigger was removed on another device. Nothing was written.`
+            : gt`This trigger no longer belongs to this Bot. Nothing was written.`,
+    };
+  };
   const submissionPending = useRef(false);
   const [runSettingsOpen, setRunSettingsOpen] = useState(false);
   const [customSkillInput, setCustomSkillInput] = useState("");
@@ -1237,8 +1308,26 @@ function TaskForm({
       Dialog.alert(m(msg("Trigger")), m(incompleteTrigger));
       return;
     }
+    const guardedStep = canGuardBotTriggerWrites(tasks.data, canMutateBots)
+      ? guardedTriggerUpsert(
+          triggerInput,
+          draft.task?.revision === undefined ? undefined : { [draft.task.id]: draft.task.revision },
+          liveTask,
+        )
+      : null;
     submissionPending.current = true;
     setSaving(true);
+    if (guardedStep !== null) {
+      const outcome = await sendGuardedTrigger(guardedStep, {});
+      setSaving(false);
+      if (!outcome.ok) {
+        submissionPending.current = false;
+        Dialog.alert(gt`Could not save task`, outcome.error);
+        return;
+      }
+      onSaved();
+      return;
+    }
     const result = await upsert({ environmentId, input: triggerInput });
     setSaving(false);
     if (result._tag === "Failure") {
@@ -1383,6 +1472,8 @@ function TaskForm({
           input: triggerInput,
         });
       }
+      const guardTriggers = canGuardBotTriggerWrites(tasks.data, canMutateBots);
+      const savedRevisions: Record<string, number | null> = {};
       submissionPending.current = true;
       setSaving(true);
       const outcome = await executeBotSave({
@@ -1404,6 +1495,14 @@ function TaskForm({
         triggers: preparedTriggers,
         removedTriggers: draft.removedBotTriggerIds ?? [],
         upsertTrigger: async (triggerInput) => {
+          const guardedStep = guardTriggers
+            ? guardedTriggerUpsert(
+                triggerInput,
+                { ...draft.botTriggerRevisions, ...withoutNulls(savedRevisions) },
+                tasks.data?.tasks.find((entry) => entry.id === triggerInput.id),
+              )
+            : null;
+          if (guardedStep !== null) return sendGuardedTrigger(guardedStep, savedRevisions);
           const result = await upsert({ environmentId, input: triggerInput });
           if (result._tag === "Success") return { ok: true };
           return {
@@ -1414,6 +1513,15 @@ function TaskForm({
           };
         },
         deleteTrigger: async (id) => {
+          const guardedStep = guardTriggers
+            ? guardedTriggerDelete(
+                request.bot.id,
+                id,
+                draft.botTriggerRevisions,
+                tasks.data?.tasks.find((entry) => entry.id === id),
+              )
+            : null;
+          if (guardedStep !== null) return sendGuardedTrigger(guardedStep, savedRevisions);
           const result = await removeTriggerTask({ environmentId, input: { id } });
           if (result._tag === "Success") return { ok: true };
           return {
@@ -1426,6 +1534,11 @@ function TaskForm({
       });
       submissionPending.current = false;
       setSaving(false);
+      if (Object.keys(savedRevisions).length > 0)
+        setDraft((prev) => ({
+          ...prev,
+          botTriggerRevisions: mergeTriggerRevisions(prev.botTriggerRevisions, savedRevisions),
+        }));
       if (outcome.botError !== null) {
         Dialog.alert(m(msg("Bots")), outcome.botError);
         return;

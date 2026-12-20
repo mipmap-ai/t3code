@@ -16,6 +16,7 @@ const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   mocks: {
     upsert: vi.fn(),
+    mutateBot: vi.fn(),
     botCommand: vi.fn(),
     deleteTask: vi.fn(),
     setEnabled: vi.fn(),
@@ -210,7 +211,8 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
 const migrationAtom = Atom.make(136);
 const isFocusedAtom = Atom.make(true);
 const botFeaturesAtom = Atom.make<
-  { readonly skills: boolean; readonly cloud: boolean } | undefined
+  | { readonly skills: boolean; readonly cloud: boolean; readonly mutationVersion?: number }
+  | undefined
 >(undefined);
 vi.mock("../../state/entities", () => ({
   useProjects: () => [
@@ -265,6 +267,7 @@ vi.mock("../../state/server", () => ({
     runScheduledTaskNow: { __kind: "runNow" },
     deleteScheduledTask: { __kind: "delete" },
     botCommand: { __kind: "bot" },
+    mutateBot: { permissionAtom: () => Atom.make(true), __kind: "mutate" },
   },
 }));
 vi.mock("../../state/query", () => ({
@@ -284,13 +287,15 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (atom?: { readonly __kind?: string }) =>
     atom?.__kind === "bot"
       ? mocks.botCommand
-      : atom?.__kind === "delete"
-        ? mocks.deleteTask
-        : atom?.__kind === "setEnabled"
-          ? mocks.setEnabled
-          : atom?.__kind === "runNow"
-            ? mocks.runNow
-            : mocks.upsert,
+      : atom?.__kind === "mutate"
+        ? mocks.mutateBot
+        : atom?.__kind === "delete"
+          ? mocks.deleteTask
+          : atom?.__kind === "setEnabled"
+            ? mocks.setEnabled
+            : atom?.__kind === "runNow"
+              ? mocks.runNow
+              : mocks.upsert,
 }));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
@@ -333,6 +338,7 @@ beforeEach(() => {
   appAtomRegistry.set(botFeaturesAtom, undefined);
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
+  mocks.mutateBot.mockReset();
   mocks.botCommand.mockReset();
   mocks.deleteTask.mockReset();
   mocks.setEnabled.mockReset();
@@ -931,6 +937,174 @@ describe("scheduled task batched edits", () => {
     expect(sentSchedule).not.toHaveProperty("maxDeliveryAgeMinutes");
     expect(sentSchedule).not.toHaveProperty("dedupe");
     expect(sentSchedule).not.toHaveProperty("filters");
+  });
+
+  it("saves trigger edits on a mutation host against the revisions the editor opened, and surfaces a moved trigger", async () => {
+    appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: false, mutationVersion: 1 });
+    const existingBot = {
+      id: "bot:guarded",
+      name: "Monitor",
+      instructions: "Watch alerts.",
+      description: "",
+      enabled: true,
+      projectId: ProjectId.make("project"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "model" },
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
+      threadMode: "new_thread" as const,
+      scheduling: "disabled" as const,
+      limitMinutes: null,
+    };
+    const base: ScheduledTask = {
+      id: ScheduledTaskId.make("trig-heartbeat"),
+      botId: existingBot.id,
+      title: "Heartbeat",
+      prompt: "",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 30 * 60_000 },
+      projectId: existingBot.projectId,
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: existingBot.modelSelection,
+      runtimeMode: existingBot.runtimeMode,
+      interactionMode: existingBot.interactionMode,
+      createdBy: "user",
+      creationSource: "mobile",
+      createdAt: "2026-10-22T00:00:00.000Z",
+      updatedAt: "2026-10-22T00:00:00.000Z",
+      nextRunAt: null,
+      lastRunAt: null,
+      lastRunStatus: "never",
+      lastRunError: null,
+      runCount: 0,
+      revision: 3,
+    };
+    const release: ScheduledTask = {
+      ...base,
+      id: ScheduledTaskId.make("trig-release"),
+      title: "Release",
+      schedule: {
+        type: "event",
+        event: "git.remote_ref.updated",
+        ref: "main",
+        cooldownSeconds: 120,
+        delaySeconds: 30,
+      },
+      revision: 5,
+    };
+    mocks.bots = [existingBot];
+    mocks.tasks = [base, release];
+    mocks.mutateBot.mockImplementation(
+      async ({ input }: { input: import("@t3tools/contracts").BotMutationInput }) => {
+        const step = input.step;
+        if (step.type !== "upsertTrigger" && step.type !== "deleteTrigger")
+          throw new Error("unexpected step");
+        const common = {
+          version: 1,
+          operationId: input.operationId,
+          step: step.type,
+          botId: step.botId,
+          triggerId: step.triggerId,
+        };
+        return step.type === "deleteTrigger"
+          ? {
+              _tag: "Success",
+              value: {
+                ...common,
+                status: "applied",
+                appliedAt: "2026-12-20T00:00:00.000Z",
+                replayed: false,
+              },
+            }
+          : {
+              _tag: "Success",
+              value: {
+                ...common,
+                status: "conflict",
+                target: "trigger",
+                expectedRevision: 5,
+                currentRevision: 6,
+              },
+            };
+      },
+    );
+
+    const render = (screen: ReactElement) =>
+      act(() =>
+        root.render(
+          <RegistryContext.Provider value={appAtomRegistry}>
+            <FabSuppressionContext value={acquireFabSuppression}>{screen}</FabSuppressionContext>
+          </RegistryContext.Provider>,
+        ),
+      );
+    render(<SettingsBotsRouteScreen />);
+    act(() => button("Edit").click());
+    render(<SettingsScheduledTaskEditRouteScreen />);
+    // Another device edits Release after this editor opened.
+    mocks.tasks = [base, { ...release, revision: 6 }];
+
+    mocks.alert.mockImplementationOnce(
+      (_title: string, _msg: string, buttons?: Array<{ onPress?: () => void }>) => {
+        buttons?.[1]?.onPress?.();
+      },
+    );
+    const open = (label: string) => {
+      const element = Array.from(container.querySelectorAll("button")).find(
+        (el) => el.getAttribute("aria-label") === label,
+      );
+      if (!element) throw new Error(`Missing ${label}`);
+      act(() => element.click());
+    };
+    open("Edit Heartbeat");
+    act(() => button("Remove trigger").click());
+    open("Edit Release");
+    const nameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Trigger name (optional)"]',
+    );
+    if (!nameInput) throw new Error("Missing Trigger name input");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(nameInput, "Release to main");
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => button("Done").click());
+    await act(async () => {
+      button("Save Bot").click();
+    });
+
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.deleteTask).not.toHaveBeenCalled();
+    const steps = mocks.mutateBot.mock.calls.map(
+      ([call]) => (call as { input: import("@t3tools/contracts").BotMutationInput }).input.step,
+    );
+    expect(steps).toEqual([
+      expect.objectContaining({
+        type: "upsertTrigger",
+        botId: "bot:guarded",
+        triggerId: "trig-release",
+        expectedTriggerRevision: 5,
+        trigger: expect.objectContaining({
+          title: "Release to main",
+          schedule: {
+            type: "event",
+            event: "git.remote_ref.updated",
+            ref: "main",
+            cooldownSeconds: 120,
+            delaySeconds: 30,
+          },
+        }),
+      }),
+      {
+        type: "deleteTrigger",
+        botId: "bot:guarded",
+        triggerId: "trig-heartbeat",
+        expectedTriggerRevision: 3,
+      },
+    ]);
+    expect(mocks.alert).toHaveBeenLastCalledWith(
+      "Partial save",
+      expect.stringContaining("changed on another device"),
+    );
   });
 
   it("omits untouched webhook fields even when desktop concurrently enables HMAC signing and dedupe", async () => {

@@ -26,6 +26,7 @@ import {
   type BotDisplayStatus,
 } from "./botFleetPresentation";
 import { BotHostName, useBotPalette } from "./BotFleetVisuals";
+import { BotMutationsPendingSection } from "./BotMutationsPendingSection";
 import { BotRow, NavRow, useCreateBotMenu, type BotsRoutes } from "./BotsFleetScreen";
 import { useBotEditorLaunch } from "./useBotEditorLaunch";
 import { useBotFleet } from "./useBotFleet";
@@ -215,6 +216,7 @@ export function BotsManageScreen() {
             })
           )}
         </SettingsSection>
+        <BotMutationsPendingSection />
         <SettingsSection>
           <NavRow
             first

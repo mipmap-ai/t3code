@@ -1,0 +1,93 @@
+import {
+  BOT_MUTATION_VERSION,
+  type BotMutationResult,
+  type BotMutationStep,
+  type ScheduledTask,
+  type ScheduledTaskId,
+  type ScheduledTaskListResult,
+  type ScheduledTaskUpsertInput,
+} from "@t3tools/contracts";
+
+/** The host takes revision-checked trigger writes from this client. */
+export const canGuardBotTriggerWrites = (
+  catalog: ScheduledTaskListResult | null | undefined,
+  canMutate: boolean,
+) => canMutate && (catalog?.botFeatures?.mutationVersion ?? 0) >= BOT_MUTATION_VERSION;
+
+/** Revisions of the triggers an editor opened with, so a save can refuse a newer host copy. */
+export const botTriggerRevisionsOf = (tasks: readonly ScheduledTask[]) =>
+  Object.fromEntries(
+    tasks.flatMap((task) => (task.revision === undefined ? [] : [[task.id, task.revision]])),
+  ) as Readonly<Record<string, number>>;
+
+/**
+ * The guarded step for an exact-host trigger save. A new trigger requires its id to be unused; an
+ * existing one names the revision the editor opened with. Null when no revision is known, so the
+ * caller keeps the unguarded path rather than guessing.
+ */
+export function guardedTriggerUpsert(
+  input: ScheduledTaskUpsertInput,
+  revisions: Readonly<Record<string, number>> | undefined,
+  liveTask: ScheduledTask | null | undefined,
+): BotMutationStep | null {
+  if (input.botId === undefined || input.id === undefined) return null;
+  const expected = input.requireExisting
+    ? (revisions?.[input.id] ?? liveTask?.revision ?? null)
+    : null;
+  if (input.requireExisting && expected === null) return null;
+  return {
+    type: "upsertTrigger",
+    botId: input.botId,
+    triggerId: input.id,
+    expectedTriggerRevision: expected,
+    trigger: {
+      title: input.title,
+      prompt: input.prompt,
+      enabled: input.enabled,
+      schedule: input.schedule,
+    },
+  };
+}
+
+export function guardedTriggerDelete(
+  botId: string,
+  triggerId: ScheduledTaskId,
+  revisions: Readonly<Record<string, number>> | undefined,
+  liveTask: ScheduledTask | null | undefined,
+): BotMutationStep | null {
+  const expected = revisions?.[triggerId] ?? liveTask?.revision;
+  if (expected === undefined) return null;
+  return { type: "deleteTrigger", botId, triggerId, expectedTriggerRevision: expected };
+}
+
+export type GuardedTriggerOutcome =
+  | { readonly ok: true; readonly revision: number | null }
+  /** Someone changed, removed or already created this trigger; nothing was written. */
+  | { readonly ok: false; readonly reason: "changed" | "missing" | "foreign" }
+  | { readonly ok: false; readonly reason: "refused"; readonly message: string };
+
+export function guardedTriggerOutcome(result: BotMutationResult): GuardedTriggerOutcome {
+  if (result.status === "applied") return { ok: true, revision: result.triggerRevision ?? null };
+  if (result.status === "conflict") return { ok: false, reason: "changed" };
+  if (result.reason === "not_found") return { ok: false, reason: "missing" };
+  if (result.reason === "foreign") return { ok: false, reason: "foreign" };
+  return { ok: false, reason: "refused", message: result.message };
+}
+
+export const withoutNulls = (revisions: Readonly<Record<string, number | null>>) =>
+  Object.fromEntries(
+    Object.entries(revisions).filter((entry): entry is [string, number] => entry[1] !== null),
+  );
+
+/** Revisions after a save: new ones replace old, a removed trigger forgets its revision. */
+export function mergeTriggerRevisions(
+  current: Readonly<Record<string, number>> | undefined,
+  saved: Readonly<Record<string, number | null>>,
+): Readonly<Record<string, number>> {
+  const next: Record<string, number> = { ...current };
+  for (const [id, revision] of Object.entries(saved)) {
+    if (revision === null) delete next[id];
+    else next[id] = revision;
+  }
+  return next;
+}

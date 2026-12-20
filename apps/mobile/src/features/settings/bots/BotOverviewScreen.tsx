@@ -63,6 +63,7 @@ import {
 import { BotMark, BotStatusLabel, useBotPalette, type BotPalette } from "./BotFleetVisuals";
 import { useOpenBotConfigure } from "./botConfigureSession";
 import { useBotEditorLaunch, type BotEditorHost } from "./useBotEditorLaunch";
+import { useBotRemoval } from "./useBotRemoval";
 import { useBotFleet } from "./useBotFleet";
 
 export type SettingsBotOverviewParams = { readonly logicalBotId: string };
@@ -114,6 +115,7 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
             {bot.installations.map((installation) => (
               <InstallationSection
                 key={installation.environmentId}
+                logicalBotId={bot.logicalBotId}
                 installation={installation}
                 host={{
                   environmentId: installation.environmentId,
@@ -172,6 +174,37 @@ function HealthCard(props: {
   });
   const [runOpen, setRunOpen] = useState(false);
   const openConfigure = useOpenBotConfigure();
+  const removal = useBotRemoval();
+  const removeEverywhere = () => {
+    const hosts = bot.installations.map((entry) => fleet.hostLabel(entry.environmentId));
+    const targets = bot.installations.map((entry) =>
+      removal.target(entry.environmentId, entry.botId),
+    );
+    const blocked = bot.installations.filter((_, index) => targets[index] === null);
+    if (blocked.length > 0) {
+      Dialog.alert(
+        gt`Cannot remove everywhere right now`,
+        gt`${{ hosts: blocked.map((entry) => fleet.hostLabel(entry.environmentId)).join(", ") }} cannot take this change now: it is offline, needs an update, or you lack permission. Remove the Bot from each environment below instead.`,
+      );
+      return;
+    }
+    Dialog.alert(
+      gt`Remove ${{ name: props.name }} from ${{ count: hosts.length }} environments?`,
+      gt`This removes the Bot and its triggers on ${{ hosts: hosts.join(", ") }}. Environments outside the current filter keep theirs.`,
+      [
+        { text: gt`Cancel`, style: "cancel" },
+        {
+          text: gt`Remove from all`,
+          style: "destructive",
+          onPress: () =>
+            removal.start(
+              bot.logicalBotId,
+              targets.filter((target) => target !== null),
+            ),
+        },
+      ],
+    );
+  };
   return (
     <SettingsSection>
       <View className="gap-3 px-4 py-4">
@@ -251,6 +284,15 @@ function HealthCard(props: {
                 label={gt`Configure environments`}
                 accessibilityHint={gt`Edit shared settings on several environments at once`}
                 onPress={() => openConfigure(bot, fleet.view.hosts)}
+              />
+            ) : null}
+            {bot.installations.length > 1 ? (
+              <Button
+                tone="danger"
+                size="compact"
+                label={gt`Remove from all`}
+                accessibilityHint={gt`Remove this Bot from every environment in view`}
+                onPress={removeEverywhere}
               />
             ) : null}
           </View>
@@ -472,6 +514,7 @@ function triggerDetail(
 
 /** One host's installation, with the per-host actions the Bots list has always offered. */
 function InstallationSection(props: {
+  readonly logicalBotId: string;
   readonly installation: BotInstallationHealth;
   readonly host: BotEditorHost;
   readonly connected: boolean;
@@ -519,6 +562,7 @@ function InstallationSection(props: {
     liveBot.modelSelection.model,
     ...(cloudMode ? [m(botCloudModeLabels[cloudMode])] : []),
   ].join(" · ");
+  const removal = useBotRemoval();
   const removeBot = () =>
     Dialog.alert(
       gt`Remove ${{ name: liveBot.name }} from ${{ host: host.label }}?`,
@@ -528,7 +572,12 @@ function InstallationSection(props: {
         {
           text: gt`Remove`,
           style: "destructive",
-          onPress: () => void act({ type: "delete", id: liveBot.id }, gt`Could not remove Bot`),
+          onPress: () => {
+            // A host that takes reviewed removals refuses a stale one; others keep the old command.
+            const target = removal.target(host.environmentId, liveBot.id);
+            if (target !== null && removal.start(props.logicalBotId, [target])) return;
+            void act({ type: "delete", id: liveBot.id }, gt`Could not remove Bot`);
+          },
         },
       ],
     );

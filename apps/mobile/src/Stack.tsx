@@ -133,6 +133,9 @@ import { BotConfigureFieldScreen } from "./features/settings/bots/BotConfigureFi
 import { BotConfigureReviewScreen } from "./features/settings/bots/BotConfigureReviewScreen";
 import { BotConfigureScreen } from "./features/settings/bots/BotConfigureScreen";
 import { BotHistoryScreen } from "./features/settings/bots/BotHistoryScreen";
+import { BotMutationScreen } from "./features/settings/bots/BotMutationScreen";
+import { BotNewScreen } from "./features/settings/bots/BotNewScreen";
+import { BotNewTriggerScreen } from "./features/settings/bots/BotNewTriggerScreen";
 import { BotOverviewScreen } from "./features/settings/bots/BotOverviewScreen";
 import { BotsManageScreen } from "./features/settings/bots/BotsManageScreen";
 import {
@@ -227,6 +230,9 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsBotConfigure: msg("Configure"),
   SettingsBotConfigureField: msg("Configure"),
   SettingsBotConfigureReview: msg("Review changes"),
+  SettingsBotNew: msg("New Bot"),
+  SettingsBotNewTrigger: msg("Trigger"),
+  SettingsBotMutation: msg("Bot changes"),
   SettingsBotsByHost: msg("Bots by environment"),
   SettingsScheduledTasks: msg("Scheduled tasks"),
   SettingsScheduledTaskNew: msg("New scheduled task"),
@@ -452,6 +458,19 @@ const SETTINGS_SCREENS = {
   }),
   SettingsBotConfigureReview: createNativeStackScreen({
     screen: BotConfigureReviewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNew: createNativeStackScreen({
+    screen: BotNewScreen,
+    options: settingsPage(),
+  }),
+  SettingsBotNewTrigger: createNativeStackScreen({
+    screen: BotNewTriggerScreen,
+    options: settingsPage(),
+  }),
+  // A plan id names one reviewed change on this device; a URL would replay it elsewhere.
+  SettingsBotMutation: createNativeStackScreen({
+    screen: BotMutationScreen,
     options: settingsPage(),
   }),
   SettingsBotsByHost: createNativeStackScreen({
