@@ -5874,12 +5874,15 @@ export const layer = Layer.effect(
       "ScheduledTaskService.patchBot",
     )(function* (request, resolve) {
       const result = yield* bots.patch(request, resolve, resumeTriggers);
-      if (result.status !== "applied" || result.replayed) return result;
+      if (result.status !== "applied") return result;
+      // A replay re-announces the live catalog: the first attempt may have been interrupted
+      // after commit but before notifying, and subscribers would otherwise stay stale.
+      if (result.revision !== request.expectedRevision) yield* notifyChanged;
+      if (result.replayed) return result;
       if (result.changedFields.length > 0) {
         const saved = yield* bots.load(request.botId).pipe(Effect.orElseSucceed(() => null));
         if (saved?.bot.cloudMode !== undefined) yield* wakeCloudSync();
       }
-      if (result.revision !== request.expectedRevision) yield* notifyChanged;
       return result;
     });
 

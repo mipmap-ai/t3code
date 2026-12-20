@@ -8,12 +8,14 @@ import {
   ProviderInstanceId,
   ScheduledTaskError,
   ScheduledTaskId,
+  type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
   SecretRef,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
@@ -22,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as Deferred from "effect/Deferred";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -1385,5 +1388,132 @@ it.effect("pausing a delayed event trigger after its run starts does not interru
       yield* Deferred.await(sendFinished);
       assert.isFalse(yield* Ref.get(interrupted));
     }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("replaying an applied Bot patch republishes the live catalog to stale subscribers", () =>
+  Effect.gen(function* () {
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    // Two services over one database: the writer's notifications never reach the reader's
+    // subscribers, exactly as if the commit's notification had been interrupted.
+    const writer = Context.get(
+      yield* Layer.build(layer),
+      ScheduledTaskService.ScheduledTaskService,
+    );
+    const reader = Context.get(
+      yield* Layer.build(layer),
+      ScheduledTaskService.ScheduledTaskService,
+    );
+    const botId = "bot:replay-notify";
+    yield* writer.botCommand({
+      type: "save",
+      create: true,
+      bot: {
+        id: botId,
+        name: "Replay Notify",
+        description: "",
+        instructions: "Report status.",
+        enabled: true,
+        projectId: ProjectId.make("project:test"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+      },
+    });
+
+    const catalogs = yield* Queue.unbounded<ScheduledTaskListResult>();
+    yield* reader.subscribeList().pipe(
+      Stream.runForEach((result) => Queue.offer(catalogs, result)),
+      Effect.forkChild,
+    );
+    const identityOf = (result: ScheduledTaskListResult) =>
+      result.botIdentities?.find((identity) => identity.botId === botId);
+    const awaitRevision = (revision: number) =>
+      Effect.gen(function* () {
+        while (true) {
+          const result = yield* Queue.take(catalogs);
+          if (identityOf(result)?.revision === revision) return result;
+        }
+      });
+    const initial = identityOf(yield* Queue.take(catalogs));
+    assert.isDefined(initial);
+    const base = initial!.revision;
+
+    const linkOnly = {
+      operationId: "op:link-name",
+      botId,
+      expectedRevision: base,
+      requestDigest: "digest:link-name",
+      clear: [],
+      links: [{ field: "name" as const, linkGroupId: "group-name" }],
+    };
+    const noValues = () => Effect.succeed({});
+    const linked = yield* writer.patchBot(linkOnly, noValues);
+    assert.deepInclude(linked, { status: "applied", revision: base + 1, replayed: false });
+    const linkReplay = yield* reader.patchBot(linkOnly, noValues);
+    assert.deepInclude(linkReplay, { status: "applied", revision: base + 1, replayed: true });
+    assert.deepEqual(identityOf(yield* awaitRevision(base + 1))?.fieldLinks, [
+      { field: "name", linkGroupId: "group-name" },
+    ]);
+
+    const definition = {
+      operationId: "op:description",
+      botId,
+      expectedRevision: base + 1,
+      requestDigest: "digest:description",
+      clear: [],
+      links: [],
+    };
+    const describe = () => Effect.succeed({ description: "Checks the build queue." });
+    const described = yield* writer.patchBot(definition, describe);
+    assert.deepInclude(described, { status: "applied", revision: base + 2, replayed: false });
+    yield* reader.patchBot(definition, describe);
+    const afterDefinition = yield* awaitRevision(base + 2);
+    assert.equal(
+      afterDefinition.bots?.find((bot) => bot.id === botId)?.description,
+      "Checks the build queue.",
+    );
+
+    const later = {
+      operationId: "op:link-description",
+      botId,
+      expectedRevision: base + 2,
+      requestDigest: "digest:link-description",
+      clear: [],
+      links: [{ field: "description" as const, linkGroupId: "group-description" }],
+    };
+    yield* writer.patchBot(later, noValues);
+    const staleReplay = yield* reader.patchBot(definition, describe);
+    assert.deepInclude(staleReplay, { status: "applied", revision: base + 2, replayed: true });
+    const latest = yield* awaitRevision(base + 3);
+    assert.equal(
+      latest.bots?.find((bot) => bot.id === botId)?.description,
+      "Checks the build queue.",
+    );
+    assert.sameDeepMembers(
+      [...(identityOf(latest)?.fieldLinks ?? [])],
+      [
+        { field: "name", linkGroupId: "group-name" },
+        { field: "description", linkGroupId: "group-description" },
+      ],
+    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
