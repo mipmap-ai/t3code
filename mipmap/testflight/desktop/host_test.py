@@ -11,9 +11,38 @@ import unittest
 from unittest.mock import patch
 
 from mipmap.testflight.desktop import host
+from mipmap.testflight.verification.check import expected_parents
 
 
 class TestCloudHost(unittest.TestCase):
+    def test_premerge_checkout_must_include_both_sides_of_the_ultra_pr(self) -> None:
+        source, target, merge = "1" * 40, "2" * 40, "3" * 40
+        env = dict(CI_COMMIT=source, CI_PULL_REQUEST_NUMBER="42", CI_PULL_REQUEST_SOURCE_COMMIT=source,
+                   CI_PULL_REQUEST_TARGET_COMMIT=target, CI_PULL_REQUEST_TARGET_REPO="mipmap-ai/t3code",
+                   CI_PULL_REQUEST_TARGET_BRANCH="ultra")
+        self.assertEqual(expected_parents(env, merge), (source, target))
+        self.assertEqual(expected_parents({"CI_COMMIT": source}, source), ())
+        for fields in [
+            dict(CI_COMMIT=target), dict(CI_PULL_REQUEST_TARGET_BRANCH="main"),
+            dict(CI_PULL_REQUEST_TARGET_REPO="someone/else"), dict(CI_PULL_REQUEST_TARGET_COMMIT="--help"),
+            dict(CI_PULL_REQUEST_NUMBER=""),
+        ]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                expected_parents({**env, **fields}, merge)
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / "mipmap").mkdir()
+            base = {"version": "1.2.3", "commit": "4" * 40}
+            (repo / "mipmap/features.json").write_text(json.dumps({"bases": {"upstream": base}}))
+            missing = subprocess.CalledProcessError(1, ["git", "merge-base"])
+            with patch.object(host.subprocess, "check_output", side_effect=[
+                merge, base["commit"] + "\trefs/tags/v1.2.3", "true", "", "", missing,
+            ]) as git, self.assertRaises(subprocess.CalledProcessError):
+                host.verify_base(repo, merge, parents=(source, target))
+            self.assertEqual(git.call_args_list[3].args[0][-2:], [source, target])
+            self.assertEqual(git.call_args_list[4].args[0], ["git", "merge-base", "--is-ancestor", source, merge])
+            self.assertEqual(git.call_args_list[5].args[0], ["git", "merge-base", "--is-ancestor", target, merge])
+
     def test_failed_assertion_survives_the_summary_without_private_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             shadow = Path(directory)

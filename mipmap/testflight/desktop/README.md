@@ -5,7 +5,7 @@ Open [UltraDesktop.xcodeproj](UltraDesktop.xcodeproj) in Xcode and select the sh
 ## Workflow
 
 - Use the `mipmap-ai/t3code` repository and its `ultra` release branch. Select this project at `mipmap/testflight/desktop/UltraDesktop.xcodeproj`.
-- For [internal releases](../README.md), limit **Branch Changes** to `ultra` and enable **Auto-cancel Builds**. Require one macOS Archive action with automatic signing. Set **Deployment Preparation** to **TestFlight (Internal Testing Only)** and distribute successful builds to **Ultra Internal**.
+- For [internal releases](../README.md), limit **Branch Changes** to `ultra` and leave **Auto-cancel Builds** off so a later push cannot interrupt tester assignment. Require one macOS Archive action with automatic signing. Set **Deployment Preparation** to **TestFlight (Internal Testing Only)** and distribute successful builds to **Ultra Internal**.
 - For a validation run, use a separate manual workflow limited to the candidate branch with **Deployment Preparation** set to **None** and no post-actions.
 - Set `ULTRA_SIGNING_TEAM_ID` to the ten-character Apple Developer Team ID that matches the Mac distribution profile. The Cloud account identifier in `CI_TEAM_ID` can be a UUID. Keep certificates, API keys and provisioning profiles out of the repository.
 - When migrating from a different publisher, [check the next Cloud build number](https://developer.apple.com/documentation/xcode/setting-the-next-build-number-for-xcode-cloud-builds) against App Store Connect and the current release ledger. Advance it beyond both when needed. Cloud assigns a number even to an archive used only for validation.

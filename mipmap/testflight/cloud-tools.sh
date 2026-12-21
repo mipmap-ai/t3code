@@ -4,7 +4,7 @@ set -eo pipefail
 cd "${CI_PRIMARY_REPOSITORY_PATH:?Missing the Xcode Cloud checkout}"
 [[ "$project" == "$(pwd -P)/mipmap/testflight/$platform" ]] || { echo "Wrong source checkout" >&2; exit 1; }
 [[ $(uname -m) == arm64 ]] || { echo "This archive requires Apple Silicon." >&2; exit 1; }
-if [[ ! ${ULTRA_SIGNING_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]]; then
+if [[ "$platform" != verification && ! ${ULTRA_SIGNING_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]]; then
   echo "Set ULTRA_SIGNING_TEAM_ID to the Apple Developer Team ID." >&2
   exit 1
 fi
@@ -12,7 +12,10 @@ if [[ ! ${CI_BUILD_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
   echo "Expected a positive Xcode Cloud build number." >&2
   exit 1
 fi
-if [[ "$(git rev-parse HEAD)" != "$(printf '%s' "${CI_COMMIT:?Missing CI_COMMIT}" | tr A-F a-f)" ]]; then
+# A PR checkout can be a synthetic merge. Verification checks both parents.
+if [[ "$platform" == verification && -n ${CI_PULL_REQUEST_NUMBER:-} ]]; then
+  [[ "${CI_PULL_REQUEST_TARGET_BRANCH:?}" == ultra && "${CI_PULL_REQUEST_TARGET_REPO:?}" == mipmap-ai/t3code ]]
+elif [[ "$(git rev-parse HEAD)" != "$(printf '%s' "${CI_COMMIT:?Missing CI_COMMIT}" | tr A-F a-f)" ]]; then
   echo "The checkout does not match CI_COMMIT." >&2
   exit 1
 fi

@@ -1,0 +1,25 @@
+name: UltraVerification
+options:
+  deploymentTarget:
+    macOS: "13.0"
+aggregateTargets:
+  UltraVerification:
+    settings:
+      base:
+        SDKROOT: macosx
+        SUPPORTED_PLATFORMS: macosx
+        CODE_SIGNING_ALLOWED: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    buildScripts:
+      - name: Confirm verification of the checked out tree
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT"
+          test -s .work/verified
+          test "$(git rev-parse HEAD)" = "$(cat .work/verified)"
+schemes:
+  UltraVerification:
+    build:
+      targets:
+        UltraVerification: [run, test, analyze]

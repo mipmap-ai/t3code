@@ -20,7 +20,7 @@ REPOSITORY = "https://github.com/mipmap-ai/t3code.git"
 UPSTREAM = "https://github.com/pingdotgg/t3code.git"
 
 
-def verify_base(repo: Path, commit: str) -> str:
+def verify_base(repo: Path, commit: str, *, parents: tuple[str, ...] = ()) -> str:
     base = json.loads((repo / "mipmap/features.json").read_text())["bases"]["upstream"]
     tag = "v" + base["version"]
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or not re.fullmatch(r"[a-f0-9]{40}", base["commit"]):
@@ -38,7 +38,10 @@ def verify_base(repo: Path, commit: str) -> str:
         raise ValueError("Upstream tag differs from the Ultra feature manifest")
     # Cloud can start from a shallow checkout. Fetch ancestry, never change HEAD.
     if git("rev-parse", "--is-shallow-repository") == "true":
-        git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--deepen=512", REPOSITORY, commit)
+        # Apple's temporary PR merge does not exist on the remote.
+        git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--deepen=512", REPOSITORY, *(parents or (commit,)))
+    for parent in parents:
+        git("merge-base", "--is-ancestor", parent, commit)
     git("merge-base", "--is-ancestor", base["commit"], commit)
     if not git("tag", "--list", tag):
         git("tag", tag, base["commit"])
@@ -88,14 +91,18 @@ def report_failed_command(shadow: Path) -> None:
         print(lines[i][:500], file=sys.stderr)
 
 
-def build_verified_desktop(repo: Path, work: Path, commit: str) -> Path:
-    version = verify_base(repo, commit)
-    shadow = work / "local-channel"
+def install_chromium(repo: Path, shadow: Path) -> None:
     browsers = shadow / "cache/ms-playwright"
     subprocess.run(
         ["pnpm", "--dir", "apps/web", "exec", "playwright", "install", "chromium"],
         cwd=repo, env={**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(browsers)}, check=True,
     )
+
+
+def build_verified_desktop(repo: Path, work: Path, commit: str) -> Path:
+    version = verify_base(repo, commit)
+    shadow = work / "local-channel"
+    install_chromium(repo, shadow)
     tools = work / "tools/bin"
     cargo = shutil.which("cargo")
     if not cargo:
