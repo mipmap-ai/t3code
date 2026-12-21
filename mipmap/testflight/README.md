@@ -1,13 +1,23 @@
 # Ultra Code releases on Apple platforms
 
-Both workflows use the Ultra Code product in Xcode Cloud. They share its build counter and deliver the `ultra` branch of `mipmap-ai/t3code` to **Ultra Internal** in TestFlight. Keep local TestFlight publishers disabled.
+The release workflows use the Ultra Code product in Xcode Cloud. They share its build counter and deliver the `ultra` branch of `mipmap-ai/t3code` to **Ultra Internal** in TestFlight. Keep local TestFlight publishers disabled.
 
-| Workflow      | Container                                       | Scheme         | Release trigger                     |
-| ------------- | ----------------------------------------------- | -------------- | ----------------------------------- |
-| Ultra Desktop | [Mac project](desktop/UltraDesktop.xcodeproj)   | `UltraDesktop` | Changes to `ultra` with auto-cancel |
-| Ultra iOS     | [iOS workspace](mobile/UltraMobile.xcworkspace) | `UltraMobile`  | Sundays at 6 PM Eastern on `ultra`  |
+| Workflow      | Container                                       | Scheme         | Release trigger                    |
+| ------------- | ----------------------------------------------- | -------------- | ---------------------------------- |
+| Ultra Desktop | [Mac project](desktop/UltraDesktop.xcodeproj)   | `UltraDesktop` | Every change to `ultra`            |
+| Ultra iOS     | [iOS workspace](mobile/UltraMobile.xcworkspace) | `UltraMobile`  | Sundays at 6 PM Eastern on `ultra` |
 
-The Mac workflow queues a build as soon as the branch changes. A newer push can [cancel a running Mac build](https://developer.apple.com/documentation/xcode/xcode-cloud-workflow-reference). The former five-minute delay no longer applies. The iOS schedule is independent. Neither trigger requires a developer Mac to stay signed in.
+The Mac workflow queues a build as soon as the branch changes. Keep [auto-cancel](https://developer.apple.com/documentation/xcode/xcode-cloud-workflow-reference) off on this workflow. Cancellation can leave a processed build without testers. The iOS schedule is independent. Neither trigger requires a developer Mac to stay signed in.
+
+## Verify the proposed merge
+
+Use the [UltraVerification project](verification/UltraVerification.xcodeproj) and shared `UltraVerification` scheme for a separate **Ultra Verification** workflow. Select a required macOS Build action, no signing variables, no Archive and no post-actions. Use **Pull Request Changes** targeting only `ultra`. Allow superseded runs on the same PR to cancel. A temporary manual build on the candidate branch can verify the setup before activation.
+
+The [check](verification/check.py) verifies both PR revisions are ancestors of the checkout and runs the repository suite against the upstream tag in the Ultra manifest. It also covers Bot avatar routing, direct thread messages and scheduled tasks, reusing only passing results for the same tree. This extra coverage runs in Cloud. The build step requires a successful result for that checkout. To regenerate the project, run `xcodegen generate` in `verification`.
+
+Protect `ultra` on GitHub. Require a pull request, an up-to-date branch and [the successful Xcode Cloud check](https://developer.apple.com/documentation/xcode/configuring-requirements-for-merging-a-pull-request). Confirm the exact check name and provider on a live PR. Only the production desktop push workflow relies on that check. Manual archives and other workflows repeat the full suite. If moving or removing branch protection, restore the full suite in [desktop_checks](desktop/host.py) first.
+
+If GitHub shows no check, compare the PR number and head commit with the repository’s pull requests in Xcode Cloud. Confirm the [Pull Request Changes trigger](https://developer.apple.com/documentation/xcode/configuring-start-conditions) accepts the source and targets `ultra`. If Apple lists both branches but lacks the PR, check the repository connection and event delivery. After an update, verify the check appears on the new head. A manual branch build alone cannot verify the proposed merge.
 
 ## Set up or repair a workflow
 
@@ -19,6 +29,8 @@ The Mac workflow queues a build as soon as the branch changes. A newer push can 
 ## Confirm delivery
 
 In App Store Connect, match the Cloud run to the repository, revision, platform and linked TestFlight build. Check successful processing, internal-only eligibility and active testing with the intended group. Verify the installed version and affected flows separately. For a missing build, check start conditions, cancellations, the failing action, processing status and group assignment before retrying.
+
+If distribution alone was interrupted, confirm the archive succeeded for the current release revision and the linked Mac build is valid, unexpired and internal-only. Once Apple has finished processing, add that same build to **Ultra Internal** if missing and confirm it reaches `IN_BETA_TESTING`. Never promote a superseded revision or bypass a failed verification or archive. A failed test belongs in a corrective PR.
 
 The Mac installer contains the sandboxed client. The separate host artifact stays in the original Xcode archive, outside the installer. Only accept a verified host for the published revision after its matching Mac build reaches the internal group. A failed or cancelled run must leave the running host in place.
 
