@@ -2,7 +2,7 @@
 
 [Ultra Android on GitHub Actions](https://github.com/mipmap-ai/ultra-android-ci/actions/workflows/ultra-play.yml) builds the latest published `ultra` revision on Linux and delivers `ai.mipmap.ultra` to **Google Play internal testing**. Use the [release repository](https://github.com/mipmap-ai/ultra-android-ci#readme) for environment setup, signed validation, retries and pausing releases. The [Apple workflows](../testflight/README.md) run independently.
 
-The release repository checks this branch every five minutes. GitHub can delay scheduled starts. Only the latest revision is eligible. Look for a run with a bundle job and match the Ultra revision in its log to this repository. The commit on the Actions header belongs to the release scripts. An unchanged branch can finish with just the selection job.
+The release repository requests a check every five minutes. [GitHub may delay or drop scheduled starts](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule). Only the latest revision is eligible. Look for a run with a bundle job and match the Ultra revision in its log to this repository. The commit on the Actions header belongs to the release scripts. An unchanged branch can finish with just the selection job.
 
 Confirm the version code and full revision in the release summary and in Google Play's internal track. A validation run checks the upload signature and Google Play access without uploading. Check installation and the affected flows separately on the device.
 

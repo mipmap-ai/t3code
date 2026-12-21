@@ -30,6 +30,10 @@ def verification_checks(version: str) -> tuple[CommandSpec, ...]:
 def expected_parents(env, head: str) -> tuple[str, ...]:
     commit = env["CI_COMMIT"].lower()
     if not env.get("CI_PULL_REQUEST_NUMBER"):
+        if env.get("CI_START_CONDITION") in ("pr_open", "pr_update") or any(
+            env.get(key) for key in ("CI_PULL_REQUEST_SOURCE_COMMIT", "CI_PULL_REQUEST_TARGET_COMMIT")
+        ):
+            raise ValueError("Missing pull request number for verification")
         if head != commit:
             raise ValueError("Unexpected manual checkout")
         return ()

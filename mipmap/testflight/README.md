@@ -17,6 +17,8 @@ The [check](verification/check.py) verifies both PR revisions are ancestors of t
 
 Protect `ultra` on GitHub. Require a pull request, an up-to-date branch and [the successful Xcode Cloud check](https://developer.apple.com/documentation/xcode/configuring-requirements-for-merging-a-pull-request). Confirm the exact check name and provider on a live PR. Only the production desktop push workflow relies on that check. Manual archives and other workflows repeat the full suite. If moving or removing branch protection, restore the full suite in [desktop_checks](desktop/host.py) first.
 
+If GitHub shows no check, compare the PR number and head commit with the repository’s pull requests in Xcode Cloud. Confirm the [Pull Request Changes trigger](https://developer.apple.com/documentation/xcode/configuring-start-conditions) accepts the source and targets `ultra`. If Apple lists both branches but lacks the PR, check the repository connection and event delivery. After an update, verify the check appears on the new head. A manual branch build alone cannot verify the proposed merge.
+
 ## Set up or repair a workflow
 
 1. Check the [desktop prerequisites](desktop/README.md) or [mobile prerequisites](mobile/README.md) and the shared [tool setup](cloud-tools.sh). Keep signing with Xcode Cloud. No signing keys or API tokens belong in the checkout.

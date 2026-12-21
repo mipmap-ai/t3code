@@ -37,6 +37,12 @@ class TestCloudHost(unittest.TestCase):
                    CI_PULL_REQUEST_TARGET_BRANCH="ultra")
         self.assertEqual(expected_parents(env, merge), (source, target))
         self.assertEqual(expected_parents({"CI_COMMIT": source}, source), ())
+        for trigger in ("pr_open", "pr_update"):
+            # An up-to-date PR can have the same checkout and source SHA.
+            with self.subTest(trigger=trigger), self.assertRaisesRegex(ValueError, "number"):
+                expected_parents(dict(CI_COMMIT=source, CI_START_CONDITION=trigger), source)
+        with self.assertRaisesRegex(ValueError, "number"):
+            expected_parents({**env, "CI_PULL_REQUEST_NUMBER": ""}, source)
         for fields in [
             dict(CI_COMMIT=target), dict(CI_PULL_REQUEST_TARGET_BRANCH="main"),
             dict(CI_PULL_REQUEST_TARGET_REPO="someone/else"), dict(CI_PULL_REQUEST_TARGET_COMMIT="--help"),
