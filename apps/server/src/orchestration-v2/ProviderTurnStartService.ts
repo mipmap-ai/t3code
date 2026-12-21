@@ -1244,21 +1244,21 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      if (botTurn?.kind === "chat") {
+      if (botTurn?.kind === "avatar") {
         // Settle the exchange before any slash command, workspace setup or agent
-        // session can consume the question. Never retry it as an execution.
+        // session can consume the request.
         const startedAt = yield* DateTime.now;
         const reply = yield* runtimePolicy
           .resolve({ thread: projection.thread, modelSelection: run.modelSelection })
           .pipe(
-            Effect.andThen(botConversation.answerBotQuestion(botTurn, providerMessage)),
+            Effect.andThen(botConversation.answerAvatarRequest(botTurn, providerMessage)),
             Effect.result,
           );
         if (reply._tag === "Failure") {
           yield* settleStartFailure({
             signal: "bot-reply-unavailable",
             title: "Bot reply unavailable",
-            error: new Error("Could not answer in read-only mode. No job was started."),
+            error: new Error("Could not update the Bot's avatar."),
           });
           return;
         }

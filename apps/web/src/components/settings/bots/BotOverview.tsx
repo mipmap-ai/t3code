@@ -998,7 +998,7 @@ function BotRunHistory({
                   <time dateTime={run.requestedAt}>
                     <PastRelativeLabel value={run.requestedAt} />
                   </time>
-                  {` · ${showHost ? `${run.label} · ` : ""}${run.triggerName ?? gt`Manual`}`}
+                  {` · ${showHost ? `${run.label} · ` : ""}${run.triggerName ?? (run.origin === "composer" ? gt`Direct message` : gt`Manual`)}`}
                 </p>
                 <ScheduledTaskThreadLink
                   environmentId={run.environmentId}

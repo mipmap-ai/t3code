@@ -101,11 +101,8 @@ const resolveInstance = (
 /** Seeded by ProviderInstanceRegistryHydration for dev servers. */
 const DEV_REPLAY_INSTANCE_ID = "devReplay";
 const BOT_REPLY_UNSUPPORTED = "This provider cannot answer Bot questions read-only.";
-export const botReplyUnsupported = () =>
+const botReplyUnsupported = () =>
   new TextGenerationError({ operation: "generateBotReply", detail: BOT_REPLY_UNSUPPORTED });
-/** The model has no read-only chat at all, as opposed to a reply that failed. */
-export const isBotReplyUnsupported = (error: TextGenerationError) =>
-  error.operation === "generateBotReply" && error.detail === BOT_REPLY_UNSUPPORTED;
 
 /** @public */
 export const make = Effect.gen(function* () {

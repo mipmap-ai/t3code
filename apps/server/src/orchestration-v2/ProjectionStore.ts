@@ -1,5 +1,6 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
+  UltraBot,
   isIntermediateCheckpointBaseline,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
@@ -829,6 +830,10 @@ export interface ProjectionStoreV2Shape {
   readonly isBotConversation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** The Bot that owns this thread, if any. */
+  readonly getThreadBot: (
+    threadId: ThreadId,
+  ) => Effect.Effect<UltraBot | undefined, ProjectionStoreV2Error>;
   /** A Bot the thread invoked as an MCP tool still owes it a completion message. */
   readonly hasPendingBotMcpRun: (
     threadId: ThreadId,
@@ -1581,6 +1586,7 @@ const shellIndexLineage = (row: {
   ...(row.hidden === 1 ? { hidden: true } : {}),
 });
 
+const decodeBot = Schema.decodeEffect(Schema.fromJsonString(UltraBot));
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
@@ -7309,6 +7315,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
+    const getThreadBot: ProjectionStoreV2Shape["getThreadBot"] = (threadId) =>
+      sql<{ definition: string }>`
+        SELECT b.definition
+        FROM ultra_bot_chats c JOIN ultra_bots b ON b.id = c.bot_id
+        WHERE c.thread_id = ${threadId}
+      `.pipe(
+        Effect.flatMap(([row]) =>
+          row === undefined ? Effect.undefined : decodeBot(row.definition),
+        ),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      );
+
     // Matches delegatedTaskWillWake: an archived or deleted invoker is never woken.
     const hasPendingBotMcpRun: ProjectionStoreV2Shape["hasPendingBotMcpRun"] = (threadId) =>
       sql`
@@ -12430,6 +12448,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
       isBotConversation: readOnReader(isBotConversation),
+      getThreadBot: readOnReader(getThreadBot),
       hasPendingBotMcpRun: readOnReader(hasPendingBotMcpRun),
       hasAnyMcpExposedBot: readOnReader(hasAnyMcpExposedBot),
       hasProviderThread: readOnReader(hasProviderThread),

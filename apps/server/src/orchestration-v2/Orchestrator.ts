@@ -112,7 +112,11 @@ import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
-import { isBotJobContinuation, isDirectUserInitiatedMessage } from "../bots/BotConversation.ts";
+import {
+  isBotAvatarRequest,
+  isBotJobContinuation,
+  isDirectUserInitiatedMessage,
+} from "../bots/BotConversation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -8284,10 +8288,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    requested: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
+    // A Bot always answers with its own saved model, whatever the client's picker last held.
+    const directBot = isDirectUserInitiatedMessage(requested)
+      ? yield* projectionStore.getThreadBot(requested.threadId).pipe(mapDispatchError(requested))
+      : undefined;
+    const command =
+      directBot === undefined
+        ? requested
+        : { ...requested, modelSelection: directBot.modelSelection };
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -8666,6 +8678,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       !isDirectUserInitiatedMessage(command) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command)))
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
+    // The host carries out avatar requests at turn start, which steering would skip.
+    if (
+      directBot !== undefined &&
+      isBotAvatarRequest(directBot, command) &&
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active")
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
@@ -14044,9 +14064,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "Automatic completion deliveries cannot be promoted to Steer.",
       });
     }
+    const queuedBot = yield* projectionStore
+      .getThreadBot(command.threadId)
+      .pipe(mapDispatchError(command));
     if (
-      !isDirectUserInitiatedMessage(queuedMessage) &&
-      (yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command)))
+      isDirectUserInitiatedMessage(queuedMessage)
+        ? queuedBot !== undefined && isBotAvatarRequest(queuedBot, queuedMessage)
+        : yield* projectionStore.isBotConversation(command.threadId).pipe(mapDispatchError(command))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,

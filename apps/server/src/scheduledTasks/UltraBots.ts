@@ -45,7 +45,11 @@ import {
   ThreadManagementService,
 } from "../orchestration-v2/ThreadManagementService.ts";
 import { ManagedPolicy } from "../policy/ManagedPolicy.ts";
-import { formatBotWakeText, isBotRunRequest } from "../bots/BotConversation.ts";
+import {
+  directMessageContext,
+  formatBotWakeText,
+  isAvatarRequest,
+} from "../bots/BotConversation.ts";
 import {
   type BotRefusalReason,
   type BotRunOrigin,
@@ -579,7 +583,7 @@ export const makeBots = Effect.gen(function* () {
         "This send was already used for a different message. Send it again as a new message.",
       );
     if (run?.run_id) return { threadId: run.thread_id, runId: RunId.make(run.run_id) };
-    // A chat is answered once its message is in the thread; a job waits for its run below.
+    // An avatar request is answered once its message is in the thread; a job waits for its run below.
     if (accepted && !run) return { threadId: accepted.thread_id, runId: undefined };
     return null;
   });
@@ -595,11 +599,11 @@ export const makeBots = Effect.gen(function* () {
     mcp?: BotMcpInvocation,
   ) {
     const { bot, threadId, identity } = yield* load(id);
-    const chat = composer !== undefined && !isBotRunRequest(assignment, bot.name);
+    const avatar = composer !== undefined && isAvatarRequest(assignment);
     const origin: BotRunOrigin = mcp ? "mcp" : task ? "trigger" : composer ? "composer" : "manual";
     const occurrence = botRunOccurrence(messageId, task);
     const refusal = (reason: BotRefusalReason) =>
-      chat
+      avatar
         ? Effect.void
         : Effect.flatMap(DateTime.now, (now) =>
             telemetry.recordQuietly({
@@ -684,7 +688,7 @@ export const makeBots = Effect.gen(function* () {
           creationSource: task?.creationSource ?? "web",
         } as const);
     const shell =
-      !chat && threadId && bot.threadMode !== "new_thread"
+      !composer && threadId && bot.threadMode !== "new_thread"
         ? yield* threads.getThreadShell(threadId)
         : null;
     const reuse = threadId && shell?.projectId === projectId && !shell.deletedAt;
@@ -706,20 +710,21 @@ export const makeBots = Effect.gen(function* () {
       prior?.thread_id ??
       (reuse
         ? threadId
-        : chat
+        : composer
           ? ThreadId.make("thread:bot-chat:" + messageId.slice("bot-message:".length))
           : ThreadId.make("thread:" + (yield* random.uuidV4())));
     // Commit authority before dispatch. Until the receipt arrives, the message identifies
     // an accepted run even if dispatch or the final write fails.
-    // Remember the owner even when the first message is a job. A question sent
-    // afterwards must never inherit the job's execution permissions.
     yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source)
       VALUES(${target},${id},${sourceContext || null})
       ON CONFLICT(thread_id) DO UPDATE SET source=excluded.source
       WHERE ultra_bot_chats.bot_id=excluded.bot_id`;
-    if (!chat && !prior) {
-      const autoSettle = botAutoSettle(bot) ? 1 : 0;
-      const privateContext = formatBotWakeText(bot, sourceContext);
+    if (!avatar && !prior) {
+      // A conversation stays open for the user's next message.
+      const autoSettle = !composer && botAutoSettle(bot) ? 1 : 0;
+      const privateContext = composer
+        ? yield* directMessageContext(sql, bot, target, sourceContext)
+        : formatBotWakeText(bot, sourceContext);
       if (mcp) {
         // Callers are serialized per invoker, so the count and insert cannot interleave.
         yield* sql.withTransaction(
@@ -788,7 +793,7 @@ export const makeBots = Effect.gen(function* () {
         // A standing thread hosts many runs, so only one-off threads take the request's topic.
         title: botThreadTitle(
           bot.name,
-          chat || bot.threadMode === "new_thread"
+          composer || bot.threadMode === "new_thread"
             ? botThreadTopic({ botName: bot.name, assignment, triggerName: task?.title })
             : undefined,
         ),
@@ -800,13 +805,13 @@ export const makeBots = Effect.gen(function* () {
         initialMessage: message,
       });
       if (result.threadId !== target) return yield* error("Bot launch changed thread.");
-      if (chat) return undefined;
+      if (avatar) return undefined;
       const run = result.projection.runs.find((r) => r.userMessageId === messageId);
       if (!run) return yield* error("Bot launch returned no matching run.");
       return run.id;
     });
     const dispatchFailed = Effect.flatMap(DateTime.now, (now) =>
-      chat
+      avatar
         ? Effect.void
         : telemetry.recordQuietly({
             ...executionFact("bot.run.dispatch_failed", anchor),
@@ -827,11 +832,11 @@ export const makeBots = Effect.gen(function* () {
           ...executionFact("bot.run.dispatched", anchor, runId),
           occurredAt: dispatchedAt,
         });
-        if (bot.threadMode !== "new_thread")
+        if (!composer && bot.threadMode !== "new_thread")
           yield* sql`UPDATE ultra_bots SET thread_id=${target} WHERE id=${id}`;
       }),
     );
-    yield* settleSupersededRuns(id, target).pipe(Effect.ignore);
+    if (!composer) yield* settleSupersededRuns(id, target).pipe(Effect.ignore);
     return { threadId: target, projectId, runId };
   }, Effect.mapError(wrap));
 
@@ -1424,7 +1429,7 @@ export const makeBots = Effect.gen(function* () {
     }
     if (input.type === "history") {
       const rows = yield* sql<Omit<BotRun, "timedOut"> & { timedOut: number }>`
-       SELECT b.message_id AS messageId,b.thread_id AS threadId,COALESCE(NULLIF(b.run_id,''),m.run_id) AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut
+       SELECT b.message_id AS messageId,b.thread_id AS threadId,COALESCE(NULLIF(b.run_id,''),m.run_id) AS runId,b.assignment,b.trigger_name AS triggerName,b.task_id AS taskId,b.requested_at AS requestedAt,b.mode,r.status,b.timed_out AS timedOut,b.origin
        FROM ultra_bot_runs b
        LEFT JOIN orchestration_v2_projection_messages m ON b.run_id='' AND m.message_id=b.message_id AND m.thread_id=b.thread_id
        LEFT JOIN orchestration_v2_projection_runs r ON COALESCE(NULLIF(b.run_id,''),m.run_id)=r.run_id AND r.thread_id=b.thread_id
@@ -1448,7 +1453,7 @@ export const makeBots = Effect.gen(function* () {
     }
     if (input.type === "run" || input.type === "message") {
       if (input.type === "message" && !input.text.trim()) {
-        return yield* error("Enter a message or say “run now” to start this Bot.");
+        return yield* error("Enter a message for this Bot.");
       }
       // A sender's resend of one request maps to the same message, command and chat ids, so the
       // host replays its first delivery instead of running it again.
