@@ -2216,6 +2216,7 @@ export const layer = Layer.effect(
             configPatchVersion: BOT_CONFIG_PATCH_VERSION,
             mutationVersion: BOT_MUTATION_VERSION,
             messageRequests: true,
+            avatarPrepare: true,
           },
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),

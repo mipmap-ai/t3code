@@ -113,6 +113,11 @@
   "157a997ba7a8ebe4": "Keep them",
   "15a367ffaddf7454": "Runs when this Ultra event fires",
   "1604bd18a0ee447e": "Cooldown (seconds)",
+  "161105e17bd5e606": [
+    "Не удалось запустить предпросмотр на ",
+    ["host"],
+    ". Ничего не применено, ваши варианты сохранены. Проверьте подключение и повторите попытку."
+  ],
   "166e8e69d1b33a9b": "Начало работы",
   "1694f10ba326f0db": "Blocked",
   "169705ece3f19107": "The Bot changed on this environment since you reviewed it. Nothing was written.",
@@ -193,6 +198,10 @@
   "23800adf0e476315": "Some steps are not saved yet. Your progress is kept on this device, even after a restart.",
   "23921038ee0f184d": "No access · link not ended",
   "23ae35a4d5b6c313": "Stop this change, then finish the Bot from its page on each environment.",
+  "23f23a974dfb52d3": [
+    ["host"],
+    " нужно обновить Ultra, чтобы показывать предпросмотр аватаров. До тех пор ваши варианты сохранятся здесь."
+  ],
   "2456eb7fea6f30ad": "Дополнительные инструкции только для этого запуска",
   "24b85c8c0178c0e5": "This trigger was removed while you were editing. Your changes were not applied.",
   "24df43b41ee71b08": "Discard unsaved Bot changes?",
@@ -379,6 +388,7 @@
   "4b41d14372a62f98": "Reconnecting. Its value stays the same. Tap Retry once it is connected to end its link.",
   "4c1effa647ffe7e9": "Event",
   "4c50ee0f3340519a": "What environments already saved stays saved, and requests without an answer may already have applied. Nothing else is sent.",
+  "4c5e536881b44639": "Выбрать",
   "4ca2baf7556ee2af": "Ожидание ответа",
   "4ca568a1403a7975": "Not valid yet",
   "4ccd407b385baa53": [["host"], " has not reported runs"],
@@ -772,6 +782,7 @@
   "925848566ad490cc": "Облачные вебхуки требуют, чтобы отправитель был подключён к Tailscale.",
   "926e2cf013fedb83": "Some environments are not connected.",
   "92d88755fa6bb1b4": "Finish the save in Review before making more changes.",
+  "92e4b767a3d74d95": "Ожидание подключения хоста этого Bot.",
   "92ebdb3709e34e8f": ["Checking whether ", ["host"], " shares ", ["field"], " with this Bot…"],
   "9383478e4722c2a6": "Signing secret",
   "94da58fc72fd20fc": "this device's zone; host zone unknown",
@@ -792,6 +803,7 @@
     ", including the signing secret."
   ],
   "980ba93b9439aa97": ["No access to ", ["host"]],
+  "981ca72c07e3ecc9": "При выборе сначала создаётся предпросмотр анимации — это может занять несколько минут. Ничего не применяется, пока вы не подтвердите.",
   "993086084aa18997": "Bots",
   "994b91007546766e": "Облако ставит запуски в очередь для любого подходящего хоста в сети. Другому хосту нужна соответствующая копия этого бота. Попросите Ultra настроить её. Облачные вебхуки требуют, чтобы отправитель был подключён к Tailscale.",
   "9954e9cd76d94b59": "A trigger",
@@ -1233,7 +1245,6 @@
   "e3bda7841c254d9e": "В этом окружении работает старая версия без поддержки разовых расписаний.",
   "e408c57aea8cdeb9": "Identity",
   "e42fd25c651cf773": "Отключено",
-  "e47b600c4a5f8860": "Анимировать",
   "e514a8515d155bdf": "У вас нет разрешения на редактирование Bots в этой среде.",
   "e526ab710db43af4": ["Add trigger ", ["title"]],
   "e531c72559815ba6": "No permission to change Bots",
@@ -1367,7 +1378,6 @@
   "ff40a1e5c5856d8b": "Использовать статичное изображение",
   "ff76871f985735b9": "Ответы отправляются в текущий сеанс.",
   "ff92c8e5ca632e4d": ["No answer yet · ", ["reason"]],
-  "ffac043069834bb0": "Анимация может занять несколько минут. Можно продолжать общаться.",
   "ffcfc3d5389fdadb": "Открыть чат",
   "ffdd7812919387c3": ["Enter the signing secret for ", ["host"], "."],
   "fff8d7e69f5dc807": "No environment can be edited from here right now."

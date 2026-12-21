@@ -89,6 +89,11 @@
   "159d7c2694d14dc9": "Nothing needs attention.",
   "15a367ffaddf7454": "Runs when this Ultra event fires",
   "160c40a7728423f0": "Send remaining steps",
+  "161105e17bd5e606": [
+    "Не удалось запустить предпросмотр на ",
+    ["host"],
+    ". Ничего не применено, ваши варианты сохранены. Проверьте подключение и повторите попытку."
+  ],
   "1634284963571239": "History",
   "16457b09bdd2355a": "Бот на паузе, поэтому его триггеры не запускают выполнения, даже включённые. «Запустить один раз» по-прежнему работает.",
   "16553700e356a407": "Needs an update for multi-environment setup",
@@ -133,6 +138,10 @@
   "235a118a3dd428ed": "Unfinished steps are not sent.",
   "2373174ef39746ce": ["Запомнить ", ["host"], " для ", ["name"]],
   "23e811ffd313288b": ["still available on ", ["hosts"]],
+  "23f23a974dfb52d3": [
+    ["host"],
+    " нужно обновить Ultra, чтобы показывать предпросмотр аватаров. До тех пор ваши варианты сохранятся здесь."
+  ],
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
   "2543655df54b5176": "Активные",
@@ -291,6 +300,7 @@
   "4af2f7ff9d898411": "Runs on each webhook request. The URL appears after saving.",
   "4b13c094f5388cab": "Can't be reached · retry after it reconnects to end its link",
   "4bf971de5d4b9391": "Этот триггер удалён или относится к другому проекту. Проверьте фильтр проектов.",
+  "4c5e536881b44639": "Выбрать",
   "4ca2baf7556ee2af": "Ожидание ответа",
   "4d493a5565ad20f2": [["host"], " can no longer run this Bot."],
   "4df6045790bde52c": "Partial data · completion rate unavailable",
@@ -525,6 +535,7 @@
   "917e74c0bbc1c078": "Filter by health",
   "91f608e0fc6bcef1": "Не удалось сохранить аватар. Проверьте подключение и повторите попытку.",
   "925848566ad490cc": "Облачные вебхуки требуют, чтобы отправитель был подключён к Tailscale.",
+  "92e4b767a3d74d95": "Ожидание подключения хоста этого Bot.",
   "93b372da46154651": "Discard changes?",
   "93d060b483c01e09": [
     [
@@ -546,6 +557,7 @@
   "96fc53520e42f11b": "Mobile push",
   "975af68260d69cfa": "Для поддержки ботов требуется обновление. Обновите хост или выберите другую среду.",
   "97b2a764d6ea8744": [["name"], " на паузе. Сбросьте его или выберите другого бота."],
+  "981ca72c07e3ecc9": "При выборе сначала создаётся предпросмотр анимации — это может занять несколько минут. Ничего не применяется, пока вы не подтвердите.",
   "98874749f41f7866": ["All ", ["count"], " environments you can edit"],
   "989f4f7503a0ec1d": "Enter whole minutes above zero, or leave blank for no limit.",
   "9994db92d16d8601": "Sent, but no answer arrived. Retry checks it without repeating the change.",
@@ -847,7 +859,6 @@
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
   "e3e440aea86a5650": "scheduled in the cloud, run by one eligible environment",
   "e42992678569ed7d": "Starts from this environment's own events",
-  "e47b600c4a5f8860": "Анимировать",
   "e4fcdeccfa8de58d": "1 Bot · Each Bot counts once across environments.",
   "e514a8515d155bdf": "У вас нет разрешения на редактирование Bots в этой среде.",
   "e5fb10d6b8064dec": "Cancelled",
@@ -933,7 +944,6 @@
   "fed484a2affaa779": "Each environment's timed triggers are scheduled in the cloud and dispatched only to that environment.",
   "ff40a1e5c5856d8b": "Использовать статичное изображение",
   "ff8f46e4e4cefe0b": "Default",
-  "ffac043069834bb0": "Анимация может занять несколько минут. Можно продолжать общаться.",
   "ffaf0677bed122d5": "Retry remaining trigger changes",
   "ffcfc3d5389fdadb": "Открыть чат",
   "fff695ceb103331d": "Standing instructions"

@@ -89,6 +89,11 @@
   "159d7c2694d14dc9": "Nothing needs attention.",
   "15a367ffaddf7454": "Runs when this Ultra event fires",
   "160c40a7728423f0": "Send remaining steps",
+  "161105e17bd5e606": [
+    "无法在 ",
+    ["host"],
+    " 上开始预览。没有应用任何更改，你的设计已保留。请检查连接后重试。"
+  ],
   "1634284963571239": "History",
   "16457b09bdd2355a": "Bot 已暂停，因此其触发器不会启动任何运行，即使是已开启的触发器。“运行一次”仍然可用。",
   "16553700e356a407": "Needs an update for multi-environment setup",
@@ -133,6 +138,7 @@
   "235a118a3dd428ed": "Unfinished steps are not sent.",
   "2373174ef39746ce": ["为 ", ["name"], " 记住 ", ["host"]],
   "23e811ffd313288b": ["still available on ", ["hosts"]],
+  "23f23a974dfb52d3": [["host"], " 需要更新 Ultra 才能预览头像。在此之前，你的设计会保留在这里。"],
   "2456eb7fea6f30ad": "Extra instructions for this wake-up only",
   "24ac219f269111ec": "No Bots yet. Create a Bot with standing instructions, run it on demand from the composer, or attach triggers to wake it automatically.",
   "2543655df54b5176": "进行中",
@@ -291,6 +297,7 @@
   "4af2f7ff9d898411": "Runs on each webhook request. The URL appears after saving.",
   "4b13c094f5388cab": "Can't be reached · retry after it reconnects to end its link",
   "4bf971de5d4b9391": "此触发器已删除或属于其他项目。请检查项目筛选条件。",
+  "4c5e536881b44639": "选择",
   "4ca2baf7556ee2af": "等待输入",
   "4d493a5565ad20f2": [["host"], " can no longer run this Bot."],
   "4df6045790bde52c": "Partial data · completion rate unavailable",
@@ -518,6 +525,7 @@
   "917e74c0bbc1c078": "Filter by health",
   "91f608e0fc6bcef1": "无法保存头像。请检查连接后重试。",
   "925848566ad490cc": "云端 Webhook 要求发送方已连接到 Tailscale。",
+  "92e4b767a3d74d95": "正在等待此 Bot 的主机连接。",
   "93b372da46154651": "Discard changes?",
   "93d060b483c01e09": [
     [
@@ -539,6 +547,7 @@
   "96fc53520e42f11b": "Mobile push",
   "975af68260d69cfa": "此环境需要更新才能支持机器人。请更新主机或选择其他环境。",
   "97b2a764d6ea8744": [["name"], " 已暂停。请清除它或选择其他 Bot。"],
+  "981ca72c07e3ecc9": "选择后会先生成动画预览，可能需要几分钟。在你确认之前不会应用任何更改。",
   "98874749f41f7866": ["All ", ["count"], " environments you can edit"],
   "989f4f7503a0ec1d": "Enter whole minutes above zero, or leave blank for no limit.",
   "9994db92d16d8601": "Sent, but no answer arrived. Retry checks it without repeating the change.",
@@ -829,7 +838,6 @@
   "e3bda7841c254d9e": "This environment runs an older version that does not support one-time schedules.",
   "e3e440aea86a5650": "scheduled in the cloud, run by one eligible environment",
   "e42992678569ed7d": "Starts from this environment's own events",
-  "e47b600c4a5f8860": "生成动画",
   "e4fcdeccfa8de58d": "1 Bot · Each Bot counts once across environments.",
   "e514a8515d155bdf": "你没有权限在此环境中编辑 Bot。",
   "e5fb10d6b8064dec": "Cancelled",
@@ -915,7 +923,6 @@
   "fed484a2affaa779": "Each environment's timed triggers are scheduled in the cloud and dispatched only to that environment.",
   "ff40a1e5c5856d8b": "使用静态图",
   "ff8f46e4e4cefe0b": "Default",
-  "ffac043069834bb0": "动画可能需要几分钟。你可以继续聊天。",
   "ffaf0677bed122d5": "Retry remaining trigger changes",
   "ffcfc3d5389fdadb": "打开聊天",
   "fff695ceb103331d": "Standing instructions"
