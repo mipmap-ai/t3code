@@ -1,4 +1,5 @@
 import { mFallback, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 import {
   BOT_AVATAR_CLIPS,
   type AttachmentCreateUploadUrlInput,
@@ -11,13 +12,15 @@ import {
   type UltraBotAvatar,
   type UltraBotAvatarDraft,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { type BotChoice } from "./botEditor.ts";
 import { avatarAsset } from "./botPortal.ts";
 import { resolveAssetUrl } from "./state/assets.ts";
 import { type AtomCommandResult, squashAtomCommandFailure } from "./state/runtime.ts";
 
-type Target = Pick<BotChoice, "environmentId" | "environment" | "key" | "bot">;
+type Target = Pick<BotChoice, "environmentId" | "environment" | "key" | "bot"> &
+  Partial<Pick<BotChoice, "avatarPrepare">>;
 type Request<I, O> = (args: {
   environmentId: EnvironmentId;
   input: I;
@@ -164,6 +167,38 @@ export function animationPreview(bot: Pick<UltraBot, "avatarDraft">) {
 
 const list = (names: readonly string[]) => names.join(", ");
 
+/** The source host can't preview a render, so choosing there would spend on an unseen animation. */
+export class AvatarHostOutdatedError extends Schema.TaggedError<AvatarHostOutdatedError>()(
+  "AvatarHostOutdatedError",
+  { host: Schema.String },
+) {
+  override get message() {
+    return `${this.host} needs an update before it can preview avatars.`;
+  }
+}
+
+/** The host never confirmed it started a preview. Nothing was applied either way. */
+export class AvatarPrepareError extends Schema.TaggedError<AvatarPrepareError>()(
+  "AvatarPrepareError",
+  { host: Schema.String, cause: Schema.Unknown },
+) {
+  override get message() {
+    return `Could not start the avatar preview on ${this.host}.`;
+  }
+}
+
+const isHostOutdated = Schema.is(AvatarHostOutdatedError);
+const isPrepareError = Schema.is(AvatarPrepareError);
+
+/** Whether choosing on this host is known safe (`true`), known unsafe, or not yet known. */
+export function avatarPrepareSupport(source: Target): "supported" | "outdated" | "unknown" {
+  return source.avatarPrepare === true
+    ? "supported"
+    : source.avatarPrepare === false
+      ? "outdated"
+      : "unknown";
+}
+
 export async function applyAvatar(
   io: Transport,
   source: Target,
@@ -176,13 +211,19 @@ export async function applyAvatar(
   if (!expectedOptionId || targets.length === 0)
     throw new Error("Choose a design and an environment.");
   const { environmentId, bot } = source;
+  // An older host reads `prepare` as unknown and `apply` as "render and publish now", so send it
+  // nothing at all rather than risk an unseen paid render.
+  if (avatarPrepareSupport(source) !== "supported")
+    throw new AvatarHostOutdatedError({ host: source.environment });
   const send = (change: Extract<BotCommand, { type: "avatar" }>["change"]) =>
     value(io.command({ environmentId, input: { type: "avatar", id: bot.id, change } }));
   const prepared = draft.prepared?.option === option ? draft.prepared : undefined;
   // The host renders in the background and records progress on the draft, so leaving is safe.
   // Only an explicit second press can publish the preview.
   if (!prepared && !stillOnly) {
-    await send({ action: "prepare", option, expectedOptionId });
+    await send({ action: "prepare", option, expectedOptionId }).catch((cause: unknown) => {
+      throw new AvatarPrepareError({ host: source.environment, cause });
+    });
     return;
   }
   const local = targets.some((c) => c.key === source.key);
@@ -319,7 +360,28 @@ export async function runAvatarUndo(
 }
 
 // Renderer stderr can contain private paths and provider configuration.
-export function avatarFailure(error: unknown) {
+export function avatarFailure(error: unknown, resolve: M = mFallback) {
+  if (isHostOutdated(error)) {
+    const host = error.host;
+    return {
+      message: resolve(
+        msg`${{ host }} needs an Ultra update before it can preview avatars. Your designs are kept here until then.`,
+      ),
+      canUseStill: false,
+    };
+  }
+  if (isPrepareError(error)) {
+    const host = error.host;
+    const cause = error.cause instanceof Error ? error.cause.message : String(error.cause);
+    return {
+      message: /options changed/i.test(cause)
+        ? resolve(msg("The designs changed. Choose again."))
+        : resolve(
+            msg`Couldn’t start the preview on ${{ host }}. Nothing was applied and your designs are kept. Check the connection and retry.`,
+          ),
+      canUseStill: false,
+    };
+  }
   const message = error instanceof Error ? error.message : String(error);
   const diagnosis = message.match(/^Avatar diagnosis: (.+)/s)?.[1];
   if (diagnosis) return { message: diagnosis, canUseStill: true };
@@ -330,29 +392,29 @@ export function avatarFailure(error: unknown) {
     };
   }
   const hint = /restarted before the animation finished/i.test(message)
-    ? mFallback(
+    ? resolve(
         msg(
           "The host restarted mid-animation. It may already be paid for, so check Avatar Studio before retrying, or use the still.",
         ),
       )
     : /private video storage/i.test(message)
-      ? mFallback(msg("Enable private video storage on the rendering host, then retry."))
+      ? resolve(msg("Enable private video storage on the rendering host, then retry."))
       : /visual checks/i.test(message)
-        ? mFallback(
+        ? resolve(
             msg("The motion didn’t pass the loop checks. Try a different design or use the still."),
           )
         : /timed out/i.test(message)
-          ? mFallback(
+          ? resolve(
               msg("The renderer timed out. Check whether the video finished before retrying."),
             )
           : /webp.*decod|decod.*webp/i.test(message)
-            ? mFallback(
+            ? resolve(
                 msg("The host couldn’t decode the animation. Update Avatar Studio and retry."),
               )
             : /avatar generator|avatar rendering|animat.*failed|grok build unavailable/i.test(
                   message,
                 )
-              ? mFallback(
+              ? resolve(
                   msg(
                     "The renderer stopped. Check Avatar Studio on the source host, or use the still.",
                   ),
@@ -362,8 +424,8 @@ export function avatarFailure(error: unknown) {
     ? { message: hint, canUseStill: true }
     : {
         message: /options changed/i.test(message)
-          ? mFallback(msg("The designs changed. Choose again."))
-          : mFallback(msg("Couldn’t save the avatar. Check the connection and retry.")),
+          ? resolve(msg("The designs changed. Choose again."))
+          : resolve(msg("Couldn’t save the avatar. Check the connection and retry.")),
         canUseStill: false,
       };
 }

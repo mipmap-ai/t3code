@@ -16,6 +16,7 @@ import {
   avatarFailure,
   runAvatarUndo,
 } from "./avatarDistribution.ts";
+import { hostAvatarPrepare } from "./botEditor.ts";
 
 const bot = (id: string): UltraBot => ({
   id,
@@ -37,7 +38,7 @@ const target = (env: string, environment: string, botId = `moth-${env}`) => ({
   key: JSON.stringify([env, botId]),
   bot: bot(botId),
 });
-const source = target("here", "Mac mini", "moth");
+const source = { ...target("here", "Mac mini", "moth"), avatarPrepare: true };
 const laptop = target("laptop", "Laptop");
 const studio = target("studio", "Studio");
 const render = { description: "Snow", still: "bot_avatar-new", clips: { idle: "bot_avatar-idle" } };
@@ -156,6 +157,60 @@ describe("multi-host avatar saves", () => {
     });
     const failed = { ...unprepared, animation: { option: 2, error: "timed out" } };
     expect(animationPreview({ avatarDraft: failed })).toBeUndefined();
+  });
+
+  it("sends nothing to a host that can't preview, names it and keeps the designs", async () => {
+    // A c74eaa0 host decodes `apply` (even `stillOnly`) as an immediate paid render.
+    for (const host of [
+      { ...source, avatarPrepare: false },
+      { ...source, avatarPrepare: undefined },
+    ]) {
+      for (const stillOnly of [false, true]) {
+        const io = transport(new Set());
+        const unprepared = { ...draft, prepared: undefined };
+        const error = await applyAvatar(io, host, [host], unprepared, 2, stillOnly).then(
+          () => undefined,
+          (cause: unknown) => cause,
+        );
+        expect(error).toMatchObject({ _tag: "AvatarHostOutdatedError", host: "Mac mini" });
+        expect(io.sent).toEqual([]);
+        expect(avatarFailure(error)).toEqual({
+          message:
+            "Mac mini needs an Ultra update before it can preview avatars. Your designs are kept here until then.",
+          canUseStill: false,
+        });
+      }
+    }
+  });
+
+  it("detects preview support on hosts deployed before the explicit flag", () => {
+    expect(hostAvatarPrepare(undefined)).toBe(false);
+    expect(hostAvatarPrepare({ skills: true, cloud: false })).toBe(false);
+    expect(hostAvatarPrepare({ skills: true, cloud: false, messageRequests: true })).toBe(true);
+    expect(hostAvatarPrepare({ skills: true, cloud: false, avatarPrepare: true })).toBe(true);
+  });
+
+  it("explains a preview that never started without implying anything was saved", async () => {
+    const io = transport(new Set(["here"]));
+    const error = await applyAvatar(
+      io,
+      source,
+      [source],
+      { ...draft, prepared: undefined },
+      2,
+      false,
+    ).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(changes(io.sent)).toEqual([["here", "prepare"]]);
+    const failure = avatarFailure(error);
+    expect(failure).toEqual({
+      message:
+        "Couldn’t start the preview on Mac mini. Nothing was applied and your designs are kept. Check the connection and retry.",
+      canUseStill: false,
+    });
+    expect(failure.message).not.toMatch(/save/iu);
   });
 
   it("never shows renderer stderr, and still offers safe advice and the still", () => {

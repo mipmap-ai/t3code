@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Image } from "expo-image";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, UltraBot, UltraBotAvatarDraft } from "@t3tools/contracts";
 import { serverEnvironment } from "../../state/server";
@@ -14,6 +14,8 @@ import {
   applyAvatar,
   avatarTargets,
   avatarFailure,
+  avatarPrepareSupport,
+  AvatarHostOutdatedError,
   animationPreview,
   runAvatarUndo,
 } from "@t3tools/client-runtime/avatar-distribution";
@@ -132,6 +134,7 @@ export function BotAvatarPicker({
   draft: UltraBotAvatarDraft;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const choices = useConnectedBots();
   const background = useAvatarImage(environmentId, draft.background) ?? undefined;
   const source = choices.find((c) => c.environmentId === environmentId && c.bot.id === bot.id) ?? {
@@ -170,12 +173,14 @@ export function BotAvatarPicker({
   const preview =
     prepared?.clips.idle ?? prepared?.clips.work ?? prepared?.clips.reply ?? prepared?.clips.found;
   const [pending, setPending] = useState<"animate" | "save" | "discard">();
-  const [failure, setFailure] = useState<ReturnType<typeof avatarFailure>>();
+  const [failed, setFailed] = useState<{ error: unknown }>();
+  const failure = failed && avatarFailure(failed.error, m);
+  const support = avatarPrepareSupport(source);
   const busy = pending !== undefined;
 
   const update = async (option?: number, stillOnly = false) => {
     if (busy) return;
-    setFailure(undefined);
+    setFailed(undefined);
     setPending(!option ? "discard" : stillOnly || prepared ? "save" : "animate");
     const apply = async () => {
       if (option) {
@@ -198,7 +203,7 @@ export function BotAvatarPicker({
     try {
       await apply();
     } catch (error) {
-      setFailure(avatarFailure(error));
+      setFailed({ error });
     }
     setPending(undefined);
   };
@@ -209,17 +214,22 @@ export function BotAvatarPicker({
   if (render || animationPreview(bot)) return null;
   const hostFailure =
     draft.animation?.error !== undefined && draft.animation.option === selected
-      ? avatarFailure(new Error(draft.animation.error))
+      ? avatarFailure(new Error(draft.animation.error), m)
       : undefined;
   const shown = failure ?? hostFailure;
-  const hint = missing
-    ? gt`A selected host disconnected. Reconnect or change the selection.`
-    : (shown?.message ??
-      (prepared
-        ? preview
-          ? gt`Previewing animation. Apply when you’re ready.`
-          : gt`Still preview. Animation is unavailable on this host.`
-        : gt`Animation can take a few minutes. You can keep chatting.`));
+  const hint =
+    support === "outdated"
+      ? avatarFailure(new AvatarHostOutdatedError({ host: source.environment }), m).message
+      : support === "unknown"
+        ? gt`Waiting for this Bot’s host to connect.`
+        : missing
+          ? gt`A selected host disconnected. Reconnect or change the selection.`
+          : (shown?.message ??
+            (prepared
+              ? preview
+                ? gt`Previewing animation. Apply when you’re ready.`
+                : gt`Still preview. Animation is unavailable on this host.`
+              : gt`Choosing previews the animation first, which can take a few minutes. Nothing is applied until you confirm.`));
   return (
     <View
       accessibilityLabel={gt`Avatar options for ${{ name: bot.name }}`}
@@ -262,7 +272,7 @@ export function BotAvatarPicker({
             disabled={busy}
             onChoose={(value) => {
               setSelected(value);
-              setFailure(undefined);
+              setFailed(undefined);
             }}
           />
         ))}
@@ -305,14 +315,16 @@ export function BotAvatarPicker({
         <Text style={{ flex: 1, fontSize: 12, color: "#b9c8e6" }} accessibilityLiveRegion="polite">
           {hint}
         </Text>
-        {shown?.canUseStill && selected && count > 0 && !missing && (
+        {support === "supported" && shown?.canUseStill && selected && count > 0 && !missing && (
           <Pressable accessibilityRole="button" onPress={() => void update(selected, true)}>
             <Text style={{ color: "#7affdc" }}>{gt`Use still`}</Text>
           </Pressable>
         )}
         <Pressable
           accessibilityRole="button"
-          disabled={!selected || busy || (!!prepared && (!count || missing))}
+          disabled={
+            !selected || busy || support !== "supported" || (!!prepared && (!count || missing))
+          }
           onPress={() => void update(selected)}
           style={{
             backgroundColor: selected ? "#7affdc" : "#3a4765",
@@ -332,7 +344,7 @@ export function BotAvatarPicker({
                   : shown
                     ? gt`Retry`
                     : !prepared
-                      ? gt`Animate`
+                      ? gt({ context: "verb, previews the selected avatar design" })`Choose`
                       : count === 1
                         ? gt`Apply`
                         : gt`Apply to ${{ count }}`}

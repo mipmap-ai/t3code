@@ -731,6 +731,8 @@ export const ScheduledTaskListResult = Schema.Struct({
       mutationVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
       /** Bot messages honor `requestId`, so a resend is safe. Absent from older hosts. */
       messageRequests: Schema.optionalKey(Schema.Boolean),
+      /** Avatar `prepare` renders a preview before anything is applied. Absent from older hosts. */
+      avatarPrepare: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   tasks: ForwardCompatibleArray(ScheduledTask),

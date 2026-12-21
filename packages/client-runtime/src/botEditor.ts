@@ -335,6 +335,11 @@ export function saveBot(
   return { type: "save" as const, create: !fields.bot, bot };
 }
 
+// Hosts that shipped avatar `prepare` reported `messageRequests` in the same release.
+export function hostAvatarPrepare(features: ScheduledTaskListResult["botFeatures"]) {
+  return features?.avatarPrepare === true || features?.messageRequests === true;
+}
+
 export function composerBots(
   server: Pick<
     ReturnType<typeof createServerEnvironmentAtoms>,
@@ -349,12 +354,15 @@ export function composerBots(
         const result = get(server.scheduledTasksLive({ environmentId, input: {} }));
         if (result._tag !== "Success") return [];
         const identities = result.value.botIdentities;
-        const messageRequests = result.value.botFeatures?.messageRequests === true;
+        const features = result.value.botFeatures;
+        const messageRequests = features?.messageRequests === true;
+        const avatarPrepare = hostAvatarPrepare(features);
         return (result.value.bots ?? []).map((bot) => ({
           key: JSON.stringify([environmentId, bot.id]),
           environmentId,
           bot,
           messageRequests,
+          avatarPrepare,
           // Hosts before Bot identities report none; a mirror that reuses the id is the same Bot.
           logicalBotId:
             identities?.find((identity) => identity.botId === bot.id)?.logicalBotId ?? bot.id,
@@ -370,6 +378,8 @@ export type BotChoice = {
   bot: UltraBot;
   /** The host delivers a resent message once; older hosts may deliver it again. */
   messageRequests?: boolean | undefined;
+  /** The host previews an animation before applying it; older hosts would apply a paid render. */
+  avatarPrepare?: boolean | undefined;
   /** Installations on different hosts share this only when the host proves they are one Bot. */
   logicalBotId: string;
   environment: string;
@@ -379,7 +389,10 @@ export type BotChoice = {
 };
 
 export function botChoices(
-  entries: readonly (Pick<BotChoice, "key" | "environmentId" | "bot" | "messageRequests"> & {
+  entries: readonly (Pick<
+    BotChoice,
+    "key" | "environmentId" | "bot" | "messageRequests" | "avatarPrepare"
+  > & {
     readonly logicalBotId?: string | undefined;
   })[],
   environments: readonly { environmentId: EnvironmentId; label: string }[],
