@@ -617,6 +617,8 @@ export const BotRun = Schema.Struct({
   mode: ScheduledTaskThreadMode,
   status: Schema.NullOr(OrchestrationV2RunStatus),
   timedOut: Schema.Boolean,
+  /** What started the run. Absent from older hosts, null for runs from before it was stored. */
+  origin: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type BotRun = typeof BotRun.Type;
 export const BotResult = Schema.Struct({

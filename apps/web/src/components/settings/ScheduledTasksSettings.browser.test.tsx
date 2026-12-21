@@ -1711,6 +1711,7 @@ describe("BotsSettings", () => {
       messageId: MessageId.make("message-other"),
       requestedAt: "2026-01-03T00:00:00.000Z",
       status: "cancelled" as const,
+      origin: "composer",
     };
     state.bot.mockImplementation((_registry: unknown, target: { input: { type: string } }) =>
       Effect.succeed(
@@ -1775,6 +1776,7 @@ describe("BotsSettings", () => {
     act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("running", "approval")]])));
     // A run time is in the past, never "in under a minute".
     await expect.element(screen.getByText(/\dd ago · Manual/).first()).toBeVisible();
+    await expect.element(screen.getByText(/\dd ago · Direct message/).first()).toBeVisible();
     expect(screen.getByText(/^in /).query()).toBeNull();
 
     const historyReads = () =>

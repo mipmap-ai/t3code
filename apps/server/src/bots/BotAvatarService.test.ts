@@ -346,16 +346,16 @@ it.effect(
       });
       const threadId = ThreadId.make("thread:bot-chat:slug");
       const conversation = yield* BotConversation.make;
-      const reply = yield* conversation.answerBotQuestion(
-        { kind: "chat", bot: current(), source: null },
+      const reply = yield* conversation.answerAvatarRequest(
+        { kind: "avatar", bot: current() },
         { threadId, text: "Update your avatar. U are a slug" },
       );
       expect(reply).toContain("Choose");
       expect(current().avatarDraft).toMatchObject({ threadId, description: "a slug" });
       const first = current().avatarDraft?.options;
       expect(first).toHaveLength(4);
-      const revision = yield* conversation.answerBotQuestion(
-        { kind: "chat", bot: current(), source: null },
+      const revision = yield* conversation.answerAvatarRequest(
+        { kind: "avatar", bot: current() },
         { threadId, text: "hmm. not feelin g it give me new ones diesnt really look. like a slug" },
       );
       expect(revision).toContain("Choose");
@@ -499,16 +499,13 @@ it.effect(
         threadId: ThreadId.make("thread:bot-chat:moth"),
         text: "Undo the avatar change",
       };
-      yield* conversation.answerBotQuestion({ kind: "chat", bot: changed, source: null }, message);
+      yield* conversation.answerAvatarRequest({ kind: "avatar", bot: changed }, message);
       expect(current().avatar).toEqual(original.avatar);
       expect(current().avatarDescription).toBe("Forest");
       expect(current().previousAvatar).toBeUndefined();
       expect(yield* stored).toEqual(files);
       expect(
-        yield* conversation.answerBotQuestion(
-          { kind: "chat", bot: current(), source: null },
-          message,
-        ),
+        yield* conversation.answerAvatarRequest({ kind: "avatar", bot: current() }, message),
       ).toContain("no earlier avatar");
     }).pipe(Effect.provide(layer), Effect.provideService(TextGeneration, {} as never));
   },
@@ -675,8 +672,8 @@ const distributed = Effect.gen(function* () {
 
 const chat = (bot: UltraBot, text: string) =>
   Effect.flatMap(BotConversation.make, (conversation) =>
-    conversation.answerBotQuestion(
-      { kind: "chat", bot, source: null },
+    conversation.answerAvatarRequest(
+      { kind: "avatar", bot },
       { threadId: ThreadId.make("thread:bot-chat:moth"), text },
     ),
   );

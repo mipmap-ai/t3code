@@ -154,7 +154,8 @@ interface HarnessOptions {
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly renameBranch?: GitWorkflow.GitWorkflowService["Service"]["renameBranch"];
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
-  readonly generateBotReply?: TextGeneration.TextGeneration["Service"]["generateBotReply"];
+  /** Runs queued turns through the adapters instead of leaving them pending. */
+  readonly runEffectWorker?: boolean;
   readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
@@ -176,10 +177,7 @@ function makeHarness(options: HarnessOptions = {}) {
     layerRegistry,
     {
       databaseLayer: layerDatabase,
-      runEffectWorker: options.generateBotReply !== undefined,
-      ...(options.generateBotReply
-        ? { textGeneration: { generateBotReply: options.generateBotReply } }
-        : {}),
+      runEffectWorker: options.runEffectWorker === true,
     },
   );
   const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
@@ -3521,20 +3519,19 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
     assert.notInclude(JSON.stringify(chatProjection), "source-host");
     const afterChat = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
     assert.deepEqual(
-      afterChat.runs.map((entry) => entry.runId),
-      runs.map((entry) => entry.runId),
+      afterChat.runs.map((entry) => entry.assignment),
+      [question, "Two", "One"],
     );
     const direct = yield* tasks.botCommand({
       type: "message",
       id: bot.id,
       text: "Run Fixture now",
     });
-    assert.equal(direct.threadId, first.threadId);
-    const afterRun = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
-    assert.deepEqual(
-      afterRun.runs.map((entry) => entry.assignment),
-      ["Run Fixture now", "Two", "One"],
-    );
+    assert.notInclude([first.threadId, chat], direct.threadId);
+    // A direct message never takes over the thread that scheduled runs continue in.
+    const [binding] = yield* sql<{ thread_id: string }>`
+      SELECT thread_id FROM ultra_bots WHERE id=${bot.id}`;
+    assert.equal(binding?.thread_id, first.threadId);
     yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
       BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
     yield* tasks.botCommand({
@@ -3659,32 +3656,27 @@ it.effect("a Bot message resent after a lost reply is delivered once", () => {
     assert.deepEqual(yield* texts(job.threadId), ["Run Fixture now"]);
     const { runs } = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
     assert.deepEqual(
-      runs.map((run) => [run.assignment, run.threadId]),
-      [["Run Fixture now", job.threadId]],
+      runs.filter((run) => run.assignment === "Run Fixture now").map((run) => run.threadId),
+      [job.threadId],
     );
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
 });
 
 it.live(
-  "answers Bot chat questions read-only, starts a job only on an explicit request, then delivers follow-ups to it",
+  "runs every direct message on the Bot's agent and saved model, and delivers follow-ups to it",
   () =>
     Effect.gen(function* () {
       const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const finishJob = yield* Deferred.make<void>();
-      const prompts: string[] = [];
       const report = "Recovered 4 GiB. Deferred the active build.";
       const harness = makeHarness({
         adapters: [
           makeCapturingCodexAdapter(jobs, {
             modelSelection,
             response: report,
-            holdTurn: Deferred.await(finishJob),
           }),
+          claudeAdapter,
         ],
-        generateBotReply: ({ prompt }) => {
-          prompts.push(prompt);
-          return Effect.succeed({ answer: "No recorded cleanup yet." });
-        },
+        runEffectWorker: true,
       });
       const scheduler = ScheduledTasks.layer.pipe(
         Layer.provide(
@@ -3717,7 +3709,7 @@ it.live(
         } as const;
         yield* tasks.botCommand({ type: "save", create: true, bot });
         const history = tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
-        const first = "How much disk space did you recover in the last cleanup?";
+        const first = "Turn on the kitchen lights";
         const { threadId } = yield* tasks.botCommand({
           type: "message",
           id: bot.id,
@@ -3729,9 +3721,9 @@ it.live(
           },
         });
         assert.isDefined(threadId);
-        const settled = (ordinal: number, target = threadId) =>
+        const settled = (ordinal: number) =>
           Effect.gen(function* () {
-            yield* threads.streamStoredEventsFrom({ threadId: target }).pipe(
+            yield* threads.streamStoredEventsFrom({ threadId }).pipe(
               Stream.filter(
                 ({ event }) =>
                   event.type === "run.updated" &&
@@ -3740,77 +3732,50 @@ it.live(
               ),
               Stream.runHead,
             );
-            return yield* threads.getThreadProjection(target);
+            return yield* threads.getThreadProjection(threadId);
           });
-        const send = (id: string, text: string, mode: "steer" | "queue" = "queue") =>
-          threads.sendToThread({
+        const send = (id: string, text: string) =>
+          threads.dispatch({
+            type: "message.dispatch",
             threadId,
-            projectId,
             commandId: CommandId.make("command:" + id),
             messageId: MessageId.make("message:" + id),
             text,
             attachments: [],
-            mode,
+            dispatchMode: { type: "start_immediately" },
+            // The client's picker can hold a model this Bot does not use.
+            modelSelection: claudeModelSelection,
             createdBy: "user",
             creationSource: "mobile",
           });
-        const runStarted = (ordinal: number) =>
-          threads.streamStoredEventsFrom({ threadId }).pipe(
-            Stream.filter(
-              ({ event }) =>
-                (event.type === "provider-turn.updated" && event.payload.status === "running") ||
-                (event.type === "run.updated" &&
-                  event.payload.ordinal === ordinal &&
-                  ThreadManagement.isTerminalRunStatus(event.payload.status)),
-            ),
-            Stream.runHead,
-            Effect.map((event) => Option.getOrThrow(event).event.type),
-          );
-        // Informational questions, including capability and scheduling ones, never start a job.
-        assert.equal(yield* runStarted(1), "run.updated");
-        yield* send("capability", "What do you check?");
-        yield* settled(2);
-        yield* send("scheduled", "Can you run it tomorrow?");
-        const asked = yield* settled(3);
+        assert.equal((yield* settled(1)).runs[0]?.status, "completed");
+        const followUp = "What do you check?";
+        yield* send("follow-up", followUp);
+        const second = yield* settled(2);
         assert.deepEqual(
-          asked.runs.map((run) => run.status),
-          ["completed", "completed", "completed"],
+          second.runs.map((run) => [run.status, run.modelSelection]),
+          [
+            ["completed", modelSelection],
+            ["completed", modelSelection],
+          ],
         );
-        assert.lengthOf(prompts, 3);
-        assert.include(prompts[0]!, first);
-        assert.lengthOf(yield* Ref.get(jobs), 0);
-        assert.deepEqual((yield* history).runs, []);
-
-        const request = "Can you run it now?";
-        yield* send("run", request);
-        assert.equal(yield* runStarted(4), "provider-turn.updated");
-        const followUp = "Which build did you skip?";
-        const waiting = yield* send("follow-up", followUp, "queue");
-        assert.equal(waiting.delivery, "queued");
-        yield* Deferred.succeed(finishJob, undefined);
-        assert.equal((yield* settled(4)).runs[3]?.status, "completed");
-        const second = yield* settled(5);
-        assert.equal(second.runs[4]?.status, "completed");
         const captured = yield* Ref.get(jobs);
         assert.lengthOf(captured, 2);
-        assert.include(captured[0]!.text, bot.instructions);
-        assert.include(captured[0]!.text, "disk-check");
-        assert.include(captured[0]!.text, "source-host");
-        assert.isTrue(captured[0]!.text.endsWith(request));
+        for (const context of [bot.instructions, "disk-check", "source-host"])
+          assert.include(captured[0]!.text, context);
+        assert.isTrue(captured[0]!.text.endsWith(first));
         assert.equal(captured[1]!.text, followUp);
-        assert.lengthOf(prompts, 3);
         const serialized = JSON.stringify(yield* encodeThreadProjection(second));
         for (const privateText of [bot.instructions, "disk-check", "source-host"])
           assert.notInclude(serialized, privateText);
         assert.deepEqual(
-          (yield* history).runs.map((r) => [r.assignment, r.status]),
-          [[request, "completed"]],
+          (yield* history).runs.map((r) => [r.assignment, r.status, r.origin]),
+          [[first, "completed", "composer"]],
         );
         // Even after pausing the Bot's triggers, direct user follow-ups still go through.
         yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
         yield* send("after-pause", "one more tweak");
-        const third = yield* settled(6);
-        assert.equal(third.runs[5]?.status, "completed");
+        assert.equal((yield* settled(3)).runs[2]?.status, "completed");
         assert.lengthOf(yield* Ref.get(jobs), 3);
       }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
     }),
@@ -3874,6 +3839,30 @@ it.live("lets a direct user message steer an active Bot run and promote queued m
         .pipe(Effect.result);
       assert.equal(promoted._tag, "Success");
 
+      // The host answers avatar requests at turn start, so one never steers the running agent.
+      const avatar = yield* threads.sendToThread({
+        threadId,
+        projectId,
+        commandId: CommandId.make("command:user-avatar"),
+        messageId: MessageId.make("message:user-avatar"),
+        text: "Update your avatar: a tiny firefly",
+        attachments: [],
+        mode: "auto",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.equal(avatar.delivery, "queued");
+      const refused = yield* threads
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote:user-avatar"),
+          threadId,
+          queuedRunId: avatar.run.id,
+          targetRunId: activeRunId,
+        })
+        .pipe(Effect.result);
+      assert.equal(refused._tag, "Failure");
+
       yield* Deferred.succeed(release, undefined);
       assert.equal((yield* settled(threadId, 1)).run?.status, "completed");
       assert.isAtLeast((yield* Ref.get(jobs)).length, 1);
@@ -3907,7 +3896,7 @@ const makeBotContinuationTest = (holdTurn?: Effect.Effect<void>) =>
           ...(holdTurn && { holdTurn }),
         }),
       ],
-      generateBotReply: () => Effect.succeed({ answer: "No recorded runs." }),
+      runEffectWorker: true,
     });
     const scheduler = ScheduledTasks.layer.pipe(
       Layer.provide(
