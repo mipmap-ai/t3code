@@ -3,7 +3,9 @@ import {
   BotFleetResult,
   EnvironmentAuthorizationError,
   EnvironmentId,
+  RunId,
   ScheduledTaskListResult,
+  ThreadId,
   type BotFleetInput,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -463,6 +465,56 @@ it("asks each host for one bounded Fleet read, only when it serves one", () => {
     [mini, true],
     [old, false],
   ]);
+  registry.dispose();
+});
+
+it("re-reads a host's Fleet when another client stops or answers its run", () => {
+  const runThread = (activeRunId: string | null, pending: boolean, itemCount = 1) => ({
+    id: ThreadId.make("thread-snow"),
+    activeRunId: activeRunId === null ? null : RunId.make(activeRunId),
+    pendingRuntimeRequest: pending ? ({} as never) : null,
+    itemCount,
+  });
+  const threads = Atom.make([runThread("run-1", true)]);
+  // The host's live counts; a read returns whatever they are when it runs.
+  let live = { active: 1, awaitingInput: 1 };
+  let reads = 0;
+  const fleet = Atom.make(() => {
+    reads += 1;
+    return AsyncResult.success(fleetRead(["scout"], 0, 1, live));
+  });
+  const atoms = createBotFleetAtoms(
+    {
+      scheduledTasksLive: () =>
+        Atom.make(AsyncResult.success(catalog([{ id: "scout" }], { fleetVersion: 1 }))),
+      botsFleet: () => fleet,
+      patchBotConfig: { permissionAtom: () => Atom.make(false) },
+    },
+    { environmentThreadsAtom: () => threads },
+  );
+  const registry = AtomRegistry.make();
+  const view = atoms(
+    botFleetKey({ environments: [{ environmentId: mini, connected: true }], ...query }),
+  );
+  const release = registry.mount(view);
+  const runs = () => registry.get(view).bots[0]!.runs;
+  expect(runs()).toMatchObject({ active: 1, awaitingInput: 1 });
+
+  // Streaming on the same run changes nothing the Fleet counts, so it asks for no read.
+  registry.set(threads, [runThread("run-1", true, 40)]);
+  expect(reads).toBe(1);
+
+  live = { active: 1, awaitingInput: 0 };
+  registry.set(threads, [runThread("run-1", false, 41)]);
+  expect(runs()).toMatchObject({ active: 1, awaitingInput: 0 });
+
+  // Stopped from the desktop: the count clears now, not at the next minute's refresh.
+  live = { active: 0, awaitingInput: 0 };
+  registry.set(threads, [runThread(null, false, 41)]);
+  expect(runs()).toMatchObject({ active: 0, awaitingInput: 0 });
+  expect(reads).toBe(3);
+
+  release();
   registry.dispose();
 });
 

@@ -71,13 +71,16 @@ import {
   createHostReadiness,
   createPlanId,
   emptyCreateHost,
+  enableTargetsAfterCreate,
   hasUnresolved,
   linkPlanToDrafts,
   mirrorKeyOf,
   mirrorPeers,
   mirrorZoneDifferences,
+  planFullyApplied,
   triggerCopyKind,
   type BotCreateCloudMode,
+  type BotEnableTarget,
   type BotCreateContext,
   type BotCreateDraft,
   type BotCreateHost,
@@ -88,6 +91,11 @@ import {
 import type { BotsHost } from "./botsFleet.logic";
 import { BotsPane } from "./BotsParts";
 import { useBotMutationRunner } from "./useBotMutations";
+import { useAtomCommand } from "../../../state/use-atom-command";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 
 /** One New Bot setup, kept by the Bots page while the user moves around Settings. */
 export interface BotCreateSession {
@@ -97,6 +105,8 @@ export interface BotCreateSession {
   readonly planId: string | null;
   /** The settled plan this correction replaces. It is removed only once the new plan is stored. */
   readonly supersedes?: string | undefined;
+  /** "Create and enable": these installations are enabled once every step of the setup applied. */
+  readonly enable?: readonly BotEnableTarget[] | undefined;
 }
 
 const CLOUD_MODES: readonly BotCreateCloudMode[] = ["local", "pinned", "any"];
@@ -144,6 +154,7 @@ export function BotCreate({
   const serverConfigs = useServerConfigs();
   const entries = useBotMutationEntries();
   const run = useBotMutationRunner();
+  const botCommand = useAtomCommand(serverEnvironment.botCommand);
   const [sending, setSending] = useState(false);
   const [editing, setEditing] = useState<{
     readonly environmentId: EnvironmentId;
@@ -316,28 +327,56 @@ export function BotCreate({
   // Approval mode is sent only with a Bot's creation, so it stays editable while any host lacks one.
   const createdHosts = draft.hosts.filter((host) => host.created);
   const runtimeLocked = correction && createdHosts.length === draft.hosts.length;
-  const landResult = (progress: Awaited<ReturnType<typeof run>>) => {
-    if (progress === null) return;
-    const done = progress.plan.hosts.every((host) =>
-      host.steps.every((step) => {
-        const record = progress.records.get(step.operationId);
-        return record?.status === "answered" && record.result.status === "applied";
-      }),
+  const enableAfterCreate = async (targets: readonly BotEnableTarget[]) => {
+    const results = await Promise.all(
+      targets.map(async (target) => ({
+        target,
+        result: await botCommand({
+          environmentId: target.environmentId,
+          input: { type: "setEnabled", id: target.botId, enabled: true },
+        }),
+      })),
     );
-    if (done) {
+    const failed = results.filter(
+      (entry) => entry.result._tag === "Failure" && !isAtomCommandInterrupted(entry.result),
+    );
+    if (failed.length > 0)
       toastManager.add(
         stackedThreadToast({
-          type: "success",
-          title: gt`Bot set up`,
-          description: correction
+          type: "error",
+          title: gt`Bot created, but not enabled everywhere`,
+          description: `${gt`Still paused on ${{ hosts: failed.map((entry) => environmentLabel(entry.target.environmentId)).join(", ") }}. Enable it from the Bot's page.`} ${failed
+            .map((entry) =>
+              entry.result._tag === "Failure" ? String(squashAtomCommandFailure(entry.result)) : "",
+            )
+            .join(" · ")}`,
+        }),
+      );
+    return failed.length === 0;
+  };
+  const landResult = async (
+    progress: Awaited<ReturnType<typeof run>>,
+    enable?: readonly BotEnableTarget[],
+  ) => {
+    if (progress === null || !planFullyApplied(progress)) return;
+    const targets = enableTargetsAfterCreate(progress, enable ?? session.enable);
+    const enabled = targets.length > 0 && (await enableAfterCreate(targets));
+    toastManager.add(
+      stackedThreadToast({
+        type: "success",
+        title: gt`Bot set up`,
+        description: enabled
+          ? progress.plan.hosts.length === 1 && targets.length === 1
+            ? gt`Bot created and enabled.`
+            : gt`Created and enabled on ${{ count: targets.length }} environments.`
+          : correction
             ? gt`The remaining steps saved.`
             : progress.plan.hosts.length === 1
               ? gt`Bot created. It starts paused.`
               : gt`Created on ${{ count: progress.plan.hosts.length }} environments. It starts paused.`,
-        }),
-      );
-      onFinished(draft.logicalBotId);
-    }
+      }),
+    );
+    onFinished(draft.logicalBotId);
   };
 
   const entry = session.planId === null ? undefined : entries.get(session.planId);
@@ -366,14 +405,22 @@ export function BotCreate({
         title={gt`Setting up “${{ name: draft.name.trim() || gt`New Bot` }}”`}
         destinations={destinations}
         environmentLabel={environmentLabel}
-        onRetry={() => void run(entry.progress.plan.planId, destinations).then(landResult)}
-        onCorrect={correctionSession ? () => onSessionChange(correctionSession) : undefined}
+        onRetry={() =>
+          void run(entry.progress.plan.planId, destinations).then((progress) =>
+            landResult(progress),
+          )
+        }
+        onCorrect={
+          correctionSession
+            ? () => onSessionChange({ ...correctionSession, enable: session.enable })
+            : undefined
+        }
         onDiscarded={onCancel}
       />
     );
   }
 
-  const send = async () => {
+  const send = async (enableWhenDone: boolean) => {
     if (!built.ok || sending) return;
     const planId = createPlanId(randomUUID());
     const request = { ...built.request, planId };
@@ -415,10 +462,19 @@ export function BotCreate({
     const replaced = session.supersedes === undefined ? undefined : entries.get(session.supersedes);
     if (replaced && !hasUnresolved(botMutationView(replaced.progress, [])))
       await store.discard(replaced.progress.plan.planId).catch(() => undefined);
-    onSessionChange({ draft: session.draft, stage: session.stage, planId });
+    // A correction keeps the original choice and every host the first setup named.
+    const enable = correction
+      ? session.enable
+      : enableWhenDone
+        ? planned.plan.hosts.map((host) => ({
+            environmentId: host.environmentId,
+            botId: host.botId,
+          }))
+        : undefined;
+    onSessionChange({ draft: session.draft, stage: session.stage, planId, enable });
     const progress = await run(planId, destinations);
     setSending(false);
-    landResult(progress);
+    await landResult(progress, enable);
   };
 
   const selected = new Set(draft.hosts.map((host) => host.environmentId));
@@ -568,12 +624,21 @@ export function BotCreate({
           >
             <T>Back to edit</T>
           </Button>
-          <Button size="xs" disabled={sending} onClick={() => void send()}>
+          {correction ? null : (
+            <Button size="xs" variant="outline" disabled={sending} onClick={() => void send(true)}>
+              {draft.hosts.length === 1
+                ? gt`Create and enable`
+                : gt`Create and enable on ${{ count: draft.hosts.length }} environments`}
+            </Button>
+          )}
+          <Button size="xs" disabled={sending} onClick={() => void send(false)}>
             {correction
-              ? gt`Send remaining steps`
+              ? session.enable
+                ? gt`Send remaining steps and enable`
+                : gt`Send remaining steps`
               : draft.hosts.length === 1
-                ? gt`Create Bot`
-                : gt`Create on ${{ count: draft.hosts.length }} environments`}
+                ? gt`Create paused`
+                : gt`Create paused on ${{ count: draft.hosts.length }} environments`}
           </Button>
         </div>
       </div>

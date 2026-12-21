@@ -235,6 +235,14 @@ export function BotRowLine(props: {
   readonly row: BotFleetRow;
   readonly environments: readonly BotFleetEnvironmentInfo[];
   readonly detail: string | null;
+  /** A quieter third line, such as when the Bot last succeeded. */
+  readonly meta?: string | null;
+  /** The row's one contextual action, beside the row so a tap on it never opens the Bot. */
+  readonly action?: { readonly label: string; readonly onPress: () => void } | null;
+  /** The detail already names the state (a waiting run), so it takes this color instead. */
+  readonly detailColor?: string;
+  /** A star beside the row that pins the Bot to the Fleet's Pinned group and the composer. */
+  readonly pin?: { readonly pinned: boolean; readonly onToggle: () => void };
   readonly onPress: () => void;
   /** A long-press menu; a tap still calls `onPress`. */
   readonly menu?: {
@@ -272,17 +280,32 @@ export function BotRowLine(props: {
           </Text>
         </View>
         <View layout={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
-          <Text fontSize={14} color={botStateColor(theme, props.row.state)}>
-            {botRowStateLabel(props.row.state, m)}
-          </Text>
-          {props.detail === null ? null : (
-            <Text fontSize={14} color={theme.secondary} numberOfLines={2} layout={{ flex: 1 }}>
-              {`· ${props.detail}`}
+          {props.detailColor !== undefined && props.detail !== null ? (
+            <Text fontSize={14} color={props.detailColor} numberOfLines={2} layout={{ flex: 1 }}>
+              {props.detail}
             </Text>
+          ) : (
+            <>
+              <Text fontSize={14} color={botStateColor(theme, props.row.state)}>
+                {botRowStateLabel(props.row.state, m)}
+              </Text>
+              {props.detail === null ? null : (
+                <Text fontSize={14} color={theme.secondary} numberOfLines={2} layout={{ flex: 1 }}>
+                  {`· ${props.detail}`}
+                </Text>
+              )}
+            </>
           )}
         </View>
+        {props.meta === undefined || props.meta === null ? null : (
+          <Text fontSize={13} color={theme.muted} numberOfLines={1}>
+            {props.meta}
+          </Text>
+        )}
       </View>
-      <Icon name="chevron.right" size={14} color={theme.chevron} />
+      {props.action === undefined || props.action === null ? (
+        <Icon name="chevron.right" size={14} color={theme.chevron} />
+      ) : null}
       {props.menu === undefined ? null : (
         <MenuOverlay
           items={props.menu.items}
@@ -293,6 +316,48 @@ export function BotRowLine(props: {
       )}
     </View>
   );
+  const line = botRowLineBody(props, content, theme);
+  const pin = props.pin;
+  if (pin === undefined) return line;
+  return (
+    <View layout={{ flexDirection: "row", alignItems: "center" }}>
+      <View layout={{ flex: 1 }}>{line}</View>
+      <Pressable
+        onPress={pin.onToggle}
+        layout={{ minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center" }}
+      >
+        <Icon
+          name={pin.pinned ? "star.fill" : "star"}
+          size={14}
+          color={pin.pinned ? theme.primaryText : theme.secondary}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
+function botRowLineBody(
+  props: Pick<Parameters<typeof BotRowLine>[0], "action" | "menu" | "onPress">,
+  content: ReactNode,
+  theme: Theme,
+) {
+  const action = props.action ?? null;
+  if (action !== null && props.menu === undefined)
+    return (
+      <View layout={{ flexDirection: "row", alignItems: "center" }}>
+        <Pressable onPress={props.onPress} layout={{ flex: 1 }}>
+          {content}
+        </Pressable>
+        <Pressable
+          onPress={action.onPress}
+          layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 4, paddingRight: 18 }}
+        >
+          <Text fontSize={15} fontWeight="medium" color={theme.primaryText}>
+            {action.label}
+          </Text>
+        </Pressable>
+      </View>
+    );
   // The menu's overlay takes the tap itself, so the row must not also be pressable.
   return props.menu === undefined ? (
     <Pressable onPress={props.onPress}>{content}</Pressable>

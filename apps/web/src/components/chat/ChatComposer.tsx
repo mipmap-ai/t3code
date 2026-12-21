@@ -1,5 +1,9 @@
 import { useContext } from "react";
-import { matchingBots } from "@t3tools/client-runtime/bot-editor";
+import {
+  deselectsBotOnBackspace,
+  matchingBots,
+  rankedBots,
+} from "@t3tools/client-runtime/bot-editor";
 import { BotComposerContext, BotControls, BotSend } from "./BotComposer";
 import { isElectron } from "~/env";
 import { copySnapshot } from "./copySnapshot";
@@ -1497,14 +1501,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const botActive = !!bots?.selected && !questionAttachmentTarget && !isEditingQueuedMessage;
   const botItems: ComposerCommandItem[] =
     bots && composerTrigger?.kind === "path" && !questionAttachmentTarget && !isEditingQueuedMessage
-      ? matchingBots(bots.choices, composerTrigger.query, true).map((c) => ({
-          type: "bot",
-          key: c.key,
-          id: "bot:" + c.key,
-          label: c.bot.name,
-          description: c.environment + " · " + c.project,
-        }))
+      ? rankedBots(matchingBots(bots.choices, composerTrigger.query, true), bots.recent).map(
+          (c) => ({
+            type: "bot",
+            key: c.key,
+            id: "bot:" + c.key,
+            label: c.bot.name,
+            description: c.environment + " · " + c.project,
+            environmentId: c.environmentId,
+            bot: c.bot,
+            remote: c.remote,
+          }),
+        )
       : [];
+  // The Bot picker lives outside this component; a pick there hands the caret back here.
+  useImperativeHandle(bots?.focusComposer, () => () => composerEditorRef.current?.focusAtEnd(), []);
   const composerMenuItems = botItems.length ? [...botItems, ...regularItems] : regularItems;
   const composerMenuOpen = Boolean(composerTrigger);
   const composerMenuSearchKey = composerTrigger
@@ -3125,6 +3136,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
 
   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem?: boolean) => {
+    if (
+      botActive &&
+      !event.isComposing &&
+      deselectsBotOnBackspace({ key, text: promptRef.current, selected: true })
+    ) {
+      bots?.select();
+      return true;
+    }
     if (key === "Escape" && composerSendHeld && !event.isComposing) {
       cancelHeldSend();
       return true;

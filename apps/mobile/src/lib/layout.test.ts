@@ -6,6 +6,8 @@ import {
   deriveLayout,
   deriveThreadContentMaxWidth,
   deriveWorkspacePaneLayout,
+  INSPECTOR_MIN_MAIN_WIDTH,
+  NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH,
   nativeInspectorColumnWidth,
 } from "./layout";
 
@@ -103,6 +105,41 @@ describe("deriveWorkspacePaneLayout", () => {
       }
     },
   );
+});
+
+describe("narrow inspector panes", () => {
+  it("fit beside the chat on an unfolded Fold, where Files stays a sheet", () => {
+    // Android Fold unfolded: 704dp window, minus the 72dp navigation rail. No native metrics.
+    const layout = deriveLayout({ width: 704, height: 932 });
+    const viewportWidth = 704 - 72;
+    expect(layout.variant).toBe("medium");
+    const pane = (auxiliaryPaneMinViewportWidth?: number) =>
+      deriveWorkspacePaneLayout({
+        layout,
+        viewportWidth,
+        primarySidebarPreferredVisible: true,
+        auxiliaryPanePreferredVisible: true,
+        auxiliaryPaneMinViewportWidth,
+      });
+    expect(pane().auxiliaryPaneVisible).toBe(false);
+    const narrow = pane(NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH);
+    expect(narrow.auxiliaryPaneVisible).toBe(true);
+    // The sidebar floats over a medium window, so the chat keeps its reading width: two panes.
+    expect(viewportWidth - (narrow.auxiliaryPaneWidth ?? 0)).toBeGreaterThanOrEqual(
+      INSPECTOR_MIN_MAIN_WIDTH,
+    );
+    // Folded, there is no room: callers keep the phone's full-page editor.
+    const folded = deriveLayout({ width: 412, height: 915 });
+    expect(
+      deriveWorkspacePaneLayout({
+        layout: folded,
+        viewportWidth: 412,
+        primarySidebarPreferredVisible: true,
+        auxiliaryPanePreferredVisible: true,
+        auxiliaryPaneMinViewportWidth: NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH,
+      }).auxiliaryPaneVisible,
+    ).toBe(false);
+  });
 });
 
 describe("deriveThreadContentMaxWidth", () => {

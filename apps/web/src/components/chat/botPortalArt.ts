@@ -28,6 +28,7 @@ import capybaraIdlestill from "@t3tools/client-runtime/bot-art/capybara-idle-sti
 import heronIdlestill from "@t3tools/client-runtime/bot-art/heron-idle-still.webp";
 import capybaraWorkstill from "@t3tools/client-runtime/bot-art/capybara-work-still.webp";
 import heronWorkstill from "@t3tools/client-runtime/bot-art/heron-work-still.webp";
+import snow from "@t3tools/client-runtime/bot-art/snow.webp";
 import room from "@t3tools/client-runtime/bot-art/room.webp";
 import rays from "@t3tools/client-runtime/bot-art/rays.png";
 export const portalArt = {
@@ -71,6 +72,7 @@ export const portalArt = {
     idleStill: heronIdlestill,
     workStill: heronWorkstill,
   },
+  snow,
   room: room,
   rays: rays,
 };

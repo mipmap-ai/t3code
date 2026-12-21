@@ -45,6 +45,7 @@ import {
   MOBILE_DEFAULT_STORED_LAYOUT,
   type SidebarRowLayout,
 } from "@t3tools/client-runtime/thread-row-layout";
+import { botThreadDisplay } from "@t3tools/client-runtime/bot-editor";
 import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
@@ -1001,7 +1002,7 @@ function defaultThreadCard(
             card.fade || thread.titleRegeneration != null ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE
           }
         >
-          {thread.title.startsWith("◇ ") ? thread.title.slice(2) : thread.title}
+          {botThreadDisplay(thread.title, undefined)?.text ?? thread.title}
         </Text>
         <View layout={STATUS_CLUSTER_LAYOUT}>
           {props.hasQueuedMessages ? (
@@ -1564,7 +1565,7 @@ function ThreadListRowView(props: ThreadRowData) {
             iosRenderer="core-text"
             style={regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE}
           >
-            {thread.title.startsWith("◇ ") ? thread.title.slice(2) : thread.title}
+            {botThreadDisplay(thread.title, undefined)?.text ?? thread.title}
           </Text>
           {context.searchMatch === undefined ? null : (
             <SearchMatchExcerpt

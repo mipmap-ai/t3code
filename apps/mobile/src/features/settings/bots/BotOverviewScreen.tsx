@@ -9,19 +9,32 @@ import type {
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
 import {
+  botRunLiveState,
+  botRunShellOf,
+  botRunThreadsKey,
+  botWaitingRunTarget,
+  type BotWaitingRunTarget,
+} from "@t3tools/client-runtime/bot-run-live";
+import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   resolveEnvironmentMachineKind,
   type BotCommand,
+  type BotRun,
   type EnvironmentId,
   type ScheduledTask,
 } from "@t3tools/contracts";
-import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useIsFocused,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Platform, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -35,6 +48,12 @@ import { SegmentedControl } from "../../../components/ui/SegmentedControl";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useNowMinuteMs } from "../../../lib/clock";
 import { relativeTime } from "../../../lib/time";
+import {
+  botFleetCatalogsAtom,
+  botRunShellsAtom,
+  refreshBotFleet,
+  useBotThreadPrefetch,
+} from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
@@ -64,9 +83,14 @@ import { BotMark, BotStatusLabel, useBotPalette, type BotPalette } from "./BotFl
 import { useOpenBotConfigure } from "./botConfigureSession";
 import { useBotEditorLaunch, type BotEditorHost } from "./useBotEditorLaunch";
 import { useBotRemoval } from "./useBotRemoval";
+import { useOpenBotRunThread } from "./useOpenBotRunThread";
 import { useBotFleet } from "./useBotFleet";
 
-export type SettingsBotOverviewParams = { readonly logicalBotId: string };
+export type SettingsBotOverviewParams = {
+  readonly logicalBotId: string;
+  /** Opened from a Fleet Retry: Run once starts open, and the user still sends the run. */
+  readonly runOnce?: boolean;
+};
 
 type OverviewRoutes = {
   SettingsBotHistory: { readonly environmentId: string; readonly botId: string };
@@ -110,7 +134,14 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
           </SettingsSection>
         ) : (
           <>
-            <HealthCard fleet={fleet} bot={bot} name={name} palette={palette} loading={loading} />
+            <HealthCard
+              fleet={fleet}
+              bot={bot}
+              name={name}
+              palette={palette}
+              loading={loading}
+              initialRunOpen={props.route.params.runOnce === true}
+            />
             <ReliabilitySection fleet={fleet} bot={bot} palette={palette} now={now} />
             {bot.installations.map((installation) => (
               <InstallationSection
@@ -145,15 +176,100 @@ export function BotOverviewScreen(props: StaticScreenProps<SettingsBotOverviewPa
 
 type Fleet = ReturnType<typeof useBotFleet>;
 
+/**
+ * The run a Bot waits on. A host that names its one waiting run is used as is; otherwise (older
+ * hosts, several waiting) reads one history page from each waiting host, once per set of hosts,
+ * and picks the newest run whose live thread is waiting.
+ */
+function useWaitingBotRun(bot: LogicalBotHealth): {
+  readonly waiting: BotWaitingRunTarget | undefined;
+  readonly resolving: boolean;
+} {
+  const named = botWaitingRunTarget(bot);
+  const awaiting =
+    named === null ? bot.installations.filter((entry) => entry.runs.awaitingInput > 0) : [];
+  const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
+  const hostsKey = JSON.stringify(awaiting.map((entry) => [entry.environmentId, entry.botId]));
+  const [read, setRead] = useState<{
+    readonly key: string;
+    readonly runs: readonly { readonly environmentId: EnvironmentId; readonly run: BotRun }[];
+  } | null>(null);
+  const runs = read?.key === hostsKey ? read.runs : [];
+  const shells = useAtomValue(
+    botRunShellsAtom(
+      botRunThreadsKey(
+        runs.map((entry) => ({ environmentId: entry.environmentId, threadId: entry.run.threadId })),
+      ),
+    ),
+  );
+  const resolving = awaiting.length > 0 && read?.key !== hostsKey;
+  const load = async (key: string) => {
+    const pages = await Promise.all(
+      awaiting.map(async (entry) => {
+        const result = await command({
+          environmentId: entry.environmentId,
+          input: { type: "history", id: entry.botId, offset: 0 },
+        });
+        return result._tag === "Success"
+          ? result.value.runs.map((run) => ({ environmentId: entry.environmentId, run }))
+          : [];
+      }),
+    );
+    const merged = pages.flat().sort((a, b) => b.run.requestedAt.localeCompare(a.run.requestedAt));
+    setRead({ key, runs: merged });
+  };
+  const requested = useRef<string | null>(null);
+  useFocusEffect(() => {
+    if (!resolving || requested.current === hostsKey) return;
+    requested.current = hostsKey;
+    void load(hostsKey);
+  });
+  const waiting = runs
+    .map((entry) => ({
+      ...entry,
+      state: botRunLiveState(
+        entry.run,
+        botRunShellOf(shells, { ...entry, threadId: entry.run.threadId }),
+      ),
+    }))
+    .find((entry) => entry.state.phase === "needs_input");
+  if (named !== null) return { waiting: named, resolving: false };
+  return {
+    waiting: waiting && {
+      environmentId: waiting.environmentId,
+      threadId: waiting.run.threadId,
+      messageId: waiting.run.messageId,
+      request: waiting.state.request ?? "approval",
+    },
+    resolving,
+  };
+}
+
+/** A trigger's bound thread is the Bot's ongoing conversation. */
+function useBotConversation(bot: LogicalBotHealth) {
+  const catalogs = useAtomValue(
+    botFleetCatalogsAtom(
+      [...new Set(bot.installations.map((entry) => entry.environmentId))].sort().join(","),
+    ),
+  );
+  for (const installation of bot.installations)
+    for (const task of catalogs.get(installation.environmentId)?.tasks ?? [])
+      if (task.botId === installation.botId && task.threadId !== null)
+        return { environmentId: installation.environmentId, threadId: task.threadId };
+  return null;
+}
+
 function HealthCard(props: {
   readonly fleet: Fleet;
   readonly bot: LogicalBotHealth;
   readonly name: string;
   readonly palette: BotPalette;
   readonly loading: ReadonlySet<EnvironmentId>;
+  readonly initialRunOpen: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
+  const navigation = useNavigation<NativeStackNavigationProp<OverviewRoutes>>();
   const { fleet, bot } = props;
   const status = botDisplayStatus(bot, props.loading);
   const issue = primaryIssue(bot, props.loading);
@@ -162,17 +278,30 @@ function HealthCard(props: {
   );
   const [expanded, setExpanded] = useState(false);
   const running = bot.installations.find((entry) => entry.runs.active > 0);
-  const activity = running
-    ? gt`Running on ${{ host: fleet.hostLabel(running.environmentId) }}`
-    : bot.paused
-      ? gt`Paused`
-      : gt`Idle`;
+  // A run asked for but not yet started is still activity; it used to read as Idle.
+  const starting = bot.installations.find((entry) => entry.runs.queued > 0);
+  const awaiting = bot.installations.find((entry) => entry.runs.awaitingInput > 0);
+  const { waiting, resolving } = useWaitingBotRun(bot);
+  const conversation = useBotConversation(bot);
+  useBotThreadPrefetch([...(waiting ? [waiting] : []), ...(conversation ? [conversation] : [])]);
+  const openRunThread = useOpenBotRunThread();
+  const activity = awaiting
+    ? waiting?.request === "input"
+      ? `${gt`Waiting for input`} · ${fleet.hostLabel(awaiting.environmentId)}`
+      : gt`Waiting for approval on ${{ host: fleet.hostLabel(awaiting.environmentId) }}`
+    : running
+      ? gt`Running on ${{ host: fleet.hostLabel(running.environmentId) }}`
+      : starting
+        ? gt`Starting on ${{ host: fleet.hostLabel(starting.environmentId) }}`
+        : bot.paused
+          ? gt`Paused`
+          : gt`Idle`;
   const runnable = botRunTargets(bot.installations, {
     connected: fleet.hostConnected,
     outdated: fleet.hostOutdated,
     canCommand: fleet.canCommandBots,
   });
-  const [runOpen, setRunOpen] = useState(false);
+  const [runOpen, setRunOpen] = useState(props.initialRunOpen);
   const openConfigure = useOpenBotConfigure();
   const removal = useBotRemoval();
   const removeEverywhere = () => {
@@ -215,7 +344,7 @@ function HealthCard(props: {
               {props.name}
             </Text>
             <View className="flex-row flex-wrap items-center gap-x-1.5">
-              {running || status !== "paused" ? (
+              {running || starting || status !== "paused" ? (
                 <Text textRole="footnote" className="text-foreground-muted">
                   {activity} ·
                 </Text>
@@ -224,6 +353,11 @@ function HealthCard(props: {
             </View>
           </View>
         </View>
+        {bot.paused ? (
+          <Text textRole="footnote" className="text-foreground-muted">
+            {gt`The Bot is paused, so its triggers start no runs, even triggers that are on. Run once still works.`}
+          </Text>
+        ) : null}
         {issue ? (
           <RowPressable
             accessibilityRole="button"
@@ -267,8 +401,31 @@ function HealthCard(props: {
             {gt`Blocked means a scheduled job cannot run anywhere. Degraded means a recent failure or reduced capacity. Unknown means a host has not reported enough to tell.`}
           </Text>
         ) : null}
-        {(runnable.length > 0 && !runOpen) || bot.installations.length > 1 ? (
+        {awaiting || (runnable.length > 0 && !runOpen) || bot.installations.length > 1 ? (
           <View className="flex-row flex-wrap gap-2">
+            {waiting ? (
+              <Button
+                tone="secondary"
+                size="compact"
+                icon={waiting.request === "input" ? "questionmark.bubble" : "checkmark.circle"}
+                label={waiting.request === "input" ? gt`Open request` : gt`Open approval`}
+                onPress={() => openRunThread(waiting)}
+              />
+            ) : awaiting && !resolving ? (
+              // History could not name the run (older page, no access); the host's history can.
+              <Button
+                tone="secondary"
+                size="compact"
+                icon="clock"
+                label={gt`Find the waiting run`}
+                onPress={() =>
+                  navigation.navigate("SettingsBotHistory", {
+                    environmentId: awaiting.environmentId,
+                    botId: awaiting.botId,
+                  })
+                }
+              />
+            ) : null}
             {runnable.length > 0 && !runOpen ? (
               <Button
                 tone="secondary"
@@ -347,6 +504,7 @@ function RunOnce(props: {
       return;
     }
     setAssignment("");
+    refreshBotFleet([target.environmentId]);
     props.onDone();
   };
   const choosing = props.installations.length > 1 || target === undefined;
@@ -508,7 +666,8 @@ function triggerDetail(
   gt: ReturnType<typeof useGT>,
   m: ReturnType<typeof useMessages>,
 ) {
-  if (!task.enabled || !botEnabled) return gt`Paused`;
+  if (!task.enabled) return gt`Trigger off`;
+  if (!botEnabled) return gt`Trigger on · waits until the Bot is enabled`;
   if (task.schedule.type === "webhook") return gt`When a request arrives`;
   if (task.schedule.type === "event") return gt`When an event happens`;
   if (task.nextRunAt !== null) return formatNextScheduledTaskRun(task.nextRunAt, now, m);

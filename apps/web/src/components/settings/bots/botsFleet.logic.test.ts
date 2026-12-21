@@ -7,6 +7,7 @@ import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  attentionBots,
   botRunPinOnOpen,
   botsEnvironmentsSettled,
   botsHostLink,
@@ -25,6 +26,7 @@ import {
   settledCount,
   summarizeRuns,
   upcomingRuns,
+  type BotStatus,
   type BotsHost,
   type BotsHostCatalog,
 } from "./botsFleet.logic";
@@ -338,6 +340,29 @@ describe("Run once target", () => {
     // Nothing typed, so nothing can be misrouted: opening again starts from a runnable host.
     expect(botRunPinOnOpen(withoutB, pinB, "  ")).toEqual({ environmentId: hostA, botId: "1" });
     expect(botRunPinOnOpen([], null, "")).toBeNull();
+  });
+});
+
+describe("attentionBots", () => {
+  const row = (name: string, status: BotStatus, awaitingInput = 0) => ({
+    name,
+    status,
+    health: { runs: { awaitingInput } },
+  });
+
+  it("puts a run waiting for approval first, even on a healthy Bot, and drops it once answered", () => {
+    const rows = [
+      row("Degraded", "degraded"),
+      row("Healthy", "healthy"),
+      row("Studio Mac", "healthy", 1),
+      row("Blocked", "blocked"),
+    ];
+    expect(attentionBots(rows).map((entry) => entry.name)).toEqual([
+      "Studio Mac",
+      "Blocked",
+      "Degraded",
+    ]);
+    expect(attentionBots([row("Studio Mac", "healthy", 0)]).map((entry) => entry.name)).toEqual([]);
   });
 });
 

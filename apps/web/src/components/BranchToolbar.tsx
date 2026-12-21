@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { BotComposerContext, BotPicker, BotLock } from "./chat/BotComposer";
+import { BotChip, BotComposerContext, BotPicker, BotLock } from "./chat/BotComposer";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
@@ -785,23 +785,13 @@ export const BranchToolbar = memo(function BranchToolbar({
   const bot = useContext(BotComposerContext)?.selected;
   const translate = useGT();
   if (bot && layout === "panel") {
-    return panelSection === "branch" ? (
-      <BotLock label={translate`Current branch`} />
-    ) : (
-      <BotLock
-        label={bot.environment + " · " + (bot.project ?? translate`Bot or project unavailable`)}
-      />
-    );
+    return panelSection === "branch" ? <BotLock label={translate`Current branch`} /> : <BotChip />;
   }
+  // The chip beside the composer names the host, model and permissions; only the Bot choice stays here.
   if (bot)
     return (
       <ComposerSurface.ContextStrip className="gap-2 text-xs text-muted-foreground">
-        <BotLock
-          label={bot.environment + " · " + (bot.project ?? translate`Bot or project unavailable`)}
-        />
-        <BotLock label={translate`Local`} />
         <BotPicker />
-        <BotLock label={translate`Current branch`} />
       </ComposerSurface.ContextStrip>
     );
 

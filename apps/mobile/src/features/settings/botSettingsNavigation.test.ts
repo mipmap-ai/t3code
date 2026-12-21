@@ -21,8 +21,10 @@ import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   botSettingsStatusNotice,
+  botTargetEditorNavigation,
   buildBotEditEditorState,
   isBotSettingsTargetSettled,
+  openBotEditorFromChat,
   parseBotSettingsTarget,
   resolveBotSettingsTarget,
   shouldOpenBotSettingsTarget,
@@ -510,5 +512,35 @@ describe("native bot settings navigation", () => {
         isFocused: true,
       }),
     ).toBe(false);
+  });
+
+  it("opens Edit Bot from a chat above that chat, so Back and Save return to it", () => {
+    const actions: unknown[] = [];
+    const environmentId = EnvironmentId.make("env-chat");
+    openBotEditorFromChat(
+      { dispatch: (action) => actions.push(action) },
+      {
+        environmentId,
+        botId: "bot-snow",
+      },
+    );
+    expect(actions).toStrictEqual([
+      {
+        type: "PUSH",
+        payload: {
+          name: "SettingsBots",
+          params: {
+            environmentId,
+            botId: "bot-snow",
+            requestId: expect.stringMatching(/^bot-settings:\d+$/u),
+            origin: "chat",
+          },
+        },
+      },
+    ]);
+    const params = (actions[0] as { payload: { params: { origin?: "chat" } } }).payload.params;
+    expect(botTargetEditorNavigation(params)).toBe("replace");
+    expect(botTargetEditorNavigation({ environmentId, botId: "bot-snow" })).toBe("navigate");
+    expect(botTargetEditorNavigation(undefined)).toBe("navigate");
   });
 });

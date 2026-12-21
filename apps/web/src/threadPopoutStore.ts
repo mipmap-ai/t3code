@@ -359,3 +359,8 @@ export function closeThreadPopout(threadRef: ScopedThreadRef): void {
   popout.stopMirroringStyles();
   popout.window.close();
 }
+
+// Dev only. Toast and sidebar import this module, so without this boundary Vite would follow the
+// lazy ChatView import upward on every edit under ChatView and hot-load fresh copies of their
+// contexts beside the mounted providers ("must be used within a SidebarProvider").
+import.meta.hot?.accept("./components/ChatView", () => {});

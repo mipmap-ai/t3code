@@ -5,6 +5,7 @@ import type {
   BotFleetCoverageGap,
   BotFleetResult,
   BotFleetRunEvidence,
+  BotFleetWaitingRun,
   BotFleetWindow,
   EnvironmentId,
   ScheduledTask,
@@ -64,6 +65,8 @@ export interface BotRunStats extends BotFleetCounts {
   readonly total: number;
   readonly active: number;
   readonly queued: number;
+  /** Active runs held by a pending approval or question. */
+  readonly awaitingInput: number;
   /** Sparse; `index` points into the Fleet timeline's `bucketStarts`. */
   readonly buckets: readonly BotFleetBucket[];
   /** Sorted; empty exactly when `complete`. */
@@ -107,6 +110,11 @@ export interface BotInstallationHealth {
   readonly paused: boolean;
   readonly issues: readonly BotHealthIssue[];
   readonly runs: BotRunStats;
+  /**
+   * The runs `runs.awaitingInput` counts, named by the host. Null when the host does not name them
+   * (older hosts) or names fewer than it counts, so a client never guesses which run waits.
+   */
+  readonly waitingRuns: readonly BotFleetWaitingRun[] | null;
   /** Null unless the host is live and its Fleet read reports this Bot. */
   readonly evidence: BotEvidence | null;
   /** The Fleet read saw another revision than the live catalog; a fresh read is due. */
@@ -272,6 +280,7 @@ const emptyCounts = (): MutableCounts => ({
 interface StatsPart extends BotFleetCounts {
   readonly active: number;
   readonly queued: number;
+  readonly awaitingInput: number;
   readonly buckets: readonly BotFleetBucket[];
   readonly gaps: readonly BotCoverageGap[];
 }
@@ -281,9 +290,11 @@ function combine(parts: readonly StatsPart[], extraGaps: readonly BotCoverageGap
   const buckets = new Map<number, MutableCounts>();
   let active = 0;
   let queued = 0;
+  let awaitingInput = 0;
   for (const part of parts) {
     active += part.active;
     queued += part.queued;
+    awaitingInput += part.awaitingInput;
     for (const key of COUNT_KEYS) totals[key] += part[key];
     for (const bucket of part.buckets) {
       const into = buckets.get(bucket.index) ?? emptyCounts();
@@ -299,6 +310,7 @@ function combine(parts: readonly StatsPart[], extraGaps: readonly BotCoverageGap
     total: decided + totals.neverStarted + totals.interrupted + totals.cancelled,
     active,
     queued,
+    awaitingInput,
     buckets: [...buckets.entries()]
       .sort(([left], [right]) => left - right)
       .map(([index, counts]) => ({ index, ...counts })),
@@ -505,10 +517,18 @@ function evaluateLogicalBot(
           ...row.totals,
           active: row.active,
           queued: row.queued,
+          awaitingInput: Math.min(row.awaitingInput ?? 0, row.active),
           buckets: counts.aligned ? row.buckets : [],
           gaps: counts.gaps,
         }
-      : { ...emptyCounts(), active: 0, queued: 0, buckets: [], gaps: at.unreported };
+      : {
+          ...emptyCounts(),
+          active: 0,
+          queued: 0,
+          awaitingInput: 0,
+          buckets: [],
+          gaps: at.unreported,
+        };
     parts.set(at, part);
     return {
       environmentId: installation.environmentId,
@@ -520,6 +540,12 @@ function evaluateLogicalBot(
       paused: !installation.bot.enabled,
       issues: own,
       runs: combine([part]),
+      waitingRuns:
+        part.awaitingInput === 0
+          ? []
+          : row?.waitingRuns !== undefined && row.waitingRuns.length === part.awaitingInput
+            ? row.waitingRuns
+            : null,
       evidence: reported
         ? {
             latest: row.latest,

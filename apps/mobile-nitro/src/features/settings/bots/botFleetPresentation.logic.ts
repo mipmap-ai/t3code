@@ -227,15 +227,17 @@ export function countBotRowStates(
   return counts;
 }
 
-/** Blocked first, then degraded: the rows a person can act on. */
+/** A run waiting on the user first, then blocked, then degraded: the rows a person can act on. */
 export function botsNeedingAttention(
   rows: readonly BotFleetRow[],
   filter: BotRowState | null,
 ): readonly BotFleetRow[] {
   if (filter !== null) return rows.filter((row) => row.state === filter);
+  const waiting = (row: BotFleetRow) => row.health.runs.awaitingInput > 0;
   return [
-    ...rows.filter((row) => row.state === "blocked"),
-    ...rows.filter((row) => row.state === "degraded"),
+    ...rows.filter(waiting),
+    ...rows.filter((row) => !waiting(row) && row.state === "blocked"),
+    ...rows.filter((row) => !waiting(row) && row.state === "degraded"),
   ];
 }
 

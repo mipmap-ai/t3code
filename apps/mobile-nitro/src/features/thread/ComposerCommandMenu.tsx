@@ -64,7 +64,8 @@ import {
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg } from "gt-i18n";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
+import { mentionSections, type MentionSectionKind } from "@t3tools/client-runtime/bot-editor";
 import { Platform } from "nitro-ui-core";
 import { LiquidGlassView } from "nitro-ui-glass";
 import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
@@ -617,6 +618,28 @@ function groupLabel(
   }
 }
 
+type MenuLeading = { readonly label: string; readonly content: ReactNode };
+
+const MENTION_SECTION_LABELS: Record<MentionSectionKind, string> = {
+  threads: msg("Threads"),
+  files: msg("Files"),
+  other: msg("Mentions"),
+};
+
+function SectionLabel(props: { readonly label: string }) {
+  const theme = useTheme();
+  return (
+    <Text
+      fontSize={11}
+      fontWeight="bold"
+      color={theme.muted}
+      layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 4 }}
+    >
+      {props.label.toLocaleUpperCase()}
+    </Text>
+  );
+}
+
 function Row(props: {
   readonly item: CommandItem;
   readonly slashSkill: boolean;
@@ -701,6 +724,7 @@ function MenuPopover(props: {
   readonly projectId: ProjectId | null;
   readonly repository: string | null;
   readonly onEdit: ComposerMenuEdit;
+  readonly leading: MenuLeading | undefined;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -837,8 +861,8 @@ function MenuPopover(props: {
         : pullRequestSearch.pending
           ? m(msg("Loading…"))
           : m(msg("No matching pull requests."));
-  if (items.length === 0 && pullRequestNotice === null) return null;
-  const label = groupLabel(trigger.kind, items, m)?.toLocaleUpperCase() ?? null;
+  if (items.length === 0 && pullRequestNotice === null && !props.leading) return null;
+  const label = groupLabel(trigger.kind, items, m);
   // Mentions put their chip in the text and the record it names in the draft's context.
   const attach = (record: ComposerContextRecord) => {
     if (!addComposerDraftRecord(props.draftKey, record)) {
@@ -902,17 +926,25 @@ function MenuPopover(props: {
           layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
         />
       )}
-      {label === null ? null : (
-        <Text
-          fontSize={11}
-          fontWeight="bold"
-          color={theme.muted}
-          layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 10, paddingBottom: 4 }}
-        >
-          {label}
-        </Text>
+      {props.leading ? (
+        <ScrollView layout={{ flex: undefined, maxHeight: MAX_LIST_HEIGHT }}>
+          <ScrollViewContent>
+            <SectionLabel label={props.leading.label} />
+            {props.leading.content}
+            {mentionSections(items).map((section) => (
+              <View key={section.kind}>
+                <SectionLabel label={m(MENTION_SECTION_LABELS[section.kind])} />
+                {section.items.map((item) => (
+                  <Row key={item.id} item={item} slashSkill={false} onPress={() => select(item)} />
+                ))}
+              </View>
+            ))}
+          </ScrollViewContent>
+        </ScrollView>
+      ) : label === null ? null : (
+        <SectionLabel label={label} />
       )}
-      {pullRequestNotice === null ? (
+      {props.leading ? null : pullRequestNotice === null ? (
         <ScrollView layout={{ flex: undefined, maxHeight: MAX_LIST_HEIGHT }}>
           <ScrollViewContent>
             {items.map((item, index) => (
@@ -976,6 +1008,8 @@ export const ComposerCommandMenu = memo(
     readonly hasThread: boolean;
     /** Must keep its identity across renders. */
     readonly onEdit: ComposerMenuEdit;
+    /** Matching Bots, listed first in the same scroll; the results below get one heading per kind. */
+    readonly leading?: MenuLeading | undefined;
   }) {
     const picks = useThreadPicks(props.threadRef);
     const local = useComposerLocalCommands(props.threadRef, props.hasThread);
@@ -1005,6 +1039,7 @@ export const ComposerCommandMenu = memo(
         projectId={picks.config && project ? project.id : null}
         repository={project?.repositoryIdentity?.displayName ?? null}
         onEdit={props.onEdit}
+        leading={props.leading}
       />
     );
   },
@@ -1012,6 +1047,7 @@ export const ComposerCommandMenu = memo(
     previous.trigger === next.trigger &&
     previous.hasThread === next.hasThread &&
     previous.onEdit === next.onEdit &&
+    previous.leading === next.leading &&
     previous.draftKey === next.draftKey &&
     previous.threadRef.environmentId === next.threadRef.environmentId &&
     previous.threadRef.threadId === next.threadRef.threadId,

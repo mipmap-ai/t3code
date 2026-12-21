@@ -1,17 +1,30 @@
+import {
+  animationPreview,
+  avatarRender,
+  runAvatarUndo,
+  subscribeAvatarRenders,
+} from "@t3tools/client-runtime/avatar-distribution";
+import type { BotChoice } from "@t3tools/client-runtime/bot-editor";
 import { useNavigate } from "@tanstack/react-router";
-import { useSyncExternalStore, useState } from "react";
+import { useEffect, useSyncExternalStore, useState } from "react";
 import { useMessages, useGT } from "gt-react";
 import {
   avatarAsset,
   avatarCharacter,
+  avatarScenery,
   generatedAvatarFile,
   portalLabels,
   portalClip,
+  portalStatusDetail,
+  portalStatusLabels,
   type PortalActivity,
+  type PortalStatus,
 } from "@t3tools/client-runtime/bot-portal";
 import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
 import { useAssetUrlState } from "~/assets/assetUrls";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
+import { serverEnvironment } from "~/state/server";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { portalArt } from "./botPortalArt";
 import "./botPortal.css";
 
@@ -65,40 +78,99 @@ function useGeneratedActor(
   return still._tag === "Success" ? still.url : null;
 }
 
+type PortalBot = Pick<
+  UltraBot,
+  "id" | "name" | "avatarDescription" | "avatar" | "avatarDraft" | "previousAvatar"
+>;
+
+/** Carries out a chat request to undo this Bot's avatar on the other hosts this app reaches. */
+function useAvatarUndo(
+  environmentId: EnvironmentId | null,
+  bot: PortalBot,
+  choices: readonly BotChoice[],
+) {
+  const command = useAtomCommand(serverEnvironment.botCommand, { reportFailure: false });
+  const request = bot.previousAvatar?.undo;
+  const pending = request && !request.results ? request.id : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the request lives on the host; this sends RPCs to the hosts it names.
+  useEffect(() => {
+    if (pending && environmentId) void runAvatarUndo({ command }, { environmentId, bot }, choices);
+  }, [pending, environmentId, bot, choices, command]);
+}
+
 export function BotPortal({
   environmentId,
   bot,
   activity,
+  status,
+  choices = [],
+  onOpenSettings,
 }: {
   environmentId: EnvironmentId | null;
-  bot: Pick<UltraBot, "id" | "name" | "avatarDescription" | "avatar">;
+  bot: PortalBot;
   activity: PortalActivity;
+  status: PortalStatus;
+  choices?: readonly BotChoice[];
+  /** Opens the settings beside the chat; false sends the click on to the Bots settings page. */
+  onOpenSettings?: (() => boolean) | undefined;
 }) {
+  useAvatarUndo(environmentId, bot, choices);
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const foreground = useSyncExternalStore(subscribeVisibility, visible, () => false);
+  const saving = useSyncExternalStore(subscribeAvatarRenders, () =>
+    avatarRender(environmentId, bot.id),
+  );
+  const animating = animationPreview(bot);
+  const avatar = saving?.avatar ?? animating ?? bot.avatar;
+  const assetHost = saving?.avatar ? saving.environmentId : environmentId;
+  const avatarLabel = saving ? gt`Saving avatar…` : animating ? gt`Animating avatar…` : null;
+  const detail = portalStatusDetail(status, activity);
+  const label =
+    avatarLabel && (status === "idle" || status === "answering" || status === "job")
+      ? avatarLabel
+      : status === "idle"
+        ? null
+        : messages(portalStatusLabels[status]) +
+          (detail ? " · " + messages(portalLabels[detail]) : "");
   const pose = portalClip(activity);
   const animate = foreground && !reduced;
-  const generated = useGeneratedActor(environmentId, bot.avatar, pose, animate);
+  const generated = useGeneratedActor(assetHost, avatar, pose, animate);
+  const background = useAssetUrlState(
+    assetHost,
+    avatar?.background ? avatarAsset(avatar.background) : null,
+  );
   const art = portalArt[avatarCharacter(bot.avatarDescription, bot.name)];
   const stock = animate ? art[pose] : pose === "work" ? art.workStill : art.idleStill;
   const src = generated === undefined ? stock : generated;
   return (
-    <div data-bot-portal="" data-pose={pose} data-paused={!foreground || reduced}>
+    <div
+      data-bot-portal=""
+      data-pose={pose}
+      data-status={status}
+      data-paused={!foreground || reduced}
+    >
       <img data-bot-rays="" alt="" src={portalArt.rays} />
       <button
         type="button"
         aria-label={gt`Configure ${{ name: bot.name }}`}
         disabled={environmentId === null}
         onClick={() => {
-          if (environmentId === null) return;
+          if (environmentId === null || onOpenSettings?.()) return;
           void navigate({ to: "/settings/bots", search: { environmentId, botId: bot.id } });
         }}
       >
         <span data-bot-lens="">
-          <img alt="" src={portalArt.room} />
+          <img
+            alt=""
+            src={
+              background._tag === "Success"
+                ? background.url
+                : portalArt[avatarScenery(avatar?.description)]
+            }
+          />
           {src && (
             <PortalActor
               src={src}
@@ -108,7 +180,12 @@ export function BotPortal({
         </span>
         <strong>{bot.name}</strong>
       </button>
-      {activity !== "idle" && <span role="status">{messages(portalLabels[activity])}</span>}
+      {label && (
+        <span role="status">
+          <i aria-hidden="true" />
+          <span>{label}</span>
+        </span>
+      )}
     </div>
   );
 }

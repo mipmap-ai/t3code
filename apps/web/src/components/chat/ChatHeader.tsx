@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  parseBotThreadTitle,
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
@@ -287,6 +288,9 @@ export const ChatHeader = memo(function ChatHeader({
   ) : null;
   const threadTagsEnabled = useFeatureEnabled("threadTags");
   const turnBookmarksEnabled = useFeatureEnabled("turnBookmarks");
+  // The Bot badge beside the title carries the Bot's identity.
+  const botTitle = isServerThread ? parseBotThreadTitle(activeThreadTitle) : undefined;
+  const displayTitle = botTitle ? (botTitle.topic ?? botTitle.botName) : activeThreadTitle;
   return (
     <div
       ref={breadcrumbContainerRef}
@@ -412,7 +416,7 @@ export const ChatHeader = memo(function ChatHeader({
               label={activeThreadTitle}
             >
               <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+                <WorkspaceBreadcrumbText>{displayTitle}</WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden

@@ -1,5 +1,15 @@
 import type { BotFleetTimeline } from "@t3tools/client-runtime/bot-fleet-health";
-import { botRunLabels } from "@t3tools/client-runtime/bot-editor";
+import {
+  botActivity,
+  botRunKey,
+  botRunLiveState,
+  botRunStatusLabel,
+  botRunShellOf,
+  botRunsSettled,
+  botWaitingRunTarget,
+  isBotRunProblem,
+  type BotRunLiveState,
+} from "@t3tools/client-runtime/bot-run-live";
 import type { BotMutationDestination } from "@t3tools/client-runtime/bot-mutations";
 import {
   isAtomCommandInterrupted,
@@ -14,9 +24,10 @@ import type {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronRightIcon, PlayIcon, PlusIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { cn } from "../../../lib/utils";
+import { useBotRunShells, useBotThreadPrefetch } from "../../../state/botFleet";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { EnvironmentMachineIcon } from "../../EnvironmentMachineIcon";
@@ -25,7 +36,8 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../../ui/textarea";
 import { stackedThreadToast, toastManager } from "../../ui/toast";
 import { ScheduledTaskThreadLink } from "../BotDirectory";
-import { ScheduledRelativeLabel } from "../ScheduledRelativeLabel";
+import { useNowMinute } from "../../../hooks/useNowMinute";
+import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { SettingsGroup } from "../SettingsGroup";
 import { BotFleetWindowSelect } from "./BotFleetChart";
 import {
@@ -41,6 +53,7 @@ import {
 } from "./botOverviewHistory.logic";
 import {
   botRunPinOnOpen,
+  awaitingInstallations,
   botRunTarget,
   botRunTargets,
   bucketLabels,
@@ -72,6 +85,8 @@ export function BotOverview({
   onEditTrigger,
   onDeleted,
   destinations,
+  onRunsChanged,
+  initialRunOpen = false,
 }: {
   readonly row: BotRow;
   readonly timeline: BotFleetTimeline | null;
@@ -90,6 +105,10 @@ export function BotOverview({
   readonly onDeleted: () => void;
   /** Hosts in scope that removal may write to, with live grants and versions. */
   readonly destinations: readonly BotMutationDestination[];
+  /** A run started or finished on these hosts, so their Fleet counts are out of date. */
+  readonly onRunsChanged?: ((environmentIds: readonly EnvironmentId[]) => void) | undefined;
+  /** Opened from a Fleet Retry: Run once starts open, and the user still sends the run. */
+  readonly initialRunOpen?: boolean | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -98,7 +117,8 @@ export function BotOverview({
   const reliabilityId = useId();
   const environmentsId = useId();
   const triggersId = useId();
-  const [runOpen, setRunOpen] = useState(false);
+  const historyId = useId();
+  const [runOpen, setRunOpen] = useState(initialRunOpen);
   const [assignment, setAssignment] = useState("");
   const [pinnedRunTarget, setPinnedRunTarget] = useState<BotRunTarget | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -121,6 +141,46 @@ export function BotOverview({
     loadingHosts.has(entry.health.environmentId),
   );
   const running = runningInstallations(health);
+  const fleetAwaiting = awaitingInstallations(health);
+  const historyRows = history === null ? [] : mergedHistory(history, installations);
+  const runShells = useBotRunShells(historyRows);
+  const liveRows = historyRows.map((run) => ({
+    run,
+    state: botRunLiveState(run, botRunShellOf(runShells, run)),
+  }));
+  const activity = botActivity({
+    fleetRunning: running.map((entry) => entry.environmentId),
+    fleetAwaiting: fleetAwaiting.map((entry) => entry.environmentId),
+    live: liveRows.map(({ run, state }) => ({ environmentId: run.environmentId, state })),
+  });
+  // The newest run that is waiting on the user, from its own thread, so the link opens that run.
+  const waitingRow = liveRows.find((entry) => entry.state.phase === "needs_input");
+  // Before history loads, the host's own naming of the one waiting run opens it.
+  const fleetWaiting = botWaitingRunTarget(health);
+  const waiting = waitingRow
+    ? { ...waitingRow.run, request: waitingRow.state.request }
+    : activity.kind === "needs_input"
+      ? fleetWaiting
+      : null;
+  const asksForInput = waiting?.request === "input";
+  const activeRunKeys = liveRows
+    .filter((entry) => entry.state.active)
+    .map((entry) => botRunKey(entry.run))
+    .sort()
+    .join("\n");
+  const previousActiveRuns = useRef<ReadonlySet<string>>(new Set());
+  const latestRun = historyRows[0];
+  // Without loaded history, a trigger's bound thread is still this Bot's ongoing conversation.
+  const conversation =
+    latestRun ??
+    installations
+      .flatMap((entry) =>
+        (entry.triggers ?? [])
+          .filter((task) => task.threadId !== null)
+          .map((task) => ({ environmentId: entry.health.environmentId, threadId: task.threadId! })),
+      )
+      .at(0);
+  useBotThreadPrefetch([...(waiting ? [waiting] : []), ...(conversation ? [conversation] : [])]);
   const issues = health.issues.filter(
     (issue) => !(issue.state === "unknown" && loadingHosts.has(issue.environmentId)),
   );
@@ -198,6 +258,7 @@ export function BotOverview({
     setAssignment("");
     setRunOpen(false);
     setHistoryOpen(true);
+    onRunsChanged?.([target.health.environmentId]);
     await loadHistory("refresh");
   };
 
@@ -206,6 +267,39 @@ export function BotOverview({
     setHistoryOpen(next);
     if (next && history === null) void loadHistory("refresh");
   };
+
+  const settleActiveRuns = useEffectEvent((keys: string) => {
+    const now = new Set(keys === "" ? [] : keys.split("\n"));
+    const finished = [...previousActiveRuns.current].filter((key) => !now.has(key));
+    const settled = botRunsSettled(previousActiveRuns.current, now);
+    previousActiveRuns.current = now;
+    if (!settled) return;
+    onRunsChanged?.(finished.map((key) => (JSON.parse(key) as [EnvironmentId])[0]));
+    void loadHistory("refresh");
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- run threads are live server state; a finished run makes the Fleet counts and history snapshot stale.
+  useEffect(() => settleActiveRuns(activeRunKeys), [activeRunKeys]);
+
+  // The Fleet count says a run waits but not which; one history page per host names it.
+  const resolvingWaiting =
+    fleetAwaiting.length > 0 && fleetWaiting === null && history === null && historyFrom.length > 0;
+  const resolveWaiting = useEffectEvent(() => {
+    if (historyRequest.current === 0) void loadHistory("refresh");
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the waiting run lives in server history; read it once so Open approval appears without a click.
+  useEffect(() => {
+    if (resolvingWaiting) resolveWaiting();
+  }, [resolvingWaiting]);
+
+  const showHistory = () => {
+    setHistoryOpen(true);
+    if (history === null) void loadHistory("refresh");
+    requestAnimationFrame(() =>
+      document.getElementById(historyId)?.scrollIntoView({ block: "nearest" }),
+    );
+  };
+  const showTriggers = () =>
+    document.getElementById(triggersId)?.scrollIntoView({ block: "start" });
 
   const buckets = timeline
     ? Array.from({ length: timeline.bucketStarts.length }, (_, index) =>
@@ -220,10 +314,32 @@ export function BotOverview({
     <div className="space-y-3">
       <BotsPane>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          {running.length > 0 || !health.paused || row.status !== "paused" ? (
+          {activity.kind !== "idle" || !health.paused || row.status !== "paused" ? (
             <>
-              <span className="font-medium text-info-foreground">
-                {running.length > 0 ? <T>Running</T> : health.paused ? <T>Paused</T> : <T>Idle</T>}
+              <span
+                role="status"
+                className={cn(
+                  "font-medium",
+                  activity.kind === "needs_input"
+                    ? "text-warning-foreground"
+                    : "text-info-foreground",
+                )}
+              >
+                {activity.kind === "needs_input" ? (
+                  asksForInput ? (
+                    <T>Waiting for input</T>
+                  ) : (
+                    <T>Waiting for approval</T>
+                  )
+                ) : activity.kind === "running" ? (
+                  <T>Running</T>
+                ) : activity.kind === "starting" ? (
+                  <T>Starting</T>
+                ) : health.paused ? (
+                  <T>Paused</T>
+                ) : (
+                  <T>Idle</T>
+                )}
               </span>
               <span aria-hidden className="text-muted-foreground">
                 ·
@@ -231,9 +347,9 @@ export function BotOverview({
             </>
           ) : null}
           <BotStatusText status={row.status} className="font-medium" />
-          {running.length > 0 ? (
+          {activity.kind !== "idle" ? (
             <span className="text-muted-foreground">
-              {gt`on ${{ hosts: running.map((entry) => labelFor(entry.environmentId)).join(", ") }}`}
+              {gt`on ${{ hosts: activity.environmentIds.map(labelFor).join(", ") }}`}
             </span>
           ) : null}
           <InlineButton
@@ -246,6 +362,66 @@ export function BotOverview({
             <T>Run once</T>
           </InlineButton>
         </div>
+        {health.paused ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            <T>
+              The Bot is paused, so its triggers start no runs, even triggers that are on. Run once
+              still works.
+            </T>
+          </p>
+        ) : null}
+        {activity.kind === "needs_input" ? (
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-warning-foreground">
+            <span>
+              {asksForInput ? (
+                <T>A run is waiting for your input.</T>
+              ) : (
+                <T>A run is waiting for your approval.</T>
+              )}
+            </span>
+            {waiting ? (
+              <ScheduledTaskThreadLink
+                environmentId={waiting.environmentId}
+                threadId={waiting.threadId}
+                messageId={waiting.messageId}
+                label={asksForInput ? gt`Open request` : gt`Open approval`}
+              />
+            ) : resolvingWaiting ? null : (
+              // History could not name the run (older page, read-only host); its row links to it.
+              <InlineButton
+                disabled={historyFrom.length === 0 && history === null}
+                onClick={showHistory}
+              >
+                <T>Find the waiting run</T>
+              </InlineButton>
+            )}
+          </p>
+        ) : null}
+        <nav
+          aria-label={gt`Bot sections`}
+          className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+        >
+          {conversation ? (
+            <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
+              <T>Conversation</T>
+              {": "}
+              <ScheduledTaskThreadLink
+                environmentId={conversation.environmentId}
+                threadId={conversation.threadId}
+              />
+            </span>
+          ) : null}
+          <InlineButton tone="muted" onClick={showTriggers}>
+            <T>Jump to triggers</T>
+          </InlineButton>
+          <InlineButton
+            tone="muted"
+            disabled={historyFrom.length === 0 && history === null}
+            onClick={showHistory}
+          >
+            <T>Show run history</T>
+          </InlineButton>
+        </nav>
         {lead && (lead.state !== "unknown" || row.status === "unknown") ? (
           <details className="mt-2 text-xs">
             <summary className="cursor-pointer text-muted-foreground marker:text-warning">
@@ -272,6 +448,11 @@ export function BotOverview({
                       {issueSummary(issue, labelFor(issue.environmentId), messages)}
                       {task ? ` · ${task.title}` : ""}
                     </span>
+                    {issue.cause === "run_failed" || issue.cause === "dispatch_failed" ? (
+                      <InlineButton tone="muted" onClick={showHistory}>
+                        <T>See runs</T>
+                      </InlineButton>
+                    ) : null}
                     {installation?.writable && task ? (
                       <InlineButton tone="muted" onClick={() => onEditTrigger(installation, task)}>
                         <T>Edit trigger</T>
@@ -445,13 +626,14 @@ export function BotOverview({
           <p className="mt-2 text-xs text-muted-foreground">
             <T>Latest</T>
             {` · ${runOutcomeLabel(latest.outcome, messages)} · `}
-            <ScheduledRelativeLabel value={latest.occurredAt} />
+            <PastRelativeLabel value={latest.occurredAt} />
             {` · ${labelFor(latest.environmentId)}`}
           </p>
         ) : null}
         {historyOpen ? (
           <BotRunHistory
-            runs={history === null ? null : mergedHistory(history, installations)}
+            id={historyId}
+            runs={history === null ? null : liveRows}
             failedHosts={historyFailures(history, historyFrom).map((source) => source.label)}
             showHost={installations.length > 1}
             busy={historyBusy}
@@ -734,6 +916,7 @@ function InstallationRow({
 }
 
 function BotRunHistory({
+  id,
   runs,
   failedHosts,
   showHost,
@@ -744,7 +927,8 @@ function BotRunHistory({
   onRetry,
   onMore,
 }: {
-  readonly runs: readonly BotHistoryRow[] | null;
+  readonly id: string;
+  readonly runs: readonly { readonly run: BotHistoryRow; readonly state: BotRunLiveState }[] | null;
   readonly failedHosts: readonly string[];
   readonly showHost: boolean;
   readonly busy: boolean;
@@ -757,7 +941,7 @@ function BotRunHistory({
   const gt = useGT();
   const messages = useMessages();
   return (
-    <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
+    <div id={id} className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-xs font-medium text-foreground">
           <T>Run history</T>
@@ -789,20 +973,32 @@ function BotRunHistory({
         )
       ) : (
         <div className="divide-y divide-border/60">
-          {runs.map((run) => (
+          {runs.map(({ run, state }) => (
             <div
               className="space-y-1 py-2 text-xs first:pt-0 last:pb-0"
               key={`${run.environmentId}:${run.botId}:${run.messageId}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-muted-foreground">
-                  {new Date(run.requestedAt).toLocaleString()} · {showHost ? `${run.label} · ` : ""}
-                  {run.triggerName ?? gt`Manual`} ·{" "}
-                  {run.timedOut
-                    ? gt`Timed out`
-                    : run.status
-                      ? messages(botRunLabels[run.status])
-                      : gt`Unavailable`}
+                  <span
+                    className={cn(
+                      "font-medium",
+                      isBotRunProblem(state.phase)
+                        ? "text-destructive-foreground"
+                        : state.phase === "needs_input"
+                          ? "text-warning-foreground"
+                          : state.active
+                            ? "text-info-foreground"
+                            : "text-foreground",
+                    )}
+                  >
+                    {messages(botRunStatusLabel(state))}
+                  </span>
+                  {" · "}
+                  <time dateTime={run.requestedAt}>
+                    <PastRelativeLabel value={run.requestedAt} />
+                  </time>
+                  {` · ${showHost ? `${run.label} · ` : ""}${run.triggerName ?? gt`Manual`}`}
                 </p>
                 <ScheduledTaskThreadLink
                   environmentId={run.environmentId}
@@ -812,6 +1008,18 @@ function BotRunHistory({
               </div>
               {run.assignment ? (
                 <p className="line-clamp-3 break-words text-foreground">{run.assignment}</p>
+              ) : null}
+              {isBotRunProblem(state.phase) || state.phase === "needs_input" ? (
+                <p
+                  className={cn(
+                    "break-words",
+                    state.phase === "needs_input"
+                      ? "text-warning-foreground"
+                      : "text-destructive-foreground",
+                  )}
+                >
+                  {runProblemSummary(state, gt)}
+                </p>
               ) : null}
               {run.mode === "fresh_session" ? (
                 <p className="text-muted-foreground">
@@ -829,4 +1037,28 @@ function BotRunHistory({
       ) : null}
     </div>
   );
+}
+
+/** What went wrong and where to act on it; the thread holds the full transcript. */
+function runProblemSummary(state: BotRunLiveState, gt: ReturnType<typeof useGT>): string {
+  switch (state.phase) {
+    case "needs_input":
+      return gt`Open the thread to approve or answer, and the run continues.`;
+    case "timed_out":
+      return gt`Hit its time limit. Raise the limit in Settings, or open the thread to continue.`;
+    case "interrupted":
+      return gt`Stopped before it finished. Open the thread to continue it.`;
+    default:
+      return state.error
+        ? gt`${{ error: state.error }} · Open the thread to retry or see details.`
+        : gt`Open the thread to see what went wrong, then use Run once to try again.`;
+  }
+}
+
+/** "just now", "5m ago": a run time is always in the past, even within the current minute tick. */
+function PastRelativeLabel({ value }: { readonly value: string }) {
+  const messages = useMessages();
+  const nowMinute = useNowMinute();
+  const nowMs = Math.max(Date.parse(`${nowMinute}:00.000Z`), Date.parse(value));
+  return formatRelativeTimeLabel(value, nowMs, messages);
 }

@@ -318,8 +318,9 @@ export function primaryIssue(
 export function botsNeedingAttention(view: BotFleetView): readonly LogicalBotHealth[] {
   const loading = loadingHosts(view);
   const rank = (bot: LogicalBotHealth) => {
+    if (bot.runs.awaitingInput > 0) return 0;
     const status = botDisplayStatus(bot, loading);
-    return status === "blocked" ? 0 : status === "degraded" ? 1 : -1;
+    return status === "blocked" ? 1 : status === "degraded" ? 2 : -1;
   };
   return view.bots.filter((bot) => rank(bot) >= 0).sort((left, right) => rank(left) - rank(right));
 }
@@ -472,8 +473,8 @@ export function formatBotFleetBucket(
 export interface BotScheduleEntry {
   readonly logicalBotId: string;
   readonly environmentId: EnvironmentId;
-  readonly kind: "running" | "next";
-  /** The next run time; null while running. */
+  readonly kind: "awaiting" | "running" | "next";
+  /** The next run time; null while a run is in progress. */
   readonly at: string | null;
   readonly task: ScheduledTask | null;
 }
@@ -489,12 +490,14 @@ export function botFleetSchedule(
     view.hosts.filter((host) => host.reach === "live").map((host) => host.environmentId),
   );
   for (const bot of view.bots) {
-    const active = bot.installations.find((entry) => entry.runs.active > 0);
+    const active =
+      bot.installations.find((entry) => entry.runs.awaitingInput > 0) ??
+      bot.installations.find((entry) => entry.runs.active > 0);
     if (active !== undefined) {
       running.push({
         logicalBotId: bot.logicalBotId,
         environmentId: active.environmentId,
-        kind: "running",
+        kind: active.runs.awaitingInput > 0 ? "awaiting" : "running",
         at: null,
         task: null,
       });
@@ -585,4 +588,15 @@ export function botManageRows(
 /** The share of decided runs that completed, as a whole percent; null when counts are partial. */
 export function botCompletionPercent(runs: LogicalBotHealth["runs"]): number | null {
   return runs.completionRate === null ? null : Math.round(runs.completionRate * 1000) / 10;
+}
+
+/**
+ * Below this row width (the row's own, not the display's: a split pane on a Fold is ~340dp) the
+ * name, summary and an inline action button cannot share one line, so rows stack instead.
+ */
+const FLEET_ROW_INLINE_MIN_WIDTH = 420;
+
+/** Whether a Fleet row lays out narrow; unmeasured rows stay inline until their first layout. */
+export function botFleetRowNarrow(width: number | null): boolean {
+  return width !== null && width < FLEET_ROW_INLINE_MIN_WIDTH;
 }

@@ -60,6 +60,7 @@ import {
   deriveWorkspacePaneLayout,
   isPrimarySidebarPinned,
   isWorkspaceListPath,
+  NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH,
   nativeInspectorColumnWidth,
 } from "../../lib/layout";
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
@@ -236,7 +237,7 @@ function useStableActions(actions: Required<AdaptiveWorkspaceActions>): Adaptive
     registerWorkspaceInspector: (content, routeKey, revealKey) =>
       latest.current.registerWorkspaceInspector(content, routeKey, revealKey),
     setPrimarySidebarSearchQuery: (query) => latest.current.setPrimarySidebarSearchQuery(query),
-    showInspector: () => latest.current.showInspector(),
+    showInspector: (options) => latest.current.showInspector(options),
     toggleAuxiliaryPane: () => latest.current.toggleAuxiliaryPane(),
     togglePrimarySidebar: () => latest.current.togglePrimarySidebar(),
     revealPrimarySidebar: () => latest.current.revealPrimarySidebar(),
@@ -400,24 +401,39 @@ function AdaptiveWorkspaceLayoutContent(
   const width = viewportWidth - navigationRailWidth;
   // The sidebar stays mounted under a workspace page, so its list is ready on the way back.
   const shouldRenderPrimarySidebar = layout.usesSplitView;
+  const [workspaceInspector, setWorkspaceInspector] = useState<{
+    readonly content: InspectorContent;
+    readonly active: boolean;
+    readonly routeKey: string | undefined;
+  } | null>(null);
+  // UIKit sizes the native column itself, so only the React columns take a narrow pane.
+  const inspectorMinViewportWidth =
+    !nativeWorkspace && workspaceInspector?.content.narrowColumn === true
+      ? NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH
+      : undefined;
   const fileInspector = useMemo(
     () =>
       deriveFileInspectorPaneLayout({
         layout,
         viewportWidth: width,
         preferredWidth: fileInspectorPreferredWidth ?? undefined,
+        minViewportWidth: inspectorMinViewportWidth,
       }),
-    [fileInspectorPreferredWidth, layout, width],
+    [fileInspectorPreferredWidth, inspectorMinViewportWidth, layout, width],
   );
+  // Whether a narrow pane would get a column here, decided before a screen opens one.
+  const narrowInspectorColumn =
+    !nativeWorkspace &&
+    !workspacePage &&
+    deriveFileInspectorPaneLayout({
+      layout,
+      viewportWidth: width,
+      minViewportWidth: NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH,
+    }).supported;
   const setInspectorWidth = (preferredWidth: number) =>
     setFileInspectorPreferredWidth(
       constrainAuxiliaryPaneWidth({ preferredWidth, viewportWidth: width }),
     );
-  const [workspaceInspector, setWorkspaceInspector] = useState<{
-    readonly content: InspectorContent;
-    readonly active: boolean;
-    readonly routeKey: string | undefined;
-  } | null>(null);
   // Without a column the inspector is a sheet, opened only on request for the route on top, and
   // shown again when that route returns to the top.
   const [inspectorSheetRoute, setInspectorSheetRoute] = useState<string | null>(null);
@@ -441,9 +457,11 @@ function AdaptiveWorkspaceLayoutContent(
         auxiliaryPanePreferredVisible:
           !workspacePage && inspectorActive && fileInspectorPreferredVisible,
         auxiliaryPanePreferredWidth: fileInspectorPreferredWidth ?? undefined,
+        auxiliaryPaneMinViewportWidth: inspectorMinViewportWidth,
         nativeInspectorWidth,
       }),
     [
+      inspectorMinViewportWidth,
       nativeInspectorWidth,
       horizontalSafeArea,
       fileInspectorPreferredVisible,
@@ -529,9 +547,10 @@ function AdaptiveWorkspaceLayoutContent(
     setFileInspectorPreferredVisible(false);
     setInspectorSheetRoute(null);
   };
-  const showInspector = () => {
+  // A narrow pane may not be registered yet, so the caller says it will fit a narrow column.
+  const showInspector = (options?: { readonly narrowColumn?: boolean }) => {
     setFileInspectorPreferredVisible(true);
-    if (fileInspector.supported) {
+    if (fileInspector.supported || (options?.narrowColumn === true && narrowInspectorColumn)) {
       setInspectorSheetRoute(null);
       return;
     }
@@ -986,8 +1005,8 @@ function AdaptiveWorkspaceLayoutContent(
       setNativeInspectorWidthFraction(inspectorWidthFor(width / viewportWidth) / viewportWidth),
   });
   const contextValue = useMemo(
-    () => ({ ...actions, layout, nativeInspectorWidth, workspacePageWidth }),
-    [actions, layout, nativeInspectorWidth, workspacePageWidth],
+    () => ({ ...actions, layout, nativeInspectorWidth, narrowInspectorColumn, workspacePageWidth }),
+    [actions, layout, nativeInspectorWidth, narrowInspectorColumn, workspacePageWidth],
   );
   const sidebarToggleable = layout.usesSplitView && !primarySidebarPinned && !workspacePage;
   const paneState = useMemo(

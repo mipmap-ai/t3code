@@ -1,3 +1,48 @@
+import type { AvatarUndoOutcome } from "./BotAvatarServiceTag.ts";
+
+const UNDO_REQUEST =
+  /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:undo (?:the |your |my )?(?:last )?avatar(?: change| update)?|(?:restore|bring back|go back to|revert to|use) (?:the |your |my )?(?:previous|old|last) avatar|(?:change|switch) (?:your |the )?avatar back|revert (?:your |the )?avatar)(?<everywhere>\s+(?:everywhere|(?:on|across|for|from) (?:all|every|each)(?: of)?(?: (?:the|my|your))? (?:machines?|hosts?|computers?|devices?|environments?)))?(?: please)?[.!?]*$/iu;
+
+/** Only an explicit request undoes, and only an explicit "everywhere" reaches other hosts. */
+export function avatarUndoScope(text: string): "here" | "everywhere" | undefined {
+  const match = UNDO_REQUEST.exec(text.trim());
+  if (!match) return undefined;
+  return match.groups?.everywhere ? "everywhere" : "here";
+}
+
+export function isAvatarUndo(text: string) {
+  return avatarUndoScope(text) !== undefined;
+}
+
+const list = (names: ReadonlyArray<string>) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** One plain reply naming every host the undo reached, missed or skipped. */
+export function describeAvatarUndo(outcome: AvatarUndoOutcome, everywhere: boolean): string {
+  const restored = [...(outcome.here === "restored" ? ["this host"] : []), ...outcome.restored];
+  const parts: string[] = [];
+  if (restored.length) parts.push(`Restored my previous avatar on ${list(restored)}.`);
+  if (outcome.here === "failed")
+    parts.push("I couldn’t restore it on this host. Check the current avatar and try again.");
+  if (outcome.unreachable.length)
+    parts.push(
+      `I couldn’t reach ${list(outcome.unreachable)}. Open T3 Code connected to ${outcome.unreachable.length > 1 ? "them" : "it"} and ask again to undo there.`,
+    );
+  if (outcome.changed.length)
+    parts.push(
+      `I left ${list(outcome.changed)} alone because ${outcome.changed.length > 1 ? "their avatars have" : "its avatar has"} changed since.`,
+    );
+  if (outcome.here === "unchanged" && !everywhere)
+    parts.push(
+      "That change didn’t touch this host. Ask me to undo the avatar change on all machines to undo it on the others.",
+    );
+  if (!parts.length)
+    return outcome.here === "unchanged"
+      ? "That change didn’t touch this host, and no other host needed undoing."
+      : "There’s no earlier avatar saved on this host.";
+  return parts.join(" ");
+}
+
 /** Only an explicit design request can spend a render. Never forward conversation history. */
 export function avatarBrief(text: string, draft?: string): string | undefined {
   const input = text.trim();

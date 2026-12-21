@@ -1,4 +1,4 @@
-import { botColor, isBotThread, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { botColor, botThreadDisplay, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useFeatureEnabled } from "../../featureControls";
@@ -2616,16 +2616,18 @@ function BotThreadTitle({ title, environmentId }: { title: string; environmentId
   const query = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const bot = threadBot(title, query.data?.bots);
-  if (!bot) return title;
+  const display = botThreadDisplay(title, query.data?.bots);
+  if (!display) return title;
+  const { bot, topic, botName } = display;
   return (
     <>
       <BotIcon
         aria-hidden
         className="me-1 inline-block size-4 align-text-bottom"
-        style={{ color: botColor(bot.id) }}
+        style={bot ? { color: botColor(bot.id) } : undefined}
       />
-      {bot.name}
+      {topic ?? botName}
+      {topic ? <span className="font-normal text-muted-foreground"> · {botName}</span> : null}
     </>
   );
 }

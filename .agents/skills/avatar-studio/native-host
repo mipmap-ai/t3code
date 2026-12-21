@@ -5,5 +5,6 @@ umask 077
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 studio=$(dirname "$(realpath "$0")")
 export AVATAR_SHEET_EXECUTABLE="$studio/native-media.mjs"
+export AVATAR_SCENE_EXECUTABLE="$studio/native-media.mjs"
 export AVATAR_I2V_ARGV="$(node -e 'console.log(JSON.stringify([process.argv[1],"{reference}","{request}","{output}"]))' "$studio/native-media.mjs")"
 exec "$studio/host.mjs" "$1"

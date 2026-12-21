@@ -1,3 +1,5 @@
+import { botFleetRowAction, botLastSuccessAt } from "@t3tools/client-runtime/bot-fleet-rows";
+import { isBotPinned, pinnedFleetBots } from "@t3tools/client-runtime/bot-preferences";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { msg, part, plural } from "gt-i18n";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -6,12 +8,14 @@ import { Text, View } from "nitro-ui-renderer";
 
 import { useLocale, useMessages } from "../../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../../routes.ts";
+import { useBotPreferences } from "../../../state/botPreferences.ts";
 import { GroupedRow, GroupedSection } from "../../../ui/Grouped.tsx";
 import { NavigationBar } from "../../../ui/NavigationBar.tsx";
 import { Pressable } from "../../../ui/Pressable.tsx";
 import { useTheme } from "../../../ui/theme.ts";
 import { ActionRow, Note, SettingsPage } from "../controls.tsx";
 import { useSettingsEnvironmentMenu } from "../EnvironmentPicker.tsx";
+import { reconnectEnvironment } from "../EnvironmentRows.tsx";
 import { BotSettingsTargetCoordinator } from "../ScheduledTasksScreen.tsx";
 import {
   parseBotSettingsTarget,
@@ -78,7 +82,19 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
   const loading = loadingBotFleetHosts(view);
   const labelOf = environmentLabelLookup(environments);
   const counts = countBotRowStates(rows);
-  const attention = botsNeedingAttention(rows, filter);
+  const attention = botsNeedingAttention(rows, null);
+  const botPreferences = useBotPreferences();
+  // A pinned Bot already listed in Needs attention stays there, with its action, not twice.
+  const pinned = pinnedFleetBots(
+    rows,
+    botPreferences.preferences,
+    new Set(attention.map((row) => row.logicalBotId)),
+  );
+  const pinFor = (row: (typeof rows)[number]) => ({
+    pinned: isBotPinned(botPreferences.preferences, row.logicalBotId),
+    onToggle: () => botPreferences.togglePin(row.logicalBotId),
+  });
+  const filtered = filter === null ? [] : botsNeedingAttention(rows, filter);
   const bars = botChartBars(view.timeline, view.totals.runs.buckets);
   const runs = view.totals.runs;
   const anyLoading = loading.size > 0;
@@ -87,7 +103,8 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
     const text = botFleetHostGap(host, labelOf(host.environmentId), m);
     return text === null ? [] : [{ environmentId: host.environmentId, text }];
   });
-  const running = rows.filter((row) => row.active > 0);
+  // A run waiting on the user leads Needs attention, so Active lists only runs making progress.
+  const running = rows.filter((row) => row.active > 0 && row.health.runs.awaitingInput === 0);
   const recent = rows
     .filter((row) => row.latest !== null)
     .toSorted(
@@ -98,6 +115,54 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
   const now = Date.parse(`${useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot)}Z`);
   const open = (logicalBotId: string, name: string) =>
     navigation.push("BotOverview", { logicalBotId, name });
+  const lastSuccess = (row: (typeof rows)[number]) => {
+    const at = botLastSuccessAt(row.health);
+    return at === null
+      ? m(msg("No successful run yet"))
+      : m(msg`Last success ${{ when: formatBotEvidenceTime(at, now, locale) }}`);
+  };
+  // Nitro has no run-thread opener or Run once yet, so a waiting or failed Bot opens its Overview
+  // from the row; only reconnect and settings act in place.
+  const rowAction = (row: (typeof rows)[number]) => {
+    const action = botFleetRowAction(row.health, row.issues[0] ?? null);
+    switch (action?.kind) {
+      case "reconnect":
+        return {
+          label: m(msg({ context: "verb, reconnect an environment" })`Reconnect`),
+          onPress: () => reconnectEnvironment(action.environmentId),
+        };
+      case "open_settings":
+        return {
+          label: m(msg({ context: "verb, open a Bot's settings" })`Settings`),
+          onPress: () =>
+            navigation.push("BotConfigure", { logicalBotId: row.logicalBotId, name: row.name }),
+        };
+      default:
+        return null;
+    }
+  };
+  const rowDetail = (row: (typeof rows)[number]) => {
+    const waiting = row.health.installations.find((entry) => entry.runs.awaitingInput > 0);
+    if (waiting !== undefined)
+      return m(msg`Waiting for approval on ${{ host: labelOf(waiting.environmentId) }}`);
+    return row.issues[0] === undefined
+      ? null
+      : botIssueReason(row.issues[0], labelOf(row.issues[0].environmentId), m);
+  };
+
+  const statusRow = (row: (typeof rows)[number]) => (
+    <BotRowLine
+      key={row.logicalBotId}
+      row={row}
+      environments={environments}
+      detail={rowDetail(row)}
+      {...(row.health.runs.awaitingInput > 0 ? { detailColor: theme.warning } : {})}
+      meta={lastSuccess(row)}
+      action={rowAction(row)}
+      pin={pinFor(row)}
+      onPress={() => open(row.logicalBotId, row.name)}
+    />
+  );
 
   const navBar = (
     <NavigationBar
@@ -188,6 +253,65 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
       <SettingsPage>
         {props.banner}
         <BotChangesSection />
+        <GroupedSection title={m(msg("Needs attention"))}>
+          {attention.length === 0 ? (
+            <CardBody>
+              <Text fontSize={15} color={theme.secondary}>
+                {anyLoading ? m(msg("Loading Bots…")) : m(msg("Nothing needs attention."))}
+              </Text>
+            </CardBody>
+          ) : null}
+          {attention.map(statusRow)}
+        </GroupedSection>
+
+        {pinned.length > 0 ? (
+          <GroupedSection title={m(msg({ context: "Bots the user pinned" })`Pinned`)}>
+            {pinned.map(statusRow)}
+          </GroupedSection>
+        ) : null}
+
+        {running.length > 0 ? (
+          <GroupedSection title={m(msg({ context: "Bots with a run in progress" })`Active`)}>
+            {running.map((row) => (
+              <GroupedRow
+                key={row.logicalBotId}
+                title={row.name}
+                subtitle={m(
+                  msg`${plural(
+                    { count: row.active },
+                    {
+                      one: part`${{ count: row.active }} run in progress`,
+                      other: part`${{ count: row.active }} runs in progress`,
+                    },
+                  )}`,
+                )}
+                chevron
+                onPress={() => open(row.logicalBotId, row.name)}
+              />
+            ))}
+          </GroupedSection>
+        ) : null}
+
+        {recent.length > 0 ? (
+          <GroupedSection title={m(msg("Recent results"))}>
+            {recent.map((row) => (
+              <GroupedRow
+                key={row.logicalBotId}
+                title={row.name}
+                subtitle={[
+                  botRunOutcomeLabel(row.latest!.outcome, m),
+                  formatBotEvidenceTime(row.latest!.occurredAt, now, locale),
+                  labelOf(row.latest!.environmentId),
+                  // The latest run is the last success when it completed; say it only when not.
+                  ...(row.latest!.outcome === "completed" ? [] : [lastSuccess(row)]),
+                ].join(" · ")}
+                chevron
+                onPress={() => open(row.logicalBotId, row.name)}
+              />
+            ))}
+          </GroupedSection>
+        ) : null}
+
         <FleetWindowPicker window={window} />
 
         <GroupedSection title={m(msg("Run activity"))}>
@@ -280,88 +404,39 @@ function BotFleet(props: { readonly banner: ReactNode; readonly onUserOpenEditor
                 </Text>
               </Pressable>
             ))}
+          {/* A filter lists its Bots here, beside the control, since Needs attention is far above. */}
+          {filter === null ? null : (
+            <>
+              {filtered.length === 0 ? (
+                <CardBody>
+                  <Text fontSize={15} color={theme.secondary}>
+                    {m(msg("No Bots here."))}
+                  </Text>
+                </CardBody>
+              ) : null}
+              {filtered.map((row) => (
+                <BotRowLine
+                  key={row.logicalBotId}
+                  row={row}
+                  environments={environments}
+                  detail={rowDetail(row)}
+                  pin={pinFor(row)}
+                  onPress={() => open(row.logicalBotId, row.name)}
+                />
+              ))}
+              <ActionRow
+                icon="xmark"
+                title={m(msg("Clear filter"))}
+                onPress={() => setFilter(null)}
+              />
+            </>
+          )}
         </GroupedSection>
         <Note>
           {m(
             msg`${{ live: liveHosts }} of ${{ total: view.hosts.length }} environments live · each linked Bot counts once`,
           )}
         </Note>
-
-        <GroupedSection
-          title={filter === null ? m(msg("Needs attention")) : botRowStateLabel(filter, m)}
-        >
-          {attention.length === 0 ? (
-            <CardBody>
-              <Text fontSize={15} color={theme.secondary}>
-                {filter !== null
-                  ? m(msg("No Bots here."))
-                  : anyLoading
-                    ? m(msg("Loading Bots…"))
-                    : m(msg("Nothing needs attention."))}
-              </Text>
-            </CardBody>
-          ) : null}
-          {attention.map((row) => (
-            <BotRowLine
-              key={row.logicalBotId}
-              row={row}
-              environments={environments}
-              detail={
-                row.issues[0] === undefined
-                  ? null
-                  : botIssueReason(row.issues[0], labelOf(row.issues[0].environmentId), m)
-              }
-              onPress={() => open(row.logicalBotId, row.name)}
-            />
-          ))}
-          {filter === null ? null : (
-            <ActionRow
-              icon="xmark"
-              title={m(msg("Clear filter"))}
-              onPress={() => setFilter(null)}
-            />
-          )}
-        </GroupedSection>
-
-        {running.length > 0 ? (
-          <GroupedSection title={m(msg("Running now"))}>
-            {running.map((row) => (
-              <GroupedRow
-                key={row.logicalBotId}
-                title={row.name}
-                subtitle={m(
-                  msg`${plural(
-                    { count: row.active },
-                    {
-                      one: part`${{ count: row.active }} run in progress`,
-                      other: part`${{ count: row.active }} runs in progress`,
-                    },
-                  )}`,
-                )}
-                chevron
-                onPress={() => open(row.logicalBotId, row.name)}
-              />
-            ))}
-          </GroupedSection>
-        ) : null}
-
-        {recent.length > 0 ? (
-          <GroupedSection title={m(msg("Recent results"))}>
-            {recent.map((row) => (
-              <GroupedRow
-                key={row.logicalBotId}
-                title={row.name}
-                subtitle={[
-                  botRunOutcomeLabel(row.latest!.outcome, m),
-                  formatBotEvidenceTime(row.latest!.occurredAt, now, locale),
-                  labelOf(row.latest!.environmentId),
-                ].join(" · ")}
-                chevron
-                onPress={() => open(row.logicalBotId, row.name)}
-              />
-            ))}
-          </GroupedSection>
-        ) : null}
 
         {hostGaps.map((gap) => (
           <Note key={gap.environmentId}>{gap.text}</Note>

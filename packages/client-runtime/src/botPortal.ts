@@ -1,5 +1,10 @@
 import { msg } from "gt-i18n";
-import type { OrchestrationV2TurnItem, UltraBot } from "@t3tools/contracts";
+import type {
+  OrchestrationV2RunStatus,
+  OrchestrationV2TurnItem,
+  UltraBot,
+} from "@t3tools/contracts";
+import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import type { ThreadFeedEntry } from "./work-log/threadFeed.ts";
 
 export const portalLabels = {
@@ -23,6 +28,13 @@ export function portalClip(activity: PortalActivity): PortalClip {
 }
 export function showTyping(activity: PortalActivity) {
   return portalClip(activity) === "work" || activity === "found";
+}
+
+// Existing skiing avatars predate separate scene attachments.
+export function avatarScenery(description?: string) {
+  return /\b(ski(?:s|ing|er|ers)?|snow\w*|winter|alpine)\b/iu.test(description ?? "")
+    ? "snow"
+    : "room";
 }
 
 export function avatarCharacter(description: UltraBot["avatarDescription"], name = "") {
@@ -81,6 +93,52 @@ export function portalActivity(working: boolean, waiting: boolean, item?: Cue): 
     default:
       return "working";
   }
+}
+
+export const portalStatusLabels = {
+  answering: msg("Answering"),
+  job: msg("Running a job"),
+  approval: msg("Needs your approval"),
+  input: msg("Needs your answer"),
+  waiting: portalLabels.waiting,
+  offline: msg("Host offline"),
+};
+/** What the chip under a Bot's name says and the color of the ring on its avatar. */
+export type PortalStatus = keyof typeof portalStatusLabels | "idle";
+
+/**
+ * A Bot chat question is answered before any provider session starts, so its run never reaches
+ * `running`. A job's run does, and only a job's provider emits tool or reasoning items.
+ */
+export function portalRunIsJob(
+  runStatus: OrchestrationV2RunStatus | null | undefined,
+  cue?: Pick<Cue, "type">,
+) {
+  if (runStatus === "running" || runStatus === "waiting") return true;
+  return cue !== undefined && cue.type !== "user_message" && cue.type !== "assistant_message";
+}
+
+export function portalHostOffline(phase: EnvironmentConnectionPhase | null | undefined) {
+  return phase === "offline" || phase === "error" || phase === "unsupported";
+}
+
+export function portalStatus(input: {
+  readonly activity: PortalActivity;
+  readonly request: "approval" | "input" | null;
+  readonly offline: boolean;
+  readonly job: boolean;
+}): PortalStatus {
+  if (input.offline) return "offline";
+  if (input.request) return input.request;
+  if (input.activity === "waiting") return "waiting";
+  if (input.activity === "idle") return "idle";
+  return input.job ? "job" : "answering";
+}
+
+/** The step a running job is on, when it says more than "working". */
+export function portalStatusDetail(status: PortalStatus, activity: PortalActivity) {
+  if (status !== "job" || activity === "idle" || activity === "waiting") return;
+  return activity === "starting" || activity === "working" ? undefined : activity;
 }
 
 // Only use the current turn. Never copy a command, its arguments or model reasoning into the badge.

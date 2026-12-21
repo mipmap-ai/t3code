@@ -262,14 +262,23 @@ export function issueSummary(
   }
 }
 
-/** Bots that need a decision: blocked first, then degraded; unknown stays in the health filter. */
-export function attentionBots<T extends { readonly status: BotStatus; readonly name: string }>(
-  rows: readonly T[],
-): T[] {
+/**
+ * Bots that need a decision: a run waiting for approval first, then blocked, then degraded;
+ * unknown stays in the health filter.
+ */
+export function attentionBots<
+  T extends {
+    readonly status: BotStatus;
+    readonly name: string;
+    readonly health: { readonly runs: Pick<BotRunStats, "awaitingInput"> };
+  },
+>(rows: readonly T[]): T[] {
+  const awaiting = (row: T) => row.health.runs.awaitingInput > 0;
   return rows
-    .filter((row) => row.status === "blocked" || row.status === "degraded")
+    .filter((row) => awaiting(row) || row.status === "blocked" || row.status === "degraded")
     .toSorted(
       (left, right) =>
+        Number(awaiting(right)) - Number(awaiting(left)) ||
         BOT_STATUS_ORDER.indexOf(left.status) - BOT_STATUS_ORDER.indexOf(right.status) ||
         left.name.localeCompare(right.name),
     );
@@ -480,6 +489,11 @@ export function upcomingRuns(
 /** Installations with a run in progress or waiting to start, per logical Bot. */
 export function runningInstallations(bot: LogicalBotHealth): BotInstallationHealth[] {
   return bot.installations.filter((entry) => entry.runs.active > 0 || entry.runs.queued > 0);
+}
+
+/** Installations with a run held by a pending approval or question. */
+export function awaitingInstallations(bot: LogicalBotHealth): BotInstallationHealth[] {
+  return bot.installations.filter((entry) => entry.runs.awaitingInput > 0);
 }
 
 export interface ManageFilter {

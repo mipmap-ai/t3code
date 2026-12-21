@@ -39,6 +39,7 @@ export const portalArt = {
     idleStill: require("@t3tools/client-runtime/bot-art/heron-idle-still.webp") as number,
     workStill: require("@t3tools/client-runtime/bot-art/heron-work-still.webp") as number,
   },
+  snow: require("@t3tools/client-runtime/bot-art/snow.webp") as number,
   room: require("@t3tools/client-runtime/bot-art/room.webp") as number,
   rays: require("@t3tools/client-runtime/bot-art/rays.png") as number,
 };

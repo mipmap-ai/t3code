@@ -1,3 +1,4 @@
+import { threadHeaderTitle } from "@t3tools/client-runtime/bot-editor";
 import * as Dialog from "../../components/ui/Dialog";
 import { useMobileThreadTurnBookmarks } from "../../state/turn-bookmarks";
 import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
@@ -129,6 +130,7 @@ import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
   projectThreadContentPresentation,
   THREAD_CONTENT_READY,
+  threadMessagesPending,
   threadSyncStatusLabel,
 } from "./threadContentPresentation";
 import {
@@ -140,7 +142,15 @@ import { ThreadFileNavigatorPane } from "../files/thread-file-navigator-pane";
 import {
   nextBotSettingsRequestId,
   useThreadBotSettingsNavigation,
+  openBotEditorFromChat,
 } from "../settings/botSettingsNavigation";
+import { BotSettingsPane } from "./BotSettingsPane";
+import type { BotSettingsPaneTarget } from "./botSettingsPaneContext";
+import {
+  botQuickSettingsHasEdits,
+  botQuickSettingsKey,
+  botQuickSettingsStore,
+} from "@t3tools/client-runtime/bot-quick-settings";
 import { openSettings } from "../settings/settings-navigation";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import type { InspectorContent } from "../layout/inspector-panes";
@@ -606,7 +616,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     props.inspectorPresentation ? (
       <InspectorHeaderShownContext value>
         <ThreadInspectorHeader
-          title={selectedThread?.title ?? gt`Thread`}
+          title={selectedThread ? threadHeaderTitle(selectedThread.title) : gt`Thread`}
           {...props.inspectorPresentation}
         />
         {content}
@@ -746,7 +756,8 @@ function ThreadRouteContent(
 ) {
   const gt = useGT();
   const m = useMessages();
-  const { layout, showInspector, toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
+  const { layout, narrowInspectorColumn, showInspector, toggleAuxiliaryPane } =
+    useAdaptiveWorkspaceLayout();
   const onReconnectEnvironment = useRetryEnvironment();
   const {
     selectedThread,
@@ -909,6 +920,7 @@ function ThreadRouteContent(
   // The chosen mode survives thread switches; "route" only applies while the route
   // supplies an inspector, which is also the default whenever it does.
   const [chosenInspectorMode, setChosenInspectorMode] = useState<ThreadInspectorMode | null>(null);
+  const [botSettingsTarget, setBotSettingsTarget] = useState<BotSettingsPaneTarget | null>(null);
   const previewTarget = props.inspectorPresentation ? undefined : params.inspector;
   const inspectorMode = (() => {
     if (previewTarget) return "preview";
@@ -920,6 +932,7 @@ function ThreadRouteContent(
         : chosenInspectorMode === null || chosenInspectorMode === "route"
           ? "route"
           : chosenInspectorMode;
+    if (mode === "bot" && botSettingsTarget === null) return null;
     return mode === "files" && selectedThreadCwd === null ? null : mode;
   })();
   const revealPreview = useEffectEvent(() => showInspector());
@@ -1012,6 +1025,33 @@ function ThreadRouteContent(
     setChosenInspectorMode(props.renderInspector === undefined ? "files" : "route");
     showInspector();
   };
+  // Beside the chat where it fits; on a phone only to finish unsaved edits, else the full editor.
+  const openBotSettingsPane = (target: BotSettingsPaneTarget) => {
+    const key = botQuickSettingsKey(target.environmentId, target.botId);
+    if (!narrowInspectorColumn && !botQuickSettingsHasEdits(botQuickSettingsStore, key, null)) {
+      return false;
+    }
+    navigation.setParams({ inspector: undefined });
+    setBotSettingsTarget(target);
+    setChosenInspectorMode("bot");
+    showInspector({ narrowColumn: true });
+    return true;
+  };
+  const renderBotSettingsInspector = () =>
+    botSettingsTarget ? (
+      <InspectorSheetContext.Consumer>
+        {(closeInspectorSheet) => (
+          <BotSettingsPane
+            target={botSettingsTarget}
+            onOpenFullEditor={() => {
+              const open = () => openBotEditorFromChat(navigation, botSettingsTarget);
+              if (closeInspectorSheet) closeInspectorSheet(open);
+              else open();
+            }}
+          />
+        )}
+      </InspectorSheetContext.Consumer>
+    ) : null;
   const handleOpenAgentsInspector = () => {
     if (selectedThread === null) {
       return;
@@ -1102,6 +1142,7 @@ function ThreadRouteContent(
       : {
           active: inspectorMode,
           resetKeys: [routeThreadIdentity, selectedThreadCwd],
+          narrowColumn: inspectorMode === "bot",
           panes: [
             ...(inspectorMode === "preview"
               ? [
@@ -1114,6 +1155,7 @@ function ThreadRouteContent(
             { key: "files", render: renderFilesInspector, prewarm: true },
             { key: "git", render: renderGitInspector, prewarm: true },
             { key: "agents", render: renderAgentsInspector },
+            ...(botSettingsTarget ? [{ key: "bot", render: renderBotSettingsInspector }] : []),
             ...(props.renderInspector ? [{ key: "route", render: props.renderInspector }] : []),
           ],
         };
@@ -1483,6 +1525,14 @@ function ThreadRouteContent(
     environmentId === null ? NO_ENVIRONMENT_ATOM : unconfirmedEnvironmentAtom(environmentId),
   );
   const syncError = Option.isSome(selectedThreadDetailState.error);
+  const messagesPending =
+    creationState === null &&
+    threadMessagesPending({
+      presentation: contentPresentation.kind,
+      status: selectedThreadDetailState.status,
+      hasError: syncError,
+      connectionState: routeConnectionState,
+    });
   // A thread this client is creating has nothing older to sync, and cached messages only sync on
   // a connected host. One that reads live can still be behind while its socket has not answered
   // since the app came back.
@@ -1512,7 +1562,7 @@ function ThreadRouteContent(
     !syncError;
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
-      title={selectedThread?.title ?? gt`Thread`}
+      title={selectedThread ? threadHeaderTitle(selectedThread.title) : gt`Thread`}
       subtitle={threadStatusLabel ?? undefined}
       {...props.inspectorPresentation}
     />
@@ -1557,7 +1607,7 @@ function ThreadRouteContent(
             <View style={{ overflow: "hidden" }}>
               <SupernovaPrismBackdrop placement="header" />
               <ThreadRouteHeader
-                title={selectedThread.title}
+                title={threadHeaderTitle(selectedThread.title)}
                 project={selectedThreadProject}
                 statusLabel={threadStatusLabel}
                 statusAccent={syncingMessages}
@@ -1589,11 +1639,13 @@ function ThreadRouteContent(
           )
         }
         canOperateThread={canOperateThread}
+        onOpenBotSettings={props.inspectorPresentation ? undefined : openBotSettingsPane}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}
         contentPresentation={contentPresentation}
         syncing={syncingMessages}
+        messagesPending={messagesPending}
         screenTone={connectionTone(
           routeConnectionState,
           routeEnvironmentRuntime?.connectionAwaitingApproval === true,

@@ -10,16 +10,21 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { buildBotFleet, type BotFleetQuery } from "@t3tools/client-runtime/bot-fleet";
+import type { BotRunShell } from "@t3tools/client-runtime/bot-run-live";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import {
   BOT_MUTATION_VERSION,
+  BotFleetResult,
   DEFAULT_UNIFIED_SETTINGS,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   ProviderDriverKind,
+  RunId,
   type ServerProvider,
   type UnifiedSettings,
   ScheduledTaskError,
@@ -101,6 +106,7 @@ const state = vi.hoisted(() => ({
         readonly cloud: boolean;
         readonly configPatchVersion?: number;
         readonly mutationVersion?: number;
+        readonly fleetVersion?: number;
       }
     | undefined,
   botIdentities: undefined as ScheduledTaskListResult["botIdentities"],
@@ -112,7 +118,14 @@ const state = vi.hoisted(() => ({
   bot: vi.fn(),
   upsert: vi.fn(),
   mutate: vi.fn(),
+  refreshFleet: vi.fn(),
+  // A host's Fleet read; null serves no reads, like a host that predates them.
+  fleetBots: null as null | ReadonlyArray<Record<string, unknown>>,
 }));
+// Live thread shells of a Bot's run threads, keyed like `botRunShellOf`.
+const runShellsAtom = Atom.make<ReadonlyMap<string, BotRunShell | null>>(new Map()).pipe(
+  Atom.keepAlive,
+);
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
 const deniedScopes = new Map<string, Atom.Writable<boolean>>();
@@ -152,6 +165,8 @@ function setup() {
   state.bot.mockReset().mockReturnValue(Effect.succeed({ runs: [] }));
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
   state.mutate.mockReset();
+  state.refreshFleet.mockReset();
+  state.fleetBots = null;
   permissions.clear();
   deniedScopes.clear();
   taskLists.clear();
@@ -200,8 +215,48 @@ function fleetCatalog(
   } as ScheduledTaskListResult);
 }
 
+const decodeFleetRead = Schema.decodeUnknownSync(BotFleetResult);
+function fleetRead(query: BotFleetQuery, bots: ReadonlyArray<Record<string, unknown>>) {
+  const at = "2026-01-02T00:00:00.000Z";
+  return decodeFleetRead({
+    version: 1,
+    generatedAt: at,
+    window: query.window,
+    timeZone: query.timeZone ?? "UTC",
+    windowStart: "2026-01-01T00:00:00.000Z",
+    windowEnd: at,
+    bucketStarts: [],
+    coverage: { complete: true, since: at, pendingRecords: 0, truncatedBots: 0, gaps: [] },
+    bots: bots.map((bot) => ({
+      revision: 1,
+      enabled: true,
+      active: 0,
+      queued: 0,
+      totals: {
+        completed: 0,
+        failed: 0,
+        timedOut: 0,
+        interrupted: 0,
+        cancelled: 0,
+        neverStarted: 0,
+        refused: 0,
+        dispatchFailed: 0,
+      },
+      buckets: [],
+      latest: null,
+      lastCompleted: null,
+      lastProblem: null,
+      lastDispatchProblem: null,
+      fieldLinks: [],
+      ...bot,
+    })),
+  });
+}
+
 vi.mock(import("../../state/botFleet"), async (original) => ({
   ...(await original()),
+  useBotRunShells: () => useAtomValue(runShellsAtom),
+  refreshBotFleet: state.refreshFleet,
   useBotFleet: (query: BotFleetQuery) =>
     buildBotFleet(
       query.environments.map((host) => ({
@@ -209,7 +264,7 @@ vi.mock(import("../../state/botFleet"), async (original) => ({
         connected: host.connected,
         projectIds: host.projectIds,
         catalog: fleetCatalog(host.environmentId, host.connected),
-        fleet: null,
+        fleet: state.fleetBots ? AsyncResult.success(fleetRead(query, state.fleetBots)) : null,
         canPatch: state.canPatch,
       })),
       query,
@@ -1450,8 +1505,15 @@ describe("BotsSettings", () => {
     await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-joker" />, {
       router: "/settings/bots",
     });
-    await expect.element(screen.getByText("Every 6 hours · Paused (Bot paused)")).toBeVisible();
-    await expect.element(screen.getByText("Every 6 hours · Paused", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByText("Every 6 hours · Trigger on · waits until the Bot is enabled"))
+      .toBeVisible();
+    await expect
+      .element(screen.getByText("Every 6 hours · Trigger off", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByText(/The Bot is paused, so its triggers start no runs/))
+      .toBeVisible();
     expect(screen.getByText(/Next run/).query()).toBeNull();
     await expect.element(screen.getByRole("switch", { name: "Enable Joke cadence" })).toBeChecked();
     await expect
@@ -1461,6 +1523,272 @@ describe("BotsSettings", () => {
     state.bots = [{ ...jokerBot, enabled: true }];
     await screen.rerender(<BotsSettings view="bot" logicalBotId="bot-joker" />);
     await expect.element(screen.getByText(/Every 6 hours · Next run/)).toBeVisible();
+    expect(screen.getByText(/The Bot is paused, so its triggers start no runs/).query()).toBeNull();
+  });
+
+  it("shows a run held by an approval as waiting on the Fleet and the overview, then running once answered", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [];
+    state.bots = [
+      {
+        id: "bot-held",
+        name: "Studio Bot",
+        description: "",
+        instructions: "Check things",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.botFeatures = { skills: true, cloud: true, fleetVersion: 1 };
+    state.fleetBots = [
+      { botId: "bot-held", logicalBotId: "bot-held", active: 1, awaitingInput: 1 },
+    ];
+
+    await using routed = await renderRoutedBots("/settings/bots");
+    const { screen, router } = routed;
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    await expect.element(attention.getByText("Waiting for approval on Laptop")).toBeVisible();
+    await expect.element(attention.getByText("1 affected")).toBeVisible();
+    // The waiting run leads Needs attention with one way into its chat, and is not repeated as
+    // running activity.
+    await expect
+      .element(attention.getByRole("button", { name: "Open chat · Studio Bot" }))
+      .toBeVisible();
+    expect(screen.getByText("Running", { exact: true }).query()).toBeNull();
+
+    const heldThread = ThreadId.make("bot-held-thread");
+    const heldRun = {
+      threadId: heldThread,
+      runId: RunId.make("run-held"),
+      messageId: MessageId.make("message-held"),
+      assignment: "Check the deploy",
+      triggerName: null,
+      taskId: null,
+      requestedAt: "2026-01-02T00:00:00.000Z",
+      mode: "new_thread" as const,
+      status: "running" as const,
+      timedOut: false,
+    };
+    state.bot.mockReturnValue(Effect.succeed({ runs: [heldRun] }));
+    act(() =>
+      routed.registry.set(
+        runShellsAtom,
+        new Map([
+          [
+            JSON.stringify([environmentId, heldThread]),
+            {
+              latestRun: { runId: heldRun.runId, status: "running" },
+              pendingRequest: "approval",
+              lastError: null,
+            },
+          ],
+        ]),
+      ),
+    );
+    // Opening the overview reads one history page to name the waiting run, so its link is direct.
+    await router.navigate({
+      to: "/settings/bots",
+      search: { view: "bot", logicalBotId: "bot-held" },
+    });
+    await expect.element(screen.getByText("A run is waiting for your approval.")).toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Open approval" }))
+      .toHaveAttribute("href", expect.stringContaining(heldThread));
+    expect(screen.getByRole("button", { name: "Find the waiting run" }).query()).toBeNull();
+    expect(state.bot).toHaveBeenCalledTimes(1);
+    expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      input: { type: "history", id: "bot-held", offset: 0 },
+    });
+
+    state.fleetBots = [{ botId: "bot-held", logicalBotId: "bot-held", active: 1 }];
+    await router.navigate({ to: "/settings/bots", search: {} });
+    await expect.element(screen.getByText("Running", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Nothing needs attention.")).toBeVisible();
+  });
+
+  it("shows a failed Bot's last success on the Fleet, and Retry opens Run once without running it", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [];
+    state.bots = [
+      {
+        id: "bot-nightly",
+        name: "Nightly Bot",
+        description: "",
+        instructions: "Audit dependencies",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    state.botFeatures = { skills: true, cloud: true, fleetVersion: 1 };
+    const timedOut = {
+      executionId: "execution-timed-out",
+      outcome: "timed_out",
+      occurredAt: "2026-01-01T03:00:00.000Z",
+      triggerId: null,
+      origin: "manual",
+      configRevision: 1,
+    };
+    state.fleetBots = [
+      {
+        botId: "bot-nightly",
+        logicalBotId: "bot-nightly",
+        latest: timedOut,
+        lastProblem: timedOut,
+        lastCompleted: {
+          ...timedOut,
+          executionId: "execution-completed",
+          outcome: "completed",
+          occurredAt: "2025-12-30T03:00:00.000Z",
+        },
+      },
+    ];
+
+    await using routed = await renderRoutedBots("/settings/bots");
+    const { screen } = routed;
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    await expect.element(attention.getByText("Last run timed out on Laptop")).toBeVisible();
+    await expect.element(attention.getByText(/^Last success /)).toBeVisible();
+
+    await attention.getByRole("button", { name: "Retry… · Nightly Bot" }).click();
+    await expect.element(screen.getByRole("button", { name: "Run Bot" })).toBeVisible();
+    expect(state.bot).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ input: expect.objectContaining({ type: "run" }) }),
+    );
+  });
+
+  it("follows a Run once run live in the header and history, including a pending approval", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [];
+    state.bots = [
+      {
+        id: "bot-live",
+        name: "Live Bot",
+        description: "",
+        instructions: "Check things",
+        projectId,
+        modelSelection: selection,
+        enabled: true,
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: null,
+      },
+    ];
+    const threadId = ThreadId.make("bot-live-thread");
+    const runId = RunId.make("run-live");
+    const historyRun = {
+      threadId,
+      runId,
+      messageId: MessageId.make("message-live"),
+      assignment: "Check the deploy",
+      triggerName: null,
+      taskId: null,
+      requestedAt: "2026-01-02T00:00:00.000Z",
+      mode: "new_thread" as const,
+      status: "preparing" as const,
+      timedOut: false,
+    };
+    // A newer run on another thread is the latest, but it is not the one waiting.
+    const newerRun = {
+      ...historyRun,
+      threadId: ThreadId.make("bot-other-thread"),
+      runId: RunId.make("run-other"),
+      messageId: MessageId.make("message-other"),
+      requestedAt: "2026-01-03T00:00:00.000Z",
+      status: "cancelled" as const,
+    };
+    state.bot.mockImplementation((_registry: unknown, target: { input: { type: string } }) =>
+      Effect.succeed(
+        target.input.type === "history" ? { runs: [newerRun, historyRun] } : { runs: [] },
+      ),
+    );
+    const shellKey = JSON.stringify([environmentId, threadId]);
+    const liveShell = (
+      status: "running" | "completed",
+      pendingRequest: BotRunShell["pendingRequest"] = null,
+    ): BotRunShell => ({
+      latestRun: { runId, status },
+      pendingRequest,
+      lastError: null,
+    });
+
+    await using routed = await renderRoutedBots("/settings/bots?view=bot&logicalBotId=bot-live");
+    const { screen, registry } = routed;
+    await expect.element(screen.getByText("Idle", { exact: true })).toBeVisible();
+
+    await screen.getByRole("button", { name: "Run once" }).click();
+    await screen.getByRole("button", { name: "Run Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: { type: "run", id: "bot-live", assignment: "" },
+      }),
+    );
+    // The run starts the Fleet re-read here instead of waiting up to a minute.
+    expect(state.refreshFleet).toHaveBeenCalledWith(expect.anything(), [environmentId]);
+    await expect.element(screen.getByText("Starting", { exact: true }).first()).toBeVisible();
+    expect(screen.getByText("Idle", { exact: true }).query()).toBeNull();
+    expect(screen.getByText("Preparing", { exact: true }).query()).toBeNull();
+
+    act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("running")]])));
+    await expect.element(screen.getByText("Running", { exact: true }).first()).toBeVisible();
+    expect(screen.getByText("Starting", { exact: true }).query()).toBeNull();
+
+    act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("running", "approval")]])));
+    await expect
+      .element(screen.getByText("Waiting for approval", { exact: true }).first())
+      .toBeVisible();
+    await expect
+      .element(screen.getByText("A run is waiting for your approval.", { exact: true }))
+      .toBeVisible();
+    // The link says what it does and opens the waiting run's thread, not the latest one.
+    const openApproval = screen.getByRole("link", { name: "Open approval" });
+    await expect.element(openApproval).toHaveAttribute("href", expect.stringContaining(threadId));
+
+    act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("running", "input")]])));
+    await expect
+      .element(screen.getByText("Waiting for input", { exact: true }).first())
+      .toBeVisible();
+    await expect
+      .element(screen.getByText("A run is waiting for your input.", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Open request" }))
+      .toHaveAttribute("href", expect.stringContaining(threadId));
+    expect(screen.getByText("Waiting for approval", { exact: true }).query()).toBeNull();
+
+    act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("running", "approval")]])));
+    // A run time is in the past, never "in under a minute".
+    await expect.element(screen.getByText(/\dd ago · Manual/).first()).toBeVisible();
+    expect(screen.getByText(/^in /).query()).toBeNull();
+
+    const historyReads = () =>
+      state.bot.mock.calls.filter(
+        ([, target]) => (target as { input: { type: string } }).input.type === "history",
+      ).length;
+    const readsBeforeFinish = historyReads();
+    act(() => registry.set(runShellsAtom, new Map([[shellKey, liveShell("completed")]])));
+    await expect.element(screen.getByText("Idle", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("Completed", { exact: true })).toBeVisible();
+    expect(screen.getByText("Waiting for approval", { exact: true }).query()).toBeNull();
+    // A finished run re-reads the counts and the history snapshot once.
+    expect(state.refreshFleet).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(historyReads()).toBe(readsBeforeFinish + 1));
   });
 
   it("opens exact (environmentId, botId) deep links on linked hosts without mutating, protects active drafts, handles Back/re-open, and rejects missing or denied targets without guessing", async () => {

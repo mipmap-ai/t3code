@@ -19,7 +19,7 @@ Check all four at full size and at 82 pixels. Look for an immediately legible si
 
 Use the exact chosen tile as the first frame. Preserve its framing, light, costume and scale. Do not redraw the selection or approximate it with a stock character. Direct one performance with the user's character-specific mannerisms, then check the head, eyes, extremities, silhouette and loop seam. Verify the underlying video model is on the allowed list before invoking a renderer. A permitted model writing the prompt does not authorize another model to render it. If none exists, retain the selection as a still, say that motion is pending and name the missing facility. Do not simulate an actor with a bouncing image.
 
-Keep the circular environment and glass reflection separate from the actor. Make the environment support the character's world without competing with their face. Reuse the existing room when a new environment is unnecessary. Render and cache the performance once. Do not run generation again on ordinary work events.
+Keep the circular environment and glass reflection separate from the actor. Make the environment support the character's world without competing with their face. Create a matching square background for every new avatar. Keep the center open and omit characters from the scene. For manual proposals, upload it alongside the four options using the background field. Render and cache the performance once. Do not run generation again on ordinary work events.
 
 ## Files and host integration
 

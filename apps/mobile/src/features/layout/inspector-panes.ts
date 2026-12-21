@@ -13,6 +13,8 @@ export interface InspectorContent {
   readonly active: string;
   /** A failed pane renders again when one of these changes. */
   readonly resetKeys?: ReadonlyArray<unknown>;
+  /** The active pane fits a narrow column, so it shows beside the page on an unfolded phone. */
+  readonly narrowColumn?: boolean;
 }
 
 const PREWARM_DELAY_MS = 350;

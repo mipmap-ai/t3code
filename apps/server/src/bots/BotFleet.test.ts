@@ -850,6 +850,56 @@ it.layer(layer)("BotFleet read", (it) => {
       });
     }),
   );
+
+  it.effect("counts an active run held by a pending approval until it is answered", () =>
+    Effect.gen(function* () {
+      const { fleet, save } = yield* setup;
+      const sql = yield* SqlClient.SqlClient;
+      yield* save(makeBot("held"));
+      yield* sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+        VALUES('m-held', 'held', 'thread-held', 'r-held', 'a', '2026-12-20T11:00:00.000Z', 'new_thread')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, status, requested_at, completed_at, payload_json)
+        VALUES('r-held', 'thread-held', 1, 'codex', 'waiting', ${NOW}, NULL, '{}')`;
+      // Another thread's approval never holds this Bot.
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES('q-other', 'thread-other', 'n0', 'approval', 'pending', ${NOW}, '{}')`;
+      const before = yield* fleet.read({ version: 1, window: "7d" });
+      expect(before.bots.find((bot) => bot.botId === "held")).toMatchObject({
+        active: 1,
+        awaitingInput: 0,
+        waitingRuns: [],
+      });
+
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES('q-held', 'thread-held', 'n1', 'approval', 'pending', ${NOW}, '{}')`;
+      const held = yield* fleet.read({ version: 1, window: "7d" });
+      // Names the exact run, so a client opens its thread and message without reading history.
+      expect(held.bots.find((bot) => bot.botId === "held")).toMatchObject({
+        active: 1,
+        awaitingInput: 1,
+        waitingRuns: [{ threadId: "thread-held", messageId: "m-held", request: "approval" }],
+      });
+
+      yield* sql`UPDATE orchestration_v2_projection_runtime_requests
+        SET kind = 'user_input' WHERE runtime_request_id = 'q-held'`;
+      const asking = yield* fleet.read({ version: 1, window: "7d" });
+      expect(asking.bots.find((bot) => bot.botId === "held")?.waitingRuns).toEqual([
+        { threadId: "thread-held", messageId: "m-held", request: "input" },
+      ]);
+
+      yield* sql`UPDATE orchestration_v2_projection_runtime_requests
+        SET status = 'resolved', resolved_at = ${NOW} WHERE runtime_request_id = 'q-held'`;
+      // A request an earlier run on this reused thread left pending is never this run's.
+      yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests(runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
+        VALUES('q-stale', 'thread-held', 'n2', 'approval', 'pending', '2026-12-20T10:00:00.000Z', '{}')`;
+      const answered = yield* fleet.read({ version: 1, window: "7d" });
+      expect(answered.bots.find((bot) => bot.botId === "held")).toMatchObject({
+        active: 1,
+        awaitingInput: 0,
+        waitingRuns: [],
+      });
+    }),
+  );
 });
 
 it("buckets calendar days in the requested zone across a daylight-saving change", () => {

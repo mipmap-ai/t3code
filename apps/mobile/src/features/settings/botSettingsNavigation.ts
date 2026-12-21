@@ -47,7 +47,42 @@ export type SettingsBotsRouteParams = {
   readonly botId?: string | undefined;
   readonly taskId?: string | undefined;
   readonly requestId?: string | undefined;
+  /** Set when a chat opened the editor: the editor replaces this page so Back and Save return to it. */
+  readonly origin?: "chat" | undefined;
 };
+
+/**
+ * Opens a Bot's editor right above the chat it was tapped in instead of resetting to the Settings
+ * tab, so leaving the editor (Back or Save) lands on that chat with its draft still in place.
+ */
+export function openBotEditorFromChat(
+  navigation: {
+    readonly dispatch: (action: {
+      type: "PUSH";
+      payload: { name: "SettingsBots"; params: SettingsBotsRouteParams };
+    }) => void;
+  },
+  target: { readonly environmentId: EnvironmentId; readonly botId: string },
+) {
+  // Same shape as `StackActions.push`, which would pull React Native into node tests.
+  navigation.dispatch({
+    type: "PUSH",
+    payload: {
+      name: "SettingsBots",
+      params: {
+        environmentId: target.environmentId,
+        botId: target.botId,
+        requestId: nextBotSettingsRequestId(),
+        origin: "chat",
+      },
+    },
+  });
+}
+
+/** How the Bots page opens a resolved target's editor: a chat's request leaves no Bots page behind. */
+export function botTargetEditorNavigation(params: SettingsBotsRouteParams | undefined) {
+  return params?.origin === "chat" ? ("replace" as const) : ("navigate" as const);
+}
 
 /**
  * Stamps deep links targeting a Bot with a fresh requestId so repeated opens re-trigger after Back,

@@ -1,3 +1,4 @@
+import { portalActivity, type PortalActivity } from "@t3tools/client-runtime/bot-portal";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import { msg } from "gt-react-native";
@@ -67,4 +68,50 @@ export function threadSyncStatusLabel(
     return hasError ? resolve(msg("Could not sync messages")) : resolve(msg("Syncing messages…"));
   }
   return presentation === "loading" ? resolve(msg("Loading messages…")) : null;
+}
+
+/**
+ * The thread's messages have not arrived yet, so an empty feed means "loading", not "no messages".
+ * Ends with the connection or an error, so it cannot spin forever.
+ */
+export function threadMessagesPending(input: {
+  readonly presentation: ThreadContentPresentation["kind"];
+  readonly status: EnvironmentThreadStatus;
+  readonly hasError: boolean;
+  readonly connectionState: EnvironmentConnectionPhase;
+}): boolean {
+  if (input.presentation !== "ready") return input.presentation === "loading";
+  if (input.hasError) return false;
+  if (input.status === "empty" || input.status === "synchronizing") return true;
+  return (
+    input.status === "cached" &&
+    (input.connectionState === "connected" ||
+      input.connectionState === "connecting" ||
+      input.connectionState === "reconnecting")
+  );
+}
+
+/**
+ * A Bot's portal state. Until the thread's messages load, its requests and latest item are unknown:
+ * the shell's pending request says whether it waits on the user, and no item is not "starting".
+ */
+export function threadPortalActivity(input: {
+  readonly messagesPending: boolean;
+  readonly working: boolean;
+  readonly waiting: boolean;
+  readonly shellRequestPending: boolean;
+  readonly cue: Parameters<typeof portalActivity>[2];
+}): PortalActivity {
+  if (!input.messagesPending) return portalActivity(input.working, input.waiting, input.cue);
+  if (input.waiting || input.shellRequestPending) return "waiting";
+  if (!input.working) return "idle";
+  return input.cue ? portalActivity(true, false, input.cue) : "working";
+}
+
+/**
+ * Android's entering fade starts the approval or question panel transparent and stretches under
+ * load, leaving a blank gap after the composer has already switched to it. Show it at once there.
+ */
+export function pendingRequestPanelAnimatesIn(platform: string): boolean {
+  return platform !== "android";
 }

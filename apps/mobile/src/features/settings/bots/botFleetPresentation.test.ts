@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { m } from "../../../i18n/messages";
 import {
+  botFleetRowNarrow,
   botCatalogsPending,
   botCreatableEnvironmentIds,
   botDisplayStatus,
@@ -276,6 +277,30 @@ describe("Fleet health", () => {
       ["triage", "running", null],
       ["deploy", "next", "2026-12-20T18:00:00.000Z"],
     ]);
+  });
+
+  it("shows a run held by an approval as needing attention and waiting, not running", () => {
+    const held = buildBotFleet(
+      [
+        source({
+          environmentId: mini,
+          catalog: AsyncResult.success(
+            catalog([{ id: "triage", name: "Triage" }], [task("hourly", "triage")]),
+          ),
+          fleet: AsyncResult.success(
+            fleetRead("7d", [{ botId: "triage", active: 1, awaitingInput: 1 }]),
+          ),
+        }),
+      ],
+      { window: "7d", timeZone: "UTC" },
+    );
+    expect(botsNeedingAttention(held).map((bot) => bot.logicalBotId)).toEqual(["triage"]);
+    expect(botFleetSchedule(held, new Map()).map((entry) => entry.kind)).toEqual(["awaiting"]);
+    // The approval is answered: the run goes on, and attention clears.
+    expect(botsNeedingAttention(view)).not.toContainEqual(
+      expect.objectContaining({ logicalBotId: "triage" }),
+    );
+    expect(botFleetSchedule(view, new Map()).map((entry) => entry.kind)).toEqual(["running"]);
   });
 
   it("lists recent results newest first from the Fleet read alone", () => {
@@ -650,5 +675,13 @@ describe("Run once target", () => {
     expect(
       botRunTarget(back, { environmentId: picked.environmentId, botId: picked.botId }),
     ).toEqual(install(old, "deploy-old"));
+  });
+});
+
+describe("botFleetRowNarrow", () => {
+  it("stacks rows in a Fold split pane and keeps them inline in a wide pane or before layout", () => {
+    expect(botFleetRowNarrow(340)).toBe(true);
+    expect(botFleetRowNarrow(600)).toBe(false);
+    expect(botFleetRowNarrow(null)).toBe(false);
   });
 });

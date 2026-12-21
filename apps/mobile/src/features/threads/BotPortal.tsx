@@ -1,25 +1,45 @@
+import {
+  animationPreview,
+  avatarRender,
+  subscribeAvatarRenders,
+} from "@t3tools/client-runtime/avatar-distribution";
 import Animated from "react-native-reanimated";
-import { use } from "react";
+import { use, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
-import { openSettings } from "../settings/settings-navigation";
-import { nextBotSettingsRequestId } from "@t3tools/client-runtime/bot-settings-target";
+import { openBotEditorFromChat } from "../settings/botSettingsNavigation";
 import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
 import {
   avatarAsset,
   avatarCharacter,
+  avatarScenery,
   generatedAvatarFile,
   portalLabels,
   portalClip,
+  portalStatus,
+  portalStatusDetail,
+  portalStatusLabels,
   type PortalActivity,
+  type PortalStatus,
 } from "@t3tools/client-runtime/bot-portal";
 import type { EnvironmentId, UltraBot } from "@t3tools/contracts";
 import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { useAssetUrlState } from "../../state/assets";
 import { portalArt } from "./botPortalArt";
+import { BotSettingsPaneContext } from "./botSettingsPaneContext";
+
+const statusColors: Record<PortalStatus, string | null> = {
+  idle: null,
+  answering: "#2ec4d6",
+  job: "#4d7cff",
+  approval: "#f5a524",
+  waiting: "#f5a524",
+  input: "#b18cff",
+  offline: "#a7abb3",
+};
 
 /** An avatar file as an expo-image source; attachment ids never change, so the disk cache keeps it. */
 export function useAvatarImage(
@@ -36,31 +56,50 @@ export function BotPortal({
   environmentId,
   bot,
   activity,
+  status: knownStatus,
   compact = false,
 }: {
   environmentId: EnvironmentId;
-  bot: Pick<UltraBot, "id" | "name" | "avatarDescription" | "avatar">;
+  bot: Pick<UltraBot, "id" | "name" | "avatarDescription" | "avatar" | "avatarDraft">;
   activity: PortalActivity;
+  /** Omitted where the thread's requests and host are unknown, such as a draft's composer. */
+  status?: PortalStatus;
   compact?: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const navigation = useNavigation();
   const closeInspectorSheet = use(InspectorSheetContext);
+  const openBotSettingsPane = use(BotSettingsPaneContext);
   const focused = useIsFocused();
   const foreground = useAppActive();
   const reduced = useReduceMotionEnabled();
   const animate = foreground && focused && !reduced;
+  const saving = useSyncExternalStore(subscribeAvatarRenders, () =>
+    avatarRender(environmentId, bot.id),
+  );
+  const animating = animationPreview(bot);
+  const avatar = saving?.avatar ?? animating ?? bot.avatar;
+  const assetHost = saving?.avatar ? saving.environmentId : environmentId;
+  const status =
+    knownStatus ?? portalStatus({ activity, request: null, offline: false, job: false });
+  const avatarLabel = saving ? gt`Saving avatar…` : animating ? gt`Animating avatar…` : null;
+  const detail = portalStatusDetail(status, activity);
+  const label =
+    avatarLabel && (status === "idle" || status === "answering" || status === "job")
+      ? avatarLabel
+      : status === "idle"
+        ? null
+        : messages(portalStatusLabels[status]) +
+          (detail ? " · " + messages(portalLabels[detail]) : "");
   const pose = portalClip(activity);
+  const background = useAvatarImage(assetHost, avatar?.background);
   const art = portalArt[avatarCharacter(bot.avatarDescription, bot.name)];
   // A generated avatar plays its clip for the pose; the still stands in when paused or loading.
-  const file = generatedAvatarFile(bot.avatar, pose, animate);
-  const generatedStill = useAvatarImage(environmentId, bot.avatar?.still);
-  const generatedPose = useAvatarImage(
-    environmentId,
-    file !== bot.avatar?.still ? file : undefined,
-  );
-  const source = bot.avatar
+  const file = generatedAvatarFile(avatar, pose, animate);
+  const generatedStill = useAvatarImage(assetHost, avatar?.still);
+  const generatedPose = useAvatarImage(assetHost, file !== avatar?.still ? file : undefined);
+  const source = avatar
     ? (generatedPose ?? generatedStill)
     : animate
       ? art[pose]
@@ -69,6 +108,7 @@ export function BotPortal({
         : art.idleStill;
   const size = compact ? 48 : 82;
   const color = pose === "found" ? "#7affdc" : pose === "reply" ? "#ffa5df" : "#77ddff";
+  const ring = statusColors[status];
   return (
     <View style={{ alignItems: "center", paddingVertical: compact ? 4 : 12 }}>
       <Image
@@ -86,12 +126,8 @@ export function BotPortal({
         accessibilityRole="button"
         accessibilityLabel={gt`Edit Bot` + " · " + bot.name}
         onPress={() => {
-          const open = () =>
-            openSettings(navigation, "SettingsBots", {
-              environmentId,
-              botId: bot.id,
-              requestId: nextBotSettingsRequestId(),
-            });
+          if (openBotSettingsPane?.({ environmentId, botId: bot.id })) return;
+          const open = () => openBotEditorFromChat(navigation, { environmentId, botId: bot.id });
           if (closeInspectorSheet) closeInspectorSheet(open);
           else open();
         }}
@@ -104,25 +140,45 @@ export function BotPortal({
             borderRadius: size / 2,
             borderWidth: 1,
             borderColor: color,
-            boxShadow: "0 0 14px #9075fe88, 0 0 4px " + color,
+            boxShadow: "0 0 14px " + (ring ? ring + "88" : "#9075fe88") + ", 0 0 4px " + color,
           }}
         >
           <View
-            style={{
-              position: "absolute",
-              inset: -5,
-              borderRadius: size,
-              borderWidth: 1,
-              borderColor: "#ba9bff77",
-              borderLeftColor: color,
-              borderRightColor: color,
-            }}
+            style={
+              ring
+                ? {
+                    position: "absolute",
+                    inset: compact ? -3 : -4,
+                    borderRadius: size,
+                    borderWidth: compact ? 2 : 3,
+                    borderColor: ring,
+                  }
+                : {
+                    position: "absolute",
+                    inset: -5,
+                    borderRadius: size,
+                    borderWidth: 1,
+                    borderColor: "#ba9bff77",
+                    borderLeftColor: color,
+                    borderRightColor: color,
+                  }
+            }
           />
-          <View style={{ flex: 1, overflow: "hidden", borderRadius: size }}>
-            <Image source={portalArt.room} style={{ position: "absolute", inset: 0 }} />
+          <View
+            style={{
+              flex: 1,
+              overflow: "hidden",
+              borderRadius: size,
+              opacity: status === "offline" ? 0.7 : 1,
+            }}
+          >
+            <Image
+              source={background ?? portalArt[avatarScenery(avatar?.description)]}
+              style={{ position: "absolute", inset: 0 }}
+            />
             <Image
               source={source}
-              transition={animate && (bot.avatar || art === portalArt.capybara) ? 160 : 0}
+              transition={animate && (avatar || art === portalArt.capybara) ? 160 : 0}
               contentFit="contain"
               style={{
                 position: "absolute",
@@ -162,25 +218,33 @@ export function BotPortal({
           </Text>
         )}
       </Pressable>
-      {activity !== "idle" && (
-        <Text
+      {label && (
+        <View
+          accessible
           accessibilityLiveRegion="polite"
+          accessibilityLabel={label}
           style={{
             marginTop: 3,
-            fontSize: 12,
-            lineHeight: 17,
+            maxWidth: "90%",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
             paddingHorizontal: 11,
             paddingVertical: 2,
             backgroundColor: "#131d36",
             borderRadius: 15,
             borderWidth: 1,
-            borderColor: color + "88",
-            color: "#e0edff",
-            overflow: "hidden",
+            borderColor: (ring ?? color) + "99",
           }}
         >
-          {messages(portalLabels[activity])}
-        </Text>
+          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: ring ?? color }} />
+          <Text
+            numberOfLines={1}
+            style={{ flexShrink: 1, fontSize: 12, lineHeight: 17, color: "#e0edff" }}
+          >
+            {label}
+          </Text>
+        </View>
       )}
     </View>
   );

@@ -1,7 +1,7 @@
 import { redirect, type ParsedLocation, type SearchMiddleware } from "@tanstack/react-router";
 
 import { validateSettingsScopeSearch, type SettingsScopeSearch } from "./settingsScope";
-import { movedSettingsPath } from "./settingsSearch";
+import { movedSettingsPath, SETTINGS_SECTION_LABELS, type SettingsPath } from "./settingsSearch";
 
 export function validateSettingsRouteSearch(raw: Record<string, unknown>) {
   const scope = validateSettingsScopeSearch(raw);
@@ -35,10 +35,50 @@ export const retainSettingsScope: SearchMiddleware<SettingsScopeSearch> = ({ sea
   return { ...previousScope, ...result };
 };
 
-export function redirectSettingsEntry({ location }: { location: ParsedLocation }) {
+const LAST_SETTINGS_PATH_KEY = "t3code:settings:last-section";
+
+type SettingsPathStorage = Pick<Storage, "getItem" | "setItem">;
+
+const browserStorage = (): SettingsPathStorage | null =>
+  typeof localStorage === "undefined" ? null : localStorage;
+
+const isSettingsPath = (value: string | null): value is SettingsPath =>
+  value !== null && Object.hasOwn(SETTINGS_SECTION_LABELS, value);
+
+/** Opening Settings returns to the section the user last viewed on this device. */
+export function rememberSettingsPath(
+  pathname: string,
+  storage: SettingsPathStorage | null = browserStorage(),
+) {
+  const path = pathname.replace(/\/+$/, "");
+  if (!isSettingsPath(path)) return;
+  try {
+    storage?.setItem(LAST_SETTINGS_PATH_KEY, path);
+  } catch {
+    // Private windows and full quotas only lose the convenience.
+  }
+}
+
+export function lastSettingsPath(
+  storage: SettingsPathStorage | null = browserStorage(),
+): SettingsPath {
+  let stored: string | null = null;
+  try {
+    stored = storage?.getItem(LAST_SETTINGS_PATH_KEY) ?? null;
+  } catch {
+    stored = null;
+  }
+  const current = stored === null ? null : (movedSettingsPath(stored, "") ?? stored);
+  return isSettingsPath(current) ? current : "/settings/general";
+}
+
+export function redirectSettingsEntry(
+  { location }: { location: ParsedLocation },
+  storage: SettingsPathStorage | null = browserStorage(),
+) {
   const pathname = location.pathname.replace(/\/+$/, "");
   if (pathname === "/settings") {
-    throw redirect({ to: "/settings/general", replace: true });
+    throw redirect({ to: lastSettingsPath(storage), replace: true });
   }
   const moved = movedSettingsPath(pathname, location.hash);
   if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });

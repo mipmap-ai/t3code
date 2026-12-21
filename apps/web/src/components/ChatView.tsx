@@ -1,8 +1,16 @@
 import { BotPortal, BotTyping } from "./chat/BotPortal";
+import {
+  botQuickSettingsHasEdits,
+  botQuickSettingsKey,
+  botQuickSettingsStore,
+} from "@t3tools/client-runtime/bot-quick-settings";
 import { BotAvatarPicker } from "./chat/BotAvatarPicker";
 import { threadBot } from "@t3tools/client-runtime/bot-editor";
 import {
   portalActivity,
+  portalHostOffline,
+  portalRunIsJob,
+  portalStatus,
   showTyping,
   latestPortalCue,
   threadAvatarDraft,
@@ -3074,7 +3082,7 @@ export default function ChatView(props: ChatViewProps) {
     pendingUserInputs.length === 0 &&
     !queuedRunEdit.isEditing;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
-  const botComposer = useBotComposer(composerDraftTargetKey);
+  const botComposer = useBotComposer(composerDraftTargetKey, environmentId);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
     cancelHeldComposerSend(composerDraftTargetKey);
@@ -3907,15 +3915,47 @@ export default function ChatView(props: ChatViewProps) {
     ? threadAvatarDraft(botComposer.choices, activeThread?.id)
     : undefined;
 
+  const displayedBot = portalBot ?? avatarDraft?.bot;
+  // Beside the chat where the side panel fits; a narrow window only reopens unsaved edits there.
+  const openBotSettingsBeside = () => {
+    if (!displayedBot || portalEnvironmentId === null || !activeThreadRef) return false;
+    const key = botQuickSettingsKey(portalEnvironmentId, displayedBot.id);
+    if (prefersPlanSidebarSheet && !botQuickSettingsHasEdits(botQuickSettingsStore, key, null)) {
+      return false;
+    }
+    useRightPanelStore.getState().openBotSettings(activeThreadRef, {
+      environmentId: portalEnvironmentId,
+      botId: displayedBot.id,
+      name: displayedBot.name,
+    });
+    return true;
+  };
+  const portalCue = isWorking
+    ? latestPortalCue(serverVisibleTurnItems, activeActivityRun?.runId)
+    : undefined;
   const portalState = portalBot
     ? portalActivity(
         isWorking || botComposer.busy,
         activePendingApproval !== null ||
           activePendingUserInput !== null ||
           activeRuntime?.status === "waiting",
-        isWorking ? latestPortalCue(serverVisibleTurnItems, activeActivityRun?.runId) : undefined,
+        portalCue,
       )
     : "idle";
+  const botPortalStatus = portalStatus({
+    activity: portalState,
+    request: !portalBot
+      ? null
+      : activePendingApproval !== null
+        ? "approval"
+        : activePendingUserInput !== null
+          ? "input"
+          : null,
+    offline: portalHostOffline(
+      portalEnvironmentId ? environmentById.get(portalEnvironmentId)?.connection.phase : null,
+    ),
+    job: portalRunIsJob(activeActivityRun?.status, portalCue),
+  });
   const timelineFooter =
     !showTyping(portalState) &&
     pendingHandoff === null &&
@@ -4240,18 +4280,22 @@ export default function ChatView(props: ChatViewProps) {
               setThreadErrorBannerDismissTick={setThreadErrorBannerDismissTick}
             />
             <div className="chat-composer-lane">
-              {portalBot && (
+              {displayedBot && (
                 <BotPortal
-                  key={portalBot.id}
+                  key={displayedBot.id}
                   environmentId={portalEnvironmentId}
-                  bot={portalBot}
+                  bot={displayedBot}
                   activity={portalState}
+                  status={botPortalStatus}
+                  choices={botComposer.choices}
+                  onOpenSettings={openBotSettingsBeside}
                 />
               )}
               {avatarDraft?.bot.avatarDraft && (
                 <BotAvatarPicker
                   key={avatarDraft.bot.avatarDraft.options.join(":")}
                   environmentId={avatarDraft.environmentId}
+                  choices={botComposer.choices}
                   bot={avatarDraft.bot}
                   draft={avatarDraft.bot.avatarDraft}
                 />

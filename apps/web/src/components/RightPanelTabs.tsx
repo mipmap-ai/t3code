@@ -65,6 +65,7 @@ import {
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
+  Settings2Icon,
   WorkflowIcon,
 } from "lucide-react";
 import {
@@ -718,6 +719,8 @@ function surfaceTitle(
       return resolve(msg("Duplicate view"));
     case "workflow-run":
       return surface.title;
+    case "bot-settings":
+      return surface.name;
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -835,6 +838,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "bot-settings":
+      return <Settings2Icon className="size-3 shrink-0" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />

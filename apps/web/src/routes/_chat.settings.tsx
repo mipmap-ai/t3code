@@ -1,6 +1,6 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { Outlet, createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -20,6 +20,7 @@ import { SettingsPageContainer } from "../components/settings/settingsLayout";
 import { useRenderedSettingsPathname } from "../components/settings/useRenderedSettingsPathname";
 import {
   redirectSettingsEntry,
+  rememberSettingsPath,
   retainSettingsScope,
   validateSettingsRouteSearch,
 } from "../components/settings/settingsScopeNavigation";
@@ -157,6 +158,8 @@ function SettingsContentLayout() {
         ? environment?.environmentId
         : JSON.stringify(search);
   const [restoreSignal, setRestoreSignal] = useState(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- records the shown section in device storage, so reopening Settings returns to it.
+  useEffect(() => rememberSettingsPath(pathname), [pathname]);
 
   return (
     <AppRouteModal label={gt`Settings`}>

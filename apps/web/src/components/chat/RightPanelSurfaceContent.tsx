@@ -13,6 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
+import { BotSettingsPanel } from "./BotSettingsPanel";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import DuplicateViewPane from "./DuplicateViewPane";
 import { useFeatureEnabled } from "../../featureControls";
@@ -327,6 +328,14 @@ export function RightPanelSurfaceContent(props: {
             }}
           />
         </Suspense>
+      );
+    case "bot-settings":
+      return (
+        <BotSettingsPanel
+          key={surface.id}
+          surface={surface}
+          onClose={() => onCloseSurface(surface)}
+        />
       );
     case "files":
     case "file": {

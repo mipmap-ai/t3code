@@ -1,13 +1,16 @@
 import { BotPortal, BotTyping } from "./BotPortal";
+import { BotSettingsPaneContext, type BotSettingsPaneTarget } from "./botSettingsPaneContext";
 import { serverEnvironment } from "../../state/server";
 import { composerBots, isBotThread, threadBot } from "@t3tools/client-runtime/bot-editor";
 import {
-  portalActivity,
   mobilePortalCue,
+  portalHostOffline,
+  portalRunIsJob,
+  portalStatus,
   showTyping,
   threadAvatarDraft,
 } from "@t3tools/client-runtime/bot-portal";
-import { BotAvatarPicker } from "./BotAvatarPicker";
+import { AvatarUndoRunner, BotAvatarPicker } from "./BotAvatarPicker";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -248,7 +251,11 @@ import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
-import type { ThreadContentPresentation } from "./threadContentPresentation";
+import {
+  pendingRequestPanelAnimatesIn,
+  threadPortalActivity,
+  type ThreadContentPresentation,
+} from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
@@ -276,7 +283,11 @@ export interface ThreadDetailScreenProps {
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
   readonly onOpenAgentsInspector?: () => void;
+  /** Opens the Bot's settings beside the chat; false or absent opens the full editor. */
+  readonly onOpenBotSettings?: (target: BotSettingsPaneTarget) => boolean;
   readonly contentPresentation: ThreadContentPresentation;
+  /** See `threadMessagesPending`. */
+  readonly messagesPending?: boolean;
   /** The thread's cached messages are checking in; see `ThreadFeedProps.syncing`. */
   readonly syncing?: boolean;
   readonly screenTone: StatusTone;
@@ -1056,15 +1067,41 @@ function ThreadDetailBody(
     : undefined;
   const avatarDraft = threadAvatarDraft(botEntries, props.selectedThread.id);
   const portalActive = props.activeWorkStartedAt !== null || props.runlessWorkActive === true;
+  // Earlier history loading toward a jump target is still "loading" for an empty feed.
+  const messagesPending = props.messagesPending === true || props.historyControls?.loading === true;
+  const displayedBot = portalBot ?? avatarDraft?.bot;
+  const portalCue = portalActive
+    ? mobilePortalCue(selectedThreadFeed, props.activityRun?.runId)
+    : undefined;
+  const shellRequest = props.selectedThread.source.pendingRuntimeRequest;
+  // The shell's request only stands in while the thread's own requests are still loading.
+  const loadingRequest = messagesPending ? shellRequest?.kind : undefined;
   const portalState = portalBot
-    ? portalActivity(
-        portalActive,
-        props.activePendingApproval !== null ||
+    ? threadPortalActivity({
+        messagesPending,
+        working: portalActive,
+        waiting:
+          props.activePendingApproval !== null ||
           props.activePendingUserInput !== null ||
           props.activityRun?.status === "waiting",
-        portalActive ? mobilePortalCue(selectedThreadFeed, props.activityRun?.runId) : undefined,
-      )
+        shellRequestPending: shellRequest !== null,
+        cue: portalCue,
+      })
     : "idle";
+  const botPortalStatus = portalStatus({
+    activity: portalState,
+    request: !portalBot
+      ? null
+      : props.activePendingApproval !== null
+        ? "approval"
+        : props.activePendingUserInput !== null || loadingRequest === "user_input"
+          ? "input"
+          : loadingRequest && loadingRequest !== "auth_refresh"
+            ? "approval"
+            : null,
+    offline: portalHostOffline(props.connectionStateLabel),
+    job: portalRunIsJob(props.activityRun?.status, portalCue),
+  });
   // A palette message result opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
   const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
@@ -1714,13 +1751,20 @@ function ThreadDetailBody(
           />
           {(portalBot || avatarDraft?.bot.avatarDraft) && (
             <View style={{ paddingTop: navigationHeaderHeight }}>
-              {portalBot && (
-                <BotPortal
-                  environmentId={props.environmentId}
-                  bot={portalBot}
-                  activity={portalState}
-                  compact={isKeyboardVisible || screenAreaHeight < 540}
-                />
+              {displayedBot && (
+                // The screen renders outside its route's tree, so the opener arrives as a prop.
+                <BotSettingsPaneContext value={props.onOpenBotSettings ?? null}>
+                  <BotPortal
+                    environmentId={props.environmentId}
+                    bot={displayedBot}
+                    activity={portalState}
+                    status={botPortalStatus}
+                    compact={isKeyboardVisible || screenAreaHeight < 540}
+                  />
+                </BotSettingsPaneContext>
+              )}
+              {displayedBot?.previousAvatar?.undo && (
+                <AvatarUndoRunner environmentId={props.environmentId} bot={displayedBot} />
               )}
               {avatarDraft?.bot.avatarDraft && (
                 <BotAvatarPicker
@@ -1783,6 +1827,7 @@ function ThreadDetailBody(
                     }
                     contentPresentation={props.contentPresentation}
                     syncing={props.syncing}
+                    messagesPending={messagesPending}
                     threadTitle={props.selectedThread.title}
                     latestRun={props.activityRun}
                     activeWorkStartedAt={props.activeWorkStartedAt}
@@ -2084,7 +2129,11 @@ function ThreadDetailBody(
                             ? (event) => userInputPanelsTop.set(event.nativeEvent.layout.y)
                             : undefined
                         }
-                        entering={FadeInDown.duration(220)}
+                        entering={
+                          pendingRequestPanelAnimatesIn(Platform.OS)
+                            ? FadeInDown.duration(220)
+                            : undefined
+                        }
                         exiting={FadeOut.duration(140)}
                       >
                         {props.activePendingApproval ? (

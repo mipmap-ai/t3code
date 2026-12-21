@@ -4,6 +4,7 @@ import {
   botCloudModeLabels,
   botColor,
   botMessage,
+  botMessageFailure,
   botHostWarning,
   botNotificationLabels,
   incompleteBot,
@@ -1291,7 +1292,7 @@ function BotEditorForm({
           : {
               type: "error",
               title: gt`Bots`,
-              description: String(squashAtomCommandFailure(result)),
+              description: botMessageFailure(squashAtomCommandFailure(result), messages),
             },
       ),
     );
@@ -1658,10 +1659,10 @@ function BotEditorForm({
                   });
                   const firstRun = forecast.runs[0];
                   const hasCustomName = trigger.name.trim().length > 0;
-                  const statusPart = !form.enabled
-                    ? gt`Paused (Bot paused)`
-                    : !trigger.enabled
-                      ? gt`Paused`
+                  const statusPart = !trigger.enabled
+                    ? gt`Trigger off`
+                    : !form.enabled
+                      ? gt`Trigger on · waits until the Bot is enabled`
                       : trigger.mode === "webhook"
                         ? gt`When a request arrives`
                         : firstRun

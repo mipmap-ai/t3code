@@ -3553,8 +3553,120 @@ it.effect("a shared Bot thread uses the edited provider and approval mode on its
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
 });
 
+it.effect("a Bot message resent after a lost reply is delivered once", () => {
+  const harness = makeHarness({ adapters: [adapter] });
+  const services = Layer.mergeAll(
+    NodeCrypto.layer,
+    Scheduler.layer,
+    Layer.mock(SecretRequests.SecretRequests)({}),
+    ManagedPolicy.layerTest(),
+  );
+  const scheduler = ScheduledTasks.layer.pipe(
+    Layer.provide(Layer.mergeAll(harness.layer, services)),
+  );
+  return Effect.gen(function* () {
+    const tasks = yield* ScheduledTasks.ScheduledTaskService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const sql = yield* SqlClient.SqlClient;
+    const bot = {
+      id: "fixture",
+      name: "Fixture",
+      description: "",
+      instructions: "Review fixtures.",
+      enabled: true,
+      projectId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      threadMode: "new_thread",
+      scheduling: "disabled",
+      limitMinutes: null,
+    } as const;
+    yield* tasks.botCommand({ type: "save", create: true, bot });
+    const send = (
+      requestId: string,
+      text: string,
+      sender = "session-a",
+      sourceId?: string,
+      service = tasks,
+    ) =>
+      service.botCommand(
+        {
+          type: "message",
+          id: bot.id,
+          text,
+          requestId,
+          ...(sourceId
+            ? { source: { id: sourceId, environmentId: EnvironmentId.make("host"), title: "T" } }
+            : {}),
+        },
+        { sender },
+      );
+    const texts = (threadId: ThreadId | undefined) =>
+      threads
+        .getThreadProjection(threadId!)
+        .pipe(Effect.map(({ messages }) => messages.map((message) => message.text)));
+
+    const first = yield* send("request-1", "Hello");
+    assert.isDefined(first.threadId);
+    // The reply was lost, so the sender sends the same request again.
+    const resent = yield* send("request-1", "Hello");
+    assert.equal(resent.threadId, first.threadId);
+    assert.deepEqual(yield* texts(first.threadId), ["Hello"]);
+
+    const [left, right] = yield* Effect.all([send("request-2", "Hi"), send("request-2", "Hi")], {
+      concurrency: "unbounded",
+    });
+    assert.equal(left.threadId, right.threadId);
+    assert.deepEqual(yield* texts(left.threadId), ["Hi"]);
+
+    // An intentional second send, or the same id from another session, is a new message.
+    assert.notEqual((yield* send("request-3", "Hello")).threadId, first.threadId);
+    assert.notEqual((yield* send("request-1", "Hello", "session-b")).threadId, first.threadId);
+    const reused = yield* Effect.flip(send("request-1", "Edited"));
+    assert.include(reused.message, "already used for a different message");
+    // The same id from another source thread can never answer with the first message's thread.
+    const elsewhere = yield* send("request-1", "Hello", "session-a", "other-thread");
+    assert.notEqual(elsewhere.threadId, first.threadId);
+
+    // A resend passes the Bot's current checks before it is answered.
+    yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
+    assert.include((yield* Effect.flip(send("request-1", "Hello"))).message, "paused");
+    yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
+
+    // A restarted host service still finds the first delivery in its database.
+    const host = yield* Effect.context<Layer.Success<typeof harness.layer>>();
+    const restarted = yield* ScheduledTasks.ScheduledTaskService.pipe(
+      Effect.provide(
+        ScheduledTasks.layer.pipe(
+          Layer.provide(Layer.mergeAll(Layer.succeedContext(host), services)),
+        ),
+      ),
+    );
+    assert.equal(
+      (yield* send("request-1", "Hello", "session-a", undefined, restarted)).threadId,
+      first.threadId,
+    );
+
+    // A job whose receipt failed after dispatch resumes the same run instead of starting another.
+    yield* sql`CREATE TRIGGER reject_receipt BEFORE UPDATE OF run_id ON ultra_bot_runs
+      BEGIN SELECT RAISE(ABORT,'receipt failed'); END`;
+    yield* Effect.flip(send("request-4", "Run Fixture now"));
+    yield* sql`DROP TRIGGER reject_receipt`;
+    const job = yield* send("request-4", "Run Fixture now");
+    const again = yield* send("request-4", "Run Fixture now");
+    assert.equal(again.threadId, job.threadId);
+    assert.deepEqual(yield* texts(job.threadId), ["Run Fixture now"]);
+    const { runs } = yield* tasks.botCommand({ type: "history", id: bot.id, offset: 0 });
+    assert.deepEqual(
+      runs.map((run) => [run.assignment, run.threadId]),
+      [["Run Fixture now", job.threadId]],
+    );
+  }).pipe(Effect.provide(Layer.mergeAll(harness.layer, scheduler)));
+});
+
 it.live(
-  "delivers direct user messages and follow-ups in a Bot thread straight to the agent session",
+  "answers Bot chat questions read-only, starts a job only on an explicit request, then delivers follow-ups to it",
   () =>
     Effect.gen(function* () {
       const jobs = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
@@ -3571,7 +3683,7 @@ it.live(
         ],
         generateBotReply: ({ prompt }) => {
           prompts.push(prompt);
-          return Effect.succeed({ answer: "Should not be called." });
+          return Effect.succeed({ answer: "No recorded cleanup yet." });
         },
       });
       const scheduler = ScheduledTasks.layer.pipe(
@@ -3642,48 +3754,63 @@ it.live(
             createdBy: "user",
             creationSource: "mobile",
           });
-        const start = yield* threads.streamStoredEventsFrom({ threadId }).pipe(
-          Stream.filter(
-            ({ event }) =>
-              (event.type === "provider-turn.updated" && event.payload.status === "running") ||
-              (event.type === "run.updated" &&
-                ThreadManagement.isTerminalRunStatus(event.payload.status)),
-          ),
-          Stream.runHead,
+        const runStarted = (ordinal: number) =>
+          threads.streamStoredEventsFrom({ threadId }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                (event.type === "provider-turn.updated" && event.payload.status === "running") ||
+                (event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  ThreadManagement.isTerminalRunStatus(event.payload.status)),
+            ),
+            Stream.runHead,
+            Effect.map((event) => Option.getOrThrow(event).event.type),
+          );
+        // Informational questions, including capability and scheduling ones, never start a job.
+        assert.equal(yield* runStarted(1), "run.updated");
+        yield* send("capability", "What do you check?");
+        yield* settled(2);
+        yield* send("scheduled", "Can you run it tomorrow?");
+        const asked = yield* settled(3);
+        assert.deepEqual(
+          asked.runs.map((run) => run.status),
+          ["completed", "completed", "completed"],
         );
-        assert.equal(
-          Option.getOrThrow(start).event.type,
-          "provider-turn.updated",
-          "The direct message settled before the agent started",
-        );
+        assert.lengthOf(prompts, 3);
+        assert.include(prompts[0]!, first);
+        assert.lengthOf(yield* Ref.get(jobs), 0);
+        assert.deepEqual((yield* history).runs, []);
+
+        const request = "Can you run it now?";
+        yield* send("run", request);
+        assert.equal(yield* runStarted(4), "provider-turn.updated");
         const followUp = "Which build did you skip?";
         const waiting = yield* send("follow-up", followUp, "queue");
         assert.equal(waiting.delivery, "queued");
         yield* Deferred.succeed(finishJob, undefined);
-        const initial = yield* settled(1);
-        assert.equal(initial.runs[0]?.status, "completed");
-        const second = yield* settled(2);
-        assert.equal(second.runs[1]?.status, "completed");
+        assert.equal((yield* settled(4)).runs[3]?.status, "completed");
+        const second = yield* settled(5);
+        assert.equal(second.runs[4]?.status, "completed");
         const captured = yield* Ref.get(jobs);
         assert.lengthOf(captured, 2);
         assert.include(captured[0]!.text, bot.instructions);
         assert.include(captured[0]!.text, "disk-check");
         assert.include(captured[0]!.text, "source-host");
-        assert.isTrue(captured[0]!.text.endsWith(first));
+        assert.isTrue(captured[0]!.text.endsWith(request));
         assert.equal(captured[1]!.text, followUp);
-        assert.deepEqual(prompts, []);
+        assert.lengthOf(prompts, 3);
         const serialized = JSON.stringify(yield* encodeThreadProjection(second));
         for (const privateText of [bot.instructions, "disk-check", "source-host"])
           assert.notInclude(serialized, privateText);
         assert.deepEqual(
           (yield* history).runs.map((r) => [r.assignment, r.status]),
-          [[first, "completed"]],
+          [[request, "completed"]],
         );
         // Even after pausing the Bot's triggers, direct user follow-ups still go through.
         yield* tasks.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
         yield* send("after-pause", "one more tweak");
-        const third = yield* settled(3);
-        assert.equal(third.runs[2]?.status, "completed");
+        const third = yield* settled(6);
+        assert.equal(third.runs[5]?.status, "completed");
         assert.lengthOf(yield* Ref.get(jobs), 3);
       }).pipe(Effect.provide(Layer.merge(harness.layer, scheduler)));
     }),

@@ -1018,9 +1018,13 @@ export function ScheduledTaskRow({
             {task.blockedByPolicy !== undefined ? (
               task.blockedByPolicy
             ) : !task.enabled ? (
-              gt`Paused`
+              task.botId ? (
+                gt`Trigger off`
+              ) : (
+                gt`Paused`
+              )
             ) : ownerPaused ? (
-              gt`Paused (Bot paused)`
+              gt`Trigger on · waits until the Bot is enabled`
             ) : isWebhook ? (
               gt`Listening`
             ) : task.nextRunAt ? (

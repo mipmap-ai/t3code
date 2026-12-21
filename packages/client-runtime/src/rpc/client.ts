@@ -44,6 +44,7 @@ export interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly method: string;
+  readonly hasProgress?: boolean;
 }
 
 export class EnvironmentRpcRequestObserver extends Context.Reference<{
@@ -246,7 +247,14 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
     const method = session.client[tag] as (
       input: EnvironmentRpcInput<TTag>,
     ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+    const botCommand =
+      tag === WS_METHODS.botCommand
+        ? (input as EnvironmentRpcInput<typeof WS_METHODS.botCommand>)
+        : undefined;
     const completeObservation = yield* observer.observe({
+      ...(botCommand?.type === "avatar" && botCommand.change.action === "prepare"
+        ? { hasProgress: true }
+        : {}),
       environmentId: supervisor.target.environmentId,
       environmentLabel: supervisor.target.label,
       method: tag,

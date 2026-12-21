@@ -4,11 +4,12 @@ import {
   type BotFleetResult,
   type BotFleetWindow,
   type EnvironmentId,
+  type OrchestrationV2ThreadShell,
   type ScheduledTaskListResult,
   type UltraBotIdentity,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import {
   evaluateBotFleetHealth,
@@ -209,11 +210,78 @@ export function buildBotFleet(
   };
 }
 
+/**
+ * Reads the Fleet again on these hosts, for a run started or finished in this client. The Fleet
+ * read otherwise refreshes only on edits and once a minute, so the Bot stayed "Idle" meanwhile.
+ */
+export function refreshBotFleetReads(
+  registry: AtomRegistry.AtomRegistry,
+  server: Pick<BotFleetAtomSources, "scheduledTasksLive" | "botsFleet">,
+  query: Pick<BotFleetQuery, "window" | "timeZone">,
+  environmentIds: readonly EnvironmentId[],
+) {
+  for (const environmentId of new Set(environmentIds)) {
+    const catalog = registry.get(server.scheduledTasksLive({ environmentId, input: {} }));
+    const input = botFleetReadInput(Option.getOrUndefined(AsyncResult.value(catalog)), query);
+    if (input !== null) registry.refresh(server.botsFleet({ environmentId, input }));
+  }
+}
+
+type BotFleetLiveThread = Pick<
+  OrchestrationV2ThreadShell,
+  "id" | "activeRunId" | "pendingRuntimeRequest"
+>;
+
+/**
+ * Changes only when a run on the host starts or ends, or an approval or question opens or closes,
+ * which are what move a Fleet read's active, queued and awaiting counts. Streaming and status
+ * steps inside one run leave it alone.
+ */
+function botFleetLiveKey(threads: readonly BotFleetLiveThread[]): string {
+  return threads
+    .filter((thread) => thread.activeRunId !== null || thread.pendingRuntimeRequest !== null)
+    .map(
+      (thread) =>
+        `${thread.id}:${thread.activeRunId ?? ""}:${thread.pendingRuntimeRequest ? 1 : 0}`,
+    )
+    .sort()
+    .join("\n");
+}
+
+/** A host's synced thread shells, so a Fleet view sees a run stop or ask on any client. */
+export interface BotFleetThreadSources {
+  readonly environmentThreadsAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<readonly BotFleetLiveThread[]>;
+}
+
 /** Fleet views keyed by `botFleetKey`; each reads one catalog and at most one Fleet read per host. */
-export function createBotFleetAtoms(server: BotFleetAtomSources) {
+export function createBotFleetAtoms(server: BotFleetAtomSources, threads?: BotFleetThreadSources) {
+  const liveKeyAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      threads === undefined
+        ? ""
+        : botFleetLiveKey(get(threads.environmentThreadsAtom(environmentId))),
+    ).pipe(Atom.withLabel(`bot-fleet:live:${environmentId}`)),
+  );
+  // Reads nothing itself, so it never rebuilds and its one subscription outlives Fleet updates.
+  const liveRefreshAtom = Atom.family((key: string) => {
+    const [environmentId, input] = JSON.parse(key) as [EnvironmentId, BotFleetInput];
+    return Atom.make((get) => {
+      const fleet = server.botsFleet({ environmentId, input });
+      get.subscribe(liveKeyAtom(environmentId), () => get.refresh(fleet));
+    }).pipe(Atom.withLabel(`bot-fleet:live-refresh:${key}`));
+  });
   return Atom.family((key: string) =>
     Atom.make((get) => {
       const query = parseBotFleetKey(key);
+      const readFleet = (environmentId: EnvironmentId, input: BotFleetInput) => {
+        // A run stopped or answered on another client re-reads this host now, not at the next
+        // minute; only while a Fleet view is open, and only on that host's run transitions.
+        if (threads !== undefined)
+          get.mount(liveRefreshAtom(JSON.stringify([environmentId, input])));
+        return get(server.botsFleet({ environmentId, input }));
+      };
       const sources = query.environments.map((host): BotFleetSource => {
         const { environmentId, connected } = host;
         const catalog = get(server.scheduledTasksLive({ environmentId, input: {} }));
@@ -224,8 +292,7 @@ export function createBotFleetAtoms(server: BotFleetAtomSources) {
           projectIds: host.projectIds,
           catalog,
           // A disconnected host is stale and never counted, so it needs no Fleet subscription.
-          fleet:
-            input === null || !connected ? null : get(server.botsFleet({ environmentId, input })),
+          fleet: input === null || !connected ? null : readFleet(environmentId, input),
           canPatch: get(server.patchBotConfig.permissionAtom(environmentId)),
         };
       });

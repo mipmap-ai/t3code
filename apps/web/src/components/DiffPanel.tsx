@@ -14,6 +14,7 @@ import {
   type ReviewBranchCommitsResult,
   type ScopedThreadRef,
   type RunId,
+  WS_METHODS,
 } from "@t3tools/contracts";
 import {
   ArrowRightIcon,
@@ -31,6 +32,7 @@ import {
 } from "lucide-react";
 import * as Schema from "effect/Schema";
 import { memo, type MouseEvent, useContext, useEffect, useRef, useState } from "react";
+import { watchRpcAckMethod } from "../rpc/requestLatencyState";
 import { useCodeViewFileReveal } from "./diffs/useCodeViewFileReveal";
 import { useCodeViewScrollRestore } from "./diffs/useCodeViewScrollRestore";
 import { useFilesystemReadAccess } from "~/state/filesystem";
@@ -291,6 +293,11 @@ export default function DiffPanel({
 }: DiffPanelProps) {
   const gt = useGT();
   const messages = useMessages();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the slow-request warning a diff is on screen; header totals read the same method in the background.
+  useEffect(
+    () => (visible ? watchRpcAckMethod(WS_METHODS.reviewGetDiffPreview) : undefined),
+    [visible],
+  );
   const resolvedTheme = useRenderedAppearance();
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const settings = useClientSettings((settings) => ({

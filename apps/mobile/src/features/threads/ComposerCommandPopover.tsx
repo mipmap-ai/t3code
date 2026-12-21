@@ -1,3 +1,4 @@
+import { mentionSections, type MentionSectionKind } from "@t3tools/client-runtime/bot-editor";
 import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
@@ -13,7 +14,7 @@ import type {
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { msg, useMessages } from "gt-react-native";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, View, type ViewStyle } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -92,6 +93,24 @@ interface ComposerCommandPopoverProps {
   readonly isLoading: boolean;
   readonly error?: string | null;
   readonly onSelect: (item: ComposerCommandItem) => void;
+  /** Matching Bots, listed first and in the same scroll; the results below get one heading per kind. */
+  readonly leading?: { readonly label: string; readonly content: ReactNode } | undefined;
+}
+
+const MENTION_SECTION_LABELS: Record<MentionSectionKind, string> = {
+  threads: msg("Threads"),
+  files: msg("Files"),
+  other: msg("Mentions"),
+};
+
+function SectionLabel(props: { readonly label: string }) {
+  return (
+    <View className="px-3.5 pt-2.5 pb-1">
+      <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
+        {props.label}
+      </Text>
+    </View>
+  );
 }
 
 function PopoverSurface(props: { readonly children: React.ReactNode; readonly style?: ViewStyle }) {
@@ -248,31 +267,48 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
 ) {
   const m = useMessages();
   const label = groupLabel(props.triggerKind, props.items, m);
+  const rows = (items: ReadonlyArray<ComposerCommandItem>) =>
+    items.map((item, index) => (
+      <CommandRow
+        key={item.id}
+        item={item}
+        onPress={() => props.onSelect(item)}
+        isLast={index === items.length - 1}
+        isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
+      />
+    ));
+
+  if (props.leading) {
+    return (
+      <PopoverSurface>
+        <ScrollView
+          className="max-h-[240px]"
+          keyboardShouldPersistTaps="always"
+          showsVerticalScrollIndicator={false}
+        >
+          <SectionLabel label={props.leading.label} />
+          {props.leading.content}
+          {mentionSections(props.items).map((section) => (
+            <View key={section.kind}>
+              <SectionLabel label={m(MENTION_SECTION_LABELS[section.kind])} />
+              {rows(section.items)}
+            </View>
+          ))}
+        </ScrollView>
+      </PopoverSurface>
+    );
+  }
 
   return (
     <PopoverSurface>
-      {label ? (
-        <View className="px-3.5 pt-2.5 pb-1">
-          <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
-            {label}
-          </Text>
-        </View>
-      ) : null}
+      {label ? <SectionLabel label={label} /> : null}
       {props.items.length > 0 ? (
         <ScrollView
           className="max-h-[180px]"
           keyboardShouldPersistTaps="always"
           showsVerticalScrollIndicator={false}
         >
-          {props.items.map((item, index) => (
-            <CommandRow
-              key={item.id}
-              item={item}
-              onPress={() => props.onSelect(item)}
-              isLast={index === props.items.length - 1}
-              isSlashSkill={props.triggerKind === "slash-command" && item.type === "skill"}
-            />
-          ))}
+          {rows(props.items)}
         </ScrollView>
       ) : (
         <View className="px-3.5 py-2.5">

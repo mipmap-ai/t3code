@@ -9,6 +9,7 @@ import { useLocale } from "../../../i18n/messages.ts";
 import { environmentPresentations } from "../../../state/environments.ts";
 import { appAtomRegistry } from "../../../state/registry.ts";
 import { serverEnvironment } from "../../../state/server.ts";
+import { environmentThreadShells } from "../../../state/threads.ts";
 import { useSettingsScopeFilter } from "../EnvironmentPicker.tsx";
 import {
   buildBotFleetRows,
@@ -19,7 +20,7 @@ import {
   type BotFleetEnvironment,
 } from "./botFleetPresentation.logic.ts";
 
-const botFleetViews = createBotFleetAtoms(serverEnvironment);
+const botFleetViews = createBotFleetAtoms(serverEnvironment, environmentThreadShells);
 const botCommandAccess = createBotCommandAccessAtom(serverEnvironment);
 
 /** Shared by Fleet, Manage and Overview so one window drives every chart. */

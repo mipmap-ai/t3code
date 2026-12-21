@@ -393,14 +393,51 @@ export type UltraBotAvatarClips = typeof UltraBotAvatarClips.Type;
 /** A generated character: WebP attachments stored on the Bot's host. Clips are transparent. */
 export const UltraBotAvatar = Schema.Struct({
   description: BotAvatarDescription,
+  background: Schema.optional(BotAvatarAssetId),
   still: BotAvatarAssetId,
   clips: UltraBotAvatarClips,
 });
 export type UltraBotAvatar = typeof UltraBotAvatar.Type;
 
+/** Another host's Bot that received a copy of an avatar, and the still it saved there. */
+export const UltraBotAvatarCopy = Schema.Struct({
+  environmentId: TrimmedNonEmptyString,
+  environment: Schema.String.check(Schema.isMaxLength(256)),
+  botId: TrimmedNonEmptyString,
+  /** Missing when that host was too old to report it, so the copy cannot be undone from here. */
+  still: Schema.optional(BotAvatarAssetId),
+});
+export type UltraBotAvatarCopy = typeof UltraBotAvatarCopy.Type;
+const BotAvatarCopies = Schema.Array(UltraBotAvatarCopy).check(Schema.isMaxLength(32));
+const BotAvatarUndoResults = Schema.Array(
+  Schema.Struct({
+    environmentId: TrimmedNonEmptyString,
+    botId: TrimmedNonEmptyString,
+    outcome: Schema.Literals(["restored", "changed", "unreachable"]),
+  }),
+).check(Schema.isMaxLength(32));
+
 /** Four stills waiting for the user to choose one, shown in the thread that asked for them. */
 export const UltraBotAvatarDraft = Schema.Struct({
   description: BotAvatarDescription,
+  background: Schema.optional(BotAvatarAssetId),
+  prepared: Schema.optional(
+    Schema.Struct({
+      option: BotAvatarOption,
+      avatar: UltraBotAvatar,
+      /** Hosts already holding this render, so a retry sends it only to the rest. */
+      copies: Schema.optional(BotAvatarCopies),
+      /** Already saved as this host's avatar while other hosts are still outstanding. */
+      applied: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  /** A host render in progress, or how it ended when it failed. Survives clients leaving. */
+  animation: Schema.optional(
+    Schema.Struct({
+      option: BotAvatarOption,
+      error: Schema.optional(Schema.String.check(Schema.isMaxLength(600))),
+    }),
+  ),
   options: Schema.Array(BotAvatarAssetId).check(
     Schema.isMinLength(BOT_AVATAR_OPTION_COUNT),
     Schema.isMaxLength(BOT_AVATAR_OPTION_COUNT),
@@ -419,6 +456,7 @@ export const BotAvatarChange = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("propose"),
     description: BotAvatarDescription,
+    background: Schema.optional(BotAvatarAssetId),
     images: Schema.Array(BotAvatarAssetId).check(
       Schema.isMinLength(BOT_AVATAR_OPTION_COUNT),
       Schema.isMaxLength(BOT_AVATAR_OPTION_COUNT),
@@ -430,10 +468,45 @@ export const BotAvatarChange = Schema.Union([
     action: Schema.Literal("apply"),
     option: BotAvatarOption,
     expectedOptionId: Schema.optional(BotAvatarAssetId),
+    stillOnly: Schema.optional(Schema.Boolean),
     /** A transparent cut-out of the chosen option; without it the option itself is the still. */
     still: Schema.optional(BotAvatarAssetId),
     clips: Schema.optional(UltraBotAvatarClips),
   }),
+  Schema.Struct({
+    action: Schema.Literal("prepare"),
+    option: BotAvatarOption,
+    expectedOptionId: BotAvatarAssetId,
+    stillOnly: Schema.optional(Schema.Boolean),
+    still: Schema.optional(BotAvatarAssetId),
+    clips: Schema.optional(UltraBotAvatarClips),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("finish"),
+    still: BotAvatarAssetId,
+    apply: Schema.Boolean,
+    /** False while some hosts are still outstanding; the draft stays for a retry. */
+    done: Schema.optional(Schema.Boolean),
+  }),
+  /** Records a host that saved a copy of the prepared render. */
+  Schema.Struct({
+    action: Schema.Literal("deliver"),
+    still: BotAvatarAssetId,
+    copy: UltraBotAvatarCopy,
+  }),
+  /** A client claims a chat request to undo copies on other hosts, then reports each outcome. */
+  Schema.Struct({
+    action: Schema.Literal("undoCopies"),
+    id: TrimmedNonEmptyString,
+    claim: TrimmedNonEmptyString,
+    results: Schema.optional(BotAvatarUndoResults),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("import"),
+    name: TrimmedNonEmptyString,
+    avatar: UltraBotAvatar,
+  }),
+  Schema.Struct({ action: Schema.Literal("undo"), expectedStill: BotAvatarAssetId }),
   Schema.Struct({ action: Schema.Literal("discard") }),
   Schema.Struct({ action: Schema.Literal("reset") }),
 ]);
@@ -444,6 +517,23 @@ export const UltraBot = Schema.Struct({
   /** Environment-local, like `mcpTool`. Written only by the `avatar` command. */
   avatar: Schema.optional(UltraBotAvatar),
   avatarDraft: Schema.optional(UltraBotAvatarDraft),
+  /** The last avatar change, for undo: what this host had before, and which hosts got copies. */
+  previousAvatar: Schema.optional(
+    Schema.Struct({
+      avatar: Schema.optional(UltraBotAvatar),
+      description: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+      /** False when that change left this host's avatar alone. */
+      here: Schema.optional(Schema.Boolean),
+      copies: Schema.optional(BotAvatarCopies),
+      undo: Schema.optional(
+        Schema.Struct({
+          id: TrimmedNonEmptyString,
+          claim: Schema.optional(TrimmedNonEmptyString),
+          results: Schema.optional(BotAvatarUndoResults),
+        }),
+      ),
+    }),
+  ),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   description: Schema.String,
@@ -469,6 +559,10 @@ export type UltraBot = typeof UltraBot.Type;
 export function botAutoSettle(bot: Pick<UltraBot, "threadMode" | "autoSettle">): boolean {
   return bot.autoSettle ?? bot.threadMode === "new_thread";
 }
+export const BotMessageRequestId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[A-Za-z0-9_-]+$/),
+);
 export const BotCommand = Schema.Union([
   Schema.Struct({ type: Schema.Literal("save"), bot: UltraBot, create: Schema.Boolean }),
   Schema.Struct({
@@ -482,6 +576,11 @@ export const BotCommand = Schema.Union([
     type: Schema.Literal("message"),
     id: TrimmedNonEmptyString,
     text: Schema.String,
+    /**
+     * The sender's identity for this message. A host with `botFeatures.messageRequests` delivers
+     * each id once per session and Bot, so resending after a lost reply cannot duplicate it.
+     */
+    requestId: Schema.optionalKey(BotMessageRequestId),
     source: Schema.optionalKey(
       Schema.Struct({
         id: TrimmedNonEmptyString,
@@ -521,6 +620,9 @@ export const BotRun = Schema.Struct({
 });
 export type BotRun = typeof BotRun.Type;
 export const BotResult = Schema.Struct({
+  preparedAvatar: Schema.optionalKey(UltraBotAvatar),
+  /** The avatar an `import` saved, so the sender can undo exactly that copy later. */
+  savedAvatar: Schema.optionalKey(UltraBotAvatar),
   runs: Schema.Array(BotRun),
   threadId: Schema.optionalKey(ThreadId),
 });
@@ -627,6 +729,8 @@ export const ScheduledTaskListResult = Schema.Struct({
       configPatchVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
       /** Newest `bots.mutate` version served, with trigger revisions. Absent from older hosts. */
       mutationVersion: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+      /** Bot messages honor `requestId`, so a resend is safe. Absent from older hosts. */
+      messageRequests: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   tasks: ForwardCompatibleArray(ScheduledTask),

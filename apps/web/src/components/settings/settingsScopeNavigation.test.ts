@@ -9,7 +9,9 @@ import {
 } from "@tanstack/react-router";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  lastSettingsPath,
   redirectSettingsEntry,
+  rememberSettingsPath,
   retainSettingsScope,
   validateSettingsRouteSearch,
 } from "./settingsScopeNavigation";
@@ -95,6 +97,47 @@ describe("settings scope navigation", () => {
     expect(() => redirectSettingsEntry({ location })).toThrow(
       expect.objectContaining({ options: expect.objectContaining({ to }) }),
     );
+  });
+
+  it("reopens Settings on the last section viewed, ignoring unknown or moved paths", () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+    };
+    const open = () =>
+      redirectSettingsEntry(
+        { location: { pathname: "/settings", hash: "" } as ParsedLocation },
+        storage,
+      );
+    expect(open).toThrow(
+      expect.objectContaining({ options: expect.objectContaining({ to: "/settings/general" }) }),
+    );
+
+    rememberSettingsPath("/settings/bots/", storage);
+    expect(open).toThrow(
+      expect.objectContaining({ options: expect.objectContaining({ to: "/settings/bots" }) }),
+    );
+
+    rememberSettingsPath("/settings/not-a-section", storage);
+    rememberSettingsPath("/elsewhere", storage);
+    expect(lastSettingsPath(storage)).toBe("/settings/bots");
+
+    values.set("t3code:settings:last-section", "/settings/integrations");
+    expect(lastSettingsPath(storage)).toBe("/settings/browser");
+    values.set("t3code:settings:last-section", "junk");
+    expect(lastSettingsPath(storage)).toBe("/settings/general");
+
+    const broken = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    };
+    expect(() => rememberSettingsPath("/settings/bots", broken)).not.toThrow();
+    expect(lastSettingsPath(broken)).toBe("/settings/general");
   });
 
   it("clears a checkout when selecting all environments and all projects", async () => {

@@ -514,25 +514,48 @@ function gradeReference(result) {
   return result;
 }
 
-function decodeWebpFrames(path, width, height) {
-  const raw = run(
-    "ffmpeg",
-    [
-      "-v",
-      "error",
-      "-i",
-      path,
-      "-fps_mode",
-      "passthrough",
-      "-f",
-      "rawvideo",
-      "-pix_fmt",
-      "rgba",
-      "-",
-    ],
-    { encoding: "buffer" },
-  );
+// Some FFmpeg builds decode still WebP but have no animated WebP demuxer.
+let animationDecoder;
+function decodeAnimation(path) {
+  if (!animationDecoder) {
+    const dir = mkdtempSync(join(tmpdir(), "avatar-decoder-"));
+    process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
+    animationDecoder = join(dir, "decode");
+    const prefix = run("pkg-config", ["--variable=prefix", "libwebpdemux"]).trim();
+    run("cc", [
+      join(import.meta.dirname, "decode-animation.c"),
+      "-I",
+      join(prefix, "include"),
+      "-L",
+      join(prefix, "lib"),
+      "-lwebpdemux",
+      "-o",
+      animationDecoder,
+    ]);
+  }
+  return run(animationDecoder, [path], { encoding: "buffer" });
+}
+
+function decodeWebpFrames(path, width, height, expectedFrames = 1) {
+  const args = [
+    "-v",
+    "error",
+    "-i",
+    path,
+    "-fps_mode",
+    "passthrough",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "rgba",
+    "-",
+  ];
+  const decoded = spawnSync("ffmpeg", args, { maxBuffer: 1 << 30 });
+  if (decoded.error) throw decoded.error;
   const bytes = width * height * 4;
+  const complete = decoded.status === 0 && decoded.stdout.length === bytes * expectedFrames;
+  if (!complete && expectedFrames === 1) fail(String(decoded.stderr) || "Expected one WebP frame");
+  const raw = complete ? decoded.stdout : decodeAnimation(path);
   if (raw.length % bytes) fail(`${path} decoded to a partial frame`);
   return Array.from(
     { length: raw.length / bytes },
@@ -547,7 +570,7 @@ function verifyFile(out, entry, { loop, expectAnimated }) {
   if (!info.alpha) issues.push("no alpha channel");
   if (info.animated !== expectAnimated)
     issues.push(expectAnimated ? "not animated" : "unexpectedly animated");
-  const frames = decodeWebpFrames(path, info.width, info.height);
+  const frames = decodeWebpFrames(path, info.width, info.height, info.frames.length);
   if (frames.length !== info.frames.length)
     issues.push(`container lists ${info.frames.length} frames, decoder produced ${frames.length}`);
   const analysis = analyzeFrames(frames, info.width, { loop: expectAnimated && loop });

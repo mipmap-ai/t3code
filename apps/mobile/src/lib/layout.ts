@@ -68,6 +68,12 @@ const FILE_INSPECTOR_MIN_VIEWPORT_WIDTH = 820;
 // The inspector keeps its own width, so the sidebar steps aside only when the page would get
 // narrower than this: landscape 11" and 13" iPads keep three columns, portrait ones don't.
 export const INSPECTOR_MIN_MAIN_WIDTH = 320;
+/**
+ * A pane narrow enough to sit beside a chat on an unfolded phone, where wide panes like Files
+ * stay sheets: the narrowest pane beside the narrowest page.
+ */
+export const NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH =
+  AUXILIARY_PANE_MIN_WIDTH + INSPECTOR_MIN_MAIN_WIDTH;
 
 /**
  * The window's width class. Compact: the sidebar is the root and pages push over it. Medium: the
@@ -232,6 +238,8 @@ export function deriveWorkspacePaneLayout(input: {
   readonly primarySidebarPreferredVisible: boolean;
   readonly auxiliaryPanePreferredVisible: boolean;
   readonly auxiliaryPanePreferredWidth?: number;
+  /** A narrow pane's lower bar for a column; see `NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH`. */
+  readonly auxiliaryPaneMinViewportWidth?: number;
   /** The native inspector column's width; UIKit lays it out, not this layout. */
   readonly nativeInspectorWidth?: number;
 }): WorkspacePaneLayout {
@@ -247,6 +255,7 @@ export function deriveWorkspacePaneLayout(input: {
     layout: input.layout,
     viewportWidth,
     preferredWidth: input.auxiliaryPanePreferredWidth,
+    minViewportWidth: input.auxiliaryPaneMinViewportWidth,
   });
   const auxiliaryPaneVisible = fileInspector.supported && input.auxiliaryPanePreferredVisible;
   const inspectorWidth = input.nativeWorkspace
@@ -300,10 +309,12 @@ export function deriveFileInspectorPaneLayout(input: {
   readonly layout: Layout;
   readonly viewportWidth: number;
   readonly preferredWidth?: number;
+  readonly minViewportWidth?: number;
 }): FileInspectorPaneLayout {
   const viewportWidth = Math.max(0, input.viewportWidth);
   const supported =
-    input.layout.usesSplitView && viewportWidth >= FILE_INSPECTOR_MIN_VIEWPORT_WIDTH;
+    input.layout.usesSplitView &&
+    viewportWidth >= (input.minViewportWidth ?? FILE_INSPECTOR_MIN_VIEWPORT_WIDTH);
 
   return {
     supported,
