@@ -29,6 +29,12 @@ export const BotAvatarToolInput = Schema.Struct({
       description: "propose: the character as the user described it.",
     }),
   ),
+  background: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description:
+        "propose: upload id of a matching square scene without the character. Supply alongside manually uploaded images.",
+    }),
+  ),
   images: Schema.optional(
     Schema.Array(TrimmedNonEmptyString)
       .check(

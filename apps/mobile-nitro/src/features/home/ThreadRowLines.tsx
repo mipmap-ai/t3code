@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { botColor, botThreadDisplay, threadBot } from "@t3tools/client-runtime/bot-editor";
 import { serverEnvironment } from "../../state/server.ts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadRowProviderInstance } from "@t3tools/client-runtime/state/thread-provider-instance";
@@ -212,7 +212,7 @@ export function renderThreadRowToken(
           {...(TITLE_TEXT_LAYOUT === undefined ? {} : { layout: TITLE_TEXT_LAYOUT })}
           style={content.titleDimmed || fade ? FADE_STYLE : undefined}
         >
-          {marked ? content.title.slice(2) : content.title}
+          {botThreadDisplay(content.title, undefined)?.text ?? content.title}
         </Text>
       );
       return marked ? (

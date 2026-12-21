@@ -101,6 +101,32 @@ function main() {
     } else if (process.argv[3]) copyFileSync(process.argv[3], sheet);
     else throw Error("Configure AVATAR_SHEET_EXECUTABLE or upload four options.");
     propose(sheet, dir);
+    if (process.env.AVATAR_SCENE_EXECUTABLE) {
+      const brief = join(dir, "scene.txt");
+      const scene = join(dir, "scene.png");
+      writeFileSync(brief, description);
+      run(process.env.AVATAR_SCENE_EXECUTABLE, [brief, scene]);
+      run("ffmpeg", [
+        "-v",
+        "error",
+        "-y",
+        "-i",
+        scene,
+        "-vf",
+        "scale=384:384:force_original_aspect_ratio=increase,crop=384:384",
+        "-frames:v",
+        "1",
+        join(dir, "background.png"),
+      ]);
+      run("cwebp", [
+        "-quiet",
+        "-q",
+        "88",
+        join(dir, "background.png"),
+        "-o",
+        join(dir, "background.webp"),
+      ]);
+    }
   } else if (mode === "animate" || mode === "pack") {
     if (!process.env.AVATAR_I2V_ARGV)
       throw Error(
@@ -152,11 +178,13 @@ try {
     console.error("Grok Build unavailable before generation.");
     process.exit(75);
   }
-  const message = String(e.stderr ?? "").includes("Native video blocked by storage policy")
-    ? "Grok Build requires private video storage. Your previous avatar is unchanged."
-    : e.status === 2
-      ? "The animation failed the visual checks. Your previous avatar is unchanged."
-      : "Avatar rendering failed. Check the configured renderer and timing.";
+  const message = /libwebpdemux|decode-animation\.c|WebP decoder/i.test(String(e.stderr ?? ""))
+    ? "WebP decoder unavailable."
+    : String(e.stderr ?? "").includes("Native video blocked by storage policy")
+      ? "Grok Build requires private video storage. Your previous avatar is unchanged."
+      : e.status === 2
+        ? "The animation failed the visual checks. Your previous avatar is unchanged."
+        : "Avatar rendering failed. Check the configured renderer and timing.";
   console.error(message);
   process.exitCode = 1;
 }

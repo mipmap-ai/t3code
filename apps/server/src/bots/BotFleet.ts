@@ -13,6 +13,7 @@ import {
   type BotFleetResult,
   type BotFleetRunEvidence,
   type BotFleetRunOutcome,
+  type BotFleetWaitingRun,
   type BotMutationInput,
   type BotMutationResult,
   type BotMutationStep,
@@ -21,7 +22,9 @@ import {
   type ServerProvider,
   type UltraBot,
   ForwardCompatibleArray,
+  MessageId,
   ScheduledTaskError,
+  ThreadId,
   UltraBotFieldLink,
   canonicalJsonDigest,
 } from "@t3tools/contracts";
@@ -56,6 +59,8 @@ const PROBLEM_OUTCOMES = ["failed", "timed_out", "never_started"];
  * list. Deleted and disabled triggers never count toward it.
  */
 export const MAX_TRIGGER_EVIDENCE = 64;
+/** Waiting runs named per Bot; past it clients see fewer names than `awaitingInput` counts. */
+const MAX_WAITING_RUNS = 4;
 const QUEUED_STATUSES = new Set(["preparing", "queued"]);
 const ACTIVE_STATUSES = new Set(["starting", "running", "waiting"]);
 /** Matches the telemetry sweep, which records a request with no run as never started. */
@@ -360,20 +365,38 @@ export const makeBotFleet = Effect.gen(function* () {
             ORDER BY x.occurred_at DESC, x.event_id DESC LIMIT 1)
           ORDER BY t.botId, t.triggerId`;
           // Unrecorded requests only, on the partial index the telemetry sweep uses.
-          const live = yield* sql<{ botId: string; status: string | null; requestedAt: string }>`
-          SELECT b.bot_id AS botId, r.status, b.requested_at AS requestedAt
+          const live = yield* sql<{
+            botId: string;
+            status: string | null;
+            requestedAt: string;
+            threadId: string;
+            messageId: string;
+            pendingKind: string | null;
+          }>`
+          SELECT b.bot_id AS botId, r.status, b.requested_at AS requestedAt,
+            b.thread_id AS threadId, b.message_id AS messageId,
+            -- A reused thread may hold a request left from an earlier run; only one opened since
+            -- this run was requested is this run's.
+            (SELECT q.kind FROM orchestration_v2_projection_runtime_requests q
+              WHERE q.thread_id = b.thread_id AND q.status = 'pending'
+                AND q.created_at >= COALESCE(r.requested_at, b.requested_at)
+              ORDER BY q.created_at DESC LIMIT 1) AS pendingKind
           FROM ultra_bot_runs b
           LEFT JOIN orchestration_v2_projection_messages m
             ON b.run_id = '' AND m.message_id = b.message_id AND m.thread_id = b.thread_id
           LEFT JOIN orchestration_v2_projection_runs r
             ON r.run_id = COALESCE(NULLIF(b.run_id, ''), m.run_id) AND r.thread_id = b.thread_id
-          WHERE b.terminal_recorded_at IS NULL`;
+          WHERE b.terminal_recorded_at IS NULL
+          ORDER BY b.requested_at DESC, b.message_id DESC`;
           return { bots, total, buckets, evidence, triggers, live };
         }),
       );
 
       const included = new Set(bots.map((bot) => bot.botId));
-      const liveByBot = new Map<string, { active: number; queued: number }>();
+      const liveByBot = new Map<
+        string,
+        { active: number; queued: number; awaitingInput: number; waiting: BotFleetWaitingRun[] }
+      >();
       let pendingRecords = 0;
       for (const row of live) {
         const status = row.status;
@@ -391,8 +414,27 @@ export const makeBotFleet = Effect.gen(function* () {
           pendingRecords += 1;
           continue;
         }
-        const entry = liveByBot.get(row.botId) ?? { active: 0, queued: 0 };
+        const entry = liveByBot.get(row.botId) ?? {
+          active: 0,
+          queued: 0,
+          awaitingInput: 0,
+          waiting: [],
+        };
         entry[kind] += 1;
+        // An active run held by an approval or question is still active, but it needs the user.
+        if (kind === "active" && row.pendingKind !== null) {
+          entry.awaitingInput += 1;
+          // Rows arrive newest first, so the cap keeps the most recent requests.
+          if (entry.waiting.length < MAX_WAITING_RUNS)
+            entry.waiting.push({
+              threadId: ThreadId.make(row.threadId),
+              messageId: MessageId.make(row.messageId),
+              request:
+                row.pendingKind === "user_input" || row.pendingKind === "auth_refresh"
+                  ? "input"
+                  : "approval",
+            });
+        }
         liveByBot.set(row.botId, entry);
       }
 
@@ -445,6 +487,8 @@ export const makeBotFleet = Effect.gen(function* () {
           enabled: bot.enabled === 1,
           active: liveCounts?.active ?? 0,
           queued: liveCounts?.queued ?? 0,
+          awaitingInput: liveCounts?.awaitingInput ?? 0,
+          waitingRuns: liveCounts?.waiting ?? [],
           totals: totalsByBot.get(bot.botId) ?? emptyCounts(),
           buckets: [...(bucketsByBot.get(bot.botId) ?? new Map()).entries()]
             .sort(([left], [right]) => left - right)

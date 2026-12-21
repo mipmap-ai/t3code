@@ -1,4 +1,4 @@
-import { botColor, threadBot } from "@t3tools/client-runtime/bot-editor";
+import { botColor, botThreadDisplay } from "@t3tools/client-runtime/bot-editor";
 import { useEnvironmentQuery } from "../../state/query";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import type { ThreadGroupRow } from "@t3tools/client-runtime/state/thread-groups";
@@ -3103,11 +3103,14 @@ function BotThreadTitle({ title, environmentId }: { title: string; environmentId
   const query = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  const bot = threadBot(title, query.data?.bots);
-  if (!bot) return title;
+  const display = botThreadDisplay(title, query.data?.bots);
+  if (!display) return title;
+  const { bot, topic, botName } = display;
   return (
     <>
-      <SymbolView name="robot" size={16} tintColor={botColor(bot.id)} /> {bot.name}
+      {bot ? <SymbolView name="robot" size={16} tintColor={botColor(bot.id)} /> : null}{" "}
+      {topic ?? botName}
+      {topic ? <Text className="font-t3-regular text-foreground-muted"> · {botName}</Text> : null}
     </>
   );
 }

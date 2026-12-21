@@ -1,7 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
-import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  WS_METHODS,
+  type EnvironmentId,
+  type ProjectId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { type MouseEvent } from "react";
@@ -27,6 +32,7 @@ import {
 } from "../diffPanelStore";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { watchRpcAckMethod } from "../rpc/requestLatencyState";
 import { readProject, readProjects, readThreadShell, useProjects } from "../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { usePrimaryEnvironmentId } from "../state/environments";
@@ -213,6 +219,8 @@ export function useOpenChangeRequestLink(
         useDiffPanelStore.getState(),
         resolvedThreadRef,
       );
+      // The user clicked and is waiting on this read, so a slow answer still warns.
+      const releaseSlowWarning = watchRpcAckMethod(WS_METHODS.reviewGetDiffPreview);
       void readDiffPreview({
         environmentId: resolvedThreadRef.environmentId,
         input: {
@@ -271,7 +279,10 @@ export function useOpenChangeRequestLink(
           });
         })
         .catch((error: unknown) => console.error(error))
-        .finally(stopWatchingRoute);
+        .finally(() => {
+          releaseSlowWarning();
+          stopWatchingRoute();
+        });
       return true;
     }
     if (!openPullRequest()) return false;

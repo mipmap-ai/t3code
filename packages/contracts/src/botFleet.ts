@@ -4,8 +4,10 @@ import {
   ForwardCompatibleArray,
   ForwardCompatibleNullable,
   IsoDateTime,
+  MessageId,
   ProjectId,
   ScheduledTaskId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderOptionSelections } from "./model.ts";
@@ -101,6 +103,14 @@ export const BotFleetDispatchEvidence = Schema.Struct({
 });
 export type BotFleetDispatchEvidence = typeof BotFleetDispatchEvidence.Type;
 
+/** An active run held by a pending approval or question: its thread and the message that started it. */
+export const BotFleetWaitingRun = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  request: Schema.Literals(["approval", "input"]),
+});
+export type BotFleetWaitingRun = typeof BotFleetWaitingRun.Type;
+
 export const BotFleetBot = Schema.Struct({
   botId: TrimmedNonEmptyString,
   logicalBotId: TrimmedNonEmptyString,
@@ -109,6 +119,13 @@ export const BotFleetBot = Schema.Struct({
   /** Live: provider runs in progress, and requests not yet started. Separate from health. */
   active: Count,
   queued: Count,
+  /** Active runs held by a pending approval or question. Absent from older hosts. */
+  awaitingInput: Schema.optionalKey(Count),
+  /**
+   * The runs `awaitingInput` counts, newest first, up to a cap. Absent from older hosts; fewer
+   * entries than the count means some could not be named.
+   */
+  waitingRuns: Schema.optionalKey(ForwardCompatibleArray(BotFleetWaitingRun)),
   totals: BotFleetCounts,
   buckets: ForwardCompatibleArray(BotFleetBucket),
   /**

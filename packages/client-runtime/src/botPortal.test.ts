@@ -8,6 +8,10 @@ import {
   avatarCharacter,
   generatedAvatarFile,
   threadAvatarDraft,
+  portalHostOffline,
+  portalRunIsJob,
+  portalStatus,
+  portalStatusDetail,
 } from "./botPortal.ts";
 describe("Bot performances", () => {
   const runId = RunId.make("current");
@@ -67,5 +71,33 @@ describe("Generated avatars", () => {
     expect(threadAvatarDraft(entries, "t1")).toBe(entries[0]);
     expect(threadAvatarDraft(entries, "t2")).toBeUndefined();
     expect(threadAvatarDraft(entries, undefined)).toBeUndefined();
+  });
+});
+describe("Bot portal status", () => {
+  const status = (input: Partial<Parameters<typeof portalStatus>[0]>) =>
+    portalStatus({ activity: "idle", request: null, offline: false, job: false, ...input });
+  it("tells a chat answer from a job by whether the provider run started", () => {
+    expect(portalRunIsJob("starting")).toBe(false);
+    expect(portalRunIsJob("starting", { type: "user_message" })).toBe(false);
+    expect(portalRunIsJob("running")).toBe(true);
+    expect(portalRunIsJob("starting", { type: "reasoning" })).toBe(true);
+    expect(status({ activity: "starting" })).toBe("answering");
+    expect(status({ activity: "web", job: true })).toBe("job");
+  });
+  it("names the request a Bot waits on and puts an offline host first", () => {
+    expect(status({ activity: "waiting", request: "approval", job: true })).toBe("approval");
+    expect(status({ activity: "waiting", request: "input" })).toBe("input");
+    expect(status({ activity: "waiting" })).toBe("waiting");
+    expect(status({ activity: "web", request: "approval", offline: true })).toBe("offline");
+    expect(status({ offline: true })).toBe("offline");
+    expect(portalHostOffline("error")).toBe(true);
+    expect(portalHostOffline("reconnecting")).toBe(false);
+    expect(status({})).toBe("idle");
+  });
+  it("adds a job's current step only when it is specific", () => {
+    expect(portalStatusDetail("job", "editing")).toBe("editing");
+    expect(portalStatusDetail("job", "working")).toBeUndefined();
+    expect(portalStatusDetail("job", "starting")).toBeUndefined();
+    expect(portalStatusDetail("answering", "reply")).toBeUndefined();
   });
 });

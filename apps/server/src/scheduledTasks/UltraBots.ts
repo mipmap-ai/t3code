@@ -26,9 +26,13 @@ import {
   ThreadId,
   linkOriginIsFenced,
   RunId,
+  botThreadTitle,
+  botThreadTopic,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -53,6 +57,7 @@ import {
 import {
   nextBotAvatar,
   preserveAvatarFields,
+  type ServerAvatarChange,
   releasedAvatarAssets,
   withoutAvatarFields,
 } from "../bots/BotAvatars.ts";
@@ -68,6 +73,7 @@ import {
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 
 const error = (message: string) => new ScheduledTaskError({ message });
+
 const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(UltraBot));
 const isTaskError = Schema.is(ScheduledTaskError);
 const encodeBot = Schema.encodeEffect(Schema.fromJsonString(UltraBot));
@@ -120,6 +126,7 @@ function applyBotPatch(
   return normalizeBot({
     id: live.id,
     ...(live.avatar ? { avatar: live.avatar } : {}),
+    ...(live.previousAvatar ? { previousAvatar: live.previousAvatar } : {}),
     ...(live.avatarDraft ? { avatarDraft: live.avatarDraft } : {}),
     avatarDescription: has("avatarDescription")
       ? incoming.avatarDescription
@@ -209,7 +216,10 @@ export interface BotCallerGrant {
 /** Compatibility alias matching `/tmp/ultra-bot-cloud-lock.md`. */
 export type BotRunGrant = BotCallerGrant;
 
-export type BotSavePatchField = Exclude<keyof UltraBot, "id" | "avatar" | "avatarDraft">;
+export type BotSavePatchField = Exclude<
+  keyof UltraBot,
+  "id" | "avatar" | "avatarDraft" | "previousAvatar"
+>;
 
 export interface BotCommandOptions {
   readonly grant?: BotCallerGrant;
@@ -226,6 +236,10 @@ export interface BotCommandOptions {
   /** For `avatar`: ids adopted for this change. Only `BotAvatarService` sends avatar commands. */
   readonly avatarAssets?: ReadonlySet<string>;
   readonly expectedAvatarDraft?: UltraBot["avatarDraft"];
+  /** Replaces `input.change` with a change only this host may make. */
+  readonly avatarChange?: ServerAvatarChange;
+  /** For `message`: the authenticated session that sent it, which scopes its `requestId`. */
+  readonly sender?: string;
 }
 
 /** A run requested by an agent through the Bot's MCP tool. */
@@ -342,7 +356,34 @@ export const makeBots = Effect.gen(function* () {
   const launch = yield* ThreadLaunchService;
   const threads = yield* ThreadManagementService;
   const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const policy = yield* ManagedPolicy;
+
+  /**
+   * Scopes a composer's request id to the session, Bot and source thread that sent it, so a reused
+   * id can never answer with another sender's or another source's message.
+   */
+  const botMessageRequestKey = (
+    sender: string,
+    { id, requestId, source }: Extract<BotCommand, { type: "message" }>,
+  ) =>
+    digest
+      .digest(
+        Digest.sha256,
+        new TextEncoder().encode(
+          JSON.stringify([
+            sender,
+            id,
+            requestId,
+            source?.environmentId ?? null,
+            source?.id ?? null,
+          ]),
+        ),
+      )
+      .pipe(
+        Effect.map((hash) => Hex.encode(hash).slice(0, 32)),
+        Effect.orDie,
+      );
   const cloud = yield* UltraBotCloud.UltraBotCloud;
   const cloudConfigured = cloud !== null;
   const telemetry = yield* makeBotTelemetry;
@@ -511,6 +552,38 @@ export const makeBots = Effect.gen(function* () {
     (effect) => Effect.ignore(effect),
   );
 
+  /**
+   * The first delivery of a resent composer request, once the host has accepted it. A request id
+   * reused for different text is refused rather than answered with another message's thread.
+   */
+  const replayedMessage = Effect.fn("UltraBots.replayedMessage")(function* (
+    id: string,
+    messageId: MessageId,
+    text: string,
+  ) {
+    const [run] = yield* sql<{
+      bot_id: string;
+      thread_id: ThreadId;
+      run_id: string;
+      assignment: string;
+    }>`SELECT bot_id,thread_id,run_id,assignment FROM ultra_bot_runs WHERE message_id=${messageId}`;
+    const [accepted] = yield* sql<{ thread_id: ThreadId; text: string | null }>`
+      SELECT thread_id,json_extract(payload_json,'$.text') AS text
+      FROM orchestration_v2_projection_messages WHERE message_id=${messageId}`;
+    if (
+      (run && run.bot_id !== id) ||
+      (run && run.assignment !== text) ||
+      (accepted && accepted.text !== text)
+    )
+      return yield* error(
+        "This send was already used for a different message. Send it again as a new message.",
+      );
+    if (run?.run_id) return { threadId: run.thread_id, runId: RunId.make(run.run_id) };
+    // A chat is answered once its message is in the thread; a job waits for its run below.
+    if (accepted && !run) return { threadId: accepted.thread_id, runId: undefined };
+    return null;
+  });
+
   const wakeLocked = Effect.fn("UltraBots.wakeLocked")(function* (
     id: string,
     commandId: CommandId,
@@ -566,6 +639,12 @@ export const makeBots = Effect.gen(function* () {
       );
     const denial = managedRuntimeModeDenial(policy.summary, bot.runtimeMode);
     if (denial) return yield* refuse("policy", denial);
+    // A resend passes the same checks as a first send, then answers with its first delivery.
+    if (composer?.requestId !== undefined) {
+      const replayed = yield* replayedMessage(id, messageId, assignment);
+      if (replayed)
+        return { threadId: replayed.threadId, projectId: bot.projectId, runId: replayed.runId };
+    }
     const requestedAt = DateTime.formatIso(yield* DateTime.now);
     const executionFact = (kind: string, anchor: BotTelemetryIdentity, runId?: RunId) => ({
       eventId: `${kind}:${messageId}`,
@@ -627,7 +706,9 @@ export const makeBots = Effect.gen(function* () {
       prior?.thread_id ??
       (reuse
         ? threadId
-        : ThreadId.make((chat ? "thread:bot-chat:" : "thread:") + (yield* random.uuidV4())));
+        : chat
+          ? ThreadId.make("thread:bot-chat:" + messageId.slice("bot-message:".length))
+          : ThreadId.make("thread:" + (yield* random.uuidV4())));
     // Commit authority before dispatch. Until the receipt arrives, the message identifies
     // an accepted run even if dispatch or the final write fails.
     // Remember the owner even when the first message is a job. A question sent
@@ -704,7 +785,13 @@ export const makeBots = Effect.gen(function* () {
         commandId,
         projectId,
         threadId: target,
-        title: "◇ " + bot.name,
+        // A standing thread hosts many runs, so only one-off threads take the request's topic.
+        title: botThreadTitle(
+          bot.name,
+          chat || bot.threadMode === "new_thread"
+            ? botThreadTopic({ botName: bot.name, assignment, triggerName: task?.title })
+            : undefined,
+        ),
         titleRenamed: true,
         modelSelection,
         runtimeMode,
@@ -1323,7 +1410,7 @@ export const makeBots = Effect.gen(function* () {
             const { bot } = yield* load(input.id);
             const next = nextBotAvatar(
               bot,
-              input.change,
+              options?.avatarChange ?? input.change,
               options?.avatarAssets ?? new Set(),
               options?.expectedAvatarDraft,
             );
@@ -1363,7 +1450,12 @@ export const makeBots = Effect.gen(function* () {
       if (input.type === "message" && !input.text.trim()) {
         return yield* error("Enter a message or say “run now” to start this Bot.");
       }
-      const key = yield* random.uuidV4();
+      // A sender's resend of one request maps to the same message, command and chat ids, so the
+      // host replays its first delivery instead of running it again.
+      const key =
+        input.type === "message" && input.requestId !== undefined && options?.sender !== undefined
+          ? yield* botMessageRequestKey(options.sender, input)
+          : yield* random.uuidV4();
       return {
         runs: [],
         threadId: yield* wake(

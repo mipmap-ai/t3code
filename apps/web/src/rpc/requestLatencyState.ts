@@ -17,6 +17,7 @@ export interface SlowRpcAckRequest {
   readonly startedAt: string;
   readonly startedAtMs: number;
   readonly tag: string;
+  readonly method: string;
   readonly thresholdMs: number;
 }
 
@@ -34,6 +35,12 @@ const untrackedRpcAckMethods = new Set<string>([
   WS_METHODS.serverReportClientActivity,
   WS_METHODS.sourceControlSignInWait,
 ]);
+/**
+ * Reads also made in the background, such as diff totals in a thread header. Their slow
+ * answers warn only while a view that shows them is open; otherwise they wait here quietly.
+ */
+const attentionRpcAckMethods = new Map<string, number>([[WS_METHODS.reviewGetDiffPreview, 0]]);
+const quietSlowRpcAckRequests = new Map<string, SlowRpcAckRequest>();
 const longRunningRpcAckMethods = new Set<string>([
   WS_METHODS.serverUpdateProvider,
   WS_METHODS.serverRefreshProviders,
@@ -83,11 +90,13 @@ export function trackRpcRequestSent(requestId: string, method: string, tag = met
     startedAt: new Date(startedAtMs).toISOString(),
     startedAtMs,
     tag,
+    method,
     thresholdMs,
   };
   const timeoutId = setTimeout(() => {
     pendingRpcAckRequests.delete(requestId);
-    appendSlowRpcAckRequest(request);
+    if (attentionRpcAckMethods.get(method) === 0) quietSlowRpcAckRequests.set(requestId, request);
+    else appendSlowRpcAckRequest(request);
   }, thresholdMs);
 
   pendingRpcAckRequests.set(requestId, {
@@ -98,6 +107,7 @@ export function trackRpcRequestSent(requestId: string, method: string, tag = met
 
 export function acknowledgeRpcRequest(requestId: string): void {
   clearTrackedRpcRequest(requestId);
+  quietSlowRpcAckRequests.delete(requestId);
   const slowRequests = getSlowRpcAckRequestsValue();
   if (!slowRequests.some((request) => request.requestId === requestId)) {
     return;
@@ -135,6 +145,38 @@ function evictOldestPendingRpcRequestIfNeeded(): void {
 
     clearTrackedRpcRequest(oldestRequestId);
   }
+}
+
+/**
+ * Marks a view that shows `method`'s answers as open, so its slow requests warn; returns the
+ * release. Slow requests already waiting surface on open and go quiet again on the last release.
+ */
+export function watchRpcAckMethod(method: string): () => void {
+  const watchers = attentionRpcAckMethods.get(method);
+  if (watchers === undefined) return () => {};
+  attentionRpcAckMethods.set(method, watchers + 1);
+  if (watchers === 0) {
+    const waiting = [...quietSlowRpcAckRequests.values()].filter(
+      (request) => request.method === method,
+    );
+    for (const request of waiting) {
+      quietSlowRpcAckRequests.delete(request.requestId);
+      appendSlowRpcAckRequest(request);
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const remaining = (attentionRpcAckMethods.get(method) ?? 1) - 1;
+    attentionRpcAckMethods.set(method, remaining);
+    if (remaining > 0) return;
+    const slow = getSlowRpcAckRequestsValue();
+    const hidden = slow.filter((request) => request.method === method);
+    if (hidden.length === 0) return;
+    for (const request of hidden) quietSlowRpcAckRequests.set(request.requestId, request);
+    setSlowRpcAckRequests(slow.filter((request) => request.method !== method));
+  };
 }
 
 export function subscribeSlowRpcAckRequests(

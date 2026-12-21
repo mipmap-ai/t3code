@@ -1,6 +1,8 @@
 [data-bot-portal] {
   --lens: 94px;
   --edge: #77ddff;
+  --status: var(--edge);
+  --ring: 3px;
   position: relative;
   isolation: isolate;
   display: flex;
@@ -33,7 +35,36 @@
   font-size: 14px;
   line-height: 20px;
 }
+[data-bot-portal][data-status="answering"] {
+  --status: #2ec4d6;
+}
+[data-bot-portal][data-status="job"] {
+  --status: #4d7cff;
+}
+[data-bot-portal][data-status="approval"],
+[data-bot-portal][data-status="waiting"] {
+  --status: #f5a524;
+}
+[data-bot-portal][data-status="input"] {
+  --status: #b18cff;
+}
+[data-bot-portal][data-status="offline"] {
+  --status: #a7abb3;
+}
+[data-bot-portal]:not([data-status="idle"]) [data-bot-lens] {
+  box-shadow:
+    0 0 0 var(--ring) var(--status),
+    0 0 6px 1px var(--edge),
+    0 0 18px color-mix(in srgb, var(--status) 55%, transparent);
+}
+[data-bot-portal][data-status="offline"] [data-bot-lens] img {
+  filter: grayscale(0.7);
+}
 [data-bot-portal] [role="status"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 90%;
   font-size: 12px;
   line-height: 18px;
   margin-top: 3px;
@@ -41,7 +72,19 @@
   padding: 3px 12px;
   color: #edf5ff;
   background: linear-gradient(115deg, #12263b, #191c35);
-  border: 1px solid color-mix(in srgb, var(--edge) 53%, #211631);
+  border: 1px solid color-mix(in srgb, var(--status) 60%, #211631);
+}
+[data-bot-portal] [role="status"] span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-bot-portal] [role="status"] i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status);
 }
 [data-bot-rays] {
   position: absolute;
@@ -162,6 +205,7 @@
 @media (max-height: 550px) {
   [data-bot-portal] {
     --lens: 48px;
+    --ring: 2px;
     padding-top: 7px;
   }
   [data-bot-rays] {
@@ -183,6 +227,10 @@
 }
 
 [data-bot-avatar-picker] {
+  position: relative;
+  z-index: 1;
+  max-height: 54dvh;
+  overflow-y: auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
@@ -291,4 +339,57 @@
   background: #3a4765;
   color: #cad4e6;
   cursor: default;
+}
+
+[data-avatar-scope] {
+  font-size: 13px;
+  max-height: min(28dvh, 240px);
+  overflow: auto;
+}
+[data-avatar-scope] section,
+[data-avatar-scope] label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+[data-avatar-scope] section {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+[data-avatar-scope] nav {
+  background: #0b1530;
+  padding: 3px;
+  border-radius: 10px;
+  display: flex;
+}
+[data-avatar-scope] nav button {
+  color: #b9c8e6;
+  border-radius: 7px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+[data-avatar-scope] nav button[aria-pressed="true"] {
+  background: #303c57;
+  color: #fff;
+}
+[data-avatar-scope] label {
+  border-bottom: 1px solid #ffffff14;
+}
+[data-avatar-scope] input {
+  accent-color: #7affdc;
+  width: 16px;
+  height: 16px;
+}
+[data-avatar-scope] svg {
+  width: 16px;
+  height: 16px;
+  color: #b9c8e6;
+}
+[data-avatar-scope] small {
+  margin-left: auto;
+  color: #b9c8e6;
+}
+[data-bot-avatar-picker] footer button {
+  white-space: nowrap;
 }

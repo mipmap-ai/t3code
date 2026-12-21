@@ -96,6 +96,12 @@ With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still me
 - **Sharing:** `vp run dev --share` exposes the web port over Tailscale and prints a pairing URL. Add `--built` to serve `apps/web/dist` via `vp build --watch` (no HMR, faster over slow links). Never set `VITE_HTTP_URL` or `VITE_WS_URL` in dev—Vite proxies `/api` and `/ws` single-origin.
 - **Startup profiling:** `vp run profile:startup` captures the first 20 s of Node processes under `.t3/startup-profiles/<timestamp>`.
 
+### Dogfood a local Ultra build on Mac
+
+Run `./ultra dogfood` on the Ultra host to open this checkout’s web client in a separate Electron window. The title identifies the branch and server. Client edits hot reload. Actions affect your live server.
+
+For backend changes, run `./ultra dogfood --server`. The checkout’s server watches edits and uses a temporary copy of stopped threads and attachments. Project directories are still real. Closing the window stops the preview and removes its temporary data.
+
 ### Replay provider
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model. Add scenarios under `SCENARIOS` pointing at a generic ACP fixture (`registry_transcript.ndjson`) or a file in `apps/server/scripts/dev-replay`.

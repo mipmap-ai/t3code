@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./bot-portal": "./src/botPortal.ts",
+    "./avatar-distribution": "./src/avatarDistribution.ts",
     "./bot-art/*": "./assets/bot-portal/*",
     "./read-aloud": "./src/readAloud.ts",
     "./welcome-motion": "./src/welcomeMotion.ts",
@@ -171,6 +172,14 @@
       "types": "./src/botEditor.ts",
       "default": "./src/botEditor.ts"
     },
+    "./bot-quick-settings": {
+      "types": "./src/botQuickSettings.ts",
+      "default": "./src/botQuickSettings.ts"
+    },
+    "./bot-preferences": {
+      "types": "./src/botPreferences.ts",
+      "default": "./src/botPreferences.ts"
+    },
     "./bot-identity": {
       "types": "./src/botIdentity.ts",
       "default": "./src/botIdentity.ts"
@@ -186,6 +195,14 @@
     "./bot-mutation-environments": {
       "types": "./src/botMutationEnvironments.ts",
       "default": "./src/botMutationEnvironments.ts"
+    },
+    "./bot-fleet-rows": {
+      "types": "./src/botFleetRows.ts",
+      "default": "./src/botFleetRows.ts"
+    },
+    "./bot-run-live": {
+      "types": "./src/botRunLive.ts",
+      "default": "./src/botRunLive.ts"
     },
     "./bot-trigger-draft": {
       "types": "./src/botTriggerDraft.ts",

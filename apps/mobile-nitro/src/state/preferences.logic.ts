@@ -1,5 +1,10 @@
 import { HostPressureDismissal } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  BotPreferences,
+  EMPTY_BOT_PREFERENCES,
+  readBotPreferences,
+} from "@t3tools/client-runtime/bot-preferences";
+import {
   PullRequestListControls,
   PullRequestSavedView,
 } from "@t3tools/client-runtime/pull-request-list";
@@ -297,6 +302,8 @@ const Preferences = Schema.Struct({
   workflowQuestionKind: Schema.NullOr(Schema.String),
   /** Dismissed host pressure notices, per environment and pressure kind. */
   hostPressureDismissals: Schema.Array(HostPressureDismissal),
+  /** Pinned Bots and the host last chosen for each, per logical Bot. */
+  botPreferences: BotPreferences,
   /** Per-environment watermark of T3 Connect devices already noticed on this phone. */
   connectDevicesSeenThrough: Schema.Record(Schema.String, Schema.Number),
   /** apps/mobile's preferred microphone priority list. */
@@ -352,6 +359,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   connectOnboardingOptOutAccounts: [],
   workflowQuestionKind: null,
   hostPressureDismissals: [],
+  botPreferences: EMPTY_BOT_PREFERENCES,
   connectDevicesSeenThrough: {},
   microphones: [],
   liveActivitiesEnabled: true,
@@ -542,6 +550,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
     hostPressureDismissals: Array.isArray(record.hostPressureDismissals)
       ? record.hostPressureDismissals.filter(Schema.is(HostPressureDismissal))
       : DEFAULT_PREFERENCES.hostPressureDismissals,
+    botPreferences: readBotPreferences(record.botPreferences),
     connectDevicesSeenThrough: fieldOr(
       Schema.Record(Schema.String, Schema.Number),
       record.connectDevicesSeenThrough,

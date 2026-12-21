@@ -15,6 +15,7 @@ import {
   nextBotAvatar,
   preserveAvatarFields,
   releasedAvatarAssets,
+  type ServerAvatarChange,
 } from "./BotAvatars.ts";
 
 const art = (name: string) =>
@@ -39,7 +40,11 @@ const bot: UltraBot = {
   limitMinutes: null,
   avatarDescription: "A fox",
 };
-const apply = (current: UltraBot, change: BotAvatarChange, fresh: ReadonlySet<string>) => {
+const apply = (
+  current: UltraBot,
+  change: BotAvatarChange | ServerAvatarChange,
+  fresh: ReadonlySet<string>,
+) => {
   const next = nextBotAvatar(current, change, fresh);
   if (typeof next === "string") throw new Error(next);
   return next;
@@ -143,4 +148,98 @@ it("keeps the live avatar when Settings saves a Bot without one", () => {
   const incoming = { ...bot, name: "Renamed", avatar: { description: "x", still: "y", clips: {} } };
   expect(preserveAvatarFields(live, incoming)).toEqual({ ...incoming, avatar: live.avatar });
   expect(preserveAvatarFields(bot, incoming).avatar).toBeUndefined();
+});
+
+it("a partial multi-host save keeps the render, the hosts that took it and one undo record", () => {
+  const old = { description: "Old", still: "bot_avatar-old", clips: {} };
+  const render = { description: "New", still: "bot_avatar-new", clips: { idle: "bot_avatar-c" } };
+  const ready: UltraBot = {
+    ...bot,
+    avatar: old,
+    avatarDraft: {
+      description: "New",
+      options: ["bot_avatar-1", "bot_avatar-2", "bot_avatar-3", "bot_avatar-4"],
+      selected: 1,
+      prepared: { option: 1, avatar: render },
+    },
+  };
+  const laptop = { environmentId: "env-laptop", environment: "Laptop", botId: "q1", still: "s1" };
+  const studio = { environmentId: "env-studio", environment: "Studio", botId: "q2", still: "s2" };
+  const delivered = apply(
+    ready,
+    { action: "deliver", still: render.still, copy: laptop },
+    new Set(),
+  );
+  // Studio failed: this host is saved, the draft stays so a retry reuses the same render.
+  const partial = apply(
+    delivered,
+    { action: "finish", still: render.still, apply: true, done: false },
+    new Set(),
+  );
+  expect(partial.avatar).toEqual(render);
+  expect(partial.avatarDraft?.prepared).toMatchObject({ applied: true, copies: [laptop] });
+  expect(partial.previousAvatar).toEqual({ avatar: old, description: "A fox", copies: [laptop] });
+  expect(releasedAvatarAssets(ready, partial)).toEqual([]);
+
+  const retried = apply(
+    apply(partial, { action: "deliver", still: render.still, copy: studio }, new Set()),
+    { action: "finish", still: render.still, apply: true, done: true },
+    new Set(),
+  );
+  expect(retried.avatarDraft).toBeUndefined();
+  // The retry must not record the new avatar as "previous", or undo would restore nothing.
+  expect(retried.previousAvatar).toEqual({
+    avatar: old,
+    description: "A fox",
+    copies: [laptop, studio],
+  });
+  expect(
+    nextBotAvatar(retried, { action: "deliver", still: render.still, copy: studio }, new Set()),
+  ).toBeTypeOf("string");
+
+  // A change that skipped this host replaces the record without touching the local avatar.
+  const remoteOnly = apply(
+    apply(ready, { action: "deliver", still: render.still, copy: studio }, new Set()),
+    { action: "finish", still: render.still, apply: false },
+    new Set(),
+  );
+  expect(remoteOnly.avatar).toEqual(old);
+  expect(remoteOnly.previousAvatar).toEqual({ here: false, copies: [studio] });
+  expect(
+    nextBotAvatar(remoteOnly, { action: "undo", expectedStill: old.still }, new Set()),
+  ).toBeTypeOf("string");
+});
+
+it("one app claims a cross-host undo and only that app reports it", () => {
+  const copy = { environmentId: "env-laptop", environment: "Laptop", botId: "q1", still: "s1" };
+  const changed: UltraBot = {
+    ...bot,
+    avatar: { description: "New", still: "bot_avatar-new", clips: {} },
+    previousAvatar: { copies: [copy] },
+  };
+  expect(nextBotAvatar({ ...bot }, { action: "requestUndo", id: "u1" }, new Set())).toBeTypeOf(
+    "string",
+  );
+  const requested = apply(changed, { action: "requestUndo", id: "u1" }, new Set());
+  const claimed = apply(requested, { action: "undoCopies", id: "u1", claim: "phone" }, new Set());
+  for (const change of [
+    { action: "undoCopies", id: "u1", claim: "desktop" },
+    { action: "undoCopies", id: "u1", claim: "desktop", results: [] },
+    { action: "undoCopies", id: "stale", claim: "phone" },
+  ] as const)
+    expect(nextBotAvatar(claimed, change, new Set())).toBeTypeOf("string");
+  const reported = apply(
+    claimed,
+    {
+      action: "undoCopies",
+      id: "u1",
+      claim: "phone",
+      results: [{ environmentId: "env-laptop", botId: "q1", outcome: "restored" }],
+    },
+    new Set(),
+  );
+  expect(reported.previousAvatar?.undo?.results).toHaveLength(1);
+  expect(
+    nextBotAvatar(reported, { action: "undoCopies", id: "u1", claim: "phone" }, new Set()),
+  ).toBeTypeOf("string");
 });

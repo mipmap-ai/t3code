@@ -41,6 +41,7 @@ import {
   createHostReadiness,
   createPlanId,
   emptyCreateHost,
+  enableTargetsAfterCreate,
   hasUnresolved,
   linkPlanToDrafts,
   mirrorPeers,
@@ -261,6 +262,15 @@ describe("partial create across three hosts", () => {
     expect(canCorrect(view)).toBe(true);
   });
 
+  it("enables nothing for Create and enable while any host's setup is unfinished", async () => {
+    const { progress, planned } = await runFirst();
+    const everyHost = planned.plan.hosts.map((host) => ({
+      environmentId: host.environmentId,
+      botId: host.botId,
+    }));
+    expect(enableTargetsAfterCreate(progress, everyHost)).toEqual([]);
+  });
+
   it("corrects only B and C's refused trigger, never recreating A or C's Bot", async () => {
     const { progress, createContext } = await runFirst();
     const corrected = correctCreateDraft(createContext, progress);
@@ -315,6 +325,28 @@ describe("partial create across three hosts", () => {
     expect(second).toEqual([first[1]]);
     expect(done && botMutationView(done, []).complete).toBe(true);
     expect(store.getSnapshot().has(planned.plan.planId)).toBe(false);
+  });
+
+  it("enables every requested host only after the whole setup applied, and never unasked", async () => {
+    const { planned } = plannedCreate(
+      draftOf([hostWith(envA, [intervalTrigger("a-1")]), hostWith(envB)]),
+    );
+    const store = createBotMutationStore(memoryStorage());
+    await store.begin(startBotMutationProgress(planned.plan), planned.credentials);
+    const done = await store.run(planned.plan.planId, {
+      destinations: [ready(envA), ready(envB)],
+      send: async (environmentId, input) => applied(environmentId, input),
+    });
+    const requested = planned.plan.hosts.map((host) => ({
+      environmentId: host.environmentId,
+      botId: host.botId,
+    }));
+    expect(enableTargetsAfterCreate(done!, requested)).toEqual([
+      { environmentId: envA, botId: "logical-1" },
+      { environmentId: envB, botId: "logical-1" },
+    ]);
+    expect(enableTargetsAfterCreate(done!, undefined)).toEqual([]);
+    expect(enableTargetsAfterCreate(startBotMutationProgress(planned.plan), requested)).toEqual([]);
   });
 
   it("holds every step on a host outside the current scope", async () => {

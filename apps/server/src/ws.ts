@@ -3285,9 +3285,22 @@ export const layerWsRpc = (
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.botCommand]: (input) =>
           input.type !== "avatar"
-            ? scheduledTasks.botCommand(input)
+            ? scheduledTasks.botCommand(
+                input,
+                input.type === "message" ? { sender: currentSessionId } : undefined,
+              )
             : Option.isSome(botAvatars)
-              ? botAvatars.value.change(input.id, input.change).pipe(Effect.as({ runs: [] }))
+              ? botAvatars.value.change(input.id, input.change).pipe(
+                  Effect.map((bot) => ({
+                    runs: [],
+                    ...(input.change.action === "prepare" && bot.avatarDraft?.prepared
+                      ? { preparedAvatar: bot.avatarDraft.prepared.avatar }
+                      : {}),
+                    ...(input.change.action === "import" && bot.avatar
+                      ? { savedAvatar: bot.avatar }
+                      : {}),
+                  })),
+                )
               : Effect.fail(
                   new ScheduledTaskError({ message: "Bot avatars are unavailable on this host." }),
                 ),

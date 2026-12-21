@@ -165,6 +165,9 @@ export async function reopenClosedView(
       break;
     case "workflow-run":
       return false;
+    case "bot-settings":
+      panels.openBotSettings(ref, surface);
+      break;
     default:
       panels.open(ref, surface.kind);
   }

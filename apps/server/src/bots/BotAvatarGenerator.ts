@@ -37,7 +37,11 @@ export class BotAvatarGenerator extends Context.Service<
     /** Paths live in a scoped directory; adopt them before the scope closes. */
     readonly stills: (
       description: string,
-    ) => Effect.Effect<ReadonlyArray<string>, BotAvatarGeneratorError, Scope.Scope>;
+    ) => Effect.Effect<
+      { images: ReadonlyArray<string>; background?: string },
+      BotAvatarGeneratorError,
+      Scope.Scope
+    >;
     readonly animate: (
       description: string,
       still: string,
@@ -101,7 +105,7 @@ export const layer = Layer.effect(
           command,
           args: [action],
           stdin,
-          timeout: mode === "stills" ? "5 minutes" : "15 minutes",
+          timeout: mode === "stills" ? "10 minutes" : "15 minutes",
           maxOutputBytes: 64 * 1024,
           outputMode: "truncate",
         });
@@ -120,10 +124,25 @@ export const layer = Layer.effect(
         );
         result = yield* invoke("pack");
       }
-      if (result.timedOut || result.code !== 0)
+      if (result.timedOut || result.code !== 0) {
+        // Only report known signals. A custom renderer can write credentials to stderr.
+        const video =
+          mode === "animate" &&
+          ((yield* existing(path.join(outputDir, "source.mp4"))) ||
+            (yield* existing(path.join(outputDir, "backup.mp4"))));
+        const reason = result.timedOut
+          ? "timed out"
+          : /private video storage/i.test(result.stderr)
+            ? "requires private video storage"
+            : /visual checks/i.test(result.stderr)
+              ? "failed visual checks"
+              : /webp.*decod|decod.*webp|libwebpdemux/i.test(result.stderr)
+                ? "WebP decoder unavailable"
+                : "stopped";
         return yield* new BotAvatarGeneratorError({
-          message: `The host avatar generator failed${result.timedOut ? " (timed out)" : ""}: ${result.stderr.trim().slice(-500) || "no details"}`,
+          message: `The host avatar generator ${reason}. ${video ? "Video output was present during processing." : "No local video output was found."}`,
         });
+      }
       return outputDir;
     });
     const existing = (file: string) =>
@@ -146,7 +165,8 @@ export const layer = Layer.effect(
             return yield* new BotAvatarGeneratorError({
               message: `The host avatar generator did not write ${path.basename(file)}.`,
             });
-        return files;
+        const background = path.join(dir, "background.webp");
+        return { images: files, ...((yield* existing(background)) ? { background } : {}) };
       }, Effect.mapError(failed)),
       animate: Effect.fn("BotAvatarGenerator.animate")(function* (
         description: string,

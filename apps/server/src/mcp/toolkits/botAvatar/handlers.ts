@@ -21,6 +21,8 @@ function nextStep(
   hostAnimation: boolean,
 ): string {
   const draft = bot.avatarDraft;
+  if (draft?.prepared && draft.prepared.option === draft.selected)
+    return "The preview is ready. Wait for the user to confirm before applying the selected option.";
   if (draft?.selected !== undefined)
     return hostAnimation
       ? `Call apply with option ${draft.selected}; the host animates only that character.`
@@ -98,6 +100,7 @@ const handle = Effect.fn("BotAvatar.handle")(
             action: "propose",
             description: input.description,
             images: input.images,
+            background: input.background,
             ...(threadId ? { threadId } : {}),
           });
         else if (avatars.hostGeneration)

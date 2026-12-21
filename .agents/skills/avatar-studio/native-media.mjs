@@ -77,7 +77,9 @@ function main() {
       ? "Set image to " +
         JSON.stringify(source) +
         " exactly, duration 6 seconds, resolution_name 720p. Use this as the exact first frame."
-      : "First compose four character-specific staging notes following the guide below. Include them in the image_gen prompt, not in the response. Render one square 1:1 sheet with one complete design per quadrant. Do not draw the notes.",
+      : output.endsWith("/scene.png")
+        ? "Render one square environment only. No character, figures, lettering, frames or grid. Match the setting, light and palette to the character brief. Use a bright, readable miniature 3D landscape with open center and an uncluttered ground plane for the character, viewed through a small circular crop."
+        : "First compose four character-specific staging notes following the guide below. Include them in the image_gen prompt, not in the response. Render one square 1:1 sheet with one complete design per quadrant. Do not draw the notes.",
     JSON.stringify(readFileSync(request, "utf8")),
   ].join("\n");
   const { HOME, PATH, TMPDIR, LANG } = process.env;

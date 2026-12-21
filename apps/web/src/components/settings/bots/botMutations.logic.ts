@@ -855,3 +855,31 @@ export function hasUnresolved(view: BotMutationView): boolean {
 export function canCorrect(view: BotMutationView): boolean {
   return view.needsReview && !hasUnresolved(view);
 }
+
+/** Every step on every host of this plan was applied. */
+export function planFullyApplied(progress: BotMutationProgress): boolean {
+  return progress.plan.hosts.every((host) =>
+    host.steps.every((step) => {
+      const record = progress.records.get(step.operationId);
+      return record?.status === "answered" && record.result.status === "applied";
+    }),
+  );
+}
+
+export interface BotEnableTarget {
+  readonly environmentId: EnvironmentId;
+  readonly botId: string;
+}
+
+/**
+ * Where "Create and enable" turns the new Bot on. A Bot is created paused everywhere first; it is
+ * enabled only once the whole setup, including any corrections, applied on every host, so a
+ * partial setup never leaves some copies running while others are missing.
+ */
+export function enableTargetsAfterCreate(
+  progress: BotMutationProgress,
+  requested: readonly BotEnableTarget[] | undefined,
+): readonly BotEnableTarget[] {
+  if (requested === undefined || requested.length === 0 || !planFullyApplied(progress)) return [];
+  return requested;
+}

@@ -36,6 +36,7 @@ const RIGHT_PANEL_KINDS = [
   "linked-thread",
   "workflow-run",
   "duplicate",
+  "bot-settings",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -126,7 +127,29 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
+    }
+  /** A Bot's settings beside the chat it talks in; its name titles the tab. */
+  | {
+      id: `bot:${string}`;
+      kind: "bot-settings";
+      environmentId: string;
+      botId: string;
+      name: string;
     };
+
+export type BotSettingsSurface = Extract<RightPanelSurface, { kind: "bot-settings" }>;
+
+const botSettingsSurface = (target: {
+  environmentId: string;
+  botId: string;
+  name: string;
+}): BotSettingsSurface => ({
+  id: `bot:${JSON.stringify([target.environmentId, target.botId])}`,
+  kind: "bot-settings",
+  environmentId: target.environmentId,
+  botId: target.botId,
+  name: target.name,
+});
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -212,8 +235,19 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "bot-settings"
     >,
+  ) => void;
+  openBotSettings: (
+    ref: ScopedThreadRef,
+    target: { environmentId: string; botId: string; name: string },
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
   openThread: (ref: ScopedThreadRef, threadId: ThreadId) => void;
@@ -343,6 +377,7 @@ type SingletonSurfaceKind = Exclude<
   | "thread"
   | "linked-thread"
   | "workflow-run"
+  | "bot-settings"
 >;
 
 const singletonSurface = (kind: SingletonSurfaceKind): RightPanelSurface => {
@@ -768,6 +803,14 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     }
                     // Also drops kinds this build does not know, such as one a newer build saved.
                     if (!(RIGHT_PANEL_KINDS as ReadonlyArray<unknown>).includes(kind)) return [];
+                    if (
+                      surface.kind === "bot-settings" &&
+                      (typeof surface.environmentId !== "string" ||
+                        typeof surface.botId !== "string" ||
+                        typeof surface.name !== "string")
+                    ) {
+                      return [];
+                    }
                     if (surface.kind === "linked-thread") {
                       const decoded = decodeLinkedThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -1123,6 +1166,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             : userAction(state, scopedThreadKey(ref), (current) =>
                 upsertSurface(current, threadSurface(threadId)),
               ),
+        ),
+      openBotSettings: (ref, target) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const surface = botSettingsSurface(target);
+            const next = upsertSurface(current, surface);
+            return {
+              ...next,
+              // A rename saved since the tab opened retitles it.
+              surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
+            };
+          }),
         ),
       openLinkedThread: (ref, target) =>
         set((state) =>

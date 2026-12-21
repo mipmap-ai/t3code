@@ -52,7 +52,9 @@ import {
 
 const RETRY_BASE_DELAY_MS = 1_000;
 const LEARNED_ROUTE_SAVE_RETRY_DELAY_MS = 1_000;
-const RETRY_MAX_DELAY_MS = 300_000;
+// Nothing tells the client when a host comes back, so this ceiling is the longest a visible app
+// waits to recover. Blocked hosts never retry, and mobile timers stop while backgrounded.
+const RETRY_MAX_DELAY_MS = 30_000;
 const SESSION_LOSS_RETRY_DELAY_MS = 250;
 // Someone is approving this device on the host; check back soon rather than climbing the ladder.
 const APPROVAL_PENDING_RETRY_DELAY_MS = 4_000;
@@ -228,6 +230,14 @@ export interface EnvironmentSupervisorOptions {
   readonly followLabel?: (
     label: string,
   ) => Effect.Effect<Option.Option<ConnectionCatalogEntry>, ConnectionPersistenceError>;
+}
+
+// A network that just came back often fails its first attempt, so it starts the ladder over.
+function signalResetsRetryBackoff(signal: SupervisorSignal): boolean {
+  return (
+    (signal._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(signal.reason)) ||
+    (signal._tag === "NetworkChanged" && signal.network !== "offline")
+  );
 }
 
 function retryDelayMs(failureCount: number, random: number): number {
@@ -1628,11 +1638,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           const next = yield* Queue.take(signals);
           switch (next._tag) {
             case "Wakeup":
-              return ConnectionWakeups.resetsRetryBackoff(next.reason);
+            case "NetworkChanged":
+              return signalResetsRetryBackoff(next);
             case "ConnectRequested":
             case "DisconnectRequested":
             case "RetryRequested":
-            case "NetworkChanged":
               return false;
             case "BetterRouteAvailable":
               break;
@@ -1645,9 +1655,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const waitForSignal = dropReplacement.pipe(
     Effect.andThen(Queue.take(signals)),
     Effect.repeat({ while: (next) => next._tag === "BetterRouteAvailable" }),
-    Effect.map(
-      (next) => next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason),
-    ),
+    Effect.map(signalResetsRetryBackoff),
   );
 
   const run = Effect.fnUntraced(function* () {

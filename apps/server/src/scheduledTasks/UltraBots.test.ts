@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
   RunId,
   ScheduledTaskError,
+  TextGenerationError,
   ThreadId,
   normalizeBotMcpToolName,
   type ManagedPolicyDocument,
@@ -29,32 +30,86 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import { TextGeneration } from "../textGeneration/TextGeneration.ts";
+import { TextGeneration, botReplyUnsupported } from "../textGeneration/TextGeneration.ts";
 import { UltraBotCloud } from "./UltraBotCloud.ts";
 import { type BotCallerGrant, makeBots } from "./UltraBots.ts";
 
-it("requires a direct job command addressed to the selected Bot", () => {
+// Deterministic router benchmark: each job request is paired with a decoy that shares its
+// key words but must stay read-only chat. Failures name every misclassified prompt.
+const ROUTER_BENCHMARK: ReadonlyArray<readonly [job: string, decoy: string]> = [
+  ["Run now", "Run now?"],
+  ["run cleanup now", "Don't run cleanup now"],
+  ["Please run a cleanup now.", "Run cleanup now only if I confirm"],
+  ["Start the Disk Cleanup Bot!", "‘run cleanup now’"],
+  ["Do your job", "What is your job?"],
+  ["Can you run it?", "Can I run it now?"],
+  ["Could you please run cleanup now?", "Can you run it tomorrow?"],
+  ["Yes, run it", "yes, don't run it"],
+  ["Kick off a run", "Kick off a run every Friday"],
+  ["Feel free to run it now", "You can run it later"],
+  ["pls run it now", "Would you run it now if I asked?"],
+  ["Check disk space and report back.", "What disk space did you report last time?"],
+  ["Can you check now?", "Can you check external drives if they're plugged in?"],
+  ["Find all the old Xcode archives.", "Where did you find the old Xcode archives?"],
+  ["Run the check without deleting anything.", "Don't run the check, just explain it."],
+  ["Run the check but don't delete anything", "Run the check, actually never mind"],
+  ["Could you scan the external drive now?", "Could you maybe scan the external drive sometime?"],
+  ["Scan again, please.", "Scan again in 10 minutes"],
+  ["List the five largest folders in Library", "List your permissions"],
+  ["Show me which caches are over 2 GB", "Show me the last report"],
+  ["Free up space on the boot volume", "How would you free up space on the boot volume?"],
+  ["Delete the old simulator runtimes", "Delete the old simulator runtimes if the disk is full"],
+  ["Check each drive for duplicates", "Check the drives each morning"],
+  ["Do a quick check", "Do that next week"],
+  ["Clean up the derived data folder now", "Should I clean up the derived data folder?"],
+  ["Ok, look for duplicate photos", "Hold off on looking for duplicate photos"],
+  ["Rerun", '"run now"'],
+  ["Please check whether the Time Machine backup finished", "Did you check the backup?"],
+  ["Search Downloads for disk images", "Please explain this command:\nsearch Downloads"],
+  ["Execute the scan on Downloads only", "Run a report"],
+  ["Delete the old backups", "Delete the backups — no, don’t."],
+  ["Clean Downloads", "Clean Downloads but not now"],
+  ["Check the drive", "Check the drive after lunch"],
+  ["Clean the cache", "Clean the cache every two hours"],
+  ["Run it now", "Run it in five minutes"],
+  [
+    "Could you delete those files now?",
+    "Can you delete files permanently or only move them to Trash?",
+  ],
+  ["Show me those files", "Can you show me how to delete those files?"],
+  ["Show me what is using the most space", "Show me how you decide what is safe to delete"],
+  ["List the largest files in Downloads", "List your available commands"],
+  ["Can you scan my Downloads folder?", "Can you scan folders without permission?"],
+  [
+    "Can you check my disk now without making changes?",
+    "Can you check my disk without making changes?",
+  ],
+  ["Run the scan, no deletions", "Run the scan, no."],
+  ["Inspect the archives in Downloads", "Can you inspect encrypted archives in general?"],
+  ["Go scan my home folder", "Show me what you can do"],
+  ["please run a new storage report", "Can you list your supported features?"],
+  ["Would you mind checking the free space now?", "Can you remove files on Linux too?"],
+  [
+    "Get me a list of files modified today",
+    "Can you run your usual check without admin access, in general?",
+  ],
+  ["Start a disk scan now", "Start a disk scan in an hour"],
+  ["Check what’s taking up space", "Explain ‘check what’s taking up space’"],
+];
+
+it("routes only direct, unconditional requests to the Bot's job", () => {
   const bot = "Disk Cleanup Bot";
-  for (const text of [
-    "run cleanup now",
-    "Please run a cleanup now.",
-    "Start the Disk Cleanup Bot!",
-    "Run now",
-    "Do your job",
-  ])
-    expect(isBotRunRequest(text, bot), text).toBe(true);
-  for (const text of [
-    "give me a report from your last run",
-    "run cleanup now?",
-    "‘run cleanup now’",
-    "What happens if I say run cleanup now?",
-    "Don't run cleanup now",
-    "Run cleanup now only if I confirm",
-    "Please explain this command:\nrun cleanup now",
-    "Run a report",
-    "",
-  ])
+  const falseExecutions = ROUTER_BENCHMARK.map(([, decoy]) => decoy).filter((text) =>
+    isBotRunRequest(text, bot),
+  );
+  const missedJobs = ROUTER_BENCHMARK.map(([job]) => job).filter(
+    (text) => !isBotRunRequest(text, bot),
+  );
+  expect(falseExecutions).toEqual([]);
+  expect(missedJobs).toEqual([]);
+  for (const text of ["", "yes", "Can you run on Linux?", "Are you able to run cleanup?"])
     expect(isBotRunRequest(text, bot), text).toBe(false);
+  // A job named for another Bot does not run this one.
   expect(isBotRunRequest("run cleanup now", "Backup Bot")).toBe(false);
 });
 
@@ -96,6 +151,7 @@ function makeTestLayer(options?: {
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: string;
     readonly messageId: MessageId;
+    readonly title?: string;
   }> = [];
   let runCounter = 0;
 
@@ -116,6 +172,7 @@ function makeTestLayer(options?: {
         readonly threadId: ThreadId;
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: string;
+        readonly title?: string;
         readonly initialMessage: { readonly messageId: MessageId };
       }) =>
         Effect.gen(function* () {
@@ -124,6 +181,7 @@ function makeTestLayer(options?: {
             runtimeMode: input.runtimeMode,
             interactionMode: input.interactionMode,
             messageId: input.initialMessage.messageId,
+            ...(input.title === undefined ? {} : { title: input.title }),
           };
           launched.push(entry);
           if (options?.onLaunch) {
@@ -591,7 +649,7 @@ it.effect(
       Sqlite.layerMemory,
       launchLayer,
       threadsLayer,
-      NodeCrypto.layerSecureRandom,
+      NodeCrypto.layer,
       Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
       Layer.succeed(UltraBotCloud, null),
     );
@@ -644,6 +702,45 @@ it.effect(
   },
 );
 
+it.effect("titles one-off Bot threads from the request, never from private context", () => {
+  const { layer, launched } = makeTestLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const noopResume = () => Effect.void;
+    const oneOff = makeBot("bot-titles", { name: "Snow Patrol" });
+    const standing = makeBot("bot-standing", { name: "Night Shift", threadMode: "continue" });
+    yield* bots.command({ type: "save", create: true, bot: oneOff }, noopResume);
+    yield* bots.command({ type: "save", create: true, bot: standing }, noopResume);
+
+    yield* bots.command(
+      {
+        type: "message",
+        id: oneOff.id,
+        text: "hi — what's the forecast feed refresh interval?",
+        source: { id: "thread-src", environmentId: "env-1", title: "Payroll escalation" },
+      } as never,
+      noopResume,
+    );
+    yield* bots.command(
+      { type: "run", id: oneOff.id, assignment: "Clamp snow depth at zero, please." },
+      noopResume,
+    );
+    yield* bots.command({ type: "run", id: oneOff.id, assignment: "Run now" }, noopResume);
+    // A standing thread hosts every later run, so one request must not name it.
+    yield* bots.command(
+      { type: "run", id: standing.id, assignment: "Audit the lockfile" },
+      noopResume,
+    );
+
+    expect(launched.map((entry) => entry.title)).toEqual([
+      "◇ Snow Patrol · What's the forecast feed refresh interval?",
+      "◇ Snow Patrol · Clamp snow depth at zero",
+      "◇ Snow Patrol",
+      "◇ Night Shift",
+    ]);
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps pinned ones", () => {
   const settledThreads: ThreadId[] = [];
   const pinned = new Set<ThreadId>();
@@ -689,7 +786,7 @@ it.effect("a new Bot run settles that Bot's earlier idle run threads but keeps p
     Sqlite.layerMemory,
     launchLayer,
     threadsLayer,
-    NodeCrypto.layerSecureRandom,
+    NodeCrypto.layer,
     Layer.succeed(ManagedPolicy.ManagedPolicy, { summary: null } as never),
     Layer.succeed(UltraBotCloud, null),
   );
@@ -1361,9 +1458,23 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
     );
     expect(yield* facts()).toEqual([]);
 
-    expect((yield* resolve("message:run", "run now"))?.kind).toBe("job");
+    // Questions in a chat without a job answer read-only and never record a job.
+    for (const [id, text] of [
+      ["message:question", "What do you check?"],
+      ["message:scheduled", "Can you run it tomorrow?"],
+      ["message:conditional", "Clean up the caches if the disk is full"],
+      ["message:history", "Show me the last report"],
+    ] as const)
+      expect((yield* resolve(id, text))?.kind, text).toBe("chat");
+    expect(yield* sql`SELECT 1 FROM ultra_bot_runs`).toEqual([]);
+    expect(yield* facts()).toEqual([]);
+
+    // A natural request runs with its limits intact: the job's assignment is the exact text.
+    const request = "Run the check without deleting anything.";
+    expect((yield* resolve("message:run", request))?.kind).toBe("job");
     // The provider may resolve the same turn again; the accepted row answers without new facts.
-    expect((yield* resolve("message:run", "run now"))?.kind).toBe("job");
+    expect((yield* resolve("message:run", request))?.kind).toBe("job");
+    expect(yield* sql`SELECT assignment FROM ultra_bot_runs`).toEqual([{ assignment: request }]);
     const accepted = yield* facts();
     expect(
       accepted.map(({ event_id, config_revision, run_id }) => [event_id, config_revision, run_id]),
@@ -1386,6 +1497,10 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
     yield* sql`INSERT INTO ultra_bot_chats(thread_id,bot_id,source) VALUES(${fresh},${bot.id},NULL)`;
     yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify({ ...bot, enabled: false })} WHERE id=${bot.id}`;
     yield* Effect.flip(resolve("message:paused", "run now", { id: fresh }));
+    // A paused Bot still answers questions read-only.
+    expect(
+      (yield* resolve("message:paused-question", "What do you check?", { id: fresh }))?.kind,
+    ).toBe("chat");
     yield* sql`UPDATE ultra_bots SET definition=${JSON.stringify(bot)} WHERE id=${bot.id}`;
     yield* Effect.flip(
       resolve("message:permission", "run now", { id: fresh, runtimeMode: "full-access" }),
@@ -1427,6 +1542,64 @@ it.effect("records an in-chat run now as a composer job, and its refusals, once 
       ),
     ),
   ),
+);
+
+it.effect(
+  "answers read-only from the public description when the model has no read-only chat",
+  () =>
+    Effect.gen(function* () {
+      const bot = makeBot("bot-replay", {
+        name: "Snow Patrol",
+        description: "Watches free disk space and flags large caches.",
+        instructions: "PRIVATE: delete ~/Library/Caches when over 80%",
+      });
+      const ask = (text: string, reply: TextGeneration["Service"]["generateBotReply"]) =>
+        BotConversation.make.pipe(
+          Effect.flatMap((conversation) =>
+            conversation.answerBotQuestion(
+              { kind: "chat", bot, source: null },
+              { threadId: ThreadId.make("thread:bot-chat:replay"), text },
+            ),
+          ),
+          Effect.provideService(TextGeneration, { generateBotReply: reply } as never),
+        );
+      const unsupported = () => Effect.fail(botReplyUnsupported());
+      for (const reply of [unsupported, undefined]) {
+        // A capability question gets the public description and nothing else to do.
+        const about = yield* ask("What do you check?", reply);
+        expect(about).toBe(
+          "I'm Snow Patrol. Watches free disk space and flags large caches.\n\nNothing was started.",
+        );
+        // Past results and anything else get a short pointer, never invented measurements.
+        for (const text of ["What did you find last time?", "Is it bad?"]) {
+          const unclear = yield* ask(text, reply);
+          expect(unclear, text).toBe(
+            'My model can\'t chat, so nothing was started. Ask "What do you do?", or choose a chat model like Claude or Codex in my settings.',
+          );
+        }
+      }
+      const blank = yield* BotConversation.make.pipe(
+        Effect.flatMap((conversation) =>
+          conversation.answerBotQuestion(
+            { kind: "chat", bot: { ...bot, description: "" }, source: null },
+            { threadId: ThreadId.make("thread:bot-chat:replay"), text: "What do you do?" },
+          ),
+        ),
+        Effect.provideService(TextGeneration, { generateBotReply: unsupported } as never),
+      );
+      expect(blank).toBe(
+        "I'm Snow Patrol. I don't have a public description yet. My model can't chat, so nothing was started.",
+      );
+      expect(blank).not.toContain("PRIVATE");
+      // A model that supports read-only chat but fails stays a failure.
+      const failed = () =>
+        Effect.fail(
+          new TextGenerationError({ operation: "generateBotReply", detail: "timed out" }),
+        );
+      expect((yield* Effect.flip(ask("What do you check?", failed))).message).toContain(
+        "timed out",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(Sqlite.layerMemory, NodeServices.layer))),
 );
 
 it.effect("classifies terminal outcomes, attempts and timings for each kind of ended run", () =>

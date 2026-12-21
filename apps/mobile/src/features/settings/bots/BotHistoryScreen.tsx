@@ -1,11 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import { botRunLabels } from "@t3tools/client-runtime/bot-editor";
+import {
+  botRunLiveState,
+  botRunStatusLabel,
+  botRunShellOf,
+  botRunThreadsKey,
+  isBotRunProblem,
+} from "@t3tools/client-runtime/bot-run-live";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveEnvironmentMachineKind, type BotRun, type EnvironmentId } from "@t3tools/contracts";
-import { useFocusEffect, type StaticScreenProps } from "@react-navigation/native";
+import { useFocusEffect, useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { View } from "react-native";
@@ -16,7 +22,10 @@ import { Button } from "../../../components/ui/Button";
 import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView as ScrollView } from "../../../components/ui/ScreenScrollView";
 import { SymbolView } from "../../../components/ui/AppSymbol";
+import { useNowMinuteMs } from "../../../lib/clock";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { relativeTime } from "../../../lib/time";
+import { botRunShellsAtom } from "../../../state/bot-fleet";
 import { useEnvironments } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
@@ -51,6 +60,13 @@ export function BotHistoryScreen(props: StaticScreenProps<SettingsBotHistoryPara
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const requested = useRef(false);
+  const now = useNowMinuteMs(useIsFocused());
+  // History is a snapshot; each run's thread is live, so a started run never stays "Preparing".
+  const shells = useAtomValue(
+    botRunShellsAtom(
+      botRunThreadsKey((runs ?? []).map((run) => ({ environmentId, threadId: run.threadId }))),
+    ),
+  );
 
   const load = async (offset: number) => {
     setBusy(true);
@@ -120,17 +136,26 @@ export function BotHistoryScreen(props: StaticScreenProps<SettingsBotHistoryPara
             </Text>
           ) : (
             runs.map((run, index) => {
-              const status = run.timedOut
-                ? gt`Timed out`
-                : run.status
-                  ? m(botRunLabels[run.status])
-                  : gt`Unavailable`;
+              const state = botRunLiveState(
+                run,
+                botRunShellOf(shells, { environmentId, threadId: run.threadId }),
+              );
+              const status = m(botRunStatusLabel(state));
+              const when = relativeTime(run.requestedAt, now, m);
               const trigger = run.triggerName ?? gt`Manual`;
+              const hint =
+                state.phase === "needs_input"
+                  ? gt`Open the thread to approve or answer, and the run continues.`
+                  : isBotRunProblem(state.phase)
+                    ? (state.error ??
+                      gt`Open the thread to see what went wrong, then use Run once to try again.`)
+                    : null;
               return (
                 <RowPressable
                   key={run.messageId}
                   accessibilityRole="button"
                   accessibilityLabel={`${new Date(run.requestedAt).toLocaleString()}, ${status}, ${trigger}`}
+                  accessibilityHint={hint ?? undefined}
                   onPress={() => {
                     requestThreadMessageJump(
                       scopedThreadKey(environmentId, run.threadId),
@@ -157,14 +182,27 @@ export function BotHistoryScreen(props: StaticScreenProps<SettingsBotHistoryPara
                       </Text>
                       <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
                         {[
-                          new Date(run.requestedAt).toLocaleString(),
                           status,
+                          when,
                           ...(run.assignment.trim().length > 0 ? [trigger] : []),
                           ...(run.mode === "fresh_session"
                             ? [gt`Replies go to the current session.`]
                             : []),
                         ].join(" · ")}
                       </Text>
+                      {hint ? (
+                        <Text
+                          textRole="footnote"
+                          className={
+                            state.phase === "needs_input"
+                              ? "text-warning-foreground"
+                              : "text-danger-foreground"
+                          }
+                          numberOfLines={3}
+                        >
+                          {hint}
+                        </Text>
+                      ) : null}
                     </View>
                     <SymbolView
                       name="chevron.right"

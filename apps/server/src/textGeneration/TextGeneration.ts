@@ -98,6 +98,15 @@ const resolveInstance = (
     ),
   );
 
+/** Seeded by ProviderInstanceRegistryHydration for dev servers. */
+const DEV_REPLAY_INSTANCE_ID = "devReplay";
+const BOT_REPLY_UNSUPPORTED = "This provider cannot answer Bot questions read-only.";
+export const botReplyUnsupported = () =>
+  new TextGenerationError({ operation: "generateBotReply", detail: BOT_REPLY_UNSUPPORTED });
+/** The model has no read-only chat at all, as opposed to a reply that failed. */
+export const isBotReplyUnsupported = (error: TextGenerationError) =>
+  error.operation === "generateBotReply" && error.detail === BOT_REPLY_UNSUPPORTED;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -323,6 +332,9 @@ export const make = Effect.gen(function* () {
   });
   return TextGeneration.of({
     generateBotReply: Effect.fn("TextGeneration.generateBotReply")(function (input) {
+      // The dev Replay agent plays back recorded turns, so it can never compose an answer.
+      if (input.modelSelection.instanceId === DEV_REPLAY_INSTANCE_ID)
+        return Effect.fail(botReplyUnsupported());
       return generate(
         "generateBotReply",
         input.modelSelection,
@@ -330,12 +342,7 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) =>
           service.generateBotReply
             ? service.generateBotReply({ ...input, modelSelection })
-            : Effect.fail(
-                new TextGenerationError({
-                  operation: "generateBotReply",
-                  detail: "This provider cannot answer Bot questions read-only.",
-                }),
-              ),
+            : Effect.fail(botReplyUnsupported()),
         { disableFallback: true },
       );
     }),

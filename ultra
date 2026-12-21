@@ -268,8 +268,11 @@ def main():
             raise SystemExit(str(exc) if isinstance(exc, DeliveryError) else "Ultra update failed. Check the source volume, network and release logs.") from exc
         print(json.dumps(result))
         return
+    if sys.argv[1:2] == ["dogfood"]:
+        from mipmap.dev.dogfood import launch
+        return launch(ROOT, sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["updates","plan","build","verify","status","install","rollback"])
+    parser.add_argument("action", choices=["dogfood","updates","plan","build","verify","status","install","rollback"])
     action = parser.parse_args().action
     version = json.loads((ROOT / "mipmap/features.json").read_text())["bases"]["upstream"]["version"]
     if action == "updates":

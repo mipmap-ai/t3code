@@ -404,6 +404,34 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("opens one Bot settings tab per Bot, retitles it, and keeps it across reload", async () => {
+    const panels = useRightPanelStore.getState();
+    const snow = { environmentId: "env-1", botId: "snow", name: "Snow Patrol" };
+    panels.openBotSettings(refA, snow);
+    panels.openBotSettings(refA, { ...snow, name: "Storm Patrol" });
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.isOpen).toBe(true);
+    expect(state.surfaces).toEqual([
+      expect.objectContaining({ kind: "bot-settings", botId: "snow", name: "Storm Patrol" }),
+    ]);
+    expect(state.activeSurfaceId).toBe(state.surfaces[0]?.id);
+
+    await reloadRightPanelStore();
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual(state.surfaces);
+    const broken = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: null,
+          surfaces: [{ id: "bot:x", kind: "bot-settings", environmentId: "env-1" }],
+        },
+      },
+    });
+    expect(broken.byThreadKey["env-1:thread-A"]?.surfaces ?? []).toEqual([]);
+  });
+
   it("opens a side chat or subagent once per thread, and never the panel's own thread", () => {
     const store = useRightPanelStore.getState();
     const child = ThreadId.make("child");

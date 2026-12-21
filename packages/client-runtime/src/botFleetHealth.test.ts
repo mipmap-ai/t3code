@@ -1,9 +1,11 @@
 import {
   BotFleetResult,
   EnvironmentId,
+  MessageId,
   ProjectId,
   ProviderInstanceId,
   ScheduledTaskId,
+  ThreadId,
   type ScheduledTask,
   type UltraBot,
   type UltraBotIdentity,
@@ -369,6 +371,7 @@ it("sums each host's counts, live work and buckets once per installation", () =>
     total: 12,
     active: 1,
     queued: 3,
+    awaitingInput: 0,
     buckets: [
       bucket(3, { completed: 2 }),
       bucket(20, { completed: 4, failed: 1, timedOut: 1, neverStarted: 1, interrupted: 1 }),
@@ -387,6 +390,46 @@ it("sums each host's counts, live work and buckets once per installation", () =>
     [[mini, live(fleet([row("stuck", { totals: counts({ neverStarted: 2 }) })]))]],
   );
   expect(stuck.bots[0]!.runs).toMatchObject({ total: 2, neverStarted: 2, completionRate: null });
+});
+
+it("counts runs held by an approval per host, and none from hosts that predate the count", () => {
+  const result = evaluate(
+    [install(mini, scout), install(air, scout)],
+    [
+      [mini, live(fleet([row("scout", { active: 1, awaitingInput: 1 })]))],
+      [air, live(fleet([row("scout", { active: 2 })]))],
+    ],
+  );
+  const scoutHealth = result.bots[0]!;
+  expect(scoutHealth.runs).toMatchObject({ active: 3, awaitingInput: 1 });
+  expect(
+    scoutHealth.installations.map((entry) => [entry.environmentId, entry.runs.awaitingInput]),
+  ).toEqual(
+    expect.arrayContaining([
+      [mini, 1],
+      [air, 0],
+    ]),
+  );
+  expect(result.totals.runs.awaitingInput).toBe(1);
+
+  const idle = evaluate([install(mini, scout)], [[mini, live(fleet([row("scout")]))]]);
+  expect(idle.bots[0]!.runs.awaitingInput).toBe(0);
+  expect(idle.bots[0]!.installations[0]!.waitingRuns).toEqual([]);
+});
+
+it("keeps a host's waiting runs only when it names every run it counts", () => {
+  const waiting = {
+    threadId: ThreadId.make("thread-held"),
+    messageId: MessageId.make("message-held"),
+    request: "approval" as const,
+  };
+  const waitingOn = (fields: Record<string, unknown>) =>
+    evaluate([install(mini, scout)], [[mini, live(fleet([row("scout", fields)]))]]).bots[0]!
+      .installations[0]!.waitingRuns;
+  expect(waitingOn({ active: 1, awaitingInput: 1, waitingRuns: [waiting] })).toEqual([waiting]);
+  // A host from before named runs, or one past its cap, never lets a client guess.
+  expect(waitingOn({ active: 1, awaitingInput: 1 })).toBeNull();
+  expect(waitingOn({ active: 2, awaitingInput: 2, waitingRuns: [waiting] })).toBeNull();
 });
 
 it("names every coverage gap and withholds the completion rate", () => {

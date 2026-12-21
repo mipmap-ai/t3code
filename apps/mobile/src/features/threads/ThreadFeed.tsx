@@ -476,6 +476,8 @@ export interface ThreadFeedProps {
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
   readonly contentPresentation: ThreadContentPresentation;
+  /** Messages are still arriving: an empty feed shows a loading body instead of activity rows. */
+  readonly messagesPending?: boolean;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
   readonly runlessWorkActive?: boolean;
@@ -3272,7 +3274,8 @@ function UserMessageMarkdownContent(props: UserMessageContentProps) {
 
 function ThreadFeedPlaceholder(props: {
   readonly bottomInset: number;
-  readonly detail: string;
+  readonly detail?: string;
+  readonly loading?: boolean;
   readonly horizontalPadding: number;
   readonly title: string;
   readonly topInset: number;
@@ -3290,13 +3293,20 @@ function ThreadFeedPlaceholder(props: {
       }}
     >
       <View className="max-w-[320px] items-center gap-2">
+        {props.loading ? <AppActivityIndicator /> : null}
         <Text className="text-center font-t3-bold text-lg text-foreground">{props.title}</Text>
-        <Text className="text-center text-sm leading-normal text-foreground-secondary">
-          {props.detail}
-        </Text>
+        {props.detail ? (
+          <Text className="text-center text-sm leading-normal text-foreground-secondary">
+            {props.detail}
+          </Text>
+        ) : null}
       </View>
     </View>
   );
+}
+
+function feedAwaitingMessages(props: ThreadFeedProps) {
+  return props.contentPresentation.kind === "loading" || props.messagesPending === true;
 }
 
 // A hook's return value is frozen to the compiler, so ThreadFeed's later
@@ -3310,6 +3320,8 @@ function useThreadFeedPresentation(
   const [feedCache] = useState(createThreadFeedCache);
   const messages = useMessages();
   const locale = useLocale();
+  // A "Thinking" row over a feed that has not loaded reads as the agent working, not loading.
+  const awaitingFeed = feedAwaitingMessages(props) && props.feed.length === 0;
   return appendPendingThreadMessages(
     deriveThreadFeedPresentation(
       props.feed,
@@ -3320,8 +3332,8 @@ function useThreadFeedPresentation(
           .filter(([, expanded]) => expanded)
           .map(([groupId]) => groupId),
       ),
-      props.activeWorkStartedAt,
-      props.runlessWorkActive ?? false,
+      awaitingFeed ? null : props.activeWorkStartedAt,
+      awaitingFeed ? false : (props.runlessWorkActive ?? false),
       feedCache,
       {
         toolCallVisibility: props.toolCallVisibility ?? "showAll",
@@ -5277,6 +5289,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           />
         </View>
         {presentedFeed.length === 0 &&
+        !feedAwaitingMessages(props) &&
         !props.worktreeSetup &&
         props.activeWorkStartedAt === null &&
         props.contentPresentation.kind === "ready" ? (
@@ -5287,6 +5300,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             <ThreadFeedPlaceholder
               title={gt`No conversation yet`}
               detail={gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`}
+              topInset={topContentInset}
+              bottomInset={bottomContentInset}
+              horizontalPadding={horizontalPadding}
+            />
+          </View>
+        ) : null}
+        {presentedFeed.length === 0 && feedAwaitingMessages(props) ? (
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
+          >
+            <ThreadFeedPlaceholder
+              loading
+              title={gt`Loading messages…`}
               topInset={topContentInset}
               bottomInset={bottomContentInset}
               horizontalPadding={horizontalPadding}

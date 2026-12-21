@@ -283,7 +283,12 @@ export function planBotMutation(
       };
     };
     if (host.kind === "create") {
-      const { avatar: _avatar, avatarDraft: _avatarDraft, ...bot } = host.bot;
+      const {
+        avatar: _avatar,
+        avatarDraft: _avatarDraft,
+        previousAvatar: _previousAvatar,
+        ...bot
+      } = host.bot;
       botId = request.logicalBotId;
       cloudAny = bot.cloudMode === "any";
       steps.push({

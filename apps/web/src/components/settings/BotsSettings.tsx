@@ -17,7 +17,7 @@ import { BotIcon, PlusIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { randomUUID } from "../../lib/utils";
-import { useBotFleet } from "../../state/botFleet";
+import { refreshBotFleet, useBotFleet } from "../../state/botFleet";
 import {
   browserBotMutationStore,
   TRIGGER_ROW_ACTION,
@@ -110,6 +110,8 @@ export function BotsSettings(target: {
     expectsPrimary: expectsPrimaryEnvironment(),
     environments: allEnvironments,
   });
+  // A Fleet Retry opens this Bot's Overview with Run once ready, so the user still sends the run.
+  const [runOnceFor, setRunOnceFor] = useState<string | null>(null);
   const [botModal, setBotModal] = useState<
     | {
         readonly kind: "bot";
@@ -1015,6 +1017,7 @@ export function BotsSettings(target: {
                     <BotOverview
                       key={overviewRow.logicalBotId}
                       row={overviewRow}
+                      initialRunOpen={runOnceFor === overviewRow.logicalBotId}
                       timeline={fleet.timeline}
                       window={fleetWindow}
                       onWindowChange={setFleetWindow}
@@ -1052,6 +1055,12 @@ export function BotsSettings(target: {
                       }
                       onDeleted={() => openView({ kind: "manage" })}
                       destinations={destinations}
+                      onRunsChanged={(environmentIds) =>
+                        refreshBotFleet(
+                          { window: fleetWindow, timeZone: VIEWER_TIME_ZONE },
+                          environmentIds,
+                        )
+                      }
                     />
                   ) : (
                     <SettingsGroup>
@@ -1106,7 +1115,18 @@ export function BotsSettings(target: {
                       summary={runSummary}
                       window={fleetWindow}
                       onWindowChange={setFleetWindow}
-                      onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
+                      onOpenBot={(logicalBotId) => {
+                        setRunOnceFor(null);
+                        openView({ kind: "bot", logicalBotId });
+                      }}
+                      onConfigureBot={(logicalBotId) => {
+                        const row = rows.find((entry) => entry.logicalBotId === logicalBotId);
+                        if (row) configure(row);
+                      }}
+                      onRetryBot={(logicalBotId) => {
+                        setRunOnceFor(logicalBotId);
+                        openView({ kind: "bot", logicalBotId });
+                      }}
                     />
                   )}
                 </>

@@ -1,0 +1,24 @@
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+
+import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { useSelectWorkspaceDetail } from "../../layout/workspace/useSelectWorkspaceDetail";
+import { requestThreadMessageJump } from "../../threads/threadMessageJump";
+
+/** Opens a Bot run's thread at the message that started the run. */
+export function useOpenBotRunThread() {
+  const selectDetail = useSelectWorkspaceDetail();
+  return (target: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => {
+    requestThreadMessageJump(
+      scopedThreadKey(target.environmentId, target.threadId),
+      target.messageId,
+    );
+    selectDetail({
+      name: "Thread",
+      params: { environmentId: String(target.environmentId), threadId: String(target.threadId) },
+    });
+  };
+}

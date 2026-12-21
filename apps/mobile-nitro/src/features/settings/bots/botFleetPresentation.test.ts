@@ -268,7 +268,8 @@ describe("Nitro Bot Fleet presentation", () => {
                 latestByTrigger: [run("failed", "2026-12-20T11:00:00.000Z", "hourly")],
               },
               { botId: "nightly", enabled: false },
-              { botId: "audit", latestByTrigger: [] },
+              // Healthy, but a run waits on the user's approval.
+              { botId: "audit", latestByTrigger: [], active: 1, awaitingInput: 1 },
             ]),
           ),
         }),
@@ -289,7 +290,7 @@ describe("Nitro Bot Fleet presentation", () => {
     ]);
     expect(rows[1]!.issues[0]).toMatchObject({ cause: "run_failed", environmentId: air });
     expect(botFleetHostGap(view.hosts[1]!, "Mac mini", mFallback)).toBeNull();
-    expect(botsNeedingAttention(rows, null).map((row) => row.name)).toEqual(["Deploy"]);
+    expect(botsNeedingAttention(rows, null).map((row) => row.name)).toEqual(["Audit", "Deploy"]);
     expect(botsNeedingAttention(rows, "paused").map((row) => row.name)).toEqual(["Nightly"]);
     expect(countBotRowStates(rows)).toMatchObject({ healthy: 1, degraded: 1, paused: 1 });
 

@@ -1,31 +1,50 @@
 import {
+  EnvironmentAuthorizationError,
   EnvironmentId,
   ProjectId,
+  ScheduledTaskError,
   ProviderInstanceId,
   ThreadId,
   type ScheduledTaskUpsertInput,
   type UltraBot,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 import {
   avatarDesignRequest,
   needsBotHostUpdate,
   activeBotPicker,
+  activeBotSendFailure,
   activeSentBotMessage,
   botMessage,
+  botMessageFailure,
+  botSendRequest,
   botChoices,
   botPreset,
+  botEmptyState,
   botSettings,
+  botThreadDisplay,
+  deselectsBotOnBackspace,
+  isBotThread,
+  threadBot,
+  groupBotChoices,
   matchingBots,
+  rankedBots,
+  rememberRecentBot,
+  MAX_RECENT_BOTS,
+  mentionSections,
   mobileBotPicker,
   normalizeBotSkills,
+  offlineBotHost,
   readBotCloudMode,
   readBotFeatures,
   readBotSkills,
   saveBot,
   shouldNavigateAfterBotSend,
+  threadHeaderTitle,
 } from "./botEditor.ts";
 import { groupBotsByIdentity } from "./botIdentity.ts";
+import { squashAtomCommandFailure } from "./state/runtime.ts";
 
 const first = EnvironmentId.make("first");
 const second = EnvironmentId.make("second");
@@ -59,6 +78,32 @@ const entries = targets.map(({ environmentId }) => ({
 const projects = [{ environmentId: first, id: bot.projectId, title: "Workshop" }];
 const choices = botChoices(entries, targets, projects);
 describe("Bot composer", () => {
+  it("describes fixed settings in plain words without provider ids or raw option keys", () => {
+    const label = botSettings({
+      ...bot,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-4-5",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "fast_mode", value: true },
+          { id: "thinking", value: false },
+        ],
+      },
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+    });
+    expect(label).toBe(
+      "Claude Sonnet 4.5 · Reasoning effort: high · Fast mode · Full access · Plans first",
+    );
+    expect(label).not.toMatch(/claudeAgent|reasoningEffort|full-access|plan\b|thinking/);
+  });
+  it("marks installations on other hosts as remote and none when the composer has no host", () => {
+    const here = botChoices(entries, targets, projects, first);
+    expect(here.map((c) => c.remote)).toEqual([false, true]);
+    expect(botChoices(entries, targets, projects).map((c) => c.remote)).toEqual([false, false]);
+    expect(here.map((c) => c.logicalBotId)).toEqual([bot.id, bot.id]);
+  });
   it("resolves project access on the owning machine, never borrows a matching id, and ignores hidden legacy description in picker search", () => {
     expect(choices.map((c) => c.project)).toEqual(["Workshop", undefined]);
     expect(matchingBots(choices, "release")).toEqual([]);
@@ -66,7 +111,17 @@ describe("Bot composer", () => {
     expect(matchingBots(choices, "workshop")).toEqual([choices[0]]);
     expect(matchingBots(choices, "second")).toEqual([choices[1]]);
     expect(matchingBots(choices, "sc", true)).toEqual([choices[0]]);
-    expect(botSettings(bot)).toContain("reasoning high");
+    expect(botSettings(bot)).toBe("demo · Reasoning: high · Asks before acting");
+  });
+  it("hides disabled bots in the dropdown, search and mentions across hosts", () => {
+    const disabled = { ...choices[0]!, bot: { ...bot, enabled: false } };
+    const enabled = { ...choices[1]!, project: "Workshop" };
+    const mixed = [disabled, enabled];
+    expect(matchingBots(mixed, "")).toEqual([enabled]);
+    expect(matchingBots(mixed, "scout")).toEqual([enabled]);
+    expect(matchingBots(mixed, "first")).toEqual([]);
+    expect(matchingBots(mixed, "sc", true)).toEqual([enabled]);
+    expect(mobileBotPicker(mixed, null, "", null).matches).toEqual([enabled]);
   });
   it("suspends Bot selection and search while another input owns the composer", () => {
     const picker = { owner: "draft", choice: choices[0], search: "sc" };
@@ -94,6 +149,73 @@ describe("Bot composer", () => {
     const source = { id: "t", environmentId: first, title: "Release" };
     const text = "  Review @file\n\nSource thread: my own words  ";
     expect(botMessage(bot.id, text, source)).toEqual({ type: "message", id: bot.id, text, source });
+    expect(botMessage(bot.id, text, undefined, "r1")).toEqual({
+      type: "message",
+      id: bot.id,
+      text,
+      requestId: "r1",
+    });
+  });
+  it("resends an unconfirmed Bot message under its first identity and starts any other send fresh", () => {
+    let minted = 0;
+    const mint = () => `request-${++minted}`;
+    const send = { owner: "draft", botKey: "bot", text: "Hello", sourceId: undefined };
+    const first = botSendRequest(null, send, mint);
+    expect(first.requestId).toBe("request-1");
+    // The reply was lost and the user presses Send again on the same draft.
+    expect(botSendRequest(first, send, mint)).toBe(first);
+    for (const change of [
+      { text: "Hello!" },
+      { botKey: "other-bot" },
+      { owner: "other-draft" },
+      { sourceId: "thread-1" },
+    ])
+      expect(botSendRequest(first, { ...send, ...change }, mint).requestId).not.toBe("request-1");
+    // Once the host confirms a send, the same words again are a new message.
+    expect(botSendRequest(null, send, mint).requestId).not.toBe(first.requestId);
+  });
+  it("mints a Bot send's identity with the client's generator, never a global crypto", () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    // React Native clients have no reliable global `crypto`; a send must not depend on it.
+    Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+    try {
+      const send = { owner: "draft", botKey: "bot", text: "Hello", sourceId: undefined };
+      expect(botSendRequest(null, send, () => "native-id").requestId).toBe("native-id");
+    } finally {
+      if (saved) Object.defineProperty(globalThis, "crypto", saved);
+    }
+  });
+  it("shows a host's worded send errors but never a raw failure's paths or secrets", () => {
+    const declined = "Bot no longer exists.";
+    expect(botMessageFailure(new ScheduledTaskError({ message: declined }))).toBe(declined);
+    const denied = new EnvironmentAuthorizationError({
+      message: "This link cannot run Bots.",
+      requiredScope: "orchestration:operate",
+    });
+    expect(botMessageFailure(denied)).toBe("This link cannot run Bots.");
+    const safe = "Couldn’t confirm the Bot got your message. Check its chat before sending again.";
+    const raw = "warning: override user /Users/brett/.config OPENROUTER_API_KEY=sk-or-v1-abc123";
+    for (const failure of [new Error(raw), raw, { message: raw }, undefined])
+      expect(botMessageFailure(failure)).toBe(safe);
+    // Clients unwrap a failed command's cause before asking what to show.
+    const shown = (cause: Cause.Cause<unknown>) =>
+      botMessageFailure(squashAtomCommandFailure({ cause }));
+    expect(shown(Cause.fail(new ScheduledTaskError({ message: declined })))).toBe(declined);
+    expect(shown(Cause.fail(denied))).toBe("This link cannot run Bots.");
+    for (const cause of [Cause.die(raw), Cause.die(new Error(raw)), Cause.fail(new Error(raw))])
+      expect(shown(cause)).toBe(safe);
+    // Only a host that honors request ids is said to make a resend safe.
+    expect(botMessageFailure(new Error(raw), undefined, true)).toBe(
+      "Delivery unconfirmed. Retry here with the same message to avoid duplicates.",
+    );
+    expect(botMessageFailure(denied, undefined, true)).toBe("This link cannot run Bots.");
+    // The host's catch-all can follow a delivery, e.g. a receipt write that failed after dispatch.
+    const generic = new ScheduledTaskError({ message: "Could not process Bot request." });
+    expect(botMessageFailure(generic)).toBe(safe);
+    expect(shown(Cause.fail(generic))).toBe(safe);
+    expect(botMessageFailure(generic, undefined, true)).toBe(
+      "Delivery unconfirmed. Retry here with the same message to avoid duplicates.",
+    );
   });
   it("stays in the current thread on Bot sends from an existing thread, navigates from drafts, and scopes the sent-Bot chip to its owner", () => {
     expect(shouldNavigateAfterBotSend(undefined)).toBe(true);
@@ -108,6 +230,30 @@ describe("Bot composer", () => {
     expect(activeSentBotMessage(null, "thread-1")).toBeNull();
     expect(activeSentBotMessage(sent, "thread-2")).toBeNull();
     expect(activeSentBotMessage(sent, "thread-1")).toBe(sent);
+  });
+  it("keeps a failed Bot send beside its own composer and Bot only", () => {
+    const failure = { owner: "thread-1", botKey: "bot-a", message: "Bot no longer exists." };
+    expect(activeBotSendFailure(failure, "thread-1", "bot-a")).toBe(failure);
+    expect(activeBotSendFailure(failure, "thread-2", "bot-a")).toBeNull();
+    expect(activeBotSendFailure(failure, "thread-1", "bot-b")).toBeNull();
+    expect(activeBotSendFailure(failure, "thread-1", undefined)).toBeNull();
+    expect(activeBotSendFailure(null, "thread-1", "bot-a")).toBeNull();
+  });
+  it("offers to reconnect the selected Bot's own host only when a retry could help", () => {
+    const at = (environmentId: EnvironmentId, phase: string) => ({
+      environmentId,
+      connection: { phase },
+    });
+    const selected = { environmentId: second };
+    expect(offlineBotHost(selected, [at(first, "error"), at(second, "error")])).toBe(second);
+    expect(offlineBotHost(selected, [at(second, "offline")])).toBe(second);
+    // An automatic retry in backoff must not hide the manual one.
+    expect(offlineBotHost(selected, [at(second, "reconnecting")])).toBe(second);
+    expect(offlineBotHost(selected, [at(second, "connecting")])).toBe(second);
+    expect(offlineBotHost(selected, [at(first, "error"), at(second, "connected")])).toBeNull();
+    expect(offlineBotHost(selected, [at(second, "unsupported")])).toBeNull();
+    expect(offlineBotHost(selected, [at(first, "error")])).toBeNull();
+    expect(offlineBotHost(null, [at(second, "error")])).toBeNull();
   });
   it("groups a renamed mirror across environments while different ids with the same name stay separate, even on one environment", () => {
     const { bots, nameMatches } = groupBotsByIdentity(
@@ -135,6 +281,144 @@ describe("Bot composer", () => {
       ["dup-1", "dup-2"],
       ["other-id", "same-id"],
     ]);
+  });
+});
+
+describe("Bot ranking and host choice", () => {
+  const host = (id: string, label: string) => ({ environmentId: EnvironmentId.make(id), label });
+  const here = host("here", "This Mac");
+  const vps = host("vps", "VPS");
+  const air = host("air", "Air");
+  const make = (
+    env: { environmentId: EnvironmentId; label: string },
+    id: string,
+    name: string,
+    extra: { logicalBotId?: string; enabled?: boolean; project?: boolean } = {},
+  ) =>
+    botChoices(
+      [
+        {
+          key: JSON.stringify([env.environmentId, id]),
+          environmentId: env.environmentId,
+          bot: { ...bot, id, name, enabled: extra.enabled ?? true },
+          ...(extra.logicalBotId ? { logicalBotId: extra.logicalBotId } : {}),
+        },
+      ],
+      [here, vps, air],
+      extra.project === false
+        ? []
+        : [{ environmentId: env.environmentId, id: bot.projectId, title: "Workshop" }],
+      here.environmentId,
+    )[0]!;
+
+  it("puts this host's install first among same-name Bots in the dropdown and @ results, even when a remote one is recent", () => {
+    const remote = make(vps, "remote-scout", "Scout");
+    const local = make(here, "local-scout", "Scout");
+    const other = make(air, "atlas", "Atlas");
+    const recent = ["remote-scout"];
+    expect(rankedBots([remote, other, local], recent).map((c) => c.bot.id)).toEqual([
+      "local-scout",
+      "remote-scout",
+      "atlas",
+    ]);
+    // @ results go through the same order, so Enter picks the local Scout.
+    const mentioned = rankedBots(matchingBots([remote, other, local], "sc", true), recent);
+    expect(mentioned[0]?.environmentId).toBe(here.environmentId);
+    // Without a recent remote, alphabetical order still keeps the same-name pair local-first.
+    expect(rankedBots([remote, local, other]).map((c) => c.bot.id)).toEqual([
+      "atlas",
+      "local-scout",
+      "remote-scout",
+    ]);
+  });
+
+  it("leads with recently used Bots and forgets duplicates beyond the cap", () => {
+    const atlas = make(here, "atlas", "Atlas");
+    const zed = make(here, "zed", "Zed");
+    expect(rankedBots([atlas, zed]).map((c) => c.bot.id)).toEqual(["atlas", "zed"]);
+    expect(rankedBots([atlas, zed], ["zed"]).map((c) => c.bot.id)).toEqual(["zed", "atlas"]);
+    let recent: string[] = [];
+    for (let i = 0; i < MAX_RECENT_BOTS + 2; i++) recent = rememberRecentBot(recent, `bot-${i}`);
+    recent = rememberRecentBot(recent, "bot-5");
+    expect(recent[0]).toBe("bot-5");
+    expect(recent).toHaveLength(MAX_RECENT_BOTS);
+    expect(new Set(recent).size).toBe(recent.length);
+  });
+
+  it("groups installations only on a proven logical identity, never a shared name, and one per host", () => {
+    const mirrorHere = make(here, "a", "Scout");
+    const mirrorVps = make(vps, "b", "Scout renamed", { logicalBotId: "a" });
+    const namesake = make(air, "c", "Scout");
+    const sameHostDuplicate = make(here, "d", "Scout", { logicalBotId: "a" });
+    const groups = groupBotChoices([mirrorVps, namesake, mirrorHere, sameHostDuplicate]);
+    expect(groups.map((g) => g.installations.map((c) => c.bot.id))).toEqual([
+      ["a", "b"],
+      ["d"],
+      ["c"],
+    ]);
+    expect(groups[0]!.primary.environmentId).toBe(here.environmentId);
+  });
+
+  it("sends a plain pick to a usable host before an unusable local one", () => {
+    const brokenHere = make(here, "a", "Scout", { project: false });
+    const fineVps = make(vps, "a", "Scout");
+    const [group] = groupBotChoices([brokenHere, fineVps]);
+    expect(group!.primary.environmentId).toBe(vps.environmentId);
+    expect(group!.installations.map((c) => c.environmentId)).toEqual([
+      vps.environmentId,
+      here.environmentId,
+    ]);
+  });
+
+  it("explains empty results: no Bots, only paused Bots, or no match", () => {
+    const paused = make(here, "p", "Pilot", { enabled: false });
+    const live = make(here, "l", "Lumen");
+    expect(botEmptyState([], "")).toBe("none");
+    expect(botEmptyState([paused, live], "pil")).toBe("paused");
+    expect(botEmptyState([paused, live], "pil", true)).toBe("paused");
+    expect(botEmptyState([paused, live], "zzz")).toBe("noMatch");
+    const state = mobileBotPicker([paused, live], null, "pil", null);
+    expect(state.matches).toEqual([]);
+    expect(state.empty).toBe("paused");
+    expect(mobileBotPicker([paused, live], null, "", null).empty).toBeNull();
+  });
+
+  it("@ mentions offer only active matching Bots, ahead of thread and file sections", () => {
+    const snow = make(here, "s", "Snow");
+    const pausedSnow = make(vps, "p", "Snowfall", { enabled: false });
+    const state = mobileBotPicker([pausedSnow, snow], null, null, { kind: "path", query: "Snow" });
+    expect(state.mention).toBe(true);
+    expect(state.matches).toEqual([snow]);
+    const items = [
+      { id: "t1", type: "thread" },
+      { id: "f1", type: "path" },
+      { id: "t2", type: "thread" },
+      { id: "e1", type: "environment" },
+    ];
+    expect(
+      mentionSections(items).map((section) => [section.kind, section.items.map((i) => i.id)]),
+    ).toEqual([
+      ["threads", ["t1", "t2"]],
+      ["files", ["f1"]],
+      ["other", ["e1"]],
+    ]);
+  });
+
+  it("flags a paused selection so the composer can offer a way out", () => {
+    const paused = make(here, "p", "Pilot", { enabled: false });
+    const state = mobileBotPicker([paused], paused, null, null);
+    expect(state.paused).toBe(true);
+    expect(state.available).toBe(false);
+    expect(mobileBotPicker([make(here, "p", "Pilot")], paused, null, null).paused).toBe(false);
+  });
+
+  it("deselects the Bot on Backspace only in an empty composer with a Bot selected", () => {
+    const base = { key: "Backspace", text: "", selected: true };
+    expect(deselectsBotOnBackspace(base)).toBe(true);
+    expect(deselectsBotOnBackspace({ ...base, text: "hi" })).toBe(false);
+    expect(deselectsBotOnBackspace({ ...base, selected: false })).toBe(false);
+    expect(deselectsBotOnBackspace({ ...base, key: "Delete" })).toBe(false);
+    expect(deselectsBotOnBackspace({ ...base, key: "a" })).toBe(false);
   });
 });
 
@@ -317,5 +601,35 @@ describe("Avatar design from the editor", () => {
     expect(
       avatarDesignRequest({ avatar: { description: "A moth", still: "s", clips: {} } }, "A moth"),
     ).toBeUndefined();
+  });
+});
+
+describe("Bot thread titles", () => {
+  const ops = { ...bot, id: "ops", name: "Scout · Ops" };
+
+  it("keeps the Bot identity when a thread title carries a topic", () => {
+    const title = "◇ Scout · Clamp snow depth at zero";
+    expect(isBotThread({ title })).toBe(true);
+    expect(threadBot(title, [bot, ops])?.id).toBe("same-id");
+    expect(threadBot("◇ Scout · Ops · Audit", [bot, ops])?.id).toBe("ops");
+    expect(botThreadDisplay(title, [bot])).toMatchObject({
+      topic: "Clamp snow depth at zero",
+      text: "Clamp snow depth at zero · Scout",
+    });
+  });
+
+  it("shows older name-only titles as the name and never guesses between duplicate names", () => {
+    expect(botThreadDisplay("◇ Scout", [bot])).toMatchObject({ topic: undefined, text: "Scout" });
+    expect(threadBot("◇ Scout · Audit", [bot, { ...bot, id: "twin" }])).toBeUndefined();
+    expect(botThreadDisplay("Renamed by me", [bot])).toBeUndefined();
+  });
+
+  it("titles a thread header with the topic, without the Bot mark or name", () => {
+    expect(threadHeaderTitle("◇ Scout · Clamp snow depth at zero")).toBe(
+      "Clamp snow depth at zero",
+    );
+    expect(threadHeaderTitle("◇ Scout · Ops · Audit", [bot, ops])).toBe("Audit");
+    expect(threadHeaderTitle("◇ Scout")).toBe("Scout");
+    expect(threadHeaderTitle("Renamed by me")).toBe("Renamed by me");
   });
 });

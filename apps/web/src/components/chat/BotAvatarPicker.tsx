@@ -1,4 +1,4 @@
-import { useState, useId } from "react";
+import { useSyncExternalStore, useState, useId } from "react";
 import { useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { avatarAsset } from "@t3tools/client-runtime/bot-portal";
@@ -7,8 +7,25 @@ import type { EnvironmentId, UltraBot, UltraBotAvatarDraft } from "@t3tools/cont
 import { useAssetUrlState } from "~/assets/assetUrls";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { toastManager } from "../ui/toast";
 import "./botPortal.css";
+
+import {
+  avatarRender,
+  subscribeAvatarRenders,
+  applyAvatar,
+  avatarTargets,
+  avatarFailure,
+  animationPreview,
+} from "@t3tools/client-runtime/avatar-distribution";
+import { attachmentEnvironment } from "~/state/attachments";
+import { assetEnvironment } from "~/state/assets";
+import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
+import { readPreparedConnection } from "~/state/session";
+import { LaptopIcon, MonitorIcon } from "lucide-react";
+import type { BotChoice } from "@t3tools/client-runtime/bot-editor";
+import { avatarScenery } from "@t3tools/client-runtime/bot-portal";
+import { portalArt } from "./botPortalArt";
+const base = (id: EnvironmentId) => readPreparedConnection(id)?.httpBaseUrl;
 
 function Option({
   environmentId,
@@ -17,6 +34,7 @@ function Option({
   selected,
   disabled,
   group,
+  background,
   onChoose,
 }: {
   environmentId: EnvironmentId;
@@ -25,12 +43,19 @@ function Option({
   selected: boolean;
   disabled: boolean;
   group: string;
+  background: string | undefined;
   onChoose: (option: number) => void;
 }) {
   const gt = useGT();
   const asset = useAssetUrlState(environmentId, avatarAsset(attachmentId));
   return (
-    <label>
+    <label
+      style={
+        background
+          ? { backgroundImage: `url("${background}")`, backgroundSize: "cover" }
+          : undefined
+      }
+    >
       <input
         type="radio"
         name={group}
@@ -49,43 +74,110 @@ export function BotAvatarPicker({
   environmentId,
   bot,
   draft,
+  choices,
 }: {
   environmentId: EnvironmentId;
-  bot: Pick<UltraBot, "id" | "name">;
+  bot: UltraBot;
+  choices: readonly BotChoice[];
   draft: UltraBotAvatarDraft;
 }) {
   const gt = useGT();
-  const command = useAtomCommand(serverEnvironment.botCommand);
-  const [selected, setSelected] = useState(draft.selected);
-  const [busy, setBusy] = useState(false);
-  const group = useId();
-  const update = async (option?: number) => {
-    if (busy) return;
-    const change =
-      option === undefined
-        ? { action: "discard" as const }
-        : { action: "apply" as const, option, expectedOptionId: draft.options[option - 1]! };
-    setBusy(true);
-    try {
-      const result = await command({
-        environmentId,
-        input: {
-          type: "avatar",
-          id: bot.id,
-          change,
-        },
-      });
-      if (result._tag !== "Success")
-        toastManager.add({
-          type: "error",
-          title: gt`Bots`,
-          description: String(squashAtomCommandFailure(result)),
-        });
-    } catch (error) {
-      toastManager.add({ type: "error", title: gt`Bots`, description: String(error) });
-    }
-    setBusy(false);
+  const scene = useAssetUrlState(
+    environmentId,
+    draft.background ? avatarAsset(draft.background) : null,
+  );
+  const background =
+    scene._tag === "Success"
+      ? scene.url
+      : avatarScenery(draft.description) === "snow"
+        ? portalArt.snow
+        : undefined;
+  const source = choices.find((c) => c.environmentId === environmentId && c.bot.id === bot.id) ?? {
+    environmentId,
+    bot,
+    environment: environmentId,
+    key: JSON.stringify([environmentId, bot.id]),
   };
+  const targets = avatarTargets(source, choices);
+  const [keys, setKeys] = useState([source.key]);
+  const [mode, setMode] = useState(0);
+  const selectedTargets = targets.filter((t) => keys.includes(t.key));
+  const count = selectedTargets.length;
+  const missing = keys.length !== count;
+  const localLabel = gt`This host`;
+  const labels = [localLabel, gt`All ${{ count: targets.length }}`, gt`Custom`];
+  function switchMode(index: number) {
+    setMode(index);
+    if (index !== 2) setKeys(index === 0 ? [source.key] : targets.map((t) => t.key));
+  }
+  function toggle(key: string) {
+    setMode(2);
+    setKeys((old) => (old.includes(key) ? old.filter((k) => k !== key) : [...old, key]));
+  }
+  const command = useAtomCommand(serverEnvironment.botCommand, { reportFailure: false });
+  const sign = useAtomQueryRunner(assetEnvironment.createUrl, {
+    refresh: true,
+    reportFailure: false,
+  });
+  const mint = useAtomCommand(attachmentEnvironment.createUploadUrl, { reportFailure: false });
+  const remove = useAtomCommand(attachmentEnvironment.remove, { reportFailure: false });
+  const [choice, setSelected] = useState<number>();
+  const selected = choice ?? draft.selected;
+  const prepared =
+    draft.prepared && draft.prepared.option === selected ? draft.prepared.avatar : undefined;
+  const preview =
+    prepared?.clips.idle ?? prepared?.clips.work ?? prepared?.clips.reply ?? prepared?.clips.found;
+  const [pending, setPending] = useState<"animate" | "save" | "discard">();
+  const [failure, setFailure] = useState<ReturnType<typeof avatarFailure>>();
+  const busy = pending !== undefined;
+  const group = useId();
+  const update = async (option?: number, stillOnly = false) => {
+    if (busy) return;
+    setFailure(undefined);
+    setPending(!option ? "discard" : stillOnly || prepared ? "save" : "animate");
+    const apply = async () => {
+      if (option) {
+        await applyAvatar(
+          { command, sign, mint, remove, base, request: (url, init) => fetch(url, init) },
+          source,
+          prepared || stillOnly ? selectedTargets : [source],
+          draft,
+          option,
+          stillOnly,
+        );
+      } else {
+        const result = await command({
+          environmentId,
+          input: { type: "avatar", id: bot.id, change: { action: "discard" } },
+        });
+        if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+      }
+    };
+    try {
+      await apply();
+    } catch (error) {
+      setFailure(avatarFailure(error));
+    }
+    setPending(undefined);
+  };
+  const render = useSyncExternalStore(subscribeAvatarRenders, () =>
+    avatarRender(environmentId, bot.id),
+  );
+  // While the host animates, the portal shows the chosen still and its status instead.
+  if (render || animationPreview(bot)) return null;
+  const hostFailure =
+    draft.animation?.error !== undefined && draft.animation.option === selected
+      ? avatarFailure(new Error(draft.animation.error))
+      : undefined;
+  const shown = failure ?? hostFailure;
+  const hint = missing
+    ? gt`A selected host disconnected. Reconnect or change the selection.`
+    : (shown?.message ??
+      (prepared
+        ? preview
+          ? gt`Previewing animation. Apply when you’re ready.`
+          : gt`Still preview. Animation is unavailable on this host.`
+        : gt`Animation can take a few minutes. You can keep chatting.`));
   return (
     <section data-bot-avatar-picker="" aria-label={gt`Avatar options for ${{ name: bot.name }}`}>
       <header>
@@ -104,19 +196,77 @@ export function BotAvatarPicker({
           <Option
             key={attachmentId}
             environmentId={environmentId}
-            attachmentId={attachmentId}
+            attachmentId={
+              selected === index + 1 && prepared ? (preview ?? prepared.still) : attachmentId
+            }
             option={index + 1}
+            background={background}
             selected={selected === index + 1}
             disabled={busy}
-            onChoose={setSelected}
+            onChoose={(value) => {
+              setSelected(value);
+              setFailure(undefined);
+            }}
             group={group}
           />
         ))}
       </div>
+      {(prepared || shown?.canUseStill) && (targets.length > 1 || missing) && (
+        <aside data-avatar-scope="">
+          <section>
+            <strong>{gt`Apply avatar to`}</strong>
+            <nav>
+              {labels.map((text, i) => (
+                <button
+                  key={text}
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={mode === i}
+                  onClick={() => switchMode(i)}
+                >
+                  {text}
+                </button>
+              ))}
+            </nav>
+          </section>
+          {targets.map((target, i) => (
+            <label key={target.key}>
+              <input
+                type="checkbox"
+                disabled={busy}
+                checked={keys.includes(target.key)}
+                onChange={() => toggle(target.key)}
+              />
+              {i === 0 ? <LaptopIcon /> : <MonitorIcon />}
+              <span>{target.environment}</span>
+              {i === 0 && <small>{localLabel}</small>}
+            </label>
+          ))}
+        </aside>
+      )}
       <footer>
-        <span>{gt`Or describe a change in chat.`}</span>
-        <button type="button" disabled={!selected || busy} onClick={() => void update(selected)}>
-          {busy ? gt`Saving…` : gt`Choose`}
+        <span role="status">{hint}</span>
+        {shown?.canUseStill && selected && count > 0 && !missing && (
+          <button type="button" onClick={() => void update(selected, true)}>{gt`Use still`}</button>
+        )}
+        <button
+          type="button"
+          disabled={!selected || busy || (!!prepared && (!count || missing))}
+          onClick={() => void update(selected)}
+        >
+          {pending === "animate"
+            ? gt`Preparing…`
+            : pending === "discard"
+              ? gt`Discarding…`
+              : busy
+                ? gt`Saving…`
+                : shown
+                  ? gt`Retry`
+                  : !prepared
+                    ? gt`Animate`
+                    : count === 1
+                      ? gt`Apply`
+                      : gt`Apply to ${{ count }}`}
         </button>
       </footer>
     </section>

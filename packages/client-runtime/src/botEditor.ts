@@ -1,18 +1,26 @@
 import { Atom } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import {
   botAutoSettle,
+  EnvironmentAuthorizationError,
   normalizeBotMcpToolName,
+  BOT_THREAD_TITLE_MARK,
+  parseBotThreadTitle,
+  ScheduledTaskError,
   type BotCommand,
   type BotRun,
   type EnvironmentId,
   type ScheduledTask,
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
+  type ProviderInteractionMode,
+  type RuntimeMode,
   type ThreadId,
   type UltraBot,
 } from "@t3tools/contracts";
+import { formatModelSlugName } from "@t3tools/shared/model";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
-import { msg } from "gt-i18n";
+import { mFallback, msg, type M } from "gt-i18n";
 
 export type BotCloudMode = "pinned" | "any";
 export type BotNotificationPolicy = "attention" | "all" | "off";
@@ -178,14 +186,40 @@ export function botColor(id: string) {
 
 // Thread shells only carry the launch title. Don't guess an owner after a rename or a name collision.
 export function isBotThread(thread: { readonly title: string }): boolean {
-  return thread.title.startsWith("◇ ");
+  return thread.title.startsWith(BOT_THREAD_TITLE_MARK);
 }
 
 export function threadBot(title: string, bots: readonly UltraBot[] | undefined) {
-  if (!title.startsWith("◇ ")) return;
-  const name = title.slice(2);
+  const name = parseBotThreadTitle(
+    title,
+    bots?.map((bot) => bot.name),
+  )?.botName;
   const matches = bots?.filter((bot) => bot.name === name);
   return matches?.length === 1 ? matches[0] : undefined;
+}
+
+/**
+ * What a list shows for a Bot thread: the conversation's topic first, then the Bot's name. Older
+ * threads titled only `◇ <name>` show just the name.
+ */
+export function botThreadDisplay(title: string, bots: readonly UltraBot[] | undefined) {
+  const parsed = parseBotThreadTitle(
+    title,
+    bots?.map((bot) => bot.name),
+  );
+  if (!parsed) return;
+  return {
+    bot: threadBot(title, bots),
+    topic: parsed.topic,
+    botName: parsed.botName,
+    text: parsed.topic ? `${parsed.topic} · ${parsed.botName}` : parsed.botName,
+  };
+}
+
+/** A thread header's title: a Bot thread's topic (or its name for older threads); others unchanged. */
+export function threadHeaderTitle(title: string, bots?: readonly UltraBot[]) {
+  const display = botThreadDisplay(title, bots);
+  return display ? (display.topic ?? display.botName) : title;
 }
 
 export function groupBotTasks(tasks: readonly ScheduledTask[]) {
@@ -314,10 +348,16 @@ export function composerBots(
         if (!get(server.botCommand.permissionAtom(environmentId))) return [];
         const result = get(server.scheduledTasksLive({ environmentId, input: {} }));
         if (result._tag !== "Success") return [];
+        const identities = result.value.botIdentities;
+        const messageRequests = result.value.botFeatures?.messageRequests === true;
         return (result.value.bots ?? []).map((bot) => ({
           key: JSON.stringify([environmentId, bot.id]),
           environmentId,
           bot,
+          messageRequests,
+          // Hosts before Bot identities report none; a mirror that reuses the id is the same Bot.
+          logicalBotId:
+            identities?.find((identity) => identity.botId === bot.id)?.logicalBotId ?? bot.id,
         }));
       });
     }),
@@ -328,12 +368,20 @@ export type BotChoice = {
   key: string;
   environmentId: EnvironmentId;
   bot: UltraBot;
+  /** The host delivers a resent message once; older hosts may deliver it again. */
+  messageRequests?: boolean | undefined;
+  /** Installations on different hosts share this only when the host proves they are one Bot. */
+  logicalBotId: string;
   environment: string;
   project: string | undefined;
+  /** Runs on a host other than the composer's own environment. */
+  remote: boolean;
 };
 
 export function botChoices(
-  entries: readonly Pick<BotChoice, "key" | "environmentId" | "bot">[],
+  entries: readonly (Pick<BotChoice, "key" | "environmentId" | "bot" | "messageRequests"> & {
+    readonly logicalBotId?: string | undefined;
+  })[],
   environments: readonly { environmentId: EnvironmentId; label: string }[],
   projects: readonly {
     environmentId: EnvironmentId;
@@ -341,9 +389,11 @@ export function botChoices(
     title: string;
     archivedAt?: string | null | undefined;
   }[],
+  currentEnvironmentId?: EnvironmentId | null,
 ): BotChoice[] {
   return entries.map((entry) => ({
     ...entry,
+    logicalBotId: entry.logicalBotId ?? entry.bot.id,
     environment:
       environments.find((e) => e.environmentId === entry.environmentId)?.label ??
       entry.environmentId,
@@ -353,26 +403,152 @@ export function botChoices(
         p.id === entry.bot.projectId &&
         p.archivedAt == null,
     )?.title,
+    remote: currentEnvironmentId != null && entry.environmentId !== currentEnvironmentId,
   }));
 }
 
 export function matchingBots(choices: readonly BotChoice[], query: string, mention = false) {
   const term = query.trim().toLowerCase();
-  return choices.filter(({ bot, project, environment }) =>
-    mention
-      ? bot.enabled && project && bot.name.toLowerCase().startsWith(term)
-      : [bot.name, project, environment].some((value) => value?.toLowerCase().includes(term)),
+  return choices.filter(({ bot, project, environment }) => {
+    if (!bot.enabled) return false;
+    if (mention) return !!project && bot.name.toLowerCase().startsWith(term);
+    return [bot.name, project, environment].some((value) => value?.toLowerCase().includes(term));
+  });
+}
+
+export const MAX_RECENT_BOTS = 8;
+
+/** Most recent first. Keyed by logical Bot so a mirror on another host stays recent too. */
+export function rememberRecentBot(recent: readonly string[], logicalBotId: string): string[] {
+  return [logicalBotId, ...recent.filter((id) => id !== logicalBotId)].slice(0, MAX_RECENT_BOTS);
+}
+
+export type BotChoiceGroup = {
+  readonly logicalBotId: string;
+  /** The installation a plain pick sends to: usable first, then this host, then the most recent. */
+  readonly primary: BotChoice;
+  /** Every installation of this Bot, primary first. More than one means a host choice. */
+  readonly installations: readonly BotChoice[];
+};
+
+const compareText = (left: string, right: string) =>
+  left.localeCompare(right, undefined, { sensitivity: "base" });
+
+/**
+ * Orders Bots for the picker and @ results. Same-name Bots stay together with this host's first;
+ * recently used Bots lead otherwise. Installations join only on a proven logical identity, never a
+ * shared name, and one host never contributes two installations to a group.
+ */
+export function groupBotChoices(
+  choices: readonly BotChoice[],
+  recent: readonly string[] = [],
+): BotChoiceGroup[] {
+  const groups = new Map<string, BotChoice[]>();
+  for (const choice of choices) {
+    let id = choice.logicalBotId;
+    if (groups.get(id)?.some((member) => member.environmentId === choice.environmentId))
+      id = choice.key;
+    const group = groups.get(id);
+    if (group) group.push(choice);
+    else groups.set(id, [choice]);
+  }
+  const recency = (id: string) => {
+    const index = recent.indexOf(id);
+    return index === -1 ? recent.length : index;
+  };
+  const usable = (choice: BotChoice) => (choice.project && choice.bot.enabled ? 0 : 1);
+  const built = [...groups.entries()].map(([logicalBotId, members]) => {
+    const installations = [...members].sort(
+      (a, b) =>
+        usable(a) - usable(b) ||
+        Number(a.remote) - Number(b.remote) ||
+        compareText(a.environment, b.environment),
+    );
+    return { logicalBotId, primary: installations[0]!, installations };
+  });
+  const name = (group: BotChoiceGroup) => group.primary.bot.name.trim().toLowerCase();
+  const clusterRecency = new Map<string, number>();
+  for (const group of built) {
+    const key = name(group);
+    clusterRecency.set(
+      key,
+      Math.min(clusterRecency.get(key) ?? Infinity, recency(group.logicalBotId)),
+    );
+  }
+  const local = (group: BotChoiceGroup) =>
+    group.installations.some((choice) => !choice.remote) ? 0 : 1;
+  return built.sort(
+    (a, b) =>
+      clusterRecency.get(name(a))! - clusterRecency.get(name(b))! ||
+      compareText(a.primary.bot.name, b.primary.bot.name) ||
+      local(a) - local(b) ||
+      recency(a.logicalBotId) - recency(b.logicalBotId) ||
+      compareText(a.primary.environment, b.primary.environment),
   );
 }
 
-export function botSettings(bot: UltraBot) {
-  const { instanceId, model, options } = bot.modelSelection;
+/** Ranked installations as a flat list, so Enter or the first @ result picks the best host. */
+export function rankedBots(choices: readonly BotChoice[], recent: readonly string[] = []) {
+  return groupBotChoices(choices, recent).flatMap((group) => group.installations);
+}
+
+export const botEmptyLabels = {
+  none: msg("No Bots yet. Create one in Settings → Bots."),
+  paused: msg("Only paused Bots match. Resume one in Settings → Bots to message it."),
+  noMatch: msg("No Bots match your search."),
+} as const;
+
+/** Why a Bot search came back empty, so the picker can say what to do next. */
+export function botEmptyState(
+  choices: readonly BotChoice[],
+  query: string,
+  mention = false,
+): keyof typeof botEmptyLabels {
+  if (choices.length === 0) return "none";
+  const paused = choices.filter((choice) => !choice.bot.enabled);
+  const enabledNames = paused.map((choice) => ({
+    ...choice,
+    bot: { ...choice.bot, enabled: true },
+  }));
+  return matchingBots(enabledNames, query, mention).length > 0 ? "paused" : "noMatch";
+}
+
+export const botRuntimeModeLabels: Record<RuntimeMode, string> = {
+  "approval-required": msg("Asks before acting"),
+  "auto-accept-edits": msg("Auto-accepts edits"),
+  auto: msg("Auto"),
+  "full-access": msg("Full access"),
+};
+
+const botInteractionModeLabels: Record<ProviderInteractionMode, string | undefined> = {
+  default: undefined,
+  plan: msg("Plans first"),
+};
+
+const optionName = (id: string) => {
+  const words = id
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim()
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+/** The Bot's fixed run settings in plain words, without provider ids or raw option keys. */
+export function botSettings(bot: UltraBot, resolve: M = mFallback) {
+  const { model, options } = bot.modelSelection;
+  const interaction = botInteractionModeLabels[bot.interactionMode];
   return [
-    instanceId,
-    model,
-    ...(options ?? []).map((o) => o.id + " " + String(o.value)),
-    bot.runtimeMode,
-    bot.interactionMode,
+    formatModelSlugName(model),
+    ...(options ?? []).flatMap((option) =>
+      option.value === false || option.value === ""
+        ? []
+        : option.value === true
+          ? [optionName(option.id)]
+          : [optionName(option.id) + ": " + String(option.value)],
+    ),
+    resolve(botRuntimeModeLabels[bot.runtimeMode]),
+    ...(interaction ? [resolve(interaction)] : []),
   ].join(" · ");
 }
 
@@ -382,6 +558,7 @@ export type SentBotMessage = {
   readonly threadId: ThreadId;
   readonly botName: string;
   readonly environment: string;
+  readonly remote?: boolean | undefined;
 };
 
 /**
@@ -417,8 +594,102 @@ export function botMessage(
   id: string,
   text: string,
   source?: { title: string; id: string; environmentId: EnvironmentId },
+  requestId?: string,
 ): Extract<BotCommand, { type: "message" }> {
-  return { type: "message", id, text, ...(source ? { source } : {}) };
+  return {
+    type: "message",
+    id,
+    text,
+    ...(source ? { source } : {}),
+    ...(requestId ? { requestId } : {}),
+  };
+}
+
+export type BotSendRequest = {
+  readonly owner: string;
+  readonly botKey: string;
+  readonly text: string;
+  readonly sourceId: string | undefined;
+  readonly requestId: string;
+};
+
+/**
+ * The identity a composer's Bot send carries. Sending the same unconfirmed message again from the
+ * same composer, to the same Bot, reuses its id so the host delivers it once; anything else is new.
+ * Callers forget the request once the host confirms it, so a later identical send is a new message.
+ * Each client passes its own generator: React Native has no reliable global `crypto`.
+ */
+export function botSendRequest(
+  unconfirmed: BotSendRequest | null,
+  next: Omit<BotSendRequest, "requestId">,
+  mint: () => string,
+): BotSendRequest {
+  return unconfirmed?.owner === next.owner &&
+    unconfirmed.botKey === next.botKey &&
+    unconfirmed.text === next.text &&
+    unconfirmed.sourceId === next.sourceId
+    ? unconfirmed
+    : { ...next, requestId: mint() };
+}
+
+// A host's catch-all for unexpected failures, which can follow a delivery that already happened.
+const UNCERTAIN_BOT_HOST_ERROR = "Could not process Bot request.";
+
+const isWordedBotError = Schema.is(
+  Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+);
+
+/**
+ * What to show when a message to a Bot fails. Hosts word their Bot errors for people; any other
+ * failure (a defect, a dropped socket) can carry host paths or settings, so it gets safe advice.
+ */
+export function botMessageFailure(
+  error: unknown,
+  resolve: M = mFallback,
+  resendIsSafe = false,
+): string {
+  if (isWordedBotError(error) && error.message.trim() && error.message !== UNCERTAIN_BOT_HOST_ERROR)
+    return error.message;
+  // Only a host that honors request ids can promise a resend won't reach the Bot twice.
+  return resendIsSafe
+    ? resolve(msg("Delivery unconfirmed. Retry here with the same message to avoid duplicates."))
+    : resolve(
+        msg("Couldn’t confirm the Bot got your message. Check its chat before sending again."),
+      );
+}
+
+export type BotSendFailure = {
+  readonly owner: string;
+  readonly botKey: string;
+  readonly message: string;
+};
+
+/** A failed Bot send stays beside the composer and Bot it came from, never another thread's. */
+export function activeBotSendFailure(
+  failure: BotSendFailure | null,
+  owner: string,
+  botKey: string | undefined,
+): BotSendFailure | null {
+  return failure?.owner === owner && failure.botKey === botKey ? failure : null;
+}
+
+/**
+ * The selected Bot's host when it can't take messages and a retry could bring it back.
+ * A removed or unsupported host has nothing to reconnect, so it is left to the unavailable notice.
+ */
+export function offlineBotHost(
+  selected: Pick<BotChoice, "environmentId"> | null,
+  environments: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly connection: { readonly phase: string };
+  }[],
+): EnvironmentId | null {
+  if (!selected) return null;
+  const phase = environments.find((e) => e.environmentId === selected.environmentId)?.connection
+    .phase;
+  // Automatic retry backoff can run for minutes, so a manual retry stays offered throughout it.
+  if (phase === undefined || phase === "connected" || phase === "unsupported") return null;
+  return selected.environmentId;
 }
 
 // Keep the selection for the original draft while a queued edit or approval owns the input.
@@ -440,13 +711,75 @@ export function mobileBotPicker(
   selection: BotChoice | null,
   search: string | null,
   trigger: { kind: string; query: string } | null | undefined,
+  recent: readonly string[] = [],
 ) {
   const current = choices.find((c) => c.key === selection?.key);
   const selected = current ?? selection;
   const mention = search === null && trigger?.kind === "path";
-  const matches =
+  const query = search ?? trigger?.query ?? "";
+  const groups =
     search !== null || mention
-      ? matchingBots(choices, search ?? trigger?.query ?? "", mention)
+      ? groupBotChoices(matchingBots(choices, query, mention), recent)
       : [];
-  return { selected, available: !!current?.project && current.bot.enabled, matches, mention };
+  return {
+    selected,
+    available: !!current?.project && current.bot.enabled,
+    paused: current !== undefined && !current.bot.enabled,
+    groups,
+    matches: groups.flatMap((group) => group.installations),
+    mention,
+    empty: groups.length === 0 ? botEmptyState(choices, query, mention) : null,
+  };
 }
+
+export type MentionSectionKind = "threads" | "files" | "other";
+
+/**
+ * Splits `@` results that follow matching Bots into thread, file and other sections, each kept in
+ * the menu's order, so a thread named like a Bot can't pass for the Bot.
+ */
+export function mentionSections<T extends { readonly type: string }>(items: readonly T[]) {
+  const sections: { readonly kind: MentionSectionKind; readonly items: T[] }[] = [];
+  for (const item of items) {
+    const kind = item.type === "thread" ? "threads" : item.type === "path" ? "files" : "other";
+    const section = sections.find((candidate) => candidate.kind === kind);
+    if (section) section.items.push(item);
+    else sections.push({ kind, items: [item] });
+  }
+  return sections;
+}
+
+/** Backspace in an empty composer drops the selected Bot instead of doing nothing. */
+export function deselectsBotOnBackspace(input: {
+  readonly key: string;
+  readonly text: string;
+  readonly selected: boolean;
+  readonly selectionStart?: number | undefined;
+  readonly selectionEnd?: number | undefined;
+}) {
+  return (
+    input.selected &&
+    input.key === "Backspace" &&
+    input.text.length === 0 &&
+    (input.selectionStart ?? 0) === 0 &&
+    (input.selectionEnd ?? 0) === 0
+  );
+}
+
+let sessionRecentBots: readonly string[] = [];
+const recentBotListeners = new Set<() => void>();
+
+/** Recent Bots for clients without persistent storage; lasts the app session. */
+export const sessionRecentBotStore = {
+  get: () => sessionRecentBots,
+  remember: (logicalBotId: string) => {
+    sessionRecentBots = rememberRecentBot(sessionRecentBots, logicalBotId);
+    for (const listener of recentBotListeners) listener();
+  },
+  subscribe: (listener: () => void) => {
+    recentBotListeners.add(listener);
+    return () => {
+      recentBotListeners.delete(listener);
+    };
+  },
+};

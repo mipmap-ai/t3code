@@ -1,20 +1,40 @@
 import { BotPortal } from "./BotPortal";
+import { BotChoiceList, BotThumb, botHostLabel } from "./BotChoiceList";
 import {
   activeBotPicker,
+  activeBotSendFailure,
   activeSentBotMessage,
   botMessage,
+  botMessageFailure,
   botChoices,
-  botSettings,
+  botSendRequest,
   composerBots,
   mobileBotPicker,
+  offlineBotHost,
+  sessionRecentBotStore,
   shouldNavigateAfterBotSend,
   type BotChoice,
+  type BotSendFailure,
+  type BotSendRequest,
   type SentBotMessage,
 } from "@t3tools/client-runtime/bot-editor";
+import {
+  botChipLines,
+  botChipSummary,
+  botInstallations,
+  isBotHostRemembered,
+  isUsableBotChoice,
+  preferredBotPicker,
+} from "@t3tools/client-runtime/bot-preferences";
+import { uuidv4 } from "../../lib/uuid";
+import { useBotPreferences } from "../../state/botPreferences";
+import { openBotEditorFromChat } from "../settings/botSettingsNavigation";
+import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useEnvironments } from "../../state/environments";
 import { Pressable, TextInput, ScrollView } from "react-native";
 import { Button } from "../../components/ui/Button";
+import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -45,8 +65,15 @@ import {
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
+import { Keyboard, Platform, useWindowDimensions, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -609,7 +636,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     settingsSheetPresentation.onEditorFocusChange(false);
     onEditorFocusChange?.(false);
   };
-  const botTargets = useEnvironments().environments.filter(
+  const environments = useEnvironments().environments;
+  const botTargets = environments.filter(
     (e) => e.connection.phase === "connected" && e.serverConfig,
   );
   const botProjects = projects;
@@ -626,30 +654,48 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     search: string | null;
   } | null>(null);
   const [sentBot, setSentBot] = useState<SentBotMessage | null>(null);
+  const [botFailure, setBotFailure] = useState<BotSendFailure | null>(null);
+  const retryEnvironment = useRetryEnvironment();
+  const [manualReconnect, setManualReconnect] = useState<EnvironmentId | null>(null);
   const botState = activeBotPicker(picker, botOwner, botSuspended);
   const lastSentBot = activeSentBotMessage(sentBot, botOwner);
   const search = botState?.search ?? null;
-  const { selected, available, matches, mention } = mobileBotPicker(
-    botChoices(botEntries, botTargets, botProjects),
-    botState?.choice ?? null,
-    search,
-    botTrigger,
+  const recentBots = useSyncExternalStore(
+    sessionRecentBotStore.subscribe,
+    sessionRecentBotStore.get,
   );
+  const botPreferences = useBotPreferences();
+  const botChoiceList = botChoices(botEntries, botTargets, botProjects, props.environmentId);
+  const { selected, available, paused, groups, matches, mention, empty } = preferredBotPicker(
+    mobileBotPicker(botChoiceList, botState?.choice ?? null, search, botTrigger, recentBots),
+    botPreferences.preferences,
+  );
+  const botHosts = botInstallations(botChoiceList, selected);
+  const botFailureShown = activeBotSendFailure(botFailure, botOwner, selected?.key);
+  const botHostOffline = offlineBotHost(selected, environments);
+  // `@` Bot matches lead the mention menu instead of opening a second picker beside it.
+  const mentionsBots = mention && matches.length > 0;
   const [busyBot, setBusyBot] = useState(false);
   const runningBot = useRef(false);
-  const [explainLock, setExplainLock] = useState(false);
+  // The last send the host didn't confirm; sending that same message again reuses its identity.
+  const unconfirmedBotSend = useRef<BotSendRequest | null>(null);
+  const [botDetails, setBotDetails] = useState(false);
   const searchBots = (value: string | null) =>
     setPicker({ owner: botOwner, choice: selected, search: value });
   const chooseBot = (choice: BotChoice | null) => {
     if (busyBot) return;
     setPicker({ owner: botOwner, choice, search: null });
-    setExplainLock(false);
+    setBotDetails(false);
+    if (choice) botPreferences.rememberHost(choice);
+    setBotFailure(null);
     if (choice && mention && botTrigger) {
       props.onChangeDraftMessage(
         draftMessage.slice(0, botTrigger.rangeStart) + draftMessage.slice(botTrigger.rangeEnd),
       );
       composerMenu.onSelectionChange({ start: botTrigger.rangeStart, end: botTrigger.rangeStart });
     }
+    // The search field took focus; hand it back so typing carries on in the message.
+    requestAnimationFrame(() => inputRef.current?.focus());
   };
   const botDisabled =
     !draftMessage.trim() ||
@@ -664,6 +710,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     if (!selected || botDisabled || runningBot.current) return;
     runningBot.current = true;
     setBusyBot(true);
+    setBotFailure(null);
+    // Failures stay inline beside the composer so the draft and keyboard focus survive them.
+    const fail = (message: string) =>
+      setBotFailure({ owner: botOwner, botKey: selected.key, message });
+    const resendIsSafe = selected.messageRequests === true;
     const dispatch = async () => {
       const { environmentId: target, bot } = selected;
       await inputRef.current?.flushPendingInput();
@@ -676,13 +727,34 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             id: props.selectedThread.id,
             title: props.selectedThread.title,
           };
+      const request = botSendRequest(
+        unconfirmedBotSend.current,
+        {
+          owner: botOwner,
+          botKey: selected.key,
+          text: draft.text,
+          sourceId: source?.id,
+        },
+        uuidv4,
+      );
+      unconfirmedBotSend.current = request;
       const result = await botCommand({
         environmentId: target,
-        input: botMessage(bot.id, draft.text, source),
+        input: botMessage(bot.id, draft.text, source, request.requestId),
       });
-      if (result._tag !== "Success" || !result.value.threadId) return;
+      if (result._tag === "Failure") {
+        fail(botMessageFailure(squashAtomCommandFailure(result), messages, resendIsSafe));
+        return;
+      }
+      if (!result.value.threadId) {
+        // The host accepted the command, so whether the Bot got it is unknown, not refused.
+        fail(botMessageFailure(undefined, messages, resendIsSafe));
+        return;
+      }
+      if (unconfirmedBotSend.current === request) unconfirmedBotSend.current = null;
       if (getComposerDraftSnapshot(composerDraftKey).text === draft.text)
         setComposerDraftText(composerDraftKey, "");
+      sessionRecentBotStore.remember(selected.logicalBotId);
       setPicker(null);
       if (shouldNavigateAfterBotSend(source)) {
         openBotThread({ environmentId: target, threadId: result.value.threadId });
@@ -694,25 +766,92 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         threadId: result.value.threadId,
         botName: bot.name,
         environment: selected.environment,
+        remote: selected.remote,
       });
     };
     await dispatch()
       .catch((error: unknown) => {
-        Dialog.alert(gt`Bots`, String(error));
+        fail(botMessageFailure(error, messages, resendIsSafe));
       })
       .finally(() => {
         runningBot.current = false;
         setBusyBot(false);
       });
   };
+  const botSummary = selected ? botChipSummary(selected, messages) : null;
+  const { width: windowWidth } = useWindowDimensions();
+  const botLines =
+    selected && botSummary
+      ? botChipLines(
+          {
+            name: selected.bot.name,
+            host: botHostLabel(selected),
+            model: botSummary.model,
+            permissions: botSummary.permissions,
+            status: paused ? gt`Paused` : undefined,
+          },
+          windowWidth,
+        )
+      : [];
   const botControl = (
-    <Pressable
-      accessibilityRole="button"
-      className="min-h-11 justify-center px-3"
-      onPress={() => searchBots(search === null ? "" : null)}
-    >
-      <Text className="text-sm text-foreground">{selected?.bot.name ?? gt`No Bot`}</Text>
-    </Pressable>
+    <View className="flex-row items-center">
+      {selected && botSummary ? (
+        // One chip names the Bot, its host, model and permissions; tapping it opens the details.
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Where and how ${{ name: selected.bot.name }} runs`}
+          accessibilityState={{ expanded: botDetails, disabled: busyBot }}
+          disabled={busyBot}
+          className={
+            "ml-2 min-h-11 shrink flex-row items-center gap-2 border border-border py-1 pl-1 pr-3 " +
+            (botLines.length > 1 ? "rounded-2xl" : "rounded-full")
+          }
+          onPress={() => {
+            setBotDetails(!botDetails);
+            if (search !== null) searchBots(null);
+          }}
+        >
+          <BotThumb environmentId={selected.environmentId} bot={selected.bot} size={24} />
+          <View className="shrink">
+            {botLines.map((line, index) => (
+              <Text
+                key={line}
+                className={
+                  index === 0 ? "text-sm text-foreground" : "text-xs text-foreground-muted"
+                }
+                numberOfLines={1}
+              >
+                {line}
+              </Text>
+            ))}
+          </View>
+          <SymbolView
+            name={botDetails ? "chevron.up" : "chevron.down"}
+            size={12}
+            tintColorClassName="accent-foreground-muted"
+            type="monochrome"
+          />
+        </Pressable>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          className="min-h-11 flex-row items-center gap-2 px-3"
+          onPress={() => searchBots(search === null ? "" : null)}
+        >
+          <Text className="text-sm text-foreground">{gt`Choose Bot`}</Text>
+        </Pressable>
+      )}
+      {selected && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Clear Bot`}
+          className="min-h-11 min-w-11 items-center justify-center"
+          onPress={() => chooseBot(null)}
+        >
+          <Text className="text-sm text-foreground-muted">×</Text>
+        </Pressable>
+      )}
+    </View>
   );
   const handleSend = async (followUp?: ActiveTurnComposerAction) => {
     if (isSubmissionLocked || sendBlockedReason !== null) return;
@@ -979,7 +1118,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 }}
               >
                 <Text className="text-xs font-medium text-foreground">
-                  {"🤖 " + gt`Sent to ${{ name: lastSentBot.botName }}`}
+                  {"🤖 " +
+                    gt`Sent to ${{ name: lastSentBot.botName }} on ${{ host: botHostLabel({ environment: lastSentBot.environment, remote: lastSentBot.remote === true }) }}`}
                 </Text>
                 <Text className="text-xs text-foreground-muted">{"· " + gt`View thread`}</Text>
               </Pressable>
@@ -997,78 +1137,191 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         {selected ? botControl : props.draftControls?.(botSuspended ? null : botControl)}
         {selected && (
           <>
-            <Pressable
-              accessibilityRole="button"
-              className="min-h-11 justify-center px-3"
-              onPress={() => setExplainLock(!explainLock)}
-            >
-              <Text className="text-sm text-foreground">
-                {"🤖🔒 " +
-                  selected.environment +
-                  " · " +
-                  (selected.project ?? "") +
-                  " · " +
-                  gt`Current checkout` +
-                  " · " +
-                  botSettings(selected.bot)}
-              </Text>
-            </Pressable>
-            {explainLock && (
-              <Text className="px-3 text-xs text-foreground-muted">{gt`This setting is fixed by the Bot. Select No Bot to change it.`}</Text>
-            )}
-            {(!available || botBlocked) && (
-              <Text className="px-3 text-xs text-foreground-muted">
-                {botBlocked
-                  ? gt`Remove attachments to message a Bot`
-                  : gt`Bot or project unavailable`}
-              </Text>
-            )}
-          </>
-        )}
-        {(search !== null || matches.length > 0) && (
-          <ScrollView keyboardShouldPersistTaps="handled" className="max-h-48 bg-screen">
-            {search !== null && (
-              <>
-                <TextInput
-                  placeholder={gt`Search Bots`}
-                  autoFocus
-                  value={search}
-                  onChangeText={searchBots}
-                  className="min-h-11 px-3 text-foreground"
-                />
+            {botDetails && search === null && botSummary && (
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                className="mx-3 mb-1 max-h-72 rounded-xl border border-border bg-screen"
+              >
                 <Pressable
                   accessibilityRole="button"
                   className="min-h-11 justify-center px-3"
-                  onPress={() => chooseBot(null)}
+                  onPress={() => searchBots("")}
                 >
-                  <Text className="text-sm text-foreground">{gt`No Bot`}</Text>
+                  <Text className="text-sm text-foreground">{gt`Choose another Bot`}</Text>
                 </Pressable>
-              </>
+                <Text className="px-3 pt-1 text-xs font-medium text-foreground-muted">{gt`Runs on`}</Text>
+                <View accessibilityRole="radiogroup" accessibilityLabel={gt`Runs on`}>
+                  {botHosts.map((install) => {
+                    const checked = install.key === selected.key;
+                    const usable = isUsableBotChoice(install);
+                    return (
+                      <Pressable
+                        key={install.key}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked, disabled: !usable }}
+                        disabled={!usable}
+                        className={
+                          "min-h-11 flex-row items-center gap-2 px-3 " +
+                          (usable ? "" : "opacity-60")
+                        }
+                        onPress={() => chooseBot(install)}
+                      >
+                        <View className="min-w-0 flex-1">
+                          <Text className="text-sm text-foreground" numberOfLines={1}>
+                            {botHostLabel(install)}
+                          </Text>
+                          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                            {!install.project
+                              ? gt`Bot or project unavailable`
+                              : install.bot.enabled
+                                ? install.project
+                                : gt`Paused`}
+                          </Text>
+                        </View>
+                        {checked && <Text className="text-sm text-foreground">✓</Text>}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {botHosts.length > 1 && (
+                  <View className="min-h-11 flex-row items-center gap-3 border-t border-border px-3">
+                    <Text className="flex-1 text-xs text-foreground">
+                      {gt`Remember ${{ host: selected.environment }} for ${{ name: selected.bot.name }}`}
+                    </Text>
+                    <ThemedSwitch
+                      accessibilityLabel={gt`Remember host`}
+                      value={isBotHostRemembered(botPreferences.preferences, selected.logicalBotId)}
+                      onValueChange={(remember) =>
+                        botPreferences.setHostRemembered(selected, remember)
+                      }
+                    />
+                  </View>
+                )}
+                <View className="gap-1 border-t border-border px-3 py-2">
+                  <View className="flex-row gap-3">
+                    <Text className="text-xs text-foreground-muted">{gt`Model`}</Text>
+                    <Text className="flex-1 text-xs text-foreground" numberOfLines={1}>
+                      {botSummary.model}
+                    </Text>
+                  </View>
+                  <View className="flex-row gap-3">
+                    <Text className="text-xs text-foreground-muted">{gt`Permissions`}</Text>
+                    <Text className="flex-1 text-xs text-foreground" numberOfLines={1}>
+                      {botSummary.permissions}
+                    </Text>
+                  </View>
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`Model and permissions come from ${{ name: selected.bot.name }}'s saved settings.`}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-11 justify-center px-3"
+                  onPress={() => {
+                    setBotDetails(false);
+                    openBotEditorFromChat(navigation, {
+                      environmentId: selected.environmentId,
+                      botId: selected.bot.id,
+                    });
+                  }}
+                >
+                  <Text className="text-sm font-medium text-foreground">{gt`Edit Bot`}</Text>
+                </Pressable>
+              </ScrollView>
             )}
-            {matches.map((c) => (
-              <Pressable
-                key={c.key}
-                accessibilityRole="button"
-                disabled={!c.bot.enabled || !c.project}
-                className="min-h-11 justify-center px-3"
-                onPress={() => chooseBot(c)}
-              >
-                <Text className="text-sm text-foreground">
-                  {c.bot.name +
-                    " · " +
-                    c.environment +
-                    " · " +
-                    (c.project ?? gt`Bot or project unavailable`) +
-                    (!c.bot.enabled ? " · " + gt`Paused` : "")}
+            {paused && !botBlocked ? (
+              <View className="flex-row flex-wrap items-center gap-2 px-3">
+                <Text className="text-xs text-foreground-muted">
+                  {gt`${{ name: selected.bot.name }} is paused. Clear it or choose another Bot.`}
                 </Text>
-              </Pressable>
-            ))}
-            {!matches.length && (
-              <Text className="px-3 text-xs text-foreground-muted">{gt`No Bots found`}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  className="min-h-9 justify-center"
+                  onPress={() => searchBots("")}
+                >
+                  <Text className="text-xs font-medium text-foreground">{gt`Choose another Bot`}</Text>
+                </Pressable>
+              </View>
+            ) : botHostOffline && !botBlocked ? (
+              <View className="flex-row flex-wrap items-center gap-2 px-3">
+                {!botFailureShown && (
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`${{ host: selected.environment }} is offline. Your message stays here until you send it.`}
+                  </Text>
+                )}
+                <Button
+                  size="compact"
+                  tone="primary"
+                  icon="arrow.clockwise"
+                  label={gt`Reconnect`}
+                  accessibilityLabel={gt`Reconnect ${{ host: selected.environment }}`}
+                  loading={manualReconnect === botHostOffline}
+                  onPress={() => {
+                    if (manualReconnect !== null) return;
+                    setManualReconnect(botHostOffline);
+                    void Promise.resolve(retryEnvironment(botHostOffline)).finally(() =>
+                      setManualReconnect(null),
+                    );
+                  }}
+                />
+              </View>
+            ) : (
+              (!available || botBlocked) && (
+                <Text className="px-3 text-xs text-foreground-muted">
+                  {botBlocked
+                    ? gt`Remove attachments to message a Bot`
+                    : gt`Bot or project unavailable`}
+                </Text>
+              )
             )}
+            {botFailureShown && (
+              <View
+                accessibilityLiveRegion="polite"
+                className="mx-3 mt-1.5 flex-row items-start gap-2 rounded-xl border border-danger-border bg-danger py-2 pl-3 pr-1"
+              >
+                <Text selectable className="flex-1 py-1 text-xs text-danger-foreground">
+                  {botFailureShown.message}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Dismiss`}
+                  className="min-h-8 min-w-8 items-center justify-center"
+                  onPress={() => setBotFailure(null)}
+                >
+                  <Text className="text-sm text-danger-foreground">×</Text>
+                </Pressable>
+              </View>
+            )}
+          </>
+        )}
+        {search !== null && (
+          <ScrollView keyboardShouldPersistTaps="handled" className="max-h-80 bg-screen">
+            <TextInput
+              placeholder={gt`Search Bots`}
+              autoFocus
+              value={search}
+              onChangeText={searchBots}
+              className="min-h-11 px-3 text-foreground"
+            />
+            <Pressable
+              accessibilityRole="button"
+              className="min-h-11 justify-center px-3"
+              onPress={() => chooseBot(null)}
+            >
+              <Text className="text-sm text-foreground">
+                {selected ? gt`Clear Bot` : gt`No Bot`}
+              </Text>
+            </Pressable>
+            <BotChoiceList
+              groups={groups}
+              selectedKey={selected?.key}
+              empty={empty}
+              onChoose={chooseBot}
+              onTogglePin={botPreferences.togglePin}
+            />
           </ScrollView>
         )}
-        {showsCommandMenu && composerMenu.trigger ? (
+        {(showsCommandMenu || (mentionsBots && !isSubmissionLocked)) && composerMenu.trigger ? (
           <ComposerPopoverAnchor>
             <ComposerCommandPopover
               items={composerMenu.items}
@@ -1076,6 +1329,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               isLoading={composerMenu.isLoading}
               error={composerMenu.error}
               onSelect={composerMenu.onSelect}
+              leading={
+                mentionsBots
+                  ? {
+                      label: gt`Bots`,
+                      content: (
+                        <BotChoiceList
+                          groups={groups}
+                          selectedKey={selected?.key}
+                          empty={null}
+                          onChoose={chooseBot}
+                          heading={false}
+                        />
+                      ),
+                    }
+                  : undefined
+              }
             />
           </ComposerPopoverAnchor>
         ) : dictationLevelFloats ? (

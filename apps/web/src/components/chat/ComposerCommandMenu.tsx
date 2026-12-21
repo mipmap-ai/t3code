@@ -14,10 +14,11 @@ import {
   type ScopedThreadRef,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
+  type UltraBot,
 } from "@t3tools/contracts";
 import {
-  BotIcon,
   BlocksIcon,
+  GlobeIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -32,16 +33,26 @@ import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../compo
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
-import { Command, CommandGroup, CommandItem, CommandList } from "../ui/command";
+import { Command, CommandGroup, CommandGroupLabel, CommandItem, CommandList } from "../ui/command";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerBanner } from "./ComposerBanner";
+import { BotAvatar } from "./BotComposer";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
-  | { id: string; type: "bot"; label: string; description: string; key: string }
+  | {
+      id: string;
+      type: "bot";
+      label: string;
+      description: string;
+      key: string;
+      environmentId: EnvironmentId;
+      bot: UltraBot;
+      remote: boolean;
+    }
   | {
       id: string;
       type: "path";
@@ -246,22 +257,29 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
             className="min-h-0 scroll-pb-6"
             scrollAreaClassName="max-h-72"
           >
-            <CommandGroup>
-              {props.items.map((item) => (
-                <ComposerCommandMenuItem
-                  key={item.id}
-                  optionId={composerSuggestionOptionId(props.listId, item.id)}
-                  item={item}
-                  triggerKind={props.triggerKind}
-                  resolvedTheme={props.resolvedTheme}
-                  isActive={props.activeItemId === item.id}
-                  descriptionDismissed={props.activeItemId === item.id && descriptionDismissed}
-                  onDescriptionDismissedChange={setDescriptionDismissed}
-                  onPointerHighlight={onPointerHighlight}
-                  onSelect={props.onSelect}
-                />
-              ))}
-            </CommandGroup>
+            {composerMenuSections(props.items).map((section) => (
+              <CommandGroup key={section.kind}>
+                {section.labelled ? (
+                  <CommandGroupLabel data-composer-section={section.kind}>
+                    {section.kind === "bots" ? gt`Bots` : gt`Files & threads`}
+                  </CommandGroupLabel>
+                ) : null}
+                {section.items.map((item) => (
+                  <ComposerCommandMenuItem
+                    key={item.id}
+                    optionId={composerSuggestionOptionId(props.listId, item.id)}
+                    item={item}
+                    triggerKind={props.triggerKind}
+                    resolvedTheme={props.resolvedTheme}
+                    isActive={props.activeItemId === item.id}
+                    descriptionDismissed={props.activeItemId === item.id && descriptionDismissed}
+                    onDescriptionDismissedChange={setDescriptionDismissed}
+                    onPointerHighlight={onPointerHighlight}
+                    onSelect={props.onSelect}
+                  />
+                ))}
+              </CommandGroup>
+            ))}
           </CommandList>
         ) : (
           <div className="px-5 pt-3.5 pb-7">
@@ -298,6 +316,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const m = useMessages();
+  const gt = useGT();
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isSlashSkill =
@@ -342,7 +361,20 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
         props.onSelect(props.item);
       }}
     >
-      {props.item.type === "bot" && <BotIcon className="size-4 text-info-foreground" />}
+      {props.item.type === "bot" ? (
+        <BotAvatar
+          environmentId={props.item.environmentId}
+          bot={props.item.bot}
+          className="size-5"
+        />
+      ) : null}
+      {props.item.type === "bot" && props.item.remote ? (
+        <GlobeIcon
+          role="img"
+          aria-label={gt`Remote`}
+          className="size-3 shrink-0 text-info-foreground"
+        />
+      ) : null}
       {props.item.type === "path" ? (
         <PierreEntryIcon
           pathValue={props.item.path}
@@ -412,6 +444,17 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
     </CommandItem>
   );
 });
+
+/** Bots get their own labelled section so they never read as a file or thread suggestion. */
+function composerMenuSections(items: readonly ComposerCommandItem[]) {
+  const bots = items.filter((item) => item.type === "bot");
+  if (bots.length === 0) return [{ kind: "items" as const, labelled: false, items }];
+  const rest = items.filter((item) => item.type !== "bot");
+  return [
+    { kind: "bots" as const, labelled: true, items: bots },
+    ...(rest.length ? [{ kind: "items" as const, labelled: true, items: rest }] : []),
+  ];
+}
 
 export function composerSuggestionOptionId(listId: string, itemId: string): string {
   // JSON escapes lone UTF-16 surrogates before URI encoding without losing identity.

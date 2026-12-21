@@ -2,7 +2,7 @@
 
 Offline helper for the avatar-studio skill. It takes one generated performance video of the chosen square tile and writes Ultra's cached avatar set: transparent animated WebP clips `idle`, `work`, `found`, `reply`, plus still WebPs `idle-still` and `work-still`, with a verified `manifest.json`.
 
-Requires Node 20+, `ffmpeg`/`ffprobe`, and libwebp's `img2webp` and `cwebp` on `PATH`. No npm packages, no network.
+Requires Node 20+, `ffmpeg`/`ffprobe`, and libwebp's `img2webp` and `cwebp` on `PATH`. When FFmpeg cannot decode animated WebP, verification uses the libwebp compositor. This fallback needs a C compiler, pkg-config and libwebpdemux development files (included in Homebrew’s webp formula). No npm packages, no network.
 
 ```sh
 S=avatar-studio/scripts/avatar-pack.mjs

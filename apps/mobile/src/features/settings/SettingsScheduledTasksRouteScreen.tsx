@@ -19,6 +19,7 @@ import {
   type BotCloudMode,
   avatarDesignRequest,
   botMessage,
+  botMessageFailure,
   botPreset,
   saveBot,
   schedulingLabels,
@@ -1556,7 +1557,7 @@ function TaskForm({
           ),
         }).then((result) => {
           if (result._tag !== "Success")
-            Dialog.alert(m(msg("Bots")), String(squashAtomCommandFailure(result)));
+            Dialog.alert(m(msg("Bots")), botMessageFailure(squashAtomCommandFailure(result), m));
         });
       onSaved();
       return;

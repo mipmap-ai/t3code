@@ -23,7 +23,7 @@ export interface AdaptiveWorkspaceActions {
   ) => () => void;
   readonly setPrimarySidebarSearchQuery: (query: string) => void;
   /** Opens the inspector: its column where the window has one, otherwise a sheet. */
-  readonly showInspector: () => void;
+  readonly showInspector: (options?: { readonly narrowColumn?: boolean }) => void;
   readonly toggleAuxiliaryPane: () => void;
   readonly togglePrimarySidebar: () => void;
   /** Shows the sidebar, setting aside the keyboard or an inspector that took its room. */
@@ -42,6 +42,8 @@ export interface AdaptiveWorkspaceActions {
 interface AdaptiveWorkspaceLayoutValue extends AdaptiveWorkspaceActions {
   readonly layout: Layout;
   readonly nativeInspectorWidth: number;
+  /** Whether a narrow inspector pane (`narrowColumn`) shows as a column rather than a sheet. */
+  readonly narrowInspectorColumn?: boolean;
   /** Android split: the width a workspace page (Usage) opens at; null without columns. */
   readonly workspacePageWidth?: number | null;
 }

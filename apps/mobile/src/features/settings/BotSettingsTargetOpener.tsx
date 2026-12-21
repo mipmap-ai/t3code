@@ -16,6 +16,7 @@ import { serverEnvironment } from "../../state/server";
 import { environmentSession, useEnvironmentScopeDenied } from "../../state/session";
 import {
   botSettingsStatusNotice,
+  botTargetEditorNavigation,
   buildBotEditEditorState,
   isBotSettingsTargetSettled,
   parseBotSettingsTarget,
@@ -37,23 +38,10 @@ type BotsNavigation = NativeStackNavigationProp<{
   SettingsScheduledTaskEdit: undefined;
 }>;
 
-function BotSettingsTargetCoordinator(props: {
-  readonly target: ParsedBotSettingsTarget;
-  readonly settled: BotSettingsTargetSettlement | null;
-  readonly onSettle: (settled: BotSettingsTargetSettlement) => void;
-}) {
-  const m = useMessages();
-  const isFocused = useIsFocused();
-  const navigation = useNavigation<BotsNavigation>();
-  const { startEditor, draftForEnvironment } = useScheduledTaskEditor();
-  const editorSession = useAtomValue(scheduledTaskEditorSessionAtom);
-  const hasProtectedDraft =
-    editorSession !== null &&
-    (editorSession.saving ||
-      scheduledTaskEditorHasChanges(editorSession.initial, editorSession.current));
+/** Finds a Bot to edit on its host, with why it can't be edited yet; `finished` stops the lookup. */
+export function useBotSettingsTargetResolution(target: ParsedBotSettingsTarget, finished: boolean) {
   const { isReady: environmentsReady, presentationById } = useEnvironments();
-  const targetFinished = isBotSettingsTargetSettled(props.target, props.settled);
-  const targetEnvironmentId = props.target.kind === "target" ? props.target.environmentId : null;
+  const targetEnvironmentId = target.kind === "target" ? target.environmentId : null;
   const presentation =
     targetEnvironmentId !== null ? (presentationById.get(targetEnvironmentId) ?? null) : null;
   const targetEnvironment =
@@ -75,7 +63,7 @@ function BotSettingsTargetCoordinator(props: {
     AuthOrchestrationOperateScope,
   );
   const canQueryTarget =
-    !targetFinished &&
+    !finished &&
     targetEnvironment !== null &&
     targetEnvironment.enabled &&
     targetEnvironment.phase === "connected" &&
@@ -90,10 +78,10 @@ function BotSettingsTargetCoordinator(props: {
         })
       : null,
   );
-  const resolution = targetFinished
+  const resolution = finished
     ? { kind: "idle" as const }
     : resolveBotSettingsTarget({
-        target: props.target,
+        target,
         environmentsReady,
         targetEnvironment,
         canOperateBot,
@@ -102,6 +90,35 @@ function BotSettingsTargetCoordinator(props: {
         queryData: query.isSuccess ? query.data : null,
         queryError: query.isPending ? null : query.error,
       });
+  const retry = () => {
+    if (canQueryTarget) query.refresh();
+    if (permissionEnvironmentId !== null && !canOperateBot) {
+      appAtomRegistry.refresh(environmentSession.sessionStateAtom(permissionEnvironmentId));
+    }
+  };
+  return { resolution, retry };
+}
+
+function BotSettingsTargetCoordinator(props: {
+  readonly target: ParsedBotSettingsTarget;
+  readonly editorNavigation: "navigate" | "replace";
+  readonly settled: BotSettingsTargetSettlement | null;
+  readonly onSettle: (settled: BotSettingsTargetSettlement) => void;
+}) {
+  const m = useMessages();
+  const isFocused = useIsFocused();
+  const navigation = useNavigation<BotsNavigation>();
+  const { startEditor, draftForEnvironment } = useScheduledTaskEditor();
+  const editorSession = useAtomValue(scheduledTaskEditorSessionAtom);
+  const hasProtectedDraft =
+    editorSession !== null &&
+    (editorSession.saving ||
+      scheduledTaskEditorHasChanges(editorSession.initial, editorSession.current));
+  const targetFinished = isBotSettingsTargetSettled(props.target, props.settled);
+  const { resolution, retry: retryTarget } = useBotSettingsTargetResolution(
+    props.target,
+    targetFinished,
+  );
   const focusedRequestKeyRef = useRef<string | null>(null);
   const openReadyTarget = useEffectEvent(() => {
     if (resolution.kind !== "ready" || !navigation.isFocused()) return;
@@ -123,7 +140,8 @@ function BotSettingsTargetCoordinator(props: {
         triggers: resolution.triggers,
       }),
     );
-    navigation.navigate("SettingsScheduledTaskEdit");
+    if (props.editorNavigation === "replace") navigation.replace("SettingsScheduledTaskEdit");
+    else navigation.navigate("SettingsScheduledTaskEdit");
   });
   const dismissTarget = useEffectEvent((requestKey: string) => {
     props.onSettle({ requestKey, outcome: "dismissed" });
@@ -163,12 +181,6 @@ function BotSettingsTargetCoordinator(props: {
   const notice = botSettingsStatusNotice(resolution, m);
   if (notice === null) return null;
   const canRetry = resolution.kind === "unavailable" && resolution.reason === "load-error";
-  const retryTarget = () => {
-    if (canQueryTarget) query.refresh();
-    if (permissionEnvironmentId !== null && !canOperateBot) {
-      appAtomRegistry.refresh(environmentSession.sessionStateAtom(permissionEnvironmentId));
-    }
-  };
   return (
     <SettingsSection title={notice.title}>
       {notice.description || canRetry ? (
@@ -207,7 +219,12 @@ export function SettingsBotsTargetRouteScreen(
     <BotsFleetScreen
       targetBanner={
         target ? (
-          <BotSettingsTargetCoordinator target={target} settled={settled} onSettle={setSettled} />
+          <BotSettingsTargetCoordinator
+            target={target}
+            editorNavigation={botTargetEditorNavigation(props.route.params)}
+            settled={settled}
+            onSettle={setSettled}
+          />
         ) : null
       }
       onUserOpenEditor={
