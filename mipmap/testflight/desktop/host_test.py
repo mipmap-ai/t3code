@@ -15,6 +15,21 @@ from mipmap.testflight.verification.check import expected_parents
 
 
 class TestCloudHost(unittest.TestCase):
+    def test_only_protected_desktop_push_uses_the_premerge_suite(self) -> None:
+        push = dict(CI_WORKFLOW_ID=host.DESKTOP_WORKFLOW.upper(), CI_START_CONDITION="push", CI_BRANCH="ultra")
+        release, = host.desktop_checks("1.2.3", push)
+        self.assertEqual(release.name, "desktop-release-contracts")
+        self.assertIn("mipmap.testflight.packaging_test", release.run)
+        self.assertIn("mipmap.testflight.desktop.host_test", release.run)
+        for override in (
+            dict(CI_WORKFLOW_ID="another"), dict(CI_START_CONDITION="manual_rebuild"),
+            dict(CI_BRANCH="main"), dict(CI_PULL_REQUEST_NUMBER="100"),
+        ):
+            with self.subTest(override=override):
+                contracts, repo = host.desktop_checks("1.2.3", {**push, **override})
+                self.assertEqual(contracts, release)
+                self.assertIn("pnpm exec vp run check:changed v1.2.3", repo.run)
+
     def test_premerge_checkout_must_include_both_sides_of_the_ultra_pr(self) -> None:
         source, target, merge = "1" * 40, "2" * 40, "3" * 40
         env = dict(CI_COMMIT=source, CI_PULL_REQUEST_NUMBER="42", CI_PULL_REQUEST_SOURCE_COMMIT=source,

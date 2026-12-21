@@ -8,10 +8,23 @@ import sys
 
 from mipmap.delivery.env import build_isolated_environment
 from mipmap.delivery.errors import CommandExecutionError
-from mipmap.delivery.features_adapter import load_feature_catalog
+from mipmap.delivery.features_adapter import CommandSpec, load_feature_catalog
 from mipmap.delivery.identity import validate_source_tree
 from mipmap.delivery.pipeline import _run_shell_command, default_repo_check_commands
 from mipmap.testflight.desktop.host import install_chromium, report_failed_command, verify_base
+
+
+def verification_checks(version: str) -> tuple[CommandSpec, ...]:
+    # Conversation routing spans three different directories. The patcher
+    # only runs files the upstream comparison didn't already pass on this tree.
+    routing = CommandSpec(
+        name="bot-routing",
+        run='. "$T3_PATCHER_ENV" && node patcher/check.mjs vitest '
+            "apps/server/src/bots/BotAvatarService.test.ts "
+            "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts "
+            "apps/server/src/scheduledTasks/UltraBots.test.ts",
+    )
+    return (*default_repo_check_commands(version), routing)
 
 
 def expected_parents(env, head: str) -> tuple[str, ...]:
@@ -46,7 +59,7 @@ def check(work: Path) -> None:
     )
     install_chromium(repo, shadow)
     evidence = isolated.run_root / "evidence"
-    for command in default_repo_check_commands(version):
+    for command in verification_checks(version):
         log = evidence / "logs/repo-checks" / f"{command.name}.log"
         try:
             _run_shell_command(

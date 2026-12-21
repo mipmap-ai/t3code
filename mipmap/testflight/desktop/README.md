@@ -12,7 +12,7 @@ Open [UltraDesktop.xcodeproj](UltraDesktop.xcodeproj) in Xcode and select the sh
 
 ## What to verify
 
-[Post-clone](ci_scripts/ci_post_clone.sh) uses the checkout and commit supplied by Xcode Cloud. It installs the pinned build tools and [checks the upstream tag and ancestry](host.py). The existing desktop pipeline builds once, runs repository and feature checks, exercises the packaged app, and verifies the host release and its evidence. [Packaging](prepare.py) then prepares the Mac App Store payload in temporary storage outside the repository.
+[Post-clone](ci_scripts/ci_post_clone.sh) uses the checkout and commit supplied by Xcode Cloud. It installs the pinned build tools and [checks the upstream tag and ancestry](host.py). The [required PR check](../README.md#verify-the-proposed-merge) covers the full set of changes from upstream. Production pushes run desktop packaging and host tests, every feature check and all packaged journeys. The pipeline verifies the host release and its evidence before [packaging](prepare.py) prepares the Mac App Store payload in temporary storage outside the repository.
 
 [Staging](stage-payload.sh) copies the application, checks the signing team and [signs nested code](sign-nested.py) inside out. Xcode processes the app metadata and signs the outer bundle. [Post-build](ci_scripts/ci_post_xcodebuild.sh) verifies metadata, signatures, sandbox inheritance and the Electron IPC application group.
 
