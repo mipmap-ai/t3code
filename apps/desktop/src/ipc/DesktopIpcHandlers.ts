@@ -16,6 +16,7 @@ import {
   probeConnectionHealth,
 } from "./methods/connectionRecovery.ts";
 import { getConnectionCatalog, setConnectionCatalog } from "./methods/connectionCatalog.ts";
+import { createDpopProofKey, getDpopProofKey } from "./methods/dpopProofKey.ts";
 import {
   getHostEnvironmentId,
   getLocalEnvironmentEnabled,
@@ -152,6 +153,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(dismissSnapShotAnimation);
   yield* ipc.handle(acknowledgeSnapShot);
   yield* ipc.handle(setConnectionCatalog);
+  yield* ipc.handle(getDpopProofKey);
+  yield* ipc.handle(createDpopProofKey);
 
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
