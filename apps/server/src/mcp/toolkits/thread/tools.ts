@@ -18,6 +18,7 @@ import {
   OrchestrationV2DispatchCommandResult,
   ThreadGroup,
   ThreadId,
+  ThreadTagName,
   RunId,
   NonNegativeInt,
   ProjectId,
@@ -36,13 +37,15 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, tag, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `tag` and `untag` need `tag`, one name per call; reuse a name `t3_thread_list` shows when one fits. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     action: Schema.Literals([
       "pin",
       "unpin",
+      "tag",
+      "untag",
       "snooze",
       "unsnooze",
       "settle",
@@ -52,6 +55,7 @@ const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
       "mark_unread",
     ]),
     snoozedUntil: Schema.optional(IsoDateTime),
+    tag: Schema.optional(ThreadTagName),
   }),
   success: Schema.Union([
     OrchestrationV2DispatchCommandResult,
