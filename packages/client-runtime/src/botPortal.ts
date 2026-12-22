@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
 import type { ThreadFeedEntry } from "./work-log/threadFeed.ts";
+import { type Headshot, measuredHeadshot } from "./botHeadshot.ts";
 
 export const portalLabels = {
   starting: msg("Getting started"),
@@ -59,6 +60,24 @@ export function avatarCharacter(description: UltraBot["avatarDescription"], name
   )
     return "bear";
   return "fox";
+}
+
+const stockHeadshots: Record<ReturnType<typeof avatarCharacter>, Headshot> = {
+  fox: { x: 0.5, y: 0.39, size: 0.74 },
+  bear: { x: 0.5, y: 0.42, size: 0.72 },
+  robot: { x: 0.5, y: 0.39, size: 0.74 },
+  capybara: { x: 0.42, y: 0.36, size: 0.52 },
+  heron: { x: 0.5, y: 0.32, size: 0.62 },
+};
+
+/** The close-up an idle Bot shows, or null while it acts, when its whole body is in view. */
+export function portalHeadshot(
+  bot: Pick<UltraBot, "name" | "avatarDescription" | "avatar">,
+  clip: PortalClip,
+): Headshot | "measuring" | null {
+  if (clip !== "idle") return null;
+  if (bot.avatar) return measuredHeadshot(bot.avatar.still) ?? "measuring";
+  return stockHeadshots[avatarCharacter(bot.avatarDescription, bot.name)];
 }
 
 type Cue = Pick<OrchestrationV2TurnItem, "type" | "status" | "runId">;
