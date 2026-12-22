@@ -8,8 +8,10 @@ import {
 } from "@t3tools/contracts";
 import { type AvatarUndoOutcome, BotAvatarService } from "./BotAvatarServiceTag.ts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -62,6 +64,13 @@ const make = Effect.gen(function* () {
   const attachmentsDir = config.attachmentsDir;
   // Renders outlive the request that started them: clients navigate away, reload and reconnect.
   const renders = yield* Effect.scope;
+  const activeAnimations = new Map<string, Fiber.Fiber<void, never>>();
+  const cancelAnimation = Effect.fn("BotAvatarService.cancelAnimation")(function* (botId: string) {
+    const running = activeAnimations.get(botId);
+    if (!running) return;
+    activeAnimations.delete(botId);
+    yield* Fiber.interrupt(running);
+  });
 
   const bots = scheduledTasks.list().pipe(Effect.map((result) => result.bots ?? []));
   const load = Effect.fn("BotAvatarService.load")(function* (botId: string) {
@@ -233,6 +242,7 @@ const make = Effect.gen(function* () {
           );
         }
         if (input.action === "propose") {
+          yield* cancelAnimation(botId);
           const images: string[] = [];
           for (const image of input.images) {
             const { id, fresh: isFresh } = yield* adoptUpload(image, "option", created);
@@ -276,6 +286,9 @@ const make = Effect.gen(function* () {
           const files = yield* adoptApply(input, created, fresh, false);
           return yield* commit(botId, { action: "apply", option: input.option, ...files }, fresh);
         }
+        if (input.action === "discard" || input.action === "reset") {
+          yield* cancelAnimation(botId);
+        }
         return yield* commit(botId, input, fresh);
       }),
     );
@@ -289,6 +302,7 @@ const make = Effect.gen(function* () {
       Effect.scoped(
         Effect.gen(function* () {
           yield* load(botId);
+          yield* cancelAnimation(botId);
           const paths = yield* generator.stills(description);
           const images = yield* Effect.forEach(paths.images, (path) =>
             adopt(path, "option", created),
@@ -363,7 +377,14 @@ const make = Effect.gen(function* () {
     option: number,
     expectedOptionId: string,
   ) {
-    yield* serverCommit(botId, { action: "animate", option, expectedOptionId });
+    const startedAt = yield* Clock.currentTimeMillis;
+    yield* serverCommit(botId, {
+      action: "animate",
+      option,
+      expectedOptionId,
+      startedAt,
+      stage: "rendering",
+    });
     const started = yield* load(botId);
     const draft = started.avatarDraft;
     const render = withAdoption<UltraBot, unknown>((created) =>
@@ -371,6 +392,11 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const fresh = new Set<string>();
           const files = yield* animateOption(started, expectedOptionId, created, fresh);
+          yield* serverCommit(
+            botId,
+            { action: "animationStage", option, stage: "saving" },
+            draft,
+          ).pipe(Effect.ignore);
           return yield* commit(
             botId,
             { action: "prepare", option, expectedOptionId, ...files },
@@ -385,7 +411,18 @@ const make = Effect.gen(function* () {
       ),
       Effect.ignore,
     );
-    yield* Effect.forkIn(render, renders);
+    let fiber: Fiber.Fiber<void, never> | undefined;
+    fiber = yield* Effect.forkIn(
+      render.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (activeAnimations.get(botId) === fiber) activeAnimations.delete(botId);
+          }),
+        ),
+      ),
+      renders,
+    );
+    activeAnimations.set(botId, fiber);
     return started;
   });
 

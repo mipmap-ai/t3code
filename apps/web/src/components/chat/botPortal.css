@@ -326,6 +326,9 @@
   color: #b9c8e6;
   font-size: 12px;
 }
+[data-bot-avatar-picker] footer span[data-error] {
+  color: #ff9b9b;
+}
 [data-bot-avatar-picker] footer button {
   border-radius: 20px;
   padding: 7px 20px;
