@@ -34,6 +34,7 @@ import {
   discardSummary,
   displayFieldValue,
   hasKeptConfigureSession,
+  keptConfigureKey,
   heldRetryHosts,
   initialConfigureSelection,
   installationKeyLabel,
@@ -213,6 +214,8 @@ describe("Configure field state", () => {
     expect(state.link).toBe("partial");
     expect(state.outsideLinked).toEqual([key(envC)]);
     expect(scopeChoices(state, [key(envA), key(envB)])).toEqual(["once", "linked", "withLinked"]);
+    // Bots grouped only by name are never offered a link.
+    expect(scopeChoices(state, [key(envA), key(envB)], false)).toEqual(["keepLinks"]);
     expect(defaultFieldScope(state, [key(envA), key(envB)])).toBe("once");
   });
 
@@ -693,6 +696,20 @@ describe("Configure session handoffs", () => {
   it("refuses to replan while saving and allows it before anything is sent", () => {
     expect(canReviewAgain({ saving: false, progress: null })).toBe(true);
     expect(canReviewAgain({ saving: true, progress: null })).toBe(false);
+  });
+
+  it("reopens unfinished same-name work after the group gains or loses an environment", () => {
+    const group = (...ids: string[]) => `same-name:${JSON.stringify(ids)}`;
+    const start = startConfigureSession(fleet());
+    const staged = { ...start, draft: editBotField(start.draft, "limitMinutes", 60, "once") };
+    const sessions = new Map([
+      [group("a", "b"), staged],
+      [group("x", "y"), start],
+    ]);
+    expect(keptConfigureKey(sessions, group("a", "b", "c"))).toBe(group("a", "b"));
+    expect(keptConfigureKey(sessions, "b")).toBe(group("a", "b"));
+    expect(keptConfigureKey(sessions, group("x", "y"))).toBeUndefined();
+    expect(keptConfigureKey(sessions, "c")).toBeUndefined();
   });
 
   it("keeps only staged, reviewed or saving work past a narrowed scope", () => {

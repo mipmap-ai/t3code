@@ -852,12 +852,16 @@ function installationState(
     : { label: "manual", tone: "text-muted-foreground" };
 }
 
-function InstallationRow({
+/** One environment's installation; opens that environment's own editor when it can be edited. */
+export function InstallationRow({
   entry,
   issues,
+  name,
   onOpen,
 }: {
   readonly entry: BotRowInstallation;
+  /** The Bot's name there, when it differs from the entry above it. */
+  readonly name?: string | undefined;
   readonly issues: readonly { readonly cause: string; readonly state: string }[];
   readonly onOpen: () => void;
 }) {
@@ -876,7 +880,7 @@ function InstallationRow({
     available: gt`Available`,
     manual: gt`On demand`,
   }[state.label];
-  const detail = [entry.health.bot.modelSelection.model, entry.timeZone]
+  const detail = [name, entry.health.bot.modelSelection.model, entry.timeZone]
     .filter(Boolean)
     .join(" · ");
   const content = (

@@ -243,7 +243,8 @@ export function BotRowLine(props: {
   readonly detailColor?: string;
   /** A star beside the row that pins the Bot to the Fleet's Pinned group and the composer. */
   readonly pin?: { readonly pinned: boolean; readonly onToggle: () => void };
-  readonly onPress: () => void;
+  /** Absent when the row has nothing to open; its `action` still works. */
+  readonly onPress: (() => void) | undefined;
   /** A long-press menu; a tap still calls `onPress`. */
   readonly menu?: {
     readonly items: readonly MenuItem[];
@@ -303,14 +304,14 @@ export function BotRowLine(props: {
           </Text>
         )}
       </View>
-      {props.action === undefined || props.action === null ? (
+      {props.onPress !== undefined && (props.action === undefined || props.action === null) ? (
         <Icon name="chevron.right" size={14} color={theme.chevron} />
       ) : null}
       {props.menu === undefined ? null : (
         <MenuOverlay
           items={props.menu.items}
           onSelect={props.menu.onSelect}
-          onPress={props.onPress}
+          {...(props.onPress === undefined ? {} : { onPress: props.onPress })}
           accessibilityTitle={props.row.name}
         />
       )}
@@ -345,9 +346,13 @@ function botRowLineBody(
   if (action !== null && props.menu === undefined)
     return (
       <View layout={{ flexDirection: "row", alignItems: "center" }}>
-        <Pressable onPress={props.onPress} layout={{ flex: 1 }}>
-          {content}
-        </Pressable>
+        {props.onPress === undefined ? (
+          <View layout={{ flex: 1 }}>{content}</View>
+        ) : (
+          <Pressable onPress={props.onPress} layout={{ flex: 1 }}>
+            {content}
+          </Pressable>
+        )}
         <Pressable
           onPress={action.onPress}
           layout={{ minHeight: 44, justifyContent: "center", paddingLeft: 4, paddingRight: 18 }}
@@ -359,7 +364,7 @@ function botRowLineBody(
       </View>
     );
   // The menu's overlay takes the tap itself, so the row must not also be pressable.
-  return props.menu === undefined ? (
+  return props.menu === undefined && props.onPress !== undefined ? (
     <Pressable onPress={props.onPress}>{content}</Pressable>
   ) : (
     content

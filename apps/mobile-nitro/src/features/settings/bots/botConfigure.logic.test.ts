@@ -54,6 +54,7 @@ import {
   botConfigureSessionKey,
   discardBotConfigureSession,
   hasUnsavedBotConfiguration,
+  openBotConfigureSession,
   readBotConfigureSession,
   reviewBotConfigureAgain,
   runBotConfigureSave,
@@ -178,6 +179,10 @@ describe("link choices", () => {
       "once",
       "linked",
       "withLinked",
+    ]);
+    // Bots grouped only by name are never offered a link.
+    expect(botFieldScopes(hosts, [key(envA), key(envB)], "instructions", false)).toEqual([
+      "keepLinks",
     ]);
     expect(defaultBotFieldScope(hosts, [key(envA), key(envC)], "instructions")).toBe("linked");
     expect(defaultBotFieldScope(hosts, [key(envA), key(envB)], "instructions")).toBe("once");
@@ -311,6 +316,24 @@ describe("review and save", () => {
     );
     expect(sent).toEqual([]);
     setBotConfigureSession(id, null);
+  });
+
+  it("reopens unfinished same-name work, and starts an entry over when nothing is staged", () => {
+    const pair = 'same-name:["a","b"]';
+    const trio = 'same-name:["a","b","c"]';
+    const hosts = [host(envA), host(envB)];
+    const clean = createBotConfigurationDraft(hosts, [key(envA)]);
+    const session = { frozen: null, progress: null, saving: false, failure: null };
+    setBotConfigureSession(pair, { ...session, draft: clean });
+    expect(openBotConfigureSession(pair)).toBe(pair);
+    expect(readBotConfigureSession(pair)).toBeNull();
+
+    const draft = editBotField(clean, "limitMinutes", 45, "once");
+    setBotConfigureSession(pair, { ...session, draft });
+    expect(openBotConfigureSession(trio)).toBe(pair);
+    expect(readBotConfigureSession(pair)?.draft).toBe(draft);
+    expect(openBotConfigureSession("c")).toBe("c");
+    setBotConfigureSession(pair, null);
   });
 
   it("resends a lost reply unchanged and finishes without touching saved hosts", async () => {

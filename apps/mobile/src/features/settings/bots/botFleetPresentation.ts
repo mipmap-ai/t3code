@@ -5,6 +5,7 @@ import type {
   BotInstallationHealth,
   LogicalBotHealth,
 } from "@t3tools/client-runtime/bot-fleet-health";
+import { groupManagedBots } from "@t3tools/client-runtime/bot-manage-groups";
 import type {
   BotFleetRunOutcome,
   BotFleetWindow,
@@ -192,6 +193,22 @@ export function botInstallationActions(access: BotInstallationAccess) {
   };
 }
 
+/** Whether any installation's own editor can open; a group with none has nothing to edit together. */
+export function botGroupEditable(
+  installations: readonly Pick<BotInstallationHealth, "environmentId">[],
+  access: BotRunTargetAccess,
+): boolean {
+  return installations.some(
+    ({ environmentId }) =>
+      botInstallationActions({
+        connected: access.connected(environmentId),
+        outdated: access.outdated(environmentId),
+        canCommand: access.canCommand(environmentId),
+        canEditTriggers: false,
+      }).changeBot,
+  );
+}
+
 /** One exact installation: the host and that host's Bot. */
 export interface BotRunTarget {
   readonly environmentId: EnvironmentId;
@@ -260,7 +277,7 @@ export function botRunsPending(
 }
 
 export function botDisplayStatus(
-  bot: LogicalBotHealth,
+  bot: Pick<LogicalBotHealth, "state" | "paused" | "issues">,
   loading: ReadonlySet<EnvironmentId>,
 ): BotDisplayStatus {
   if (bot.state === "blocked" || bot.state === "degraded") return bot.state;
@@ -303,7 +320,7 @@ const SEVERITY: Record<BotHealthIssue["state"], number> = { unknown: 1, degraded
 
 /** The issue a row explains first: the most severe, skipping waits on a host still loading. */
 export function primaryIssue(
-  bot: LogicalBotHealth,
+  bot: Pick<LogicalBotHealth, "issues">,
   loading: ReadonlySet<EnvironmentId>,
 ): BotHealthIssue | null {
   let best: BotHealthIssue | null = null;
@@ -555,7 +572,7 @@ export interface BotManageFilters {
   readonly environmentId: EnvironmentId | null;
 }
 
-/** Manage's rows: one per logical Bot, filtered by explicit choices only, sorted by name. */
+/** Manage's rows: one per Bot, same-name Bots on different hosts included, filtered by explicit choices only, sorted by name. */
 export function botManageRows(
   view: BotFleetView,
   filters: BotManageFilters,
@@ -564,7 +581,7 @@ export function botManageRows(
 ): readonly LogicalBotHealth[] {
   const loading = loadingHosts(view);
   const query = filters.query.trim().toLocaleLowerCase(locale);
-  return view.bots
+  return groupManagedBots(view.bots)
     .filter((bot) => filters.status === null || botDisplayStatus(bot, loading) === filters.status)
     .filter(
       (bot) =>

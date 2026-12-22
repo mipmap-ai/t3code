@@ -9,6 +9,7 @@ import {
   type SharedBotModel,
   type SharedBotValues,
 } from "@t3tools/client-runtime/bot-configuration";
+import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -77,11 +78,11 @@ export function BotConfigureFieldScreen() {
         ? null
         : { value: summary.value },
   );
-  const scopes = botFieldScopes(hosts, selected, field);
+  const scopes = botFieldScopes(hosts, selected, field, !isSameNameBotGroup(logicalBotId));
   const [chosenScope, setScope] = useState<BotFieldScope>(
     () => existing?.scope ?? defaultBotFieldScope(hosts, selected, field),
   );
-  const scope = scopes.includes(chosenScope) ? chosenScope : "once";
+  const scope = scopes.includes(chosenScope) ? chosenScope : scopes[0]!;
   // Bumped to reset the uncontrolled text box after an explicit clear.
   const [textGeneration, setTextGeneration] = useState(0);
 
@@ -272,7 +273,7 @@ export function BotConfigureFieldScreen() {
             title={botScopeTitle(entry, selected.length, m)}
             description={botScopeDescription(
               entry,
-              { selected: selectedNames, outside: outsideNames },
+              { selected: selectedNames, outside: outsideNames, count: selected.length },
               m,
             )}
             selected={entry === scope}

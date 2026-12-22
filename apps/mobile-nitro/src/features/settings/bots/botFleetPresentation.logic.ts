@@ -405,6 +405,38 @@ export function botRowSummary(
   return `${hosts} · ${activity}`;
 }
 
+/** One environment's line under a group: whether its editor can open, and why or what it runs. */
+export function botInstallationSummary(
+  installation: BotInstallationHealth,
+  host: {
+    /** The entry's name, so the line repeats the Bot's own only when it differs. */
+    readonly name: string;
+    readonly label: string;
+    readonly connected: boolean;
+    readonly databaseMigration: number | undefined;
+    readonly canCommand: boolean;
+  },
+  resolve: MessageResolver,
+): { readonly editable: boolean; readonly detail: string } {
+  const blocked = !host.connected
+    ? resolve(msg("Not connected"))
+    : needsBotHostUpdate(host.databaseMigration)
+      ? resolve(msg("Update this environment to edit its Bots."))
+      : !host.canCommand
+        ? resolve(msg("View only"))
+        : null;
+  const issue = installation.issues[0];
+  const about =
+    blocked ??
+    (issue === undefined
+      ? installation.bot.modelSelection.model
+      : botIssueReason(issue, host.label, resolve));
+  return {
+    editable: blocked === null,
+    detail: installation.bot.name === host.name ? about : `${installation.bot.name} · ${about}`,
+  };
+}
+
 export function botIssueReason(
   issue: BotHealthIssue,
   host: string,

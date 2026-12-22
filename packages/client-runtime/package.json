@@ -200,6 +200,10 @@
       "types": "./src/botFleetRows.ts",
       "default": "./src/botFleetRows.ts"
     },
+    "./bot-manage-groups": {
+      "types": "./src/botManageGroups.ts",
+      "default": "./src/botManageGroups.ts"
+    },
     "./bot-run-live": {
       "types": "./src/botRunLive.ts",
       "default": "./src/botRunLive.ts"

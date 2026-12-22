@@ -8,6 +8,7 @@ import {
   type SharedBotModel,
   type SharedBotValues,
 } from "@t3tools/client-runtime/bot-configuration";
+import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
 import type { ServerProvider } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
@@ -108,8 +109,8 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
     setTouched(true);
     setText("");
   };
-  const scopes = botFieldScopes(hosts, selected, field);
-  const activeScope = scopes.includes(scope) ? scope : "once";
+  const scopes = botFieldScopes(hosts, selected, field, !isSameNameBotGroup(logicalBotId));
+  const activeScope = scopes.includes(scope) ? scope : scopes[0]!;
   const preview =
     draft && candidate
       ? previewBotFieldEdit(
@@ -145,11 +146,14 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
         .filter((key) => !selected.includes(key)),
     ),
   ];
+  const once = {
+    label: selected.length > 1 ? gt`Apply once` : gt`Change only this environment`,
+    description: gt`The setting becomes independent on each selected environment.`,
+  };
+  const keepLinksText = gt`Existing links between the selected environments stay. No new links are added.`;
   const scopeCopy: Record<BotFieldScope, { label: string; description: string }> = {
-    once: {
-      label: selected.length > 1 ? gt`Apply once` : gt`Change only this environment`,
-      description: gt`The setting becomes independent on each selected environment.`,
-    },
+    once,
+    keepLinks: selected.length > 1 ? { ...once, description: keepLinksText } : once,
     linked: {
       label: gt`Keep selected environments linked`,
       description: gt`Share this setting across ${{ hosts: names(selected) }}.`,
@@ -175,9 +179,11 @@ export function BotConfigureFieldScreen(props: StaticScreenProps<SettingsBotConf
       impact.push(
         activeScope === "linked"
           ? gt`Future edits can update these environments together.`
-          : selected.length > 1
-            ? gt`Each selected environment keeps this setting on its own.`
-            : gt`Only this environment changes.`,
+          : selected.length === 1
+            ? gt`Only this environment changes.`
+            : activeScope === "keepLinks"
+              ? gt`Only the selected environments change.`
+              : gt`Each selected environment keeps this setting on its own.`,
       );
   }
   const scopeIssues =

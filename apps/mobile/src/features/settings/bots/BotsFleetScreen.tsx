@@ -663,6 +663,10 @@ export function BotRow(props: {
   /** The row's one contextual action; the rest of the row still opens the Bot. */
   readonly action?: { readonly label: string; readonly onPress: () => void } | null;
   readonly pin?: FleetPin;
+  /** A second control beside the row, never inside it, so screen readers reach both. */
+  readonly accessory?: ReactNode;
+  readonly disabled?: boolean;
+  readonly accessibilityHint?: string;
   readonly palette: ReturnType<typeof useBotPalette>;
   readonly onPress: () => void;
 }) {
@@ -681,14 +685,18 @@ export function BotRow(props: {
       onPress={props.action.onPress}
     />
   ) : null;
-  return (
+  const surface = props.first ? "bg-grouped-card" : "border-t border-border-subtle bg-grouped-card";
+  const row = (
     <RowPressable
       accessibilityRole="button"
       accessibilityLabel={[props.name, m(botDisplayStatusLabels[props.status]), props.detail]
         .filter(Boolean)
         .join(", ")}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityState={{ disabled: props.disabled === true }}
+      disabled={props.disabled}
       onPress={props.onPress}
-      className={props.first ? "bg-grouped-card" : "border-t border-border-subtle bg-grouped-card"}
+      className={props.accessory ? "min-w-0 flex-1" : surface}
     >
       <View
         className="min-h-16 gap-2.5 px-4 py-3"
@@ -717,13 +725,15 @@ export function BotRow(props: {
           </View>
           {props.pin ? <FleetPinToggle pin={props.pin} name={props.name} /> : null}
           {action === null ? (
-            <SymbolView
-              name="chevron.right"
-              size={15}
-              tintColorClassName="accent-chevron"
-              type="monochrome"
-              weight="semibold"
-            />
+            props.disabled ? null : (
+              <SymbolView
+                name="chevron.right"
+                size={15}
+                tintColorClassName="accent-chevron"
+                type="monochrome"
+                weight="semibold"
+              />
+            )
           ) : narrow ? null : (
             action
           )}
@@ -731,6 +741,13 @@ export function BotRow(props: {
         {action !== null && narrow ? <View className="flex-row pl-[46px]">{action}</View> : null}
       </View>
     </RowPressable>
+  );
+  if (!props.accessory) return row;
+  return (
+    <View className={`flex-row items-center ${surface}`}>
+      {row}
+      <View className="pr-3">{props.accessory}</View>
+    </View>
   );
 }
 

@@ -150,6 +150,10 @@ describe("field scopes", () => {
       "linked",
       "withLinked",
     ]);
+    // Bots grouped only by name are never offered a link.
+    expect(botFieldScopes(hosts, [key(envA), key(envB)], "instructions", false)).toEqual([
+      "keepLinks",
+    ]);
     expect(botFieldScopes(hosts, [key(envA), key(envC)], "instructions")).toEqual([
       "once",
       "linked",

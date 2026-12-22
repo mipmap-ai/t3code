@@ -459,11 +459,14 @@ export function botFieldPeers(
   return hosts.filter((other) => other !== host && other.links[field] === group);
 }
 
+/** Bots grouped only by name (`linkable` false) keep the links they have and never gain one. */
 export function botFieldScopes(
   hosts: readonly BotConfigurationHost[],
   selected: readonly string[],
   field: SharedBotField,
+  linkable = true,
 ): readonly BotFieldScope[] {
+  if (!linkable) return ["keepLinks"];
   const scopes: BotFieldScope[] = ["once"];
   if (selected.length > 1) scopes.push("linked");
   const chosen = hosts.filter((host) => selected.includes(botHostKey(host)));

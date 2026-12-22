@@ -2325,7 +2325,9 @@ describe("BotsSettings", () => {
       expect(screen.getByText("Scout", { exact: true }).elements()).toHaveLength(2);
       await expect
         .element(
-          screen.getByText(/Bots that share a name but not an identity are listed separately/),
+          screen.getByText(
+            /Bots with the same name are listed separately when one environment has more than one/,
+          ),
         )
         .toBeVisible();
 
@@ -2340,7 +2342,7 @@ describe("BotsSettings", () => {
       expect(name).toBeDefined();
       expect(icons!.compareDocumentPosition(name!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-      await mirrored.click();
+      await screen.getByRole("button", { name: "Open Scout overview" }).click();
       await vi.waitFor(() =>
         expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "1" }),
       );
@@ -2358,6 +2360,45 @@ describe("BotsSettings", () => {
       await expect
         .element(screen.getByRole("heading", { name: "Bots", exact: true }))
         .toBeVisible();
+    });
+
+    it("edits same-name Bots with separate identities from one parent, and one environment from its row", async () => {
+      setupIdentities();
+      const [first, second] = state.botsByEnv!.get(environmentId)!;
+      state.botsByEnv = new Map([
+        [environmentId, [{ ...first!, name: "Disk Cleanup" }]],
+        [secondaryId, [{ ...second!, name: "Disk Cleanup", projectId: secondaryProjectId }]],
+      ]);
+      await using routed = await renderRoutedBots("/settings/bots?view=manage");
+      const { screen, router } = routed;
+
+      await screen.getByRole("button", { name: "Edit Disk Cleanup on Secondary" }).click();
+      await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      await vi.waitFor(() => expect(page.getByRole("dialog").query()).toBeNull());
+
+      await screen.getByRole("button", { name: /^Disk Cleanup.*2 of 2 enabled/ }).click();
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({
+          view: "configure",
+          logicalBotId: 'same-name:["1","2"]',
+        }),
+      );
+      // The group has no Overview of its own, so its page sits directly under Manage Bots.
+      const pages = screen.getByRole("navigation", { name: "Bots pages" });
+      await expect
+        .element(pages.getByRole("heading", { name: "Configure Disk Cleanup" }))
+        .toBeVisible();
+      expect(pages.getByRole("button").elements()).toHaveLength(2);
+      await pages.getByRole("button", { name: "Manage Bots" }).click();
+      await vi.waitFor(() => expect(router.state.location.search).toEqual({ view: "manage" }));
+
+      await screen.getByRole("button", { name: "Open Disk Cleanup overview on Secondary" }).click();
+      await vi.waitFor(() =>
+        expect(router.state.location.search).toEqual({ view: "bot", logicalBotId: "2" }),
+      );
+      expect(state.bot).not.toHaveBeenCalled();
+      expect(state.patch).not.toHaveBeenCalled();
     });
 
     it("configures one chosen installation of the identity, leaving its mirror and same-name Bots untouched", async () => {
@@ -2584,7 +2625,7 @@ describe("BotsSettings", () => {
     expect(screen.getByText("Reviewer", { exact: true }).elements()).toHaveLength(1);
     await expect.element(screen.getByText(/2 of 2 enabled/)).toBeVisible();
     expect(screen.getByRole("button", { name: "New Bot" }).elements()).toHaveLength(1);
-    await screen.getByRole("button", { name: /^Reviewer/ }).click();
+    await screen.getByRole("button", { name: "Open Reviewer overview" }).click();
     await screen.getByRole("button", { name: "Pause on 2 environments" }).click();
     await vi.waitFor(() => expect(state.bot).toHaveBeenCalledTimes(2));
     expect(state.bot).toHaveBeenCalledWith(expect.anything(), {

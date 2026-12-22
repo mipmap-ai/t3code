@@ -18,6 +18,7 @@ import {
   botFleetEnvironments,
   botFleetRecentResults,
   botFleetSchedule,
+  botGroupEditable,
   botInstallationActions,
   botIssueSummary,
   botManageRows,
@@ -351,6 +352,47 @@ describe("Manage", () => {
   it("shows a confirmed mirror once and keeps a same-name Bot with another identity apart", () => {
     expect(rows()).toEqual(["helper", "scout"]);
     expect(view.nameMatches).toEqual([["helper", "scout"]]);
+  });
+
+  it("combines same-name Bots on different environments into one entry a filter keeps whole", () => {
+    const cleanup = [
+      ["cleanup-1", mini],
+      ["cleanup-2", air],
+      ["cleanup-3", old],
+    ] as const;
+    const separate = buildBotFleet(
+      cleanup.map(([id, environmentId]) =>
+        source({
+          environmentId,
+          catalog: AsyncResult.success(catalog([{ id, name: "Disk Cleanup" }])),
+          fleet: AsyncResult.success(fleetRead("24h", [{ botId: id }])),
+        }),
+      ),
+      { window: "24h", timeZone: "UTC" },
+    );
+    for (const environmentId of [null, air]) {
+      const entries = botManageRows(
+        separate,
+        { query: "disk", status: null, environmentId },
+        hostLabel,
+        "en",
+      );
+      expect(entries.map((bot) => bot.installations.map((entry) => entry.botId).sort())).toEqual([
+        ["cleanup-1", "cleanup-2", "cleanup-3"],
+      ]);
+    }
+  });
+
+  it("edits a group only while at least one of its environments can be edited", () => {
+    const group = [{ environmentId: mini }, { environmentId: air }];
+    const access = { connected: () => true, outdated: () => false, canCommand: () => true };
+    const only = (host: string) => (environmentId: string) => environmentId === host;
+    expect(botGroupEditable(group, { ...access, canCommand: only(air) })).toBe(true);
+    expect(botGroupEditable(group, { ...access, canCommand: () => false })).toBe(false);
+    expect(botGroupEditable(group, { ...access, outdated: () => true })).toBe(false);
+    expect(
+      botGroupEditable(group, { ...access, connected: only(mini), canCommand: only(air) }),
+    ).toBe(false);
   });
 
   it("filters by an explicit host and searches names and environment labels", () => {

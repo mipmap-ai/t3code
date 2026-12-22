@@ -1,5 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { botHostWarning, needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
+import {
+  groupManagedBots,
+  hasUngroupedNameMatch,
+  isSameNameBotGroup,
+  owningLogicalBotId,
+  resolveManagedBot,
+} from "@t3tools/client-runtime/bot-manage-groups";
 import type { BotMutationPlan } from "@t3tools/client-runtime/bot-mutations";
 import {
   AuthOrchestrationOperateScope,
@@ -46,7 +53,11 @@ import {
   emptyCreateHost,
   planKind,
 } from "./bots/botMutations.logic";
-import { hasKeptConfigureSession, type ConfigureSession } from "./bots/botConfigure.logic";
+import {
+  hasKeptConfigureSession,
+  keptConfigureKey,
+  type ConfigureSession,
+} from "./bots/botConfigure.logic";
 import { BotOverview } from "./bots/BotOverview";
 import { BotsFleet } from "./bots/BotsFleet";
 import {
@@ -361,14 +372,15 @@ export function BotsSettings(target: {
       liveCatalogs.set(entry.environmentId, query.data);
     }
   });
-  const rows = buildBotRows({
-    view: fleet,
+  const rowOptions = {
     hosts,
     catalogs,
-    writable: (environmentId) => botPermissions[connectedIds.indexOf(environmentId)] === true,
+    writable: (environmentId: EnvironmentId) =>
+      botPermissions[connectedIds.indexOf(environmentId)] === true,
     primaryEnvironmentId: environment?.environmentId,
     unknownHostLabel: gt`Unavailable environment`,
-  });
+  };
+  const rows = buildBotRows({ view: fleet, ...rowOptions });
   const loadingHosts = loadingHostIds(fleet);
   // Only hosts in the current scope can receive a reviewed change; others are held.
   const destinations = useBotMutationDestinations(
@@ -446,10 +458,13 @@ export function BotsSettings(target: {
   const returnFromConfigure = (logicalBotId: string) => {
     void navigate({
       to: "/settings/bots",
-      search: (previous) =>
-        previous.view === "configure" && previous.logicalBotId === logicalBotId
-          ? { ...previous, view: "bot" as const }
-          : previous,
+      search: (previous) => {
+        if (previous.view !== "configure" || previous.logicalBotId !== logicalBotId)
+          return previous;
+        if (!isSameNameBotGroup(logicalBotId)) return { ...previous, view: "bot" as const };
+        const { logicalBotId: _logical, ...rest } = previous;
+        return { ...rest, view: "manage" as const };
+      },
       replace: true,
     });
   };
@@ -461,6 +476,9 @@ export function BotsSettings(target: {
   );
   const environmentLabel = (environmentId: EnvironmentId) =>
     environmentLabels.get(environmentId) ?? gt`Unavailable environment`;
+  // Same-name Bots combined under one entry have no Overview of their own, so they return to Manage.
+  const configureOrigin = (logicalBotId: string): BotsView =>
+    isSameNameBotGroup(logicalBotId) ? { kind: "manage" } : { kind: "bot", logicalBotId };
   // Names come only from what the current scope shows; a hidden host never names the Bot.
   const mutationTitle = (plan: BotMutationPlan) => {
     const row = rows.find((entry) => entry.logicalBotId === plan.logicalBotId);
@@ -659,13 +677,19 @@ export function BotsSettings(target: {
   const entryOf = (row: BotRow) =>
     configureEntry(
       row.installations,
-      hasKeptConfigureSession(configureSessions.get(row.logicalBotId)),
+      keptConfigureKey(configureSessions, row.logicalBotId) !== undefined,
     );
   const configure = (row: BotRow) => {
     const entry = entryOf(row);
-    if (entry?.kind === "configure")
-      openView({ kind: "configure", logicalBotId: row.logicalBotId });
-    else if (entry?.kind === "edit") editInstallation(entry.installation);
+    if (entry?.kind === "configure") {
+      const kept = keptConfigureKey(configureSessions, row.logicalBotId);
+      // With nothing staged, start over so every environment is selected with current values.
+      if (kept === undefined)
+        updateConfigureSession(row.logicalBotId)((session) =>
+          hasKeptConfigureSession(session) ? undefined : null,
+        );
+      openView({ kind: "configure", logicalBotId: kept ?? row.logicalBotId });
+    } else if (entry?.kind === "edit") editInstallation(entry.installation);
   };
   const editTrigger = (environmentId: EnvironmentId, owner: UltraBot, task: ScheduledTask | null) =>
     setBotModal({
@@ -680,10 +704,20 @@ export function BotsSettings(target: {
       botRevision: catalogBotRevision(liveCatalogs.get(environmentId), owner.id),
     });
 
-  const overviewRow =
-    pageView.kind === "bot" || pageView.kind === "configure"
-      ? rows.find((row) => row.logicalBotId === pageView.logicalBotId)
+  const manageBots = pageView.kind === "manage" ? groupManagedBots(fleet.bots) : [];
+  const manageRows = buildBotRows({ view: { ...fleet, bots: manageBots }, ...rowOptions });
+  const configuredBot =
+    pageView.kind === "configure"
+      ? resolveManagedBot(fleet.bots, pageView.logicalBotId)
       : undefined;
+  const overviewRow =
+    pageView.kind === "bot"
+      ? rows.find((row) => row.logicalBotId === pageView.logicalBotId)
+      : configuredBot
+        ? buildBotRows({ view: { ...fleet, bots: [configuredBot] }, ...rowOptions })[0]
+        : undefined;
+  const configuresGroup =
+    pageView.kind === "configure" && isSameNameBotGroup(pageView.logicalBotId);
   const crumbs: BotsCrumb[] = showCreate
     ? [
         {
@@ -720,12 +754,15 @@ export function BotsSettings(target: {
             },
             {
               key: "bot",
-              label: overviewRow?.name ?? gt`Bot`,
-              ...(pageView.kind === "configure"
+              label:
+                overviewRow && configuresGroup
+                  ? gt`Configure ${{ name: overviewRow.name }}`
+                  : (overviewRow?.name ?? gt`Bot`),
+              ...(pageView.kind === "configure" && !configuresGroup
                 ? { onSelect: () => openView({ kind: "bot", logicalBotId: pageView.logicalBotId }) }
                 : {}),
             },
-            ...(pageView.kind === "configure"
+            ...(pageView.kind === "configure" && !configuresGroup
               ? [{ key: "configure" as const, label: gt`Configure` }]
               : []),
           ];
@@ -974,16 +1011,21 @@ export function BotsSettings(target: {
               ) : null}
               {showCreate ? null : pageView.kind === "manage" ? (
                 <BotsManage
-                  rows={rows}
+                  rows={manageRows}
                   hosts={hosts}
                   filter={manageFilter}
                   onFilterChange={setManageFilter}
                   onOpenBot={(logicalBotId) => openView({ kind: "bot", logicalBotId })}
                   onConfigure={configure}
+                  onEditInstallation={editInstallation}
+                  onOpenInstallation={({ health }) => {
+                    const logicalBotId = owningLogicalBotId(fleet.bots, health);
+                    if (logicalBotId !== undefined) openView({ kind: "bot", logicalBotId });
+                  }}
                   canConfigure={(row) => entryOf(row) !== null}
                   loading={loadingHosts.size > 0 || connectionsPending}
                   notices={notices}
-                  nameMatchCount={fleet.nameMatches.flat().length}
+                  sameNameApart={hasUngroupedNameMatch(manageBots)}
                 />
               ) : pageView.kind === "configure" && overviewRow ? (
                 <>
@@ -1007,7 +1049,7 @@ export function BotsSettings(target: {
                       );
                       returnFromConfigure(overviewRow.logicalBotId);
                     }}
-                    onBack={() => openView({ kind: "bot", logicalBotId: overviewRow.logicalBotId })}
+                    onBack={() => openView(configureOrigin(overviewRow.logicalBotId))}
                   />
                 </>
               ) : pageView.kind === "bot" || pageView.kind === "configure" ? (

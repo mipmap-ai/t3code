@@ -83,9 +83,11 @@ export interface BotConfigurationHost {
 
 /**
  * `once` writes the selected hosts and unlinks them, `linked` writes and links only the selected
- * hosts, `withLinked` also writes every host already linked to a selected one.
+ * hosts, `withLinked` also writes every host already linked to a selected one. `keepLinks` writes
+ * the selected hosts and keeps the links they already have with each other, never adding one; it is
+ * for selections that span separate Bots.
  */
-export type BotFieldScope = "once" | "linked" | "withLinked";
+export type BotFieldScope = "once" | "linked" | "withLinked" | "keepLinks";
 
 export interface BotFieldEdit<F extends SharedBotField = SharedBotField> {
   /** `undefined` clears a clearable field. A field without an edit is left alone. */
@@ -360,7 +362,7 @@ export function reviewBotConfiguration(
     }
 
     let next: string | null = null;
-    if (edit.scope !== "once" && targets.size > 1) {
+    if ((edit.scope === "linked" || edit.scope === "withLinked") && targets.size > 1) {
       const [only] = touchedGroups;
       const reusable =
         only !== undefined &&
@@ -369,32 +371,51 @@ export function reviewBotConfiguration(
       next = reusable ? only : ids.newGroupId();
     }
 
+    const changesValue = (key: string) =>
+      !sameValue(field, sharedBotValues(byKey.get(key)!.bot)[field], edit.value);
+    // Under `keepLinks` a group splits only when some members change and others are left out.
+    // Members that change together stay linked to each other, apart from the ones left behind.
+    const keptAs = new Map<string, string | null>();
+    if (edit.scope === "keepLinks") {
+      for (const group of touchedGroups) {
+        const members = [...byKey.keys()].filter((key) => linkNow(key) === group);
+        const inside = members.filter((key) => targets.has(key));
+        const splits = inside.length < members.length && inside.some(changesValue);
+        keptAs.set(group, !splits ? group : inside.length > 1 ? ids.newGroupId() : null);
+      }
+    }
+
     for (const key of targets) {
       const host = byKey.get(key)!;
       const current = sharedBotValues(host.bot)[field];
-      const changesValue = !sameValue(field, current, edit.value);
       const from = host.links[field];
-      const changesLink = (from ?? null) !== next;
-      if (!changesValue && !changesLink) continue;
+      const to = (from === undefined ? undefined : keptAs.get(from)) ?? next;
+      const changesLink = (from ?? null) !== to;
+      if (!changesValue(key) && !changesLink) continue;
       written.add(key);
       const base = draft.base.get(key);
       if (!base || !sameValue(field, base.values[field], current))
         report({ kind: "drift", key, field });
-      if (changesValue) {
+      if (changesValue(key)) {
         push(valueChanges, key, { field, from: current, to: edit.value });
         if (field === "modelSelection") {
           const issue = modelIssue(key, host, edit.value as SharedBotModel);
           if (issue) report(issue);
         }
       }
-      if (changesLink) push(linkChanges, key, { field, from, to: next });
+      if (changesLink) push(linkChanges, key, { field, from, to });
     }
 
     // A link group this edit leaves with one member is no link at all; unlink the survivor.
     const survivors = new Map<string, string[]>();
     for (const [key, host] of byKey) {
       const group = host.links[field];
-      if (group !== undefined && touchedGroups.has(group) && !targets.has(key))
+      if (
+        group !== undefined &&
+        touchedGroups.has(group) &&
+        keptAs.get(group) !== group &&
+        !targets.has(key)
+      )
         survivors.set(group, [...(survivors.get(group) ?? []), key]);
     }
     for (const [group, keys] of survivors)

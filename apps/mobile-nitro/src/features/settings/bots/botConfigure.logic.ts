@@ -180,12 +180,17 @@ export function botFieldSummary(
   };
 }
 
-/** Link choices that mean something for this selection, in the order they are offered. */
+/**
+ * Link choices that mean something for this selection, in the order they are offered. Bots grouped
+ * only by name (`linkable` false) keep the links they have and never gain one.
+ */
 export function botFieldScopes(
   hosts: readonly BotConfigurationHost[],
   selected: readonly string[],
   field: SharedBotField,
+  linkable = true,
 ): BotFieldScope[] {
+  if (!linkable) return ["keepLinks"];
   const summary = botFieldSummary(hosts, selected, field);
   return [
     "once",
@@ -584,6 +589,7 @@ export function botScopeTitle(
 ): string {
   switch (scope) {
     case "once":
+    case "keepLinks":
       return selectedCount > 1
         ? resolve(msg({ context: "Bot field link choice" })`Apply once`)
         : resolve(msg({ context: "Bot field link choice" })`Change only this environment`);
@@ -596,10 +602,16 @@ export function botScopeTitle(
 
 export function botScopeDescription(
   scope: BotFieldScope,
-  names: { readonly selected: string; readonly outside: string },
+  names: { readonly selected: string; readonly outside: string; readonly count: number },
   resolve: MessageResolver,
 ): string {
   switch (scope) {
+    case "keepLinks":
+      if (names.count > 1)
+        return resolve(
+          msg("Existing links between the selected environments stay. No new links are added."),
+        );
+      return resolve(msg("The setting will be independent on each environment you write."));
     case "once":
       return resolve(msg("The setting will be independent on each environment you write."));
     case "linked":
@@ -633,7 +645,7 @@ export function botImpactLines(
     );
   if (lines.length === 0)
     lines.push(
-      scope === "once"
+      scope === "once" || scope === "keepLinks"
         ? resolve(msg("Only the selected environments change."))
         : resolve(msg("Only the selected environments change, and they stay linked.")),
     );

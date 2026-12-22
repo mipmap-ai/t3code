@@ -130,6 +130,7 @@
   "18a0676a43e1978d": "Se interrumpió el guardado.",
   "18c246cfce14ebdc": "Events that arrive during a run are skipped.",
   "18cbbfcdac8c0c40": "Ajustes del bot",
+  "19080be9d27d52c6": ["Editar ", ["name"], " en ", ["host"]],
   "194bf6223d7947ce": "An environment changed elsewhere, so nothing more was sent. Review again to see its current values.",
   "196db14594839073": [
     "Bot guardado, pero no se pudo eliminar el disparador «",
@@ -236,6 +237,7 @@
   "2b4faf9a64f7168c": "Repetir en",
   "2b63aa572dd01787": [["time"], ": ", ["runs"], " runs, ", ["problems"], " with problems"],
   "2b8e12dfc54c81f7": "Link only · value unchanged",
+  "2c2bc061cb5badf9": ["Abrir el resumen de ", ["name"], " en ", ["host"]],
   "2c4a1f7620a604fd": [["hosts"], " could not list its Bots."],
   "2d95bc734f61a44f": "Delay after event",
   "2dc87d70a1ae81c3": "Reconnecting. Its value stays the same. After you save, tap Retry once it is connected to end its link.",
@@ -424,17 +426,6 @@
   "54a90e590a9745b5": "Abre el hilo para aprobar o responder y la ejecución continuará.",
   "54cfc941ce5eb384": "horas",
   "54cff38720cffcb0": "Respondiendo",
-  "54f14b6355ebceb2": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot"],
-        "other": [["count"], " Bots"]
-      }
-    ],
-    " · each linked Bot counts once"
-  ],
   "550460354d875be9": "Nothing would change. Your staged values already match.",
   "555ea6d69a34e024": "Guardar activador",
   "561cdb5a3d5cd458": "Edit shared settings and links across environments",
@@ -471,6 +462,7 @@
   "5b25ed74466594fb": ["Trigger changes on ", ["hosts"]],
   "5b38163a55a53f38": ["Editing ", ["selected"], " of ", ["total"], " environments"],
   "5b4b9f773d571bbf": "Update this environment to create Bots",
+  "5ba970f2b9213f37": "Resumen",
   "5baa09b75a8a8535": "Unknown",
   "5c2fa3d27038c518": "When an event happens",
   "5c5af61f33de914c": "No Bots in this group.",
@@ -643,23 +635,8 @@
   "7a97d7c698ccad0b": "Reload this Bot to change it.",
   "7aa992c49546febb": "Remove the Bot and its triggers here",
   "7ab22b47308bf037": "Discard this Bot?",
+  "7ad82f227152f05c": ["Editar ", ["name"], " en los ", ["count"], " entornos"],
   "7b60bcf09b8690cc": "Loading run activity",
-  "7b618801437e86cb": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " Bot · each confirmed identity counts once. Bots that share a name but not an identity stay separate."
-        ],
-        "other": [
-          ["count"],
-          " Bots · each confirmed identity counts once. Bots that share a name but not an identity stay separate."
-        ]
-      }
-    ]
-  ],
   "7b63e889382671c6": "A host uses another time zone; its runs are counted but not charted.",
   "7b8b646473ff6356": "This removes the Bot and its triggers on this environment only. Other environments keep theirs.",
   "7c282936c055665f": "Skip the remaining environments",
@@ -789,6 +766,7 @@
   "94f3af35cf0d43c5": [["host"], " has not loaded"],
   "94f854f25929cbb2": "Offline. Its value stays the same. Tap Retry once it reconnects to end its link.",
   "94ffbc69456d5dbb": ["On event (", ["event"], " · +", ["delay"], ")"],
+  "957dc489746f0a7a": "Los vínculos existentes entre los entornos seleccionados se mantienen. No se añaden vínculos nuevos.",
   "95dc08ab31dde1e8": "No next run is stored on this environment",
   "9630aaafdaea0587": "Remove from all",
   "968051b6edaf8ef2": "Cannot change this setting here yet",
@@ -1008,6 +986,16 @@
   "b962835217c1c2e7": [["field"], " needs a value."],
   "ba1d9ed1bfe4ec10": "Review or discard staged changes to change which environments you edit.",
   "ba30007427030d21": "Ninguna",
+  "ba9422c89f54416c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bot · cada bot cuenta una sola vez entre entornos."],
+        "other": [["count"], " bots · cada bot cuenta una sola vez entre entornos."]
+      }
+    ]
+  ],
   "ba98c1ed9afeb99b": "This Bot was deleted or is no longer available.",
   "bae1ed064bacbdd8": "Check the values and links for each environment before saving.",
   "bb7777ed12d36d97": "Not in this view. Show this environment in Settings to continue; nothing is sent to it until then.",
@@ -1151,16 +1139,6 @@
     ["hosts"],
     " has not ended yet; each environment above says what it needs."
   ],
-  "d5e825ac78743dd5": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Bot · each confirmed identity counts once."],
-        "other": [["count"], " Bots · each confirmed identity counts once."]
-      }
-    ]
-  ],
   "d5f21618e95386f1": "A host could not report runs for this window.",
   "d5f8ae0410c40d70": "Añadir habilidad",
   "d630e369f918f438": [
@@ -1249,6 +1227,22 @@
   "e3bda7841c254d9e": "Este entorno ejecuta una versión anterior que no admite programaciones únicas.",
   "e408c57aea8cdeb9": "Identity",
   "e42fd25c651cf773": "Desactivado",
+  "e49bc7dac11f5307": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          ["count"],
+          " bot · cada bot cuenta una sola vez entre entornos. Los bots con el mismo nombre se mantienen separados cuando un entorno tiene más de uno."
+        ],
+        "other": [
+          ["count"],
+          " bots · cada bot cuenta una sola vez entre entornos. Los bots con el mismo nombre se mantienen separados cuando un entorno tiene más de uno."
+        ]
+      }
+    ]
+  ],
   "e514a8515d155bdf": "No tienes permiso para editar Bots en este entorno.",
   "e526ab710db43af4": ["Add trigger ", ["title"]],
   "e531c72559815ba6": "No permission to change Bots",
@@ -1260,6 +1254,7 @@
   "e6a303e4c6bade09": "Ver hilo",
   "e6f09e5b33356140": "Disparador activado",
   "e754d5b4c4979df6": "Guardar en pausa",
+  "e77c3d7f08967193": ["Abrir el resumen de ", ["name"]],
   "e79053cddc661d7b": "Sin bot",
   "e796c428f6934b8b": "Availability",
   "e7f5c5865b9603e3": "The selected environments differ. Choose one value for all of them.",
