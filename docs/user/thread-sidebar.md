@@ -76,6 +76,8 @@ Enable **Settings → Labs → Boring sidebar (group by project)** on web, deskt
 | **Snooze**  | Defer until later    | Hides until wake time (thread keeps working in the background). Wakes early on approvals, questions, errors, or new messages.                  |
 | **Archive** | Out of the way       | Leaves sidebar and search; lives in **Settings → Archive**. Refuses new messages (including from agents and scheduled tasks) until unarchived. |
 
+**Settled** lists only the newest run of each Bot on each machine. Search for the Bot's name to find earlier runs. Runs in a group all stay listed.
+
 > Tip: If a scheduled task targets a thread, settle it instead of archiving—archiving causes scheduled runs to fail.
 
 ### Settlement rules and hooks

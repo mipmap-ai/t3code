@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { previewThreads } from "../threadRowPreviewThreads.ts";
@@ -178,5 +178,58 @@ describe("buildThreadListV2Items", () => {
       "v2-settled-shelf",
       settledBot.id,
     ]);
+  });
+
+  it("lists only each Bot's newest settled run, plus the open thread, and still finds the rest", () => {
+    const settled = (id: string, title: string, day: number) => ({
+      ...settledOther!,
+      id: ThreadId.make(id),
+      title,
+      settledOverride: "settled" as const,
+      settledAt: `2026-05-0${day}T00:00:00.000Z`,
+    });
+    const threads = [
+      settled("disk-1", "◇ Disk Cleanup", 1),
+      settled("mine-1", "Fix login", 2),
+      settled("disk-2", "◇ Disk Cleanup · Low disk space", 3),
+      settled("fleet-1", "◇ Fleet", 4),
+      settled("mine-2", "Fix login", 5),
+      settled("disk-3", "◇ Disk Cleanup", 6),
+      {
+        ...settled("disk-other-host", "◇ Disk Cleanup", 1),
+        environmentId: EnvironmentId.make("environment-2"),
+      },
+      {
+        ...settled("fleet-grouped", "◇ Fleet", 1),
+        group: { id: "group-1", name: "Release" },
+      },
+    ];
+    const build = (selectedThreadKey: string | null, searchQuery = "") =>
+      buildThreadListV2Items({
+        threads,
+        environmentId: null,
+        searchQuery,
+        now: NOW,
+        settledShelfExpanded: true,
+        selectedThreadKey,
+      });
+    const ids = (layout: ReturnType<typeof build>) => layout.items.map((item) => item.thread.id);
+
+    const newest = ["disk-3", "mine-2", "fleet-1", "mine-1", "disk-other-host", "fleet-grouped"];
+    expect(ids(build(null))).toEqual(newest);
+    expect(build(null)).toMatchObject({ settledCount: 6, hiddenSettledCount: 0 });
+
+    expect(ids(build("environment-1:disk-2"))).toEqual([
+      "disk-3",
+      "mine-2",
+      "fleet-1",
+      "disk-2",
+      "mine-1",
+      "disk-other-host",
+      "fleet-grouped",
+    ]);
+    expect(ids(build(null, "disk cleanup"))).toEqual(
+      expect.arrayContaining(["disk-1", "disk-2", "disk-3", "disk-other-host"]),
+    );
   });
 });

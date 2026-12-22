@@ -1,6 +1,7 @@
 import { ProjectId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 
+import { collapseSettledBotThreads } from "../botEditor.ts";
 import { scopeThreadRef, scopedThreadKey } from "../environment/scoped.ts";
 import { threadKey as threadEntityKey } from "./entities.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -415,13 +416,17 @@ export interface DerivedThreadListShelves<T> {
 }
 
 export function deriveThreadListShelves<
-  T extends Pick<EnvironmentThreadShell, "environmentId" | "id" | "group">,
+  T extends Pick<EnvironmentThreadShell, "environmentId" | "id" | "group" | "title">,
 >(input: DeriveThreadListShelvesInput<T>): DerivedThreadListShelves<T> {
+  const settledThreads = collapseSettledBotThreads(
+    input.settledThreads,
+    input.parkedRouteThreadKey,
+  );
   const listedSettledThreads =
     input.isListedSettled === undefined
-      ? input.settledThreads
-      : input.settledThreads.filter(input.isListedSettled);
-  const settledCount = input.settledThreads.length + (input.unloadedSettledCount ?? 0);
+      ? settledThreads
+      : settledThreads.filter(input.isListedSettled);
+  const settledCount = settledThreads.length + (input.unloadedSettledCount ?? 0);
   // The limit counts threads in settled order, so a large group fills a page and loads no further.
   // Older members sort below the rows already shown, so they never push one off the page.
   const limited =
@@ -436,7 +441,7 @@ export function deriveThreadListShelves<
         input.parkedRouteThreadKey,
     )
       ? undefined
-      : input.settledThreads.find(
+      : settledThreads.find(
           (thread) =>
             scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) ===
             input.parkedRouteThreadKey,
@@ -444,7 +449,7 @@ export function deriveThreadListShelves<
   const pagedSettled = routeSettled === undefined ? limited : [...limited, routeSettled];
   // A group's shown members list together under one heading, at its newest member's place.
   const visibleSettledThreads = adjacentGroupMembers(
-    pagedSettled.length === input.settledThreads.length ? input.settledThreads : pagedSettled,
+    pagedSettled.length === settledThreads.length ? settledThreads : pagedSettled,
   );
   const renderedSettledThreads = input.settledShelfExpanded
     ? visibleSettledThreads

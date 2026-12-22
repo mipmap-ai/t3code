@@ -19,6 +19,7 @@ import {
   type UltraBot,
 } from "@t3tools/contracts";
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { scopeThreadRef, scopedThreadKey } from "./environment/scoped.ts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
 import { mFallback, msg, type M } from "gt-i18n";
 
@@ -187,6 +188,36 @@ export function botColor(id: string) {
 // Thread shells only carry the launch title. Don't guess an owner after a rename or a name collision.
 export function isBotThread(thread: { readonly title: string }): boolean {
   return thread.title.startsWith(BOT_THREAD_TITLE_MARK);
+}
+
+/**
+ * Settled threads with only each Bot's newest run, so repeat runs don't bury everything else.
+ * Expects newest first. Keeps the open thread (`keepThreadKey`) and grouped threads, whose
+ * headings count and act on every member. Hidden runs stay reachable from search and Bot history.
+ */
+export function collapseSettledBotThreads<
+  T extends {
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+    readonly title: string;
+    readonly group?: unknown;
+  },
+>(threads: readonly T[], keepThreadKey: string | null = null): readonly T[] {
+  const seen = new Set<string>();
+  const kept = threads.filter((thread) => {
+    const bot = thread.group ? undefined : parseBotThreadTitle(thread.title);
+    if (!bot) return true;
+    const key = JSON.stringify([thread.environmentId, bot.botName]);
+    if (!seen.has(key)) {
+      seen.add(key);
+      return true;
+    }
+    return (
+      keepThreadKey !== null &&
+      scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === keepThreadKey
+    );
+  });
+  return kept.length === threads.length ? threads : kept;
 }
 
 export function threadBot(title: string, bots: readonly UltraBot[] | undefined) {

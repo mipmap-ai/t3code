@@ -1,4 +1,4 @@
-import { isBotThread } from "@t3tools/client-runtime/bot-editor";
+import { collapseSettledBotThreads, isBotThread } from "@t3tools/client-runtime/bot-editor";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { m } from "../i18n/messages";
@@ -468,10 +468,12 @@ function resolveDraggedSettledOrder(
 ) {
   const thread = threadByKey.get(drag.activeKey);
   if (thread === undefined) return NO_DRAGGED_ORDER;
-  return sortSettledThreads([
-    ...settledThreads.filter((candidate) => threadShellKey(candidate) !== drag.activeKey),
-    applySidebarThreadDrop(thread, "settled", drag.occurredAt),
-  ]).map(threadShellKey);
+  return collapseSettledBotThreads(
+    sortSettledThreads([
+      ...settledThreads.filter((candidate) => threadShellKey(candidate) !== drag.activeKey),
+      applySidebarThreadDrop(thread, "settled", drag.occurredAt),
+    ]),
+  ).map(threadShellKey);
 }
 
 function routeThreadOnly(
