@@ -72,7 +72,18 @@ export function withoutAvatarFields(bot: UltraBot): UltraBot {
 
 /** Changes only this host makes: render progress and chat undo requests. Never on the wire. */
 export type ServerAvatarChange =
-  | { readonly action: "animate"; readonly option: number; readonly expectedOptionId: string }
+  | {
+      readonly action: "animate";
+      readonly option: number;
+      readonly expectedOptionId: string;
+      readonly startedAt?: number | undefined;
+      readonly stage?: "rendering" | "saving" | undefined;
+    }
+  | {
+      readonly action: "animationStage";
+      readonly option: number;
+      readonly stage: "rendering" | "saving";
+    }
   | { readonly action: "animationFailed"; readonly option: number; readonly error: string }
   | { readonly action: "requestUndo"; readonly id: string }
   /** Ends a request; `remaining` are copies nobody could reach, kept so asking again retries them. */
@@ -188,7 +199,29 @@ export function nextBotAvatar(
           : `Option ${draft.animation.option} is still animating. Wait for it to finish.`;
       return {
         ...bot,
-        avatarDraft: { ...draft, selected: change.option, animation: { option: change.option } },
+        avatarDraft: {
+          ...draft,
+          selected: change.option,
+          animation: {
+            option: change.option,
+            ...(change.startedAt !== undefined ? { startedAt: change.startedAt } : {}),
+            ...(change.stage !== undefined ? { stage: change.stage } : {}),
+          },
+        },
+      };
+    }
+    case "animationStage": {
+      if (draft?.animation?.option !== change.option || draft.animation.error !== undefined)
+        return "No animation is running for that design.";
+      return {
+        ...bot,
+        avatarDraft: {
+          ...draft,
+          animation: {
+            ...draft.animation,
+            stage: change.stage,
+          },
+        },
       };
     }
     case "animationFailed": {

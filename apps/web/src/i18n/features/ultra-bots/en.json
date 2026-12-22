@@ -447,9 +447,11 @@
   "727ca118d2b4c130": "Choose project",
   "7288ca18c1067a21": "Bot unavailable",
   "733a4112cd65b23a": [["field"], " has a value environments can't store."],
+  "733b2aa8f3a2400a": "Avatar updated",
   "73486ef05a5f495a": "applied once",
   "734881b3b1a8ca95": "This host",
   "736259fb20fd73ca": "Git ref",
+  "749067949f2ef5d6": ["Saving animation for option ", ["option"], " (", ["elapsed"], ")…"],
   "74dd2f6658a6f6f9": "Saving avatar…",
   "756aac0f23a34664": [
     ["host"],
@@ -623,6 +625,7 @@
   "a80c891219e0c548": "Timed triggers are scheduled in the cloud and run once on any eligible environment holding a mirror. Event triggers still start from each environment's own events.",
   "a85ec449b632dc9f": ["Reconnect ", ["label"], " to view its Bots."],
   "a97a2bca7216d622": "Open approval",
+  "a9c0f726695ac8ce": "Animating…",
   "a9e5cd1bdac03428": "Current values",
   "a9f326f6b66d65b3": "Bot created and enabled.",
   "aa4126144cb541cc": "Rolled back",
@@ -828,6 +831,7 @@
   "d627a0f8eb474984": ["Last run ", ["outcome"], " on ", ["host"], ", before the latest edit"],
   "d649e8c163be5e20": "Each environment runs its own triggers while it is online. Copies run independently.",
   "d6aea0c65ecc78f6": "All statuses",
+  "d6b4ffc69f1a9786": ["Animating option ", ["option"], " (", ["elapsed"], ")…"],
   "d6ca5230972218b5": "Never started",
   "d6da60b8383fcb17": "this device's zone",
   "d73771fe4694dee4": [

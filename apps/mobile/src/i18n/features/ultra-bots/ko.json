@@ -590,6 +590,7 @@
   "728ee899ff9ef3e0": "Could not save progress on this device. Nothing was sent.",
   "72b30e13056d0d36": "Update this environment to edit from here",
   "72d9c221f9444a80": "Discard this new Bot?",
+  "733b2aa8f3a2400a": "Avatar updated",
   "734881b3b1a8ca95": "이 호스트",
   "734b9ece40a93306": "봇을 보고 만들려면 환경을 연결하세요.",
   "7375013355472e7e": [["completed"], " of ", ["decided"], " runs completed"],
@@ -607,6 +608,7 @@
     ]
   ],
   "7487d328041f024e": "봇이 일시 중지되어 켜져 있는 트리거도 실행을 시작하지 않습니다. 한 번 실행은 계속 사용할 수 있습니다.",
+  "749067949f2ef5d6": ["Saving animation for option ", ["option"], " (", ["elapsed"], ")…"],
   "74ad7191da8a163d": [["host"], " is reconnecting. Its values may be out of date."],
   "74dd2f6658a6f6f9": "아바타 저장 중…",
   "757da867762ff8e9": "Default",
@@ -903,6 +905,7 @@
   "a8ed23fc0359d65a": "No Bots yet. Use New Bot to create one.",
   "a97a2bca7216d622": "승인 열기",
   "a9b9256497550fc0": [["host"], " appears twice in this change."],
+  "a9c0f726695ac8ce": "Animating…",
   "a9e5cd1bdac03428": "Current values",
   "a9ff4432d2adea3d": "No matching Bots.",
   "aa4126144cb541cc": "Rolled back",
@@ -1145,6 +1148,7 @@
     " Check each value and link before saving."
   ],
   "d6aea0c65ecc78f6": "All statuses",
+  "d6b4ffc69f1a9786": ["Animating option ", ["option"], " (", ["elapsed"], ")…"],
   "d6ca5230972218b5": "Never started",
   "d6f79f38195c3115": "Needs review",
   "d7d74ac6a9f96f6a": "Stop",

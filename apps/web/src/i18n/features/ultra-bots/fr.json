@@ -125,7 +125,13 @@
   "1c37bfd3f37d4261": "Fix and review again",
   "1c5fdcd054459c77": "Edit trigger",
   "1c7a5d79e59141bd": "Recherche de fichiers",
-  "1cdb7a970897a7dd": ["Runs ", { "i": 1, "v": "v" }],
+  "1cdb7a970897a7dd": [
+    "Runs ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "1cf57b37269a7e40": ["After you resume the Bot: ", ["preview"]],
   "1de9032a5496f9c2": "Last 7 days",
   "1faa060d4e63924e": "Needs an update to edit with other environments",
@@ -184,7 +190,13 @@
   "2dae3d50e78e3db3": "This change can't be sent as entered.",
   "2e17b58cd5d1a3c0": "After",
   "2eb842d8910cbc9f": "Utilisation d’un outil",
-  "2ef2c1a46d1b7e1d": ["Failed ", { "i": 1, "v": "v" }],
+  "2ef2c1a46d1b7e1d": [
+    "Failed ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "2ef77ee5fdb22b0b": [["host"], " has more Bots than one report carries"],
   "2f0aa8da483ba268": "Event",
   "2f5590b4a7a21e52": ["Reconnect ", ["host"], " to check its links for ", ["field"], "."],
@@ -435,9 +447,11 @@
   "727ca118d2b4c130": "Choose project",
   "7288ca18c1067a21": "Bot indisponible",
   "733a4112cd65b23a": [["field"], " has a value environments can't store."],
+  "733b2aa8f3a2400a": "Avatar updated",
   "73486ef05a5f495a": "applied once",
   "734881b3b1a8ca95": "Cet hôte",
   "736259fb20fd73ca": "Git ref",
+  "749067949f2ef5d6": ["Saving animation for option ", ["option"], " (", ["elapsed"], ")…"],
   "74dd2f6658a6f6f9": "Enregistrement de l’avatar…",
   "756aac0f23a34664": [
     ["host"],
@@ -497,7 +511,14 @@
   "8645cbf5da1e5658": "Increase interval",
   "86531a2ed3b569a3": "It no longer exists here.",
   "86df38dc79ddadb3": [
-    ["count", "plural", { "one": [["count"], " hour"], "other": [["count"], " hours"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hour"],
+        "other": [["count"], " hours"]
+      }
+    ]
   ],
   "870561906726e7b1": "No access",
   "87239018303f7bdb": "Open Bot",
@@ -604,6 +625,7 @@
   "a80c891219e0c548": "Timed triggers are scheduled in the cloud and run once on any eligible environment holding a mirror. Event triggers still start from each environment's own events.",
   "a85ec449b632dc9f": ["Reconnectez ", ["label"], " pour voir ses Bots."],
   "a97a2bca7216d622": "Ouvrir l’approbation",
+  "a9c0f726695ac8ce": "Animating…",
   "a9e5cd1bdac03428": "Current values",
   "a9f326f6b66d65b3": "Bot créé et activé.",
   "aa4126144cb541cc": "Rolled back",
@@ -627,7 +649,14 @@
   "afb8687effcb6572": "This trigger uses a legacy interval below one minute. Saving updates it to at least one minute.",
   "b053968cbdd9a706": "No limit",
   "b08d76138a9ffcfe": [
-    ["count", "plural", { "one": [["count"], " seconde"], "other": [["count"], " secondes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " seconde"],
+        "other": [["count"], " secondes"]
+      }
+    ]
   ],
   "b1911d854064236a": "Bot health",
   "b225e6eadc557b19": "Cloudflare dispatch is not configured on this host. Switch to Local or configure Cloudflare on the host.",
@@ -753,7 +782,14 @@
   "cea52fd79be16b52": "Degraded",
   "cf0698f069f8536f": "It is kept on this device. Click Retry save, or retry it from Settings › Bots.",
   "cf569fa5c17be3bc": [
-    ["count", "plural", { "one": [["count"], " minute"], "other": [["count"], " minutes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " minute"],
+        "other": [["count"], " minutes"]
+      }
+    ]
   ],
   "cf5b913fec547088": "Decrease interval",
   "d0647cb8a57e4e27": [
@@ -784,12 +820,22 @@
   "d3b7aebbee5aacf9": "Search Bots, environments or triggers",
   "d3ede1a39393479e": "Durée maximale (minutes)",
   "d46a5c1810ce27f2": "Every day",
-  "d50d028cb6a41dba": [["count", "plural", { "=1": "Bot", "other": "Bots" }]],
+  "d50d028cb6a41dba": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "Bot",
+        "other": "Bots"
+      }
+    ]
+  ],
   "d5202d5078c3018c": [["host"], " is offline"],
   "d602018a3f5fd4ae": "Le bot impose ce réglage. Sélectionnez « Aucun bot » pour le modifier.",
   "d627a0f8eb474984": ["Last run ", ["outcome"], " on ", ["host"], ", before the latest edit"],
   "d649e8c163be5e20": "Each environment runs its own triggers while it is online. Copies run independently.",
   "d6aea0c65ecc78f6": "All statuses",
+  "d6b4ffc69f1a9786": ["Animating option ", ["option"], " (", ["elapsed"], ")…"],
   "d6ca5230972218b5": "Never started",
   "d6da60b8383fcb17": "this device's zone",
   "d73771fe4694dee4": [
@@ -830,12 +876,28 @@
     ["hosts"],
     ". Mirrored triggers must match exactly."
   ],
-  "dc79da6731aba07e": [["count", "plural", { "=1": "run", "other": "runs" }]],
+  "dc79da6731aba07e": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": "run",
+        "other": "runs"
+      }
+    ]
+  ],
   "dd35d9f8cf790b0c": ["You do not have access to ", ["host"]],
   "dd8ad7131ca34290": "Historique des exécutions",
   "de37a272e588a7ee": "Waiting for this environment to reconnect.",
   "de7f446026fe37da": [
-    ["count", "plural", { "one": [["count"], " skill"], "other": [["count"], " skills"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " skill"],
+        "other": [["count"], " skills"]
+      }
+    ]
   ],
   "deee0e9781734029": "Cloud · Any eligible host",
   "deff5d69aeb4b2f9": "Run reliability",

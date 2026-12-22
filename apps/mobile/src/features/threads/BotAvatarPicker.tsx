@@ -17,6 +17,7 @@ import {
   avatarPrepareSupport,
   AvatarHostOutdatedError,
   animationPreview,
+  formatAvatarElapsed,
   runAvatarUndo,
 } from "@t3tools/client-runtime/avatar-distribution";
 import { attachmentEnvironment } from "../../state/attachments";
@@ -210,26 +211,42 @@ export function BotAvatarPicker({
   const render = useSyncExternalStore(subscribeAvatarRenders, () =>
     avatarRender(environmentId, bot.id),
   );
-  // While the host animates, the portal shows the chosen still and its status instead.
-  if (render || animationPreview(bot)) return null;
+  const animating = animationPreview(bot);
+  const inProgress = Boolean(render || animating);
+  const [fallbackStartedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 1s elapsed timer while host animation or save is active.
+  useEffect(() => {
+    if (!inProgress) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [inProgress]);
+  const locked = busy || inProgress;
+  const elapsed = formatAvatarElapsed(draft.animation?.startedAt ?? fallbackStartedAt, now);
+  const animatingOption = draft.animation?.option ?? selected;
   const hostFailure =
     draft.animation?.error !== undefined && draft.animation.option === selected
       ? avatarFailure(new Error(draft.animation.error), m)
       : undefined;
-  const shown = failure ?? hostFailure;
-  const hint =
-    support === "outdated"
-      ? avatarFailure(new AvatarHostOutdatedError({ host: source.environment }), m).message
-      : support === "unknown"
-        ? gt`Waiting for this Bot’s host to connect.`
-        : missing
-          ? gt`A selected host disconnected. Reconnect or change the selection.`
-          : (shown?.message ??
-            (prepared
-              ? preview
-                ? gt`Previewing animation. Apply when you’re ready.`
-                : gt`Still preview. Animation is unavailable on this host.`
-              : gt`Choosing previews the animation first, which can take a few minutes. Nothing is applied until you confirm.`));
+  const shown = inProgress ? undefined : (failure ?? hostFailure);
+  const hint = render
+    ? gt`Saving avatar…`
+    : animating
+      ? draft.animation?.stage === "saving"
+        ? gt`Saving animation for option ${{ option: animatingOption ?? 1 }} (${{ elapsed }})…`
+        : gt`Animating option ${{ option: animatingOption ?? 1 }} (${{ elapsed }})…`
+      : support === "outdated"
+        ? avatarFailure(new AvatarHostOutdatedError({ host: source.environment }), m).message
+        : support === "unknown"
+          ? gt`Waiting for this Bot’s host to connect.`
+          : missing
+            ? gt`A selected host disconnected. Reconnect or change the selection.`
+            : (shown?.message ??
+              (prepared
+                ? preview
+                  ? gt`Previewing animation. Apply when you’re ready.`
+                  : gt`Still preview. Animation is unavailable on this host.`
+                : gt`Choosing previews the animation first, which can take a few minutes. Nothing is applied until you confirm.`));
   return (
     <View
       accessibilityLabel={gt`Avatar options for ${{ name: bot.name }}`}
@@ -253,7 +270,7 @@ export function BotAvatarPicker({
           accessibilityLabel={gt`Discard avatar options`}
           hitSlop={8}
           onPress={() => void update()}
-          disabled={busy}
+          disabled={busy || Boolean(render)}
         >
           <Text style={{ fontSize: 15, color: "#b9c8e6" }}>×</Text>
         </Pressable>
@@ -269,7 +286,7 @@ export function BotAvatarPicker({
             option={index + 1}
             background={background}
             selected={selected === index + 1}
-            disabled={busy}
+            disabled={locked}
             onChoose={(value) => {
               setSelected(value);
               setFailed(undefined);
@@ -312,42 +329,54 @@ export function BotAvatarPicker({
         </View>
       )}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text style={{ flex: 1, fontSize: 12, color: "#b9c8e6" }} accessibilityLiveRegion="polite">
+        <Text
+          style={{ flex: 1, fontSize: 12, color: shown ? "#ff9b9b" : "#b9c8e6" }}
+          accessibilityLiveRegion="polite"
+        >
           {hint}
         </Text>
-        {support === "supported" && shown?.canUseStill && selected && count > 0 && !missing && (
-          <Pressable accessibilityRole="button" onPress={() => void update(selected, true)}>
-            <Text style={{ color: "#7affdc" }}>{gt`Use still`}</Text>
-          </Pressable>
-        )}
+        {support === "supported" &&
+          !inProgress &&
+          shown?.canUseStill &&
+          selected &&
+          count > 0 &&
+          !missing && (
+            <Pressable accessibilityRole="button" onPress={() => void update(selected, true)}>
+              <Text style={{ color: "#7affdc" }}>{gt`Use still`}</Text>
+            </Pressable>
+          )}
         <Pressable
           accessibilityRole="button"
           disabled={
-            !selected || busy || support !== "supported" || (!!prepared && (!count || missing))
+            !selected || locked || support !== "supported" || (!!prepared && (!count || missing))
           }
           onPress={() => void update(selected)}
           style={{
-            backgroundColor: selected ? "#7affdc" : "#3a4765",
+            backgroundColor: selected && !locked ? "#7affdc" : "#3a4765",
             borderRadius: 20,
             minHeight: 40,
             paddingHorizontal: 20,
             justifyContent: "center",
           }}
         >
-          <Text style={{ color: selected ? "#071a27" : "#cad4e6", fontWeight: "600" }}>
-            {pending === "animate"
-              ? gt`Preparing…`
-              : pending === "discard"
-                ? gt`Discarding…`
-                : busy
-                  ? gt`Saving…`
-                  : shown
-                    ? gt`Retry`
-                    : !prepared
-                      ? gt({ context: "verb, previews the selected avatar design" })`Choose`
-                      : count === 1
-                        ? gt`Apply`
-                        : gt`Apply to ${{ count }}`}
+          <Text style={{ color: selected && !locked ? "#071a27" : "#cad4e6", fontWeight: "600" }}>
+            {render
+              ? gt`Saving…`
+              : animating
+                ? gt`Animating…`
+                : pending === "animate"
+                  ? gt`Preparing…`
+                  : pending === "discard"
+                    ? gt`Discarding…`
+                    : busy
+                      ? gt`Saving…`
+                      : shown
+                        ? gt`Retry`
+                        : !prepared
+                          ? gt({ context: "verb, previews the selected avatar design" })`Choose`
+                          : count === 1
+                            ? gt`Apply`
+                            : gt`Apply to ${{ count }}`}
           </Text>
         </Pressable>
       </View>

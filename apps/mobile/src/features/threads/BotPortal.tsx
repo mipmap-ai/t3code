@@ -1,12 +1,19 @@
 import {
   animationPreview,
+  avatarCompleted,
   avatarRender,
   subscribeAvatarRenders,
 } from "@t3tools/client-runtime/avatar-distribution";
+import {
+  headshotLayout,
+  measureHeadshot,
+  subscribeHeadshots,
+} from "@t3tools/client-runtime/bot-headshot";
 import Animated from "react-native-reanimated";
-import { use, useSyncExternalStore } from "react";
+import { use, useEffect, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Image } from "expo-image";
+import type { ImageManipulatorContext, ImageRef } from "expo-image-manipulator";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
@@ -17,6 +24,7 @@ import {
   avatarCharacter,
   avatarScenery,
   generatedAvatarFile,
+  portalHeadshot,
   portalLabels,
   portalClip,
   portalStatus,
@@ -52,6 +60,59 @@ export function useAvatarImage(
   return { uri: asset.url, cacheKey: assetImageCacheKey(environmentId, resource) };
 }
 
+type AvatarImage = NonNullable<ReturnType<typeof useAvatarImage>>;
+
+// Native images expose no pixels to JS, so a thumbnail goes through a PNG to read its transparency.
+async function readSilhouette(source: AvatarImage) {
+  const [{ ImageManipulator, SaveFormat }, { File }, { decode }] = await Promise.all([
+    import("expo-image-manipulator"),
+    import("expo-file-system"),
+    import("fast-png"),
+  ]);
+  const still = await Image.loadAsync(source, { maxWidth: 128, maxHeight: 128 });
+  let edit: ImageManipulatorContext | undefined;
+  let thumbnail: ImageRef | undefined;
+  let file: InstanceType<typeof File> | undefined;
+  try {
+    edit = ImageManipulator.manipulate(still);
+    thumbnail = await edit.renderAsync();
+    file = new File((await thumbnail.saveAsync({ format: SaveFormat.PNG })).uri);
+    const { width, height, data, channels, depth } = decode(await file.bytes());
+    const half = 2 ** (depth - 1);
+    return {
+      width,
+      height,
+      opaque: (index: number) => channels === 4 && data[index * 4 + 3]! >= half,
+    };
+  } finally {
+    thumbnail?.release();
+    edit?.release();
+    still.release();
+    try {
+      if (file?.exists) file.delete();
+    } catch (error) {
+      console.warn("[bot-portal] could not remove the avatar thumbnail", error);
+    }
+  }
+}
+
+function useHeadshot(
+  environmentId: EnvironmentId,
+  bot: Pick<UltraBot, "name" | "avatarDescription" | "avatar">,
+  pose: ReturnType<typeof portalClip>,
+) {
+  const still = bot.avatar?.still;
+  const image = useAvatarImage(environmentId, still);
+  const uri = image?.uri;
+  const cacheKey = image?.cacheKey;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- decodes the still natively to find its head; the result is cached outside React.
+  useEffect(() => {
+    if (still && uri && cacheKey)
+      void measureHeadshot(still, () => readSilhouette({ uri, cacheKey }));
+  }, [still, uri, cacheKey]);
+  return useSyncExternalStore(subscribeHeadshots, () => portalHeadshot(bot, pose));
+}
+
 export function BotPortal({
   environmentId,
   bot,
@@ -78,12 +139,23 @@ export function BotPortal({
   const saving = useSyncExternalStore(subscribeAvatarRenders, () =>
     avatarRender(environmentId, bot.id),
   );
+  const completed = useSyncExternalStore(subscribeAvatarRenders, () =>
+    avatarCompleted(environmentId, bot.id),
+  );
   const animating = animationPreview(bot);
   const avatar = saving?.avatar ?? animating ?? bot.avatar;
   const assetHost = saving?.avatar ? saving.environmentId : environmentId;
   const status =
     knownStatus ?? portalStatus({ activity, request: null, offline: false, job: false });
-  const avatarLabel = saving ? gt`Saving avatar…` : animating ? gt`Animating avatar…` : null;
+  const avatarLabel = saving
+    ? gt`Saving avatar…`
+    : animating
+      ? bot.avatarDraft?.animation?.stage === "saving"
+        ? gt`Saving avatar…`
+        : gt`Animating avatar…`
+      : completed
+        ? gt`Avatar updated`
+        : null;
   const detail = portalStatusDetail(status, activity);
   const label =
     avatarLabel && (status === "idle" || status === "answering" || status === "job")
@@ -106,7 +178,10 @@ export function BotPortal({
       : pose === "work"
         ? art.workStill
         : art.idleStill;
-  const size = compact ? 48 : 82;
+  const size = compact ? 58 : 98;
+  // A design still being saved or animated is a preview, shown whole.
+  const closeUp = useHeadshot(environmentId, bot, pose);
+  const headshot = avatar === bot.avatar ? closeUp : null;
   const color = pose === "found" ? "#7affdc" : pose === "reply" ? "#ffa5df" : "#77ddff";
   const ring = statusColors[status];
   return (
@@ -177,15 +252,14 @@ export function BotPortal({
               style={{ position: "absolute", inset: 0 }}
             />
             <Image
-              source={source}
+              source={headshot === "measuring" ? null : source}
               transition={animate && (avatar || art === portalArt.capybara) ? 160 : 0}
               contentFit="contain"
               style={{
                 position: "absolute",
-                width: "90%",
-                height: "90%",
-                bottom: "2%",
-                left: "5%",
+                ...(headshot && headshot !== "measuring"
+                  ? headshotLayout(headshot)
+                  : { width: "90%", height: "90%", top: "8%", left: "5%" }),
               }}
             />
             <View

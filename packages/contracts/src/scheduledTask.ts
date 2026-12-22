@@ -435,6 +435,8 @@ export const UltraBotAvatarDraft = Schema.Struct({
   animation: Schema.optional(
     Schema.Struct({
       option: BotAvatarOption,
+      startedAt: Schema.optional(Schema.Number),
+      stage: Schema.optional(Schema.Literals(["rendering", "saving"])),
       error: Schema.optional(Schema.String.check(Schema.isMaxLength(600))),
     }),
   ),

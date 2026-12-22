@@ -1,4 +1,4 @@
-import { useSyncExternalStore, useState, useId } from "react";
+import { useEffect, useSyncExternalStore, useState, useId } from "react";
 import { useGT, useMessages } from "gt-react";
 import { XIcon } from "lucide-react";
 import { avatarAsset } from "@t3tools/client-runtime/bot-portal";
@@ -18,6 +18,7 @@ import {
   avatarPrepareSupport,
   AvatarHostOutdatedError,
   animationPreview,
+  formatAvatarElapsed,
 } from "@t3tools/client-runtime/avatar-distribution";
 import { attachmentEnvironment } from "~/state/attachments";
 import { assetEnvironment } from "~/state/assets";
@@ -168,26 +169,42 @@ export function BotAvatarPicker({
   const render = useSyncExternalStore(subscribeAvatarRenders, () =>
     avatarRender(environmentId, bot.id),
   );
-  // While the host animates, the portal shows the chosen still and its status instead.
-  if (render || animationPreview(bot)) return null;
+  const animating = animationPreview(bot);
+  const inProgress = Boolean(render || animating);
+  const [fallbackStartedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 1s elapsed timer while host animation or save is active.
+  useEffect(() => {
+    if (!inProgress) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [inProgress]);
+  const locked = busy || inProgress;
+  const elapsed = formatAvatarElapsed(draft.animation?.startedAt ?? fallbackStartedAt, now);
+  const animatingOption = draft.animation?.option ?? selected;
   const hostFailure =
     draft.animation?.error !== undefined && draft.animation.option === selected
       ? avatarFailure(new Error(draft.animation.error), m)
       : undefined;
-  const shown = failure ?? hostFailure;
-  const hint =
-    support === "outdated"
-      ? avatarFailure(new AvatarHostOutdatedError({ host: source.environment }), m).message
-      : support === "unknown"
-        ? gt`Waiting for this Bot’s host to connect.`
-        : missing
-          ? gt`A selected host disconnected. Reconnect or change the selection.`
-          : (shown?.message ??
-            (prepared
-              ? preview
-                ? gt`Previewing animation. Apply when you’re ready.`
-                : gt`Still preview. Animation is unavailable on this host.`
-              : gt`Choosing previews the animation first, which can take a few minutes. Nothing is applied until you confirm.`));
+  const shown = inProgress ? undefined : (failure ?? hostFailure);
+  const hint = render
+    ? gt`Saving avatar…`
+    : animating
+      ? draft.animation?.stage === "saving"
+        ? gt`Saving animation for option ${{ option: animatingOption ?? 1 }} (${{ elapsed }})…`
+        : gt`Animating option ${{ option: animatingOption ?? 1 }} (${{ elapsed }})…`
+      : support === "outdated"
+        ? avatarFailure(new AvatarHostOutdatedError({ host: source.environment }), m).message
+        : support === "unknown"
+          ? gt`Waiting for this Bot’s host to connect.`
+          : missing
+            ? gt`A selected host disconnected. Reconnect or change the selection.`
+            : (shown?.message ??
+              (prepared
+                ? preview
+                  ? gt`Previewing animation. Apply when you’re ready.`
+                  : gt`Still preview. Animation is unavailable on this host.`
+                : gt`Choosing previews the animation first, which can take a few minutes. Nothing is applied until you confirm.`));
   return (
     <section data-bot-avatar-picker="" aria-label={gt`Avatar options for ${{ name: bot.name }}`}>
       <header>
@@ -196,7 +213,7 @@ export function BotAvatarPicker({
           type="button"
           aria-label={gt`Discard avatar options`}
           onClick={() => void update()}
-          disabled={busy}
+          disabled={busy || Boolean(render)}
         >
           <XIcon aria-hidden />
         </button>
@@ -212,7 +229,7 @@ export function BotAvatarPicker({
             option={index + 1}
             background={background}
             selected={selected === index + 1}
-            disabled={busy}
+            disabled={locked}
             onChoose={(value) => {
               setSelected(value);
               setFailed(undefined);
@@ -255,30 +272,43 @@ export function BotAvatarPicker({
         </aside>
       )}
       <footer>
-        <span role="status">{hint}</span>
-        {support === "supported" && shown?.canUseStill && selected && count > 0 && !missing && (
-          <button type="button" onClick={() => void update(selected, true)}>{gt`Use still`}</button>
-        )}
+        <span role="status" data-error={shown ? "" : undefined}>
+          {hint}
+        </span>
+        {support === "supported" &&
+          !inProgress &&
+          shown?.canUseStill &&
+          selected &&
+          count > 0 &&
+          !missing && (
+            <button type="button" onClick={() => void update(selected, true)}>
+              {gt`Use still`}
+            </button>
+          )}
         <button
           type="button"
           disabled={
-            !selected || busy || support !== "supported" || (!!prepared && (!count || missing))
+            !selected || locked || support !== "supported" || (!!prepared && (!count || missing))
           }
           onClick={() => void update(selected)}
         >
-          {pending === "animate"
-            ? gt`Preparing…`
-            : pending === "discard"
-              ? gt`Discarding…`
-              : busy
-                ? gt`Saving…`
-                : shown
-                  ? gt`Retry`
-                  : !prepared
-                    ? gt({ context: "verb, previews the selected avatar design" })`Choose`
-                    : count === 1
-                      ? gt`Apply`
-                      : gt`Apply to ${{ count }}`}
+          {render
+            ? gt`Saving…`
+            : animating
+              ? gt`Animating…`
+              : pending === "animate"
+                ? gt`Preparing…`
+                : pending === "discard"
+                  ? gt`Discarding…`
+                  : busy
+                    ? gt`Saving…`
+                    : shown
+                      ? gt`Retry`
+                      : !prepared
+                        ? gt({ context: "verb, previews the selected avatar design" })`Choose`
+                        : count === 1
+                          ? gt`Apply`
+                          : gt`Apply to ${{ count }}`}
         </button>
       </footer>
     </section>
