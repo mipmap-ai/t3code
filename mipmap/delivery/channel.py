@@ -35,6 +35,7 @@ from .identity import (
     verify_app_identity,
 )
 from .integrity import compute_bundle_manifest, sha256_file, verify_staged_artifact_integrity
+from .migration_safety import release_metadata as migration_release_metadata
 from .paths import assert_isolated_shadow_root, assert_no_symlink_escape, resolve_contained_path
 
 
@@ -472,6 +473,8 @@ def stage_and_promote(
                 "signedPublicRelease": False,
                 "stagedAt": _utc_now_iso(),
                 "previousReleaseId": previous_release_id,
+                # Read from the verified clean tree, so it describes exactly this bundle's schema.
+                **migration_release_metadata(tree.repo_root),
             }
             _write_json_atomic(tmp_release / "release.json", release_record)
             os.replace(tmp_release, final_release_dir)
@@ -631,6 +634,9 @@ def verify_channel(
         "repoHead": record["repoHead"],
         "featuresDigest": record["featuresDigest"],
         "evidenceSummaryPassed": summary.get("passed"),
+        # ultra-host auto-promotes only "additive" releases; records from before this field read as None.
+        "migrationSafety": record.get("migrationSafety"),
+        "additiveFromMigration": record.get("additiveFromMigration"),
     }
 
 
