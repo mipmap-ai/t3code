@@ -143,7 +143,7 @@ export type BotFindResult = typeof BotFindResult.Type;
 const BotDetailsSchema = Schema.Struct({
   ...BotSummarySchema.fields,
   instructions: TrimmedNonEmptyString,
-  avatarDescription: Schema.optional(Schema.String.check(Schema.isMaxLength(512))),
+  avatarDescription: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(512)))),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,

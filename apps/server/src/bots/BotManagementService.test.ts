@@ -73,7 +73,7 @@ import {
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import type { BotFindResult, BotManageResult } from "./BotSchemas.ts";
+import { type BotFindResult, BotManageResult } from "./BotSchemas.ts";
 import { computeBotJobFingerprint } from "./BotSearchProfiles.ts";
 
 const ENV_LOCAL = EnvironmentId.make("env-local");
@@ -4248,5 +4248,42 @@ it.effect(
         }).pipe(Effect.provide(localCtx));
       }),
     );
+  },
+);
+
+const decodeBotManageResult = Schema.decodeUnknownEffect(BotManageResult);
+
+it.effect(
+  "inspect omits unset avatarDescription and BotManageResult decodes legacy null avatarDescription from linked peers",
+  () => {
+    const { fullLayer, callTool } = createHarness();
+    return Effect.gen(function* () {
+      const scope = makeThreadScope(USER_THREAD_ID);
+      const created = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "create",
+        name: "No Avatar Bot",
+        instructions: "Check things quietly.",
+        clientRequestId: "no-avatar-bot-1",
+      });
+      expect(created.ok).toBe(true);
+      if (!created.ok || !created.value.botId) return;
+
+      const inspected = yield* callTool<BotManageResult>(scope, "t3_bots_manage", {
+        action: "inspect",
+        botId: created.value.botId,
+      });
+      expect(inspected.ok).toBe(true);
+      if (!inspected.ok || !inspected.value.bot) return;
+
+      expect("avatarDescription" in inspected.value.bot).toBe(false);
+      const wireLegacyPayload: unknown = JSON.parse(
+        JSON.stringify({
+          ...inspected.value,
+          bot: { ...inspected.value.bot, avatarDescription: null },
+        }),
+      );
+      const decoded = yield* decodeBotManageResult(wireLegacyPayload);
+      expect(decoded.bot?.avatarDescription).toBeNull();
+    }).pipe(Effect.provide(fullLayer));
   },
 );

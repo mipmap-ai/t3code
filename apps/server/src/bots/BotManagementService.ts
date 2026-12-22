@@ -1022,7 +1022,7 @@ const make = Effect.gen(function* () {
       triggerCount: botTriggers.length,
       triggers: botTriggers.map(toTriggerInspect),
       instructions: bot.instructions,
-      avatarDescription: bot.avatarDescription,
+      ...(bot.avatarDescription === undefined ? {} : { avatarDescription: bot.avatarDescription }),
       modelSelection: bot.modelSelection,
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,
