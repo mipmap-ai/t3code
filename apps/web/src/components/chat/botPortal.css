@@ -1,5 +1,5 @@
 [data-bot-portal] {
-  --lens: 94px;
+  --lens: 113px;
   --edge: #77ddff;
   --status: var(--edge);
   --ring: 3px;
@@ -91,7 +91,7 @@
   top: calc(16px + var(--lens) / 2);
   transform: translateY(-50%);
   width: min(100%, 600px);
-  height: 120px;
+  height: 144px;
   z-index: -1;
 }
 [data-bot-portal][data-pose="idle"] [data-bot-rays] {
@@ -204,13 +204,13 @@
 }
 @media (max-height: 550px) {
   [data-bot-portal] {
-    --lens: 48px;
+    --lens: 58px;
     --ring: 2px;
     padding-top: 7px;
   }
   [data-bot-rays] {
-    height: 65px;
-    top: 32px;
+    height: 78px;
+    top: calc(7px + var(--lens) / 2);
   }
   [data-bot-portal] button {
     gap: 3px;

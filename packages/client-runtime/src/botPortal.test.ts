@@ -8,11 +8,13 @@ import {
   avatarCharacter,
   generatedAvatarFile,
   threadAvatarDraft,
+  portalHeadshot,
   portalHostOffline,
   portalRunIsJob,
   portalStatus,
   portalStatusDetail,
 } from "./botPortal.ts";
+import { headshotLayout, measureHeadshot, silhouetteHeadshot } from "./botHeadshot.ts";
 describe("Bot performances", () => {
   const runId = RunId.make("current");
   const search = { type: "web_search", status: "running", runId } as const;
@@ -71,6 +73,63 @@ describe("Generated avatars", () => {
     expect(threadAvatarDraft(entries, "t1")).toBe(entries[0]);
     expect(threadAvatarDraft(entries, "t2")).toBeUndefined();
     expect(threadAvatarDraft(entries, undefined)).toBeUndefined();
+  });
+});
+describe("Idle headshots", () => {
+  /** Solid ellipses on a transparent 128px tile, each as center x, center y, radius x, radius y. */
+  const drawn = (...shapes: ReadonlyArray<readonly [number, number, number, number]>) => ({
+    width: 128,
+    height: 128,
+    opaque: (index: number) => {
+      const x = index % 128;
+      const y = Math.floor(index / 128);
+      return shapes.some(([cx, cy, rx, ry]) => ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1);
+    },
+  });
+  const covers = (shot: { x: number; y: number; size: number }, x: number, y: number) =>
+    Math.hypot(shot.x - x / 128, shot.y - y / 128) < shot.size / 4;
+
+  it("closes in only while the Bot is idle or waiting and shows its body for every action", () => {
+    const fox = { name: "Scout" };
+    expect(portalHeadshot(fox, portalClip("idle"))).toMatchObject({ x: 0.5 });
+    expect(portalHeadshot(fox, portalClip("waiting"))).toMatchObject({ x: 0.5 });
+    for (const activity of ["starting", "thinking", "command", "found", "reply"] as const)
+      expect(portalHeadshot(fox, portalClip(activity))).toBeNull();
+  });
+  it("finds a head at the far end of a long body, not the middle of the tile", () => {
+    const shot = silhouetteHeadshot(drawn([28, 50, 18, 18], [72, 66, 48, 16], [114, 40, 4, 26]));
+    expect(covers(shot, 28, 50)).toBe(true);
+    expect(shot.x + shot.size / 2).toBeLessThan(0.7);
+  });
+  it("centers between two ears and ignores a thin raised prop", () => {
+    const ears = [
+      [46, 26, 12, 12],
+      [82, 26, 12, 12],
+    ] as const;
+    const shot = silhouetteHeadshot(
+      drawn(...ears, [64, 48, 28, 26], [64, 96, 30, 28], [108, 30, 3, 30]),
+    );
+    expect(covers(shot, 64, 48)).toBe(true);
+  });
+  it("ignores a thick prop far to the left that starts just below a head on the right", () => {
+    const shot = silhouetteHeadshot(drawn([92, 44, 24, 24], [84, 96, 30, 28], [20, 39, 16, 16]));
+    expect(covers(shot, 92, 44)).toBe(true);
+  });
+  it("holds a generated avatar back until measured, then keeps the frame when a read fails", async () => {
+    const avatar = { description: "A moth", still: "moth-still", clips: {} };
+    const bot = { name: "Moth", avatar };
+    expect(portalHeadshot(bot, "idle")).toBe("measuring");
+    expect(portalHeadshot(bot, "work")).toBeNull();
+    await measureHeadshot("moth-still", () => Promise.reject(new Error("offline")));
+    expect(portalHeadshot(bot, "idle")).toMatchObject({ x: 0.5 });
+  });
+  it("scales the art so the head's circle fills the lens", () => {
+    expect(headshotLayout({ x: 0.25, y: 0.5, size: 0.5 })).toEqual({
+      width: "200%",
+      height: "200%",
+      left: "0%",
+      top: "-50%",
+    });
   });
 });
 describe("Bot portal status", () => {

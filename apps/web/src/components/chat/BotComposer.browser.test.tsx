@@ -22,6 +22,7 @@ import {
   BotPicker,
   type useBotComposer,
 } from "./BotComposer";
+import { BotPortal } from "./BotPortal";
 import { ComposerCommandMenu, type ComposerCommandItem } from "./ComposerCommandMenu";
 
 type BotComposerValue = ReturnType<typeof useBotComposer>;
@@ -226,6 +227,30 @@ const groupNames = () =>
   [...document.querySelectorAll<HTMLElement>("[data-bot-group]")].map(
     (row) => row.dataset.botGroup,
   );
+
+describe("BotPortal", () => {
+  it("fills the lens with the head when idle and shows the whole body only during an action", async () => {
+    const portal = (activity: "idle" | "command") => (
+      <BotPortal
+        environmentId={ENV_ID}
+        bot={CHOICE.bot}
+        activity={activity}
+        status={activity === "idle" ? "idle" : "job"}
+      />
+    );
+    await using screen = await render(portal("idle"));
+    const scale = () => {
+      const lens = screen.container.querySelector<HTMLElement>("[data-bot-lens]")!;
+      const actor = lens.querySelector<HTMLElement>("img + img")!;
+      return actor.offsetWidth / lens.offsetWidth;
+    };
+    expect(scale()).toBeGreaterThan(1.2);
+    await screen.rerender(portal("command"));
+    expect(scale()).toBeLessThan(1);
+    await screen.rerender(portal("idle"));
+    expect(scale()).toBeGreaterThan(1.2);
+  });
+});
 
 describe("BotPicker", () => {
   it("lists this machine's Bot before a same-name remote one, marks the remote host and shows avatars", async () => {

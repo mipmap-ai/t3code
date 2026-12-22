@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./bot-portal": "./src/botPortal.ts",
+    "./bot-headshot": "./src/botHeadshot.ts",
     "./avatar-distribution": "./src/avatarDistribution.ts",
     "./bot-art/*": "./assets/bot-portal/*",
     "./read-aloud": "./src/readAloud.ts",
