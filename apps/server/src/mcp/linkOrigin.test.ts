@@ -432,6 +432,34 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
     }),
   );
 
+  it.effect("an agent tags a thread, sees the tag when it lists and reads, and removes it", () =>
+    Effect.gen(function* () {
+      const threadId = yield* launch(trusted, "Tag me");
+      const organize = (args: Record<string, unknown>) =>
+        call(trusted, "t3_thread_organize", { threadId, ...args });
+      const seenTags = Effect.gen(function* () {
+        const list = yield* call(trusted, "t3_thread_list", { projectId });
+        const read = yield* call(trusted, "t3_thread_read", { threadId });
+        const { threads } = list.structuredContent as {
+          threads: ReadonlyArray<{ threadId: ThreadId; tags?: ReadonlyArray<string> }>;
+        };
+        const { thread } = read.structuredContent as {
+          thread: { title: string; tags?: ReadonlyArray<string> };
+        };
+        assert.equal(thread.title, "Tag me");
+        return [threads.find((entry) => entry.threadId === threadId)?.tags, thread.tags];
+      });
+
+      assert.equal(failureCode(yield* organize({ action: "tag" })), "invalid_request");
+      assert.deepEqual(yield* seenTags, [undefined, undefined]);
+      assert.equal((yield* organize({ action: "tag", tag: "Release" })).isError, false);
+      assert.equal((yield* organize({ action: "tag", tag: "release" })).isError, false);
+      assert.deepEqual(yield* seenTags, [["Release"], ["Release"]]);
+      assert.equal((yield* organize({ action: "untag", tag: "RELEASE" })).isError, false);
+      assert.deepEqual(yield* seenTags, [undefined, undefined]);
+    }),
+  );
+
   it.effect("thread groups reach agents only while the Labs setting is on", () =>
     Effect.gen(function* () {
       const projections = yield* ProjectionStore.ProjectionStoreV2;

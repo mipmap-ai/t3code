@@ -521,6 +521,21 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           }
           command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
           break;
+        case "tag":
+        case "untag":
+          if (input.tag === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `${input.action} requires tag.`,
+            });
+          }
+          command = {
+            ...common,
+            type: "thread.tag.set",
+            tag: input.tag,
+            tagged: input.action === "tag",
+          };
+          break;
         case "unsnooze":
         case "unsettle":
           command = { ...common, type: `thread.${input.action}`, reason: "user" };
