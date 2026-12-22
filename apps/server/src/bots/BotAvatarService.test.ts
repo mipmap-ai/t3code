@@ -556,11 +556,17 @@ it.effect(
       } as const;
       // The request returns at once; a client that leaves or reloads finds the render on the draft.
       const started = yield* avatars.change("moth", prepare);
-      expect(started.avatarDraft?.animation).toEqual({ option: 2 });
+      expect(started.avatarDraft?.animation).toEqual({
+        option: 2,
+        stage: "rendering",
+        startedAt: expect.any(Number),
+      });
       expect(started.avatarDraft?.prepared).toBeUndefined();
       // A reconnecting client pressing again, another option or the agent cannot start a second render.
       expect((yield* avatars.change("moth", prepare)).avatarDraft?.animation).toEqual({
         option: 2,
+        stage: "rendering",
+        startedAt: expect.any(Number),
       });
       const other = yield* Effect.flip(
         avatars.change("moth", {

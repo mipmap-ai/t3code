@@ -138,7 +138,12 @@ const renders = new Map<
     saving: boolean;
   }
 >();
+const completed = new Map<string, ReturnType<typeof setTimeout>>();
+const AVATAR_COMPLETED_MS = 6_000;
 const listeners = new Set<() => void>();
+const notify = () => {
+  for (const listener of listeners) listener();
+};
 export function subscribeAvatarRenders(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -149,6 +154,29 @@ const renderKey = (environmentId: EnvironmentId | null, id: string) =>
   JSON.stringify([environmentId, id]);
 export function avatarRender(environmentId: EnvironmentId | null, id: string) {
   return renders.get(renderKey(environmentId, id));
+}
+export function avatarCompleted(environmentId: EnvironmentId | null, id: string) {
+  return completed.has(renderKey(environmentId, id));
+}
+function markAvatarCompleted(keys: Iterable<string>) {
+  for (const key of keys) {
+    const existing = completed.get(key);
+    if (existing) clearTimeout(existing);
+    completed.set(
+      key,
+      // oxlint-disable-next-line effecttsgo/global-timers -- plain UI store outside Effect runtime.
+      setTimeout(() => {
+        completed.delete(key);
+        notify();
+      }, AVATAR_COMPLETED_MS),
+    );
+  }
+}
+export function formatAvatarElapsed(startedAt: number | undefined, now: number): string {
+  const seconds = Math.max(0, Math.floor((now - (startedAt ?? now)) / 1000));
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
 /** The chosen still, shown in the portal while its host animates it. */
@@ -254,6 +282,7 @@ export async function applyAvatar(
     for (const listener of listeners) listener();
     if (stillOnly && !remote.length && !delivered.length && !prepared) {
       await send({ action: "apply", option, stillOnly, expectedOptionId });
+      markAvatarCompleted(keys);
       return;
     }
     const preparedAvatar =
@@ -298,9 +327,10 @@ export async function applyAvatar(
       throw new Error(
         `${saved.length || local ? "Saved on " + list([...(local ? [source.environment] : []), ...saved]) + ". " : ""}Could not update ${list(failed)}. Retry sends the same animation only there.`,
       );
+    markAvatarCompleted(keys);
   } finally {
     for (const key of keys) renders.delete(key);
-    for (const listener of listeners) listener();
+    notify();
   }
 }
 

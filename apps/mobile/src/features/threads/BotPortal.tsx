@@ -1,5 +1,6 @@
 import {
   animationPreview,
+  avatarCompleted,
   avatarRender,
   subscribeAvatarRenders,
 } from "@t3tools/client-runtime/avatar-distribution";
@@ -78,12 +79,23 @@ export function BotPortal({
   const saving = useSyncExternalStore(subscribeAvatarRenders, () =>
     avatarRender(environmentId, bot.id),
   );
+  const completed = useSyncExternalStore(subscribeAvatarRenders, () =>
+    avatarCompleted(environmentId, bot.id),
+  );
   const animating = animationPreview(bot);
   const avatar = saving?.avatar ?? animating ?? bot.avatar;
   const assetHost = saving?.avatar ? saving.environmentId : environmentId;
   const status =
     knownStatus ?? portalStatus({ activity, request: null, offline: false, job: false });
-  const avatarLabel = saving ? gt`Saving avatar…` : animating ? gt`Animating avatar…` : null;
+  const avatarLabel = saving
+    ? gt`Saving avatar…`
+    : animating
+      ? bot.avatarDraft?.animation?.stage === "saving"
+        ? gt`Saving avatar…`
+        : gt`Animating avatar…`
+      : completed
+        ? gt`Avatar updated`
+        : null;
   const detail = portalStatusDetail(status, activity);
   const label =
     avatarLabel && (status === "idle" || status === "answering" || status === "job")
