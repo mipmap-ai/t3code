@@ -477,6 +477,28 @@ interface CallerProvenance {
   readonly callingBot: UltraBot | undefined;
 }
 
+/** Both the Bot's definition and its live thread must hold full authority, so narrowing either revokes it. */
+const hasFullBotManagementAuthority = ({
+  caller,
+  callingBot,
+  isSubagent,
+}: CallerProvenance): boolean =>
+  callingBot !== undefined &&
+  callingBot.scheduling === "all" &&
+  callingBot.runtimeMode === "full-access" &&
+  callingBot.interactionMode === "default" &&
+  caller.limits.runtimeMode === "full-access" &&
+  caller.limits.interactionMode === "default" &&
+  !isSubagent &&
+  caller.scope.client?.access !== "read-only" &&
+  fencingLinkOrigin(caller) === undefined;
+
+const isRestrictedBot = (provenance: CallerProvenance): boolean =>
+  provenance.callingBot !== undefined && !hasFullBotManagementAuthority(provenance);
+
+const BOT_MANAGEMENT_REQUIREMENT =
+  "A Bot needs scheduling:'all' and full-access/default modes, on both the Bot and its thread, to do this.";
+
 interface ActiveUserNavigationCaller {
   readonly threadId: ThreadId;
   readonly runId: RunId;
@@ -622,25 +644,24 @@ const make = Effect.gen(function* () {
     return { caller, isSubagent, callingBot };
   });
 
-  const assertCanMutateBots = (provenance: CallerProvenance, operation: string) => {
+  const assertCanMutateBots = Effect.fn("BotManagementService.assertCanMutateBots")(function* (
+    provenance: CallerProvenance,
+    operation: string,
+  ) {
     if (provenance.isSubagent) {
-      return Effect.fail(
-        fail(
-          "capability_denied",
-          `Subagents and delegated children cannot ${operation}. Ask the parent thread or user to do this directly.`,
-        ),
+      return yield* fail(
+        "capability_denied",
+        `Subagents and delegated children cannot ${operation}. Ask the parent thread or user to do this directly.`,
       );
     }
-    if (provenance.callingBot !== undefined) {
-      return Effect.fail(
-        fail(
-          "capability_denied",
-          `Autonomous Bots cannot ${operation}. Only a user thread or authorized client can change or invoke Bots.`,
-        ),
+    yield* assertNotLinked(provenance.caller, operation);
+    if (isRestrictedBot(provenance)) {
+      return yield* fail(
+        "capability_denied",
+        `This Bot cannot ${operation}. ${BOT_MANAGEMENT_REQUIREMENT}`,
       );
     }
-    return assertNotLinked(provenance.caller, operation);
-  };
+  });
 
   const canManageBot = (
     provenance: CallerProvenance,
@@ -648,7 +669,7 @@ const make = Effect.gen(function* () {
     triggers: ReadonlyArray<ScheduledTask>,
   ): boolean => {
     if (provenance.caller.scope.client?.access === "read-only") return false;
-    if (provenance.isSubagent || provenance.callingBot !== undefined) return false;
+    if (provenance.isSubagent || isRestrictedBot(provenance)) return false;
     if (fencingLinkOrigin(provenance.caller) !== undefined) return false;
     if (
       bot.scheduling === "all" &&
@@ -876,7 +897,7 @@ const make = Effect.gen(function* () {
       Option.isNone(peerForwarding) ||
       scope.linkedEnvironments === false ||
       scope.client?.linked === true ||
-      provenance.callingBot !== undefined ||
+      isRestrictedBot(provenance) ||
       provenance.isSubagent ||
       fencingLinkOrigin(provenance.caller) !== undefined
     ) {
@@ -1422,12 +1443,6 @@ const make = Effect.gen(function* () {
     "BotManagementService.preflightRemote",
   )(function* (scope, kind, input) {
     const provenance = yield* resolveProvenance(scope);
-    if (provenance.callingBot !== undefined) {
-      return yield* fail(
-        "capability_denied",
-        `Autonomous Bots cannot ${kind === "find" ? "search" : "manage"} Bots on linked environments.`,
-      );
-    }
     if (provenance.isSubagent) {
       return yield* fail(
         "capability_denied",
@@ -1438,6 +1453,12 @@ const make = Effect.gen(function* () {
       provenance.caller,
       kind === "find" ? "search Bots on linked environments" : "manage Bots on linked environments",
     );
+    if (isRestrictedBot(provenance)) {
+      return yield* fail(
+        "capability_denied",
+        `This Bot cannot ${kind === "find" ? "search" : "manage"} Bots on linked environments. ${BOT_MANAGEMENT_REQUIREMENT}`,
+      );
+    }
     if (kind === "manage" && input?.action === "open_settings") {
       if (!input.botId) {
         return yield* fail(
@@ -2500,6 +2521,9 @@ const make = Effect.gen(function* () {
     const bot = (listed.bots ?? []).find((candidate) => candidate.id === input.botId);
     if (bot === undefined || !bot.enabled || bot.mcpTool?.enabled !== true) {
       return yield* fail("invalid_request", "This Bot is no longer available as a tool.");
+    }
+    if (provenance.callingBot?.id === bot.id) {
+      return yield* fail("capability_denied", "A Bot cannot invoke itself as a tool.");
     }
     yield* assertBotWithinCallerLimits(
       provenance,
