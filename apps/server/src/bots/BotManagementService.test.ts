@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import {
   AuthSessionId,
   BOT_SETTINGS_REQUESTS_CAPABILITY,
+  botMcpToolCatalog,
   CLIENT_CAPABILITIES_QUERY_PARAM,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -73,6 +74,7 @@ import {
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotManagementService from "./BotManagementService.ts";
 import { type BotFindResult, BotManageResult } from "./BotSchemas.ts";
 import { computeBotJobFingerprint } from "./BotSearchProfiles.ts";
 
@@ -1139,7 +1141,7 @@ it.effect(
         })).ok,
       ).toBe(false);
 
-      // 6. All-scheduling Bot still CANNOT mutate or invoke Bots!
+      // 6. All-scheduling Bot below full-access still CANNOT mutate or invoke Bots.
       expect(
         (yield* callTool<BotManageResult>(allBotScope, "t3_bots_manage", {
           action: "create",
@@ -1284,7 +1286,7 @@ it.effect(
       yield* schedules.botCommand({
         type: "save",
         create: true,
-        bot: makeBot("bot-all", "All Bot", { scheduling: "all" }),
+        bot: makeBot("bot-all", "All Bot", { runtimeMode: "auto", scheduling: "all" }),
       });
 
       const now = DateTime.formatIso(yield* DateTime.now);
@@ -4285,5 +4287,247 @@ it.effect(
       const decoded = yield* decodeBotManageResult(wireLegacyPayload);
       expect(decoded.bot?.avatarDescription).toBeNull();
     }).pipe(Effect.provide(fullLayer));
+  },
+);
+
+it.effect(
+  "lets only a full-access Bot with scheduling:'all' manage Bots, locally and on linked environments",
+  () => {
+    const peerCalls: Array<string> = [];
+    const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+      links: () =>
+        Effect.succeed({
+          environmentId: ENV_LOCAL,
+          links: [
+            {
+              environmentId: ENV_REMOTE,
+              label: "Studio Mac",
+              status: "reachable" as const,
+              access: "full-access" as const,
+              expiresAt: "2027-01-01T00:00:00.000Z",
+              lastError: null,
+            },
+          ],
+          notListed: "",
+        }),
+      call: (_scope, tool, environmentId) => {
+        peerCalls.push(tool.name);
+        return Effect.succeed(
+          (tool.name === "t3_bots_find"
+            ? {
+                source: "catalog",
+                matches: [],
+                totalMatches: 0,
+                totalEvaluated: 0,
+                truncated: false,
+              }
+            : {
+                environmentId,
+                environmentLabel: "Studio Mac",
+                botId: "remote-bot-1",
+                deleted: true,
+              }) as never,
+        );
+      },
+      readThread: () => Effect.die("unused"),
+      interruptThread: () => Effect.die("unused"),
+      waitForThread: () => Effect.die("unused"),
+    };
+
+    const all = { scheduling: "all" } as const;
+    const requirement = "A Bot needs scheduling:'all' and full-access/default modes";
+    const deniedBots: ReadonlyArray<{
+      readonly id: string;
+      readonly bot: Partial<UltraBot>;
+      readonly thread?: Partial<OrchestrationV2ThreadShell>;
+      readonly reason: string;
+    }> = [
+      {
+        id: "bot-edits",
+        bot: { ...all, runtimeMode: "auto-accept-edits" },
+        reason: requirement,
+      },
+      { id: "bot-plan", bot: { ...all, interactionMode: "plan" }, reason: requirement },
+      {
+        id: "thread-edits",
+        bot: all,
+        thread: { runtimeMode: "auto-accept-edits" },
+        reason: requirement,
+      },
+      { id: "thread-plan", bot: all, thread: { interactionMode: "plan" }, reason: requirement },
+      { id: "bot-self-only", bot: { scheduling: "self" }, reason: requirement },
+      {
+        id: "thread-fenced",
+        bot: all,
+        thread: {
+          linkOrigin: { sessionId: "peer-session-1", label: "Remote Laptop", access: "auto" },
+        },
+        reason: "started from Remote Laptop through a linked environment",
+      },
+    ];
+    const deniedThreadId = (id: string) => ThreadId.make(`thread:${id}`);
+    const childThreadId = ThreadId.make("thread:privileged-child");
+
+    const { fullLayer, callTool } = createHarness({
+      peerForwarding,
+      extraThreads: [
+        ...deniedBots.map(({ id, thread }) => makeThreadShell(deniedThreadId(id), thread)),
+        makeThreadShell(childThreadId, {
+          lineage: {
+            rootThreadId: BOT_ALL_THREAD_ID,
+            parentThreadId: BOT_ALL_THREAD_ID,
+            relationshipToParent: "subagent",
+          },
+        }),
+      ],
+    });
+
+    return Effect.gen(function* () {
+      const schedules = yield* ScheduledTaskService.ScheduledTaskService;
+      const management = yield* BotManagementService.BotManagementService;
+      const sql = yield* SqlClient.SqlClient;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const seedBot = (bot: UltraBot) => schedules.botCommand({ type: "save", create: true, bot });
+      const seedRun = (botId: string, threadId: ThreadId) =>
+        sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,trigger_name,task_id,requested_at,mode,limit_minutes)
+          VALUES(${MessageId.make(`msg:${botId}`)},${botId},${threadId},${RunId.make(`run:${botId}`)},'',NULL,NULL,${now},'new_thread',NULL)`;
+
+      // The lowest modes, so a refusal below comes from the caller's authority and not its limits.
+      yield* seedBot(
+        makeBot("bot-target", "Target Bot", {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          mcpTool: { enabled: true },
+        }),
+      );
+      yield* seedBot(makeBot("bot-manager", "Manager Bot", { ...all, mcpTool: { enabled: true } }));
+      yield* seedRun("bot-manager", BOT_ALL_THREAD_ID);
+      for (const { id, bot } of deniedBots) {
+        yield* seedBot(makeBot(id, id, bot));
+        yield* seedRun(id, deniedThreadId(id));
+      }
+
+      const manage = (threadId: ThreadId, args: Record<string, unknown>) =>
+        callTool<BotManageResult>(makeThreadScope(threadId), "t3_bots_manage", args);
+      const invoke = Effect.fn(function* (threadId: ThreadId, targetBotId = "bot-target") {
+        const listed = yield* schedules.list();
+        const entry = botMcpToolCatalog(listed.bots ?? []).find(
+          (candidate) => candidate.bot.id === targetBotId,
+        );
+        return yield* management.invokeExposed(
+          {
+            ...makeThreadScope(threadId),
+            thread: {
+              threadId,
+              providerSessionId: `session:${threadId}`,
+              providerInstanceId: PROVIDER_ID,
+            },
+          },
+          { botId: targetBotId, toolName: entry?.toolName ?? "", task: "Check in" },
+        );
+      });
+      const mutations = [
+        { action: "create", name: "Spawned", instructions: "Help out" },
+        { action: "update", botId: "bot-target", name: "Renamed" },
+        { action: "set_enabled", botId: "bot-target", enabled: false },
+        { action: "run", botId: "bot-target" },
+        { action: "delete", botId: "bot-target" },
+        { action: "delete", environmentId: ENV_REMOTE, botId: "remote-bot-1" },
+      ];
+
+      for (const { id, reason } of deniedBots) {
+        const threadId = deniedThreadId(id);
+        for (const args of mutations) {
+          const denied = yield* manage(threadId, args);
+          expect(denied, `${id} ${args.action}`).toMatchObject({
+            ok: false,
+            error: { code: "capability_denied", message: expect.stringContaining(reason) },
+          });
+        }
+        expect(yield* Effect.flip(invoke(threadId)), id).toMatchObject({
+          code: "capability_denied",
+        });
+        const remoteFind = yield* callTool<BotFindResult>(
+          makeThreadScope(threadId),
+          "t3_bots_find",
+          { environmentId: ENV_REMOTE },
+        );
+        expect(remoteFind, id).toMatchObject({
+          ok: false,
+          error: { code: "capability_denied" },
+        });
+        expect(
+          (yield* callTool<BotFindResult>(makeThreadScope(threadId), "t3_bots_find", {})).ok,
+          id,
+        ).toBe(true);
+        const inspectable = id === "bot-self-only" ? id : "bot-target";
+        expect(
+          yield* manage(threadId, { action: "inspect", botId: inspectable }),
+          id,
+        ).toMatchObject({ ok: true, value: { bot: { canManage: false } } });
+      }
+      for (const args of mutations) {
+        expect(yield* manage(childThreadId, args), `child ${args.action}`).toMatchObject({
+          ok: false,
+          error: { code: "capability_denied", message: expect.stringContaining("Subagents") },
+        });
+      }
+      expect(peerCalls).toEqual([]);
+
+      const allowed = (args: Record<string, unknown>) => manage(BOT_ALL_THREAD_ID, args);
+      expect(
+        yield* allowed({
+          action: "create",
+          name: "Helper",
+          instructions: "Help out",
+          runtimeMode: "full-access",
+          scheduling: "all",
+        }),
+      ).toMatchObject({ ok: true, value: { bot: { name: "Helper", canManage: true } } });
+      expect(
+        yield* allowed({ action: "update", botId: "bot-target", name: "Renamed" }),
+      ).toMatchObject({ ok: true, value: { bot: { name: "Renamed", canManage: true } } });
+      for (const enabled of [false, true]) {
+        expect(
+          yield* allowed({ action: "set_enabled", botId: "bot-target", enabled }),
+        ).toMatchObject({ ok: true, value: { bot: { enabled } } });
+      }
+      expect((yield* allowed({ action: "run", botId: "bot-target" })).ok).toBe(true);
+      expect(yield* invoke(BOT_ALL_THREAD_ID)).toMatchObject({
+        status: "running",
+        botId: "bot-target",
+      });
+      expect(yield* Effect.flip(invoke(BOT_ALL_THREAD_ID, "bot-manager"))).toMatchObject({
+        code: "capability_denied",
+      });
+      expect(yield* allowed({ action: "delete", botId: "bot-target" })).toMatchObject({
+        ok: true,
+        value: { deleted: true },
+      });
+
+      // Managing Bots does not extend to steering the user's screen.
+      for (const environmentId of [ENV_LOCAL, ENV_REMOTE]) {
+        expect(
+          yield* allowed({ action: "open_settings", environmentId, botId: "bot-manager" }),
+        ).toMatchObject({ ok: false, error: { code: "capability_denied" } });
+      }
+      expect(peerCalls).toEqual([]);
+
+      const managerScope = makeThreadScope(BOT_ALL_THREAD_ID);
+      expect((yield* callTool<BotFindResult>(managerScope, "t3_bots_find", {})).ok).toBe(true);
+      expect(
+        (yield* callTool<BotFindResult>(managerScope, "t3_bots_find", {
+          environmentId: ENV_REMOTE,
+        })).ok,
+      ).toBe(true);
+      expect(
+        (yield* allowed({
+          action: "delete",
+          environmentId: ENV_REMOTE,
+          botId: "remote-bot-1",
+        })).ok,
+      ).toBe(true);
+      expect(peerCalls).toEqual(["t3_bots_find", "t3_bots_find", "t3_bots_manage"]);
+    }).pipe(Effect.provide(BotManagementService.layer.pipe(Layer.provideMerge(fullLayer))));
   },
 );
