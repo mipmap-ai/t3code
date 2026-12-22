@@ -5,15 +5,22 @@ import {
   runAvatarUndo,
   subscribeAvatarRenders,
 } from "@t3tools/client-runtime/avatar-distribution";
+import {
+  type Headshot,
+  headshotLayout,
+  measureHeadshot,
+  subscribeHeadshots,
+} from "@t3tools/client-runtime/bot-headshot";
 import type { BotChoice } from "@t3tools/client-runtime/bot-editor";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useSyncExternalStore, useState } from "react";
+import { type CSSProperties, useEffect, useSyncExternalStore, useState } from "react";
 import { useMessages, useGT } from "gt-react";
 import {
   avatarAsset,
   avatarCharacter,
   avatarScenery,
   generatedAvatarFile,
+  portalHeadshot,
   portalLabels,
   portalClip,
   portalStatusDetail,
@@ -37,22 +44,72 @@ function visible() {
   return !document.hidden;
 }
 
-function PortalActor({ src, blend }: { src: string; blend: boolean }) {
-  const [current, setCurrent] = useState(src);
-  const [previous, setPrevious] = useState<string | null>(null);
-  if (src !== current) {
-    setPrevious(blend ? current : null);
-    setCurrent(src);
+async function readSilhouette(url: string) {
+  const image = await createImageBitmap(await (await fetch(url)).blob());
+  try {
+    const scale = Math.min(1, 128 / Math.max(image.width, image.height));
+    const width = Math.max(1, Math.round(image.width * scale));
+    const height = Math.max(1, Math.round(image.height * scale));
+    const context = new OffscreenCanvas(width, height).getContext("2d")!;
+    context.drawImage(image, 0, 0, width, height);
+    const { data } = context.getImageData(0, 0, width, height);
+    return { width, height, opaque: (index: number) => data[index * 4 + 3]! > 127 };
+  } finally {
+    image.close();
+  }
+}
+
+function useHeadshot(
+  environmentId: EnvironmentId | null,
+  bot: PortalBot,
+  pose: ReturnType<typeof portalClip>,
+) {
+  const still = bot.avatar?.still;
+  const asset = useAssetUrlState(environmentId, still ? avatarAsset(still) : null);
+  const url = asset._tag === "Success" ? asset.url : undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches and decodes the still to find its head; the result is cached outside React.
+  useEffect(() => {
+    if (still && url) void measureHeadshot(still, () => readSilhouette(url));
+  }, [still, url]);
+  return useSyncExternalStore(subscribeHeadshots, () => portalHeadshot(bot, pose));
+}
+
+function actorStyle(headshot: Headshot | null): CSSProperties | undefined {
+  if (!headshot) return;
+  const { x, y, size } = headshot;
+  return {
+    ...headshotLayout(headshot),
+    maxWidth: "none",
+    clipPath: `circle(${size * 50}% at ${x * 100}% ${y * 100}%)`,
+  };
+}
+
+function PortalActor({
+  src,
+  blend,
+  headshot,
+}: {
+  src: string;
+  blend: boolean;
+  headshot: Headshot | null;
+}) {
+  const [current, setCurrent] = useState({ src, headshot });
+  const [previous, setPrevious] = useState<typeof current | null>(null);
+  if (src !== current.src || headshot !== current.headshot) {
+    // The outgoing pose fades in its own framing, so a body never flashes past as a close-up.
+    if (src !== current.src) setPrevious(blend ? current : null);
+    setCurrent({ src, headshot });
   }
   return (
     <>
-      <img alt="" src={src} />
+      <img alt="" src={src} style={actorStyle(headshot)} />
       {blend && previous && (
         <img
-          key={previous}
+          key={previous.src}
           data-outgoing=""
           alt=""
-          src={previous}
+          src={previous.src}
+          style={actorStyle(previous.headshot)}
           onAnimationEnd={() => setPrevious(null)}
         />
       )}
@@ -156,6 +213,9 @@ export function BotPortal({
   );
   const art = portalArt[avatarCharacter(bot.avatarDescription, bot.name)];
   const stock = animate ? art[pose] : pose === "work" ? art.workStill : art.idleStill;
+  const closeUp = useHeadshot(environmentId, bot, pose);
+  // A design still being saved or animated is a preview, shown whole.
+  const headshot = avatar === bot.avatar ? closeUp : null;
   const src = generated === undefined ? stock : generated;
   return (
     <div
@@ -183,9 +243,10 @@ export function BotPortal({
                 : portalArt[avatarScenery(avatar?.description)]
             }
           />
-          {src && (
+          {src && headshot !== "measuring" && (
             <PortalActor
               src={src}
+              headshot={headshot}
               blend={(generated !== undefined || art === portalArt.capybara) && animate}
             />
           )}
