@@ -856,10 +856,21 @@ export const layerWithOptions = (
           const thread = yield* projectionStore.getThread(threadId);
           if (
             thread.lineage.relationshipToParent === "subagent" ||
-            (thread.linkOrigin != null && linkOriginIsFenced(thread.linkOrigin)) ||
-            (yield* projectionStore.isBotConversation(threadId))
+            (thread.linkOrigin != null && linkOriginIsFenced(thread.linkOrigin))
           )
             return tools;
+          if (yield* projectionStore.isBotConversation(threadId)) {
+            const threadBot = yield* projectionStore.getThreadBot(threadId);
+            if (
+              threadBot === undefined ||
+              threadBot.scheduling !== "all" ||
+              threadBot.runtimeMode !== "full-access" ||
+              threadBot.interactionMode !== "default" ||
+              thread.runtimeMode !== "full-access" ||
+              thread.interactionMode !== "default"
+            )
+              return tools;
+          }
           const adapter = yield* registry.get(providerInstanceId);
           if (!isBotMcpDriverSupported(adapter.driver)) return tools;
           if (tools.servers.some((server) => server.name === ULTRA_BOTS_MCP_SERVER_NAME)) {
