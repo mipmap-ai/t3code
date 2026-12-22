@@ -11,6 +11,7 @@ import {
   botConfigurationScopeKey,
   createBotConfigurationScopeAtom,
 } from "@t3tools/client-runtime/bot-configuration-scope";
+import { resolveManagedBot } from "@t3tools/client-runtime/bot-manage-groups";
 import type { EnvironmentId, ServerProvider, ServerProviderModel } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
@@ -21,7 +22,7 @@ import { useLocale, useMessages } from "../../../i18n/messages.ts";
 import { environmentPresentations } from "../../../state/environments.ts";
 import { serverEnvironment } from "../../../state/server.ts";
 import { enabledBotEnvironments } from "./botConfigure.logic.ts";
-import { loadingBotFleetHosts } from "./botFleetPresentation.logic.ts";
+import { buildBotFleetRows, loadingBotFleetHosts } from "./botFleetPresentation.logic.ts";
 import { useBotFleet } from "./botFleetState.ts";
 
 const scopeCatalogs = createBotConfigurationScopeAtom(
@@ -62,11 +63,14 @@ export function useBotConfiguration(logicalBotId: string) {
   const locale = useLocale();
   const m = useMessages();
   const onOff = (value: boolean) => (value ? m(msg("On")) : m(msg("Off")));
-  const { view, rows } = useBotFleet();
+  const { view, environments } = useBotFleet();
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const enabled = useMemo(() => enabledBotEnvironments(presentations), [presentations]);
   const loading = loadingBotFleetHosts(view);
-  const row = rows.find((entry) => entry.logicalBotId === logicalBotId);
+  const row = useMemo(() => {
+    const bot = resolveManagedBot(view.bots, logicalBotId);
+    return bot && buildBotFleetRows({ ...view, bots: [bot] }, environments, locale)[0];
+  }, [view, environments, locale, logicalBotId]);
   const installationIds = (row?.health.installations ?? [])
     .map((installation) => installation.environmentId)
     .toSorted()

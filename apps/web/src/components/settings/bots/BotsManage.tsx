@@ -1,3 +1,4 @@
+import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { Settings2Icon } from "lucide-react";
@@ -17,15 +18,21 @@ import {
   runningInstallations,
   EMPTY_MANAGE_FILTER,
   type BotRow,
+  type BotRowInstallation,
   type BotsHost,
   type BotStatus,
   type ManageFilter,
 } from "./botsFleet.logic";
+import { InstallationRow } from "./BotOverview";
 import { BotHostIcons, BotStatusText } from "./BotsParts";
 
 const ALL = "all";
 
-/** Every logical Bot once, with explicit filters that never come from a link's target. */
+/**
+ * One entry per Bot: a Bot on several environments is a parent that edits all of them, over a row
+ * per environment that edits only that one. A filter keeps a matching entry whole, so the parent
+ * never edits an environment it does not show.
+ */
 export function BotsManage({
   rows,
   hosts,
@@ -33,10 +40,12 @@ export function BotsManage({
   onFilterChange,
   onOpenBot,
   onConfigure,
+  onEditInstallation,
+  onOpenInstallation,
   canConfigure,
   loading,
   notices,
-  nameMatchCount,
+  sameNameApart,
 }: {
   readonly rows: readonly BotRow[];
   readonly hosts: readonly BotsHost[];
@@ -44,13 +53,16 @@ export function BotsManage({
   readonly onFilterChange: (filter: ManageFilter) => void;
   readonly onOpenBot: (logicalBotId: string) => void;
   readonly onConfigure: (row: BotRow) => void;
+  readonly onEditInstallation: (installation: BotRowInstallation) => void;
+  /** Opens the Overview of the exact Bot that environment runs. */
+  readonly onOpenInstallation: (installation: BotRowInstallation) => void;
   /** Configure stays open for a kept save even when no visible installation is editable. */
   readonly canConfigure: (row: BotRow) => boolean;
   readonly loading: boolean;
   /** Load errors and host warnings, already worded. */
   readonly notices: ReactNode;
-  /** Logical Bots that share a name with another identity. */
-  readonly nameMatchCount: number;
+  /** Some entries share a name but could not be matched one per environment. */
+  readonly sameNameApart: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -142,15 +154,41 @@ export function BotsManage({
 
       {matches.length > 0 ? (
         <SettingsGroup>
-          {matches.map((row) => (
-            <ManageRow
-              key={row.logicalBotId}
-              row={row}
-              onOpen={() => onOpenBot(row.logicalBotId)}
-              configurable={canConfigure(row)}
-              onConfigure={() => onConfigure(row)}
-            />
-          ))}
+          {matches.map((row) =>
+            row.installations.length > 1 ? (
+              <ManageGroup
+                key={row.logicalBotId}
+                row={row}
+                configurable={canConfigure(row)}
+                onConfigure={() => onConfigure(row)}
+                onEditInstallation={onEditInstallation}
+                onOpenBot={onOpenBot}
+                onOpenInstallation={onOpenInstallation}
+              />
+            ) : (
+              <ManageRow
+                key={row.logicalBotId}
+                row={row}
+                onOpen={() => onOpenBot(row.logicalBotId)}
+                action={
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={gt`Configure ${{ name: row.name }}`}
+                    title={
+                      canConfigure(row)
+                        ? gt`Configure`
+                        : gt`No environment you can edit is connected`
+                    }
+                    disabled={!canConfigure(row)}
+                    onClick={() => onConfigure(row)}
+                  >
+                    <Settings2Icon className="size-4" />
+                  </Button>
+                }
+              />
+            ),
+          )}
         </SettingsGroup>
       ) : (
         <SettingsGroup>
@@ -181,8 +219,8 @@ export function BotsManage({
             : filtered
               ? gt`${{ shown: matches.length }} of ${{ total: rows.length }} Bots · Each Bot counts once across environments.`
               : gt`${{ total: rows.length }} Bots · Each Bot counts once across environments.`}
-          {nameMatchCount > 0
-            ? ` ${gt`Bots that share a name but not an identity are listed separately.`}`
+          {sameNameApart
+            ? ` ${gt`Bots with the same name are listed separately when one environment has more than one.`}`
             : ""}
         </p>
       ) : null}
@@ -190,16 +228,96 @@ export function BotsManage({
   );
 }
 
-function ManageRow({
+function OverviewButton({
+  label,
+  onClick,
+}: {
+  readonly label: string;
+  readonly onClick: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Button size="xs" variant="ghost" aria-label={label} onClick={onClick}>
+      {gt({ context: "Bot page" })`Overview`}
+    </Button>
+  );
+}
+
+function ManageGroup({
   row,
   configurable,
-  onOpen,
   onConfigure,
+  onEditInstallation,
+  onOpenBot,
+  onOpenInstallation,
 }: {
   readonly row: BotRow;
   readonly configurable: boolean;
-  readonly onOpen: () => void;
   readonly onConfigure: () => void;
+  readonly onEditInstallation: (installation: BotRowInstallation) => void;
+  readonly onOpenBot: (logicalBotId: string) => void;
+  readonly onOpenInstallation: (installation: BotRowInstallation) => void;
+}) {
+  const gt = useGT();
+  // Bots grouped by name keep an Overview each: runs, history and triggers are never combined.
+  const separate = isSameNameBotGroup(row.logicalBotId);
+  return (
+    <div role="group" aria-label={row.name}>
+      <ManageRow
+        row={row}
+        openLabel={
+          configurable
+            ? gt`Edit ${{ name: row.name }} on all ${{ count: row.installations.length }} environments`
+            : undefined
+        }
+        onOpen={configurable ? onConfigure : undefined}
+        action={
+          separate ? null : (
+            <OverviewButton
+              label={gt`Open ${{ name: row.name }} overview`}
+              onClick={() => onOpenBot(row.logicalBotId)}
+            />
+          )
+        }
+      />
+      <div className="ms-6 border-s border-border/60 pb-1.5 sm:ms-7">
+        {row.installations.map((entry) => (
+          <div
+            key={`${entry.health.environmentId}:${entry.health.botId}`}
+            className="flex min-w-0 items-center gap-1 pe-2 sm:pe-2.5"
+          >
+            <div className="min-w-0 flex-1">
+              <InstallationRow
+                entry={entry}
+                issues={entry.health.issues}
+                name={entry.health.bot.name === row.name ? undefined : entry.health.bot.name}
+                onOpen={() => onEditInstallation(entry)}
+              />
+            </div>
+            {separate ? (
+              <OverviewButton
+                label={gt`Open ${{ name: entry.health.bot.name }} overview on ${{ host: entry.label }}`}
+                onClick={() => onOpenInstallation(entry)}
+              />
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ManageRow({
+  row,
+  openLabel,
+  onOpen,
+  action,
+}: {
+  readonly row: BotRow;
+  readonly openLabel?: string | undefined;
+  /** Absent when no environment here can be edited; the rows below say why. */
+  readonly onOpen: (() => void) | undefined;
+  readonly action: ReactNode;
 }) {
   const gt = useGT();
   const count = row.installations.length;
@@ -224,8 +342,10 @@ function ManageRow({
     <div className="flex min-w-0 items-center gap-2 px-2 py-1.5 sm:px-2.5" data-slot="settings-row">
       <button
         type="button"
+        disabled={onOpen === undefined}
+        aria-description={openLabel}
         onClick={onOpen}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 text-left outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1.5 py-1.5 text-left outline-none enabled:hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       >
         <BotHostIcons installations={row.installations} />
         <span className="min-w-0 flex-1">
@@ -237,16 +357,7 @@ function ManageRow({
           </span>
         </span>
       </button>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        aria-label={gt`Configure ${{ name: row.name }}`}
-        title={configurable ? gt`Configure` : gt`No environment you can edit is connected`}
-        disabled={!configurable}
-        onClick={onConfigure}
-      >
-        <Settings2Icon className="size-4" />
-      </Button>
+      {action}
     </div>
   );
 }

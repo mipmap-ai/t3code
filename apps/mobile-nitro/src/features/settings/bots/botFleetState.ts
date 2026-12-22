@@ -104,5 +104,5 @@ export function useBotFleet() {
     botCommandAccess(candidates.map((target) => target.environmentId).join(",")),
   );
   const creatable = newBotTargets(candidates, commandable);
-  return { environments, window, view, rows, creatable };
+  return { environments, window, view, rows, creatable, commandable };
 }

@@ -1,4 +1,5 @@
 import { buildBotFleet, type BotFleetSource } from "@t3tools/client-runtime/bot-fleet";
+import { groupManagedBots } from "@t3tools/client-runtime/bot-manage-groups";
 import {
   BotFleetResult,
   EnvironmentId,
@@ -14,6 +15,7 @@ import {
   botChartAxisLabels,
   botChartBars,
   botFleetHostGap,
+  botInstallationSummary,
   botManageEmptyText,
   botReliabilityText,
   botsNeedingAttention,
@@ -241,6 +243,45 @@ describe("Nitro Bot Fleet presentation", () => {
       { index: 6, label: "Sun" },
     ]);
     expect(botChartBars(null, [])).toEqual([]);
+  });
+
+  it("gives Manage one entry for same-name Bots, and says why an environment cannot be edited", () => {
+    const view = buildBotFleet(
+      environments.map(({ environmentId }, index) =>
+        source({
+          environmentId,
+          catalog: AsyncResult.success(
+            catalog([{ id: `cleanup-${index + 1}`, name: "Disk Cleanup" }], true),
+          ),
+          fleet: AsyncResult.success(fleetRead([{ botId: `cleanup-${index + 1}` }])),
+        }),
+      ),
+      query,
+    );
+    const rows = buildBotFleetRows(
+      { ...view, bots: groupManagedBots(view.bots) },
+      environments,
+      "en",
+    );
+    expect(rows.map((row) => [row.name, row.installationCount, row.environmentIds])).toEqual([
+      ["Disk Cleanup", 3, [old, mini, air]],
+    ]);
+
+    const line = (overrides: Partial<Parameters<typeof botInstallationSummary>[1]>) =>
+      botInstallationSummary(
+        rows[0]!.health.installations[0]!,
+        {
+          name: "Disk Cleanup",
+          label: "MacBook Air",
+          connected: true,
+          databaseMigration: undefined,
+          canCommand: true,
+          ...overrides,
+        },
+        mFallback,
+      );
+    expect(line({ connected: false })).toEqual({ editable: false, detail: "Not connected" });
+    expect(line({ databaseMigration: 1 }).editable).toBe(false);
   });
 
   it("holds warnings for hosts still loading, but reports paused, failed, stale and denied Bots", () => {

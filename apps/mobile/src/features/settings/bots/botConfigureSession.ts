@@ -8,6 +8,7 @@ import {
   botConfigurationScopeIssues,
   botConfigurationScopeKey,
 } from "@t3tools/client-runtime/bot-configuration-scope";
+import { resolveManagedBot } from "@t3tools/client-runtime/bot-manage-groups";
 import type { LogicalBotHealth } from "@t3tools/client-runtime/bot-fleet-health";
 import type { BotFleetHost } from "@t3tools/client-runtime/bot-fleet";
 import { useNavigation } from "@react-navigation/native";
@@ -77,7 +78,7 @@ export function useBotConfiguration(logicalBotId: string) {
       ),
     ),
   );
-  const bot = fleet.view.bots.find((entry) => entry.logicalBotId === logicalBotId);
+  const bot = resolveManagedBot(fleet.view.bots, logicalBotId);
   const hosts = bot ? botConfigurationHosts(bot, fleet.view.hosts, providers) : [];
   const byKey = new Map<string, BotConfigurationHost>(
     hosts.map((host) => [botHostKey(host), host]),
@@ -105,8 +106,9 @@ export function useBotConfiguration(logicalBotId: string) {
 type ConfigureRoutes = { SettingsBotConfigure: { readonly logicalBotId: string } };
 
 /**
- * Opens multi-host Configure for a logical Bot. Its own open session resumes; another Bot's
- * unsaved draft is only dropped after the user agrees.
+ * Opens multi-host Configure for a Bot. Its own unsaved changes resume; otherwise it starts over
+ * with every editable environment selected. Another Bot's unsaved draft, including one for a wider
+ * or narrower group of the same name, is only dropped after the user agrees.
  */
 export function useOpenBotConfigure() {
   const gt = useGT();
@@ -115,8 +117,7 @@ export function useOpenBotConfigure() {
   return (bot: LogicalBotHealth, fleetHosts: readonly BotFleetHost[]) => {
     const open = () => {
       const resumable = readBotConfigureSession();
-      // A finished save's edits are done; reopening starts from current values.
-      if (resumable?.logicalBotId !== bot.logicalBotId || resumable.progress?.complete)
+      if (resumable?.logicalBotId !== bot.logicalBotId || !botConfigureHasChanges(resumable))
         startBotConfigure(bot.logicalBotId, botConfigurationHosts(bot, fleetHosts, providers));
       navigation.navigate("SettingsBotConfigure", { logicalBotId: bot.logicalBotId });
     };

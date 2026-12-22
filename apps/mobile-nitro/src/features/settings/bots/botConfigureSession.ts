@@ -7,6 +7,7 @@ import {
   type BotConfigurationPatch,
   type BotConfigurationProgress,
 } from "@t3tools/client-runtime/bot-configuration";
+import { botGroupsOverlap } from "@t3tools/client-runtime/bot-manage-groups";
 import type { BotConfigPatchResult } from "@t3tools/contracts";
 import { useSyncExternalStore } from "react";
 
@@ -73,6 +74,32 @@ export const isBotConfigureSessionDirty = (session: BotConfigureSession | null) 
   (hasBotConfigurationEdits(session.draft) ||
     session.saving ||
     (session.progress !== null && !session.progress.complete));
+
+/**
+ * The unfinished session a Manage entry must reopen, found by any Bot the two share since a
+ * same-name group changes as hosts come and go.
+ */
+function unfinishedBotConfigureKey(logicalBotId: string): string | null {
+  if (isBotConfigureSessionDirty(readBotConfigureSession(logicalBotId))) return logicalBotId;
+  for (const [key, session] of sessions)
+    if (isBotConfigureSessionDirty(session) && botGroupsOverlap(key, logicalBotId)) return key;
+  return null;
+}
+
+export function useUnfinishedBotConfigure(logicalBotId: string): boolean {
+  return useSyncExternalStore(subscribe, () => unfinishedBotConfigureKey(logicalBotId) !== null);
+}
+
+/**
+ * The session a Manage entry opens: its unfinished work, else a fresh start so every editable
+ * environment is selected with current values.
+ */
+export function openBotConfigureSession(logicalBotId: string): string {
+  const unfinished = unfinishedBotConfigureKey(logicalBotId);
+  if (unfinished !== null) return unfinished;
+  if (sessions.has(logicalBotId)) setBotConfigureSession(logicalBotId, null);
+  return logicalBotId;
+}
 
 /** Any Bot with staged values or an unfinished save, which a Bot link must not pop away. */
 export function hasUnsavedBotConfiguration(): boolean {

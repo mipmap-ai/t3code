@@ -590,6 +590,34 @@ function evaluateLogicalBot(
 }
 
 /**
+ * Several logical Bots read as one, for a view that shows them together. Each installation keeps
+ * its own Bot id, revision and links; only the summary is combined.
+ */
+export function mergeBotHealth(
+  logicalBotId: string,
+  bots: readonly LogicalBotHealth[],
+): LogicalBotHealth {
+  return {
+    logicalBotId,
+    state: worst(bots.map((bot) => bot.state)),
+    paused: bots.every((bot) => bot.paused),
+    installations: bots
+      .flatMap((bot) => bot.installations)
+      .sort((left, right) => compare(left.environmentId, right.environmentId)),
+    issues: bots.flatMap((bot) => bot.issues),
+    runs: combine(bots.map((bot) => bot.runs)),
+    evidence: bots
+      .map((bot) => bot.evidence)
+      .reduce((best, next) => ({
+        latest: newer(best.latest, next.latest),
+        lastCompleted: newer(best.lastCompleted, next.lastCompleted),
+        lastProblem: newer(best.lastProblem, next.lastProblem),
+        lastDispatchProblem: newer(best.lastDispatchProblem, next.lastDispatchProblem),
+      })),
+  };
+}
+
+/**
  * Health per installation, per logical Bot, and for the Fleet, from each host's catalog and
  * Fleet read. Hidden hosts and missing run evidence are unknown, never failures or healthy; a job
  * is blocked only when every eligible host is known to be unable to run it. Counts come only from live hosts, and every reason they

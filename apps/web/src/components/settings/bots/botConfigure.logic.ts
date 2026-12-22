@@ -18,6 +18,7 @@ import {
 } from "@t3tools/client-runtime/bot-configuration";
 import { botNotificationLabels, schedulingLabels } from "@t3tools/client-runtime/bot-editor";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
+import { botGroupsOverlap } from "@t3tools/client-runtime/bot-manage-groups";
 import {
   BOT_CONFIG_PATCH_VERSION,
   type EnvironmentId,
@@ -148,6 +149,20 @@ export function hasKeptConfigureSession(session: ConfigureSession | undefined): 
   );
 }
 
+/**
+ * The kept session an entry must reopen. A same-name group gains and loses members as hosts come
+ * and go, so unfinished work is found by any member they share, not only by the exact entry.
+ */
+export function keptConfigureKey(
+  sessions: ReadonlyMap<string, ConfigureSession>,
+  logicalBotId: string,
+): string | undefined {
+  if (hasKeptConfigureSession(sessions.get(logicalBotId))) return logicalBotId;
+  for (const [key, session] of sessions)
+    if (hasKeptConfigureSession(session) && botGroupsOverlap(key, logicalBotId)) return key;
+  return undefined;
+}
+
 /** A fresh base from live hosts that keeps the edits and selection, after an explicit refresh. */
 export function rebaseConfigureDraft(
   draft: BotConfigurationDraft,
@@ -261,7 +276,13 @@ export function defaultFieldScope(state: ConfigureFieldState, selected: readonly
     : ("once" as const);
 }
 
-export function scopeChoices(state: ConfigureFieldState, selected: readonly string[]) {
+/** Bots grouped only by name (`linkable` false) keep the links they have and never gain one. */
+export function scopeChoices(
+  state: ConfigureFieldState,
+  selected: readonly string[],
+  linkable = true,
+) {
+  if (!linkable) return ["keepLinks"] satisfies BotFieldScope[];
   return [
     "once",
     ...(selected.length > 1 ? (["linked"] as const) : []),

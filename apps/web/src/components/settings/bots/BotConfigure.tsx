@@ -25,6 +25,7 @@ import {
 } from "@t3tools/client-runtime/bot-configuration-scope";
 import type { BotFleetHost } from "@t3tools/client-runtime/bot-fleet";
 import { installationKey } from "@t3tools/client-runtime/bot-identity";
+import { isSameNameBotGroup } from "@t3tools/client-runtime/bot-manage-groups";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { BotConfigPatchResult, EnvironmentId, ServerProvider } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
@@ -545,6 +546,7 @@ function ConfigureEditor({
               open={open === field}
               locked={open !== null && open !== field}
               writable={writableSelected.length > 0}
+              linkable={!isSameNameBotGroup(row.logicalBotId)}
               labelOf={labelOf}
               list={list}
               display={display}
@@ -587,6 +589,7 @@ function ConfigureFieldRow({
   open,
   locked,
   writable,
+  linkable,
   labelOf,
   list,
   display,
@@ -602,6 +605,7 @@ function ConfigureFieldRow({
   readonly open: boolean;
   readonly locked: boolean;
   readonly writable: boolean;
+  readonly linkable: boolean;
   readonly labelOf: (key: string) => string;
   readonly list: (keys: readonly string[]) => string;
   readonly display: (field: SharedBotField, value: unknown) => string;
@@ -623,7 +627,7 @@ function ConfigureFieldRow({
         ? gt`Different links`
         : gt`Independent`;
   const scopeText = (scope: BotFieldScope) =>
-    scope === "once"
+    scope === "once" || scope === "keepLinks"
       ? gt`applied once`
       : scope === "linked"
         ? gt`selected environments linked`
@@ -683,6 +687,7 @@ function ConfigureFieldRow({
           hosts={hosts}
           providers={providers}
           session={session}
+          linkable={linkable}
           labelOf={labelOf}
           list={list}
           display={display}
@@ -703,6 +708,7 @@ function ConfigureFieldEditor({
   hosts,
   providers,
   session,
+  linkable,
   labelOf,
   list,
   display,
@@ -713,6 +719,7 @@ function ConfigureFieldEditor({
   readonly hosts: readonly BotConfigurationHost[];
   readonly providers: ReadonlyMap<EnvironmentId, readonly ServerProvider[]>;
   readonly session: ConfigureSession;
+  readonly linkable: boolean;
   readonly labelOf: (key: string) => string;
   readonly list: (keys: readonly string[]) => string;
   readonly display: (field: SharedBotField, value: unknown) => string;
@@ -736,8 +743,8 @@ function ConfigureFieldEditor({
   const [scope, setScope] = useState<BotFieldScope>(
     staged?.scope ?? defaultFieldScope(state, selected),
   );
-  const choices = scopeChoices(state, selected);
-  const effectiveScope = choices.includes(scope as never) ? scope : "once";
+  const choices = scopeChoices(state, selected, linkable);
+  const effectiveScope = choices.includes(scope as never) ? scope : choices[0]!;
   const label = resolve(FIELD_LABELS[field]);
 
   const choose = (next: unknown) => {
@@ -757,6 +764,7 @@ function ConfigureFieldEditor({
     : null;
   const canStage = preview !== null && preview.invalid === null && !preview.noop;
 
+  const keepLinksText = gt`Existing links between the selected environments stay. No new links are added.`;
   const impact =
     preview === null
       ? state.differs
@@ -779,11 +787,13 @@ function ConfigureFieldEditor({
                   : null,
                 effectiveScope === "linked"
                   ? gt`Future edits can update ${{ hosts: list(selected) }} together.`
-                  : effectiveScope === "once"
-                    ? selected.length > 1
-                      ? gt`Each selected environment keeps this value independently.`
-                      : gt`Only this environment changes.`
-                    : null,
+                  : effectiveScope === "withLinked"
+                    ? null
+                    : selected.length === 1
+                      ? gt`Only this environment changes.`
+                      : effectiveScope === "keepLinks"
+                        ? keepLinksText
+                        : gt`Each selected environment keeps this value independently.`,
               ]
                 .filter(Boolean)
                 .join(" ");
@@ -927,17 +937,19 @@ function ConfigureFieldEditor({
     }
   })();
 
+  const once =
+    selected.length > 1
+      ? {
+          title: gt`Apply once`,
+          hint: gt`The setting becomes independent on each selected environment.`,
+        }
+      : {
+          title: gt`Change only this environment`,
+          hint: gt`Other environments keep their own value.`,
+        };
   const scopeLabel: Record<BotFieldScope, { readonly title: string; readonly hint: string }> = {
-    once:
-      selected.length > 1
-        ? {
-            title: gt`Apply once`,
-            hint: gt`The setting becomes independent on each selected environment.`,
-          }
-        : {
-            title: gt`Change only this environment`,
-            hint: gt`Other environments keep their own value.`,
-          },
+    once,
+    keepLinks: selected.length > 1 ? { ...once, hint: keepLinksText } : once,
     linked: {
       title: gt`Keep selected environments linked`,
       hint: gt`Share this setting across ${{ hosts: list(selected) }}.`,
@@ -976,23 +988,27 @@ function ConfigureFieldEditor({
         </label>
         {control}
       </div>
-      <RadioGroup
-        aria-label={gt`How to apply`}
-        value={effectiveScope}
-        onValueChange={(next) => setScope(next as BotFieldScope)}
-      >
-        {choices.map((choice) => (
-          <label key={choice} className="flex cursor-pointer items-start gap-2.5">
-            <Radio value={choice} className="mt-0.5" />
-            <span className="min-w-0">
-              <span className="block text-xs font-medium text-foreground">
-                {scopeLabel[choice].title}
+      {linkable ? (
+        <RadioGroup
+          aria-label={gt`How to apply`}
+          value={effectiveScope}
+          onValueChange={(next) => setScope(next as BotFieldScope)}
+        >
+          {choices.map((choice) => (
+            <label key={choice} className="flex cursor-pointer items-start gap-2.5">
+              <Radio value={choice} className="mt-0.5" />
+              <span className="min-w-0">
+                <span className="block text-xs font-medium text-foreground">
+                  {scopeLabel[choice].title}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {scopeLabel[choice].hint}
+                </span>
               </span>
-              <span className="block text-xs text-muted-foreground">{scopeLabel[choice].hint}</span>
-            </span>
-          </label>
-        ))}
-      </RadioGroup>
+            </label>
+          ))}
+        </RadioGroup>
+      ) : null}
       {impact ? (
         <p role="status" className="text-xs text-muted-foreground">
           {impact}

@@ -1,3 +1,4 @@
+import { hasUngroupedNameMatch } from "@t3tools/client-runtime/bot-manage-groups";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
@@ -26,12 +27,13 @@ import {
   type BotDisplayStatus,
 } from "./botFleetPresentation";
 import { BotHostName, useBotPalette } from "./BotFleetVisuals";
+import { BotManageGroup } from "./BotManageGroup";
 import { BotMutationsPendingSection } from "./BotMutationsPendingSection";
 import { BotRow, NavRow, useCreateBotMenu, type BotsRoutes } from "./BotsFleetScreen";
 import { useBotEditorLaunch } from "./useBotEditorLaunch";
 import { useBotFleet } from "./useBotFleet";
 
-/** Every logical Bot once, with its environments named by icon and label, no project grouping. */
+/** Every Bot once, over a row per environment when it runs on several; no project grouping. */
 export function BotsManageScreen() {
   const gt = useGT();
   const m = useMessages();
@@ -53,10 +55,7 @@ export function BotsManageScreen() {
   const catalogsPending = botCatalogsPending(view);
   const rows = botManageRows(view, { query, status, environmentId }, fleet.hostLabel, locale);
   const filtered = query.trim().length > 0 || status !== null || environmentId !== null;
-  const visibleIds = new Set(rows.map((bot) => bot.logicalBotId));
-  const sameName = view.nameMatches.filter(
-    (ids) => ids.filter((id) => visibleIds.has(id)).length > 1,
-  ).length;
+  const sameNameApart = hasUngroupedNameMatch(rows);
 
   const filterMenu: AppBarMenu = {
     title: gt`Filter Bots`,
@@ -136,19 +135,19 @@ export function BotsManageScreen() {
           footer={
             rows.length === 0
               ? undefined
-              : sameName > 0
+              : sameNameApart
                 ? gt`${plural(
                     { count: rows.length },
                     {
-                      one: part`${{ count: rows.length }} Bot · each confirmed identity counts once. Bots that share a name but not an identity stay separate.`,
-                      other: part`${{ count: rows.length }} Bots · each confirmed identity counts once. Bots that share a name but not an identity stay separate.`,
+                      one: part`${{ count: rows.length }} Bot · each Bot counts once across environments. Bots with the same name stay separate when one environment has more than one.`,
+                      other: part`${{ count: rows.length }} Bots · each Bot counts once across environments. Bots with the same name stay separate when one environment has more than one.`,
                     },
                   )}`
                 : gt`${plural(
                     { count: rows.length },
                     {
-                      one: part`${{ count: rows.length }} Bot · each confirmed identity counts once.`,
-                      other: part`${{ count: rows.length }} Bots · each confirmed identity counts once.`,
+                      one: part`${{ count: rows.length }} Bot · each Bot counts once across environments.`,
+                      other: part`${{ count: rows.length }} Bots · each Bot counts once across environments.`,
                     },
                   )}`
           }
@@ -188,6 +187,20 @@ export function BotsManageScreen() {
                   : bot.installations.length > 1
                     ? gt`${{ enabled }} of ${{ total: bot.installations.length }} enabled`
                     : null;
+              const openOverview = (logicalBotId: string) =>
+                navigation.navigate("SettingsBotOverview", { logicalBotId });
+              if (bot.installations.length > 1)
+                return (
+                  <BotManageGroup
+                    key={bot.logicalBotId}
+                    first={index === 0}
+                    bot={bot}
+                    fleet={fleet}
+                    palette={palette}
+                    detail={detail}
+                    onOpenOverview={openOverview}
+                  />
+                );
               return (
                 <BotRow
                   key={bot.logicalBotId}
@@ -208,9 +221,7 @@ export function BotsManageScreen() {
                       ))}
                     </View>
                   }
-                  onPress={() =>
-                    navigation.navigate("SettingsBotOverview", { logicalBotId: bot.logicalBotId })
-                  }
+                  onPress={() => openOverview(bot.logicalBotId)}
                 />
               );
             })
