@@ -40,7 +40,7 @@ function OverviewButton(props: { readonly label: string; readonly onPress: () =>
       accessibilityRole="button"
       accessibilityLabel={props.label}
       hitSlop={6}
-      className="size-9 items-center justify-center"
+      className="size-9 items-center justify-center android:mr-[-8px] android:min-h-[48px] android:min-w-[48px]"
       onPress={props.onPress}
     >
       <SymbolView
