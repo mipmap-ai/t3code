@@ -108,29 +108,53 @@ function writeStoredBrowserDpopKey(
   );
 }
 
-const generateBrowserDpopKey = Effect.gen(function* () {
-  const generated = yield* Effect.tryPromise({
-    try: () =>
-      crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
-        "sign",
-        "verify",
-      ]) as Promise<CryptoKeyPair>,
-    catch: (cause) => dpopError(m(msg("Could not generate DPoP proof key.")), cause),
-  });
-  const privateJwk = yield* Effect.tryPromise({
-    try: () => crypto.subtle.exportKey("jwk", generated.privateKey),
-    catch: (cause) => dpopError(m(msg("Could not export DPoP private key.")), cause),
-  });
-  const publicJwk = yield* Effect.tryPromise({
-    try: () => crypto.subtle.exportKey("jwk", generated.publicKey),
-    catch: (cause) => dpopError(m(msg("Could not export DPoP public key.")), cause),
+const DpopPrivateJwk = Schema.Struct({
+  kty: Schema.Literal("EC"),
+  crv: Schema.Literal("P-256"),
+  x: Schema.String,
+  y: Schema.String,
+  d: Schema.String,
+});
+const DpopPrivateJwkJson = Schema.fromJsonString(DpopPrivateJwk);
+const decodeDpopPrivateJwk = Schema.decodeUnknownEffect(DpopPrivateJwk);
+const decodeDpopPrivateJwkJson = Schema.decodeUnknownEffect(DpopPrivateJwkJson);
+const encodeDpopPrivateJwkJson = Schema.encodeEffect(DpopPrivateJwkJson);
+
+/** Where the desktop app keeps keys outside Chromium's evictable storage. */
+export interface DesktopDpopKeyStorage {
+  readonly get: (keyId: string) => Promise<string | null>;
+  /** Stores the key unless the slot has one; returns the slot's key, or null when unavailable. */
+  readonly createIfAbsent: (keyId: string, privateJwk: string) => Promise<string | null>;
+}
+
+/** The IndexedDB slot every browser key lived in before desktop keys moved to safeStorage. */
+export interface LegacyDpopKeyStorage {
+  readonly read: (keyId: string) => Effect.Effect<BrowserDpopKey | null, BrowserDpopError>;
+  readonly write: (keyId: string, key: BrowserDpopKey) => Effect.Effect<void, BrowserDpopError>;
+}
+
+const indexedDbKeyStorage: LegacyDpopKeyStorage = {
+  read: readStoredBrowserDpopKey,
+  write: writeStoredBrowserDpopKey,
+};
+
+function desktopKeyStorage(): DesktopDpopKeyStorage | null {
+  const bridge = typeof window === "undefined" ? undefined : window.desktopBridge;
+  const get = bridge?.getDpopProofKey;
+  const createIfAbsent = bridge?.createDpopProofKey;
+  return get && createIfAbsent ? { get, createIfAbsent } : null;
+}
+
+const importBrowserDpopKey = Effect.fn("dpop.importBrowserDpopKey")(function* (
+  privateJwk: typeof DpopPrivateJwk.Type,
+) {
+  const publicJwk = yield* decodeDpopPublicJwk({
+    kty: privateJwk.kty,
+    crv: privateJwk.crv,
+    x: privateJwk.x,
+    y: privateJwk.y,
   }).pipe(
-    Effect.flatMap((jwk) => decodeDpopPublicJwk(jwk)),
-    Effect.mapError((cause) =>
-      isBrowserDpopError(cause)
-        ? cause
-        : dpopError(m(msg("Generated DPoP public key is invalid.")), cause),
-    ),
+    Effect.mapError((cause) => dpopError(m(msg("Stored DPoP proof key is invalid.")), cause)),
   );
   const privateKey = yield* Effect.tryPromise({
     try: () =>
@@ -143,7 +167,87 @@ const generateBrowserDpopKey = Effect.gen(function* () {
     privateKey,
     publicJwk,
     thumbprint: computeDpopJwkThumbprint(publicJwk),
-  };
+  } satisfies BrowserDpopKey;
+});
+
+const generatePrivateJwk = Effect.gen(function* () {
+  const generated = yield* Effect.tryPromise({
+    try: () =>
+      crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, [
+        "sign",
+        "verify",
+      ]) as Promise<CryptoKeyPair>,
+    catch: (cause) => dpopError(m(msg("Could not generate DPoP proof key.")), cause),
+  });
+  const exported = yield* Effect.tryPromise({
+    try: () => crypto.subtle.exportKey("jwk", generated.privateKey),
+    catch: (cause) => dpopError(m(msg("Could not export DPoP private key.")), cause),
+  }).pipe(
+    Effect.flatMap(decodeDpopPrivateJwk),
+    Effect.mapError((cause) =>
+      isBrowserDpopError(cause)
+        ? cause
+        : dpopError(m(msg("Could not export DPoP private key.")), cause),
+    ),
+  );
+  const publicJwk = yield* Effect.tryPromise({
+    try: () => crypto.subtle.exportKey("jwk", generated.publicKey),
+    catch: (cause) => dpopError(m(msg("Could not export DPoP public key.")), cause),
+  }).pipe(
+    Effect.flatMap((jwk) => decodeDpopPublicJwk(jwk)),
+    Effect.mapError((cause) =>
+      isBrowserDpopError(cause)
+        ? cause
+        : dpopError(m(msg("Generated DPoP public key is invalid.")), cause),
+    ),
+  );
+  return { ...publicJwk, d: exported.d } satisfies typeof DpopPrivateJwk.Type;
+});
+
+function desktopStorageCall<A>(run: () => Promise<A>) {
+  return Effect.tryPromise({
+    try: run,
+    catch: (cause) => dpopError(m(msg("Could not reach desktop DPoP key storage.")), cause),
+  });
+}
+
+const importStoredJwk = (stored: string) =>
+  decodeDpopPrivateJwkJson(stored).pipe(
+    Effect.mapError((cause) => dpopError(m(msg("Stored DPoP proof key is invalid.")), cause)),
+    Effect.flatMap(importBrowserDpopKey),
+  );
+
+/**
+ * Desktop keeps keys in safeStorage. A key already in IndexedDB keeps being used, because every
+ * environment session it paired is bound to its thumbprint and the key cannot be exported to move.
+ * IndexedDB stays the store when safeStorage is unavailable and outside the desktop app.
+ */
+export const loadOrCreateBrowserDpopKey = Effect.fn("dpop.loadOrCreateBrowserDpopKey")(function* (
+  keyId: string,
+  storage: {
+    readonly desktop: DesktopDpopKeyStorage | null;
+    readonly legacy: LegacyDpopKeyStorage;
+  },
+) {
+  const { desktop, legacy } = storage;
+  if (desktop !== null) {
+    const stored = yield* desktopStorageCall(() => desktop.get(keyId));
+    if (stored !== null) return yield* importStoredJwk(stored);
+  }
+  const legacyKey = yield* legacy.read(keyId);
+  if (legacyKey !== null) return legacyKey;
+
+  const privateJwk = yield* generatePrivateJwk;
+  if (desktop !== null) {
+    const encoded = yield* encodeDpopPrivateJwkJson(privateJwk).pipe(
+      Effect.mapError((cause) => dpopError(m(msg("Could not export DPoP private key.")), cause)),
+    );
+    const winner = yield* desktopStorageCall(() => desktop.createIfAbsent(keyId, encoded));
+    if (winner !== null) return yield* importStoredJwk(winner);
+  }
+  const key = yield* importBrowserDpopKey(privateJwk);
+  yield* legacy.write(keyId, key);
+  return key;
 });
 
 /** The stored key, or a new one persisted on first use, as a DPoP proof key. */
@@ -156,9 +260,10 @@ export const loadOrCreateNamedProofKey = Effect.fn("dpop.loadOrCreateNamedProofK
   keyId: string,
 ) {
   const signature = yield* Signature.Signature;
-  const stored = yield* readStoredBrowserDpopKey(keyId);
-  const browserKey = stored ?? (yield* generateBrowserDpopKey);
-  if (stored === null) yield* writeStoredBrowserDpopKey(keyId, browserKey);
+  const browserKey = yield* loadOrCreateBrowserDpopKey(keyId, {
+    desktop: desktopKeyStorage(),
+    legacy: indexedDbKeyStorage,
+  });
   const privateKey = yield* Signature.privateKeyFromCryptoKey(
     Signature.ecdsaP256,
     browserKey.privateKey,

@@ -1261,6 +1261,10 @@ export interface DesktopBridge {
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
+  /** A DPoP private JWK kept in OS-encrypted storage, or null when absent or unavailable. */
+  getDpopProofKey?: (keyId: string) => Promise<string | null>;
+  /** Stores the key unless the slot has one and returns the slot's key; null when unavailable. */
+  createDpopProofKey?: (keyId: string, privateJwk: string) => Promise<string | null>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;
