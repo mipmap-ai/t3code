@@ -358,14 +358,6 @@ function autoSettlementSettingsKey(settings: import("@t3tools/contracts").Server
   ]);
 }
 
-export const unfavoriteThread = Effect.fn("ThreadSettlementServiceV2.unfavoriteThread")(function* (
-  threadId: ThreadId,
-) {
-  const settings = yield* ServerSettings.ServerSettingsService;
-  if ((yield* settings.getSettings).favoriteThreads[threadId] !== true) return;
-  yield* settings.updateSettings({ favoriteThreads: { [threadId]: null } });
-});
-
 export const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1004,12 +996,18 @@ export const make = Effect.gen(function* () {
       ),
   );
 
+  const unfavoriteThread = Effect.fn("ThreadSettlementServiceV2.unfavoriteThread")(function* (
+    threadId: ThreadId,
+  ) {
+    if ((yield* settingsService.getSettings).favoriteThreads[threadId] !== true) return;
+    yield* settingsService.updateSettings({ favoriteThreads: { [threadId]: null } });
+  });
+
   const cleanUpSettledThread = Effect.fn("ThreadSettlementServiceV2.cleanUpSettledThread")(
     function* (threadId: ThreadId) {
       const settled = yield* projections.getThread(threadId);
       if (settled.deletedAt !== null || settled.settledOverride !== "settled") return;
       yield* unfavoriteThread(threadId).pipe(
-        Effect.provideService(ServerSettings.ServerSettingsService, settingsService),
         Effect.catchCauseIf(
           (cause) => !Cause.hasInterruptsOnly(cause),
           (cause) =>

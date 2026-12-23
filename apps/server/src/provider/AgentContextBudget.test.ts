@@ -109,13 +109,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
-import upstreamBudget from "./agentContextBudget.json" with { type: "json" };
-
-// Ultra's own Bot and push tools sit on top of the shared budget file.
-const budget = {
-  ...upstreamBudget,
-  mcpToolListJsonBytes: upstreamBudget.mcpToolListJsonBytes + 7727,
-};
+import budget from "./agentContextBudget.json" with { type: "json" };
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
