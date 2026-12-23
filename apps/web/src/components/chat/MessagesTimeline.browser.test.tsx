@@ -572,6 +572,9 @@ describe("MessagesTimeline work rows", () => {
     const viewport = props.listRef.current!.getScrollableNode()!;
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    // Legend keeps rows inert until its opening scroll lands, and never scrolls smoothly before.
+    const latestReply = screen.getByText(/^Narrowing the chat column/).last();
+    await expect.element(latestReply).toHaveStyle({ pointerEvents: "auto" });
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
     using scrollTo = vi.spyOn(viewport, "scrollTo");
     const pinnedEnd = (behavior: ScrollBehavior) =>

@@ -21,7 +21,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -245,17 +244,13 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
     { path: path.join(tmp, "web"), name: "web" },
   ];
   const plan = yield* taskFolders.plan({ projectId });
-  // On the live clock a new worktree swaps in a refreshed index a second later, briefly holding
-  // index.lock; a rewind landing then fails. The test clock keeps that refresh in the foreground.
-  const { taskFolder } = yield* taskFolders
-    .create({
-      plan: plan!,
-      branch,
-      projectStart: { refName: "main", baseRefName: "main" },
-      startFromOrigin: false,
-      projectCommands: "permitted",
-    })
-    .pipe(Effect.provide(TestClock.layer()));
+  const { taskFolder } = yield* taskFolders.create({
+    plan: plan!,
+    branch,
+    projectStart: { refName: "main", baseRefName: "main" },
+    startFromOrigin: false,
+    projectCommands: "permitted",
+  });
   const worktreePath = taskFolder.projectPath;
   const folders = {
     shop: worktreePath,
@@ -445,6 +440,8 @@ const taskFolderThread = Effect.fn(function* (state: State, options: Options) {
   };
 });
 
+// Run on the test clock: real Git on a busy machine outlasts the baseline's five-second budget, and
+// a new worktree's delayed index refresh would hold index.lock during a rewind.
 const withThread = <A, E>(
   options: Options,
   test: (
@@ -459,7 +456,7 @@ const withThread = <A, E>(
   );
 };
 
-it.live("rewinds the project folder and every repository a discarded turn changed", () =>
+it.effect("rewinds the project folder and every repository a discarded turn changed", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -510,7 +507,7 @@ it.live("rewinds the project folder and every repository a discarded turn change
   ),
 );
 
-it.live("rewinds a linked project folder's repositories to how each was before the turn", () =>
+it.effect("rewinds a linked project folder's repositories to how each was before the turn", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -545,7 +542,7 @@ it.live("rewinds a linked project folder's repositories to how each was before t
   ),
 );
 
-it.live("names the repositories a rewind could not restore when a baseline is lost", () =>
+it.effect("names the repositories a rewind could not restore when a baseline is lost", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -591,7 +588,7 @@ it.live("names the repositories a rewind could not restore when a baseline is lo
   ),
 );
 
-it.live("puts restored folders back when a later folder's restore fails", () =>
+it.effect("puts restored folders back when a later folder's restore fails", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read, taskFolder } = thread;
@@ -629,7 +626,7 @@ it.live("puts restored folders back when a later folder's restore fails", () =>
   ),
 );
 
-it.live("restores a task folder storage cleanup removed before rewinding it", () =>
+it.effect("restores a task folder storage cleanup removed before rewinding it", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read, taskFolder, fileSystem } = thread;
@@ -665,7 +662,7 @@ it.live("restores a task folder storage cleanup removed before rewinding it", ()
   ),
 );
 
-it.live("a second rewind does not name a repository the first rewind already restored", () =>
+it.effect("a second rewind does not name a repository the first rewind already restored", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write, read } = thread;
@@ -690,7 +687,7 @@ it.live("a second rewind does not name a repository the first rewind already res
   ),
 );
 
-it.live("a rewind marks a discarded turn's failed repository snapshot stale", () =>
+it.effect("a rewind marks a discarded turn's failed repository snapshot stale", () =>
   withThread({ projectIsRepository: true }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write } = thread;
@@ -715,7 +712,7 @@ it.live("a rewind marks a discarded turn's failed repository snapshot stale", ()
   ),
 );
 
-it.live("a rewind marks a linked project folder's discarded root checkpoints stale", () =>
+it.effect("a rewind marks a linked project folder's discarded root checkpoints stale", () =>
   withThread({ projectIsRepository: false }, (thread) =>
     Effect.gen(function* () {
       const { path, folders, write } = thread;
