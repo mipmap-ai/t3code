@@ -87,7 +87,8 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
   const statePath = path.join(baseDir, "runtime", "service-state.json");
   const runtime = pinnedRuntimePaths(path, baseDir, "1.2.3", platform);
   yield* fs.makeDirectory(path.dirname(runtime.entryPath), { recursive: true });
-  yield* fs.writeFileString(runtime.entryPath, "#!/bin/sh\n", { mode: 0o755 });
+  yield* fs.writeFileString(runtime.entryPath, "#!/bin/sh\n");
+  yield* fs.chmod(runtime.entryPath, 0o755);
   yield* fs.writeFileString(runtime.sentinelPath, "1.2.3\n");
 
   const markersAtStop: boolean[] = [];
@@ -263,7 +264,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     Effect.gen(function* () {
       const paths = pinnedRuntimePaths(path, serviceBaseDir, cliVersion, platform);
       yield* fs.makeDirectory(path.dirname(paths.entryPath), { recursive: true });
-      yield* fs.writeFileString(paths.entryPath, "#!/bin/sh\n", { mode: 0o755 });
+      yield* fs.writeFileString(paths.entryPath, "#!/bin/sh\n");
+      // Not a mode on the write: the developer's umask would narrow it.
+      yield* fs.chmod(paths.entryPath, 0o755);
       yield* fs.writeFileString(paths.sentinelPath, `${cliVersion}\n`);
       return yield* BootService.make({
         baseDir: serviceBaseDir,

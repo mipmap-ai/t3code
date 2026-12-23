@@ -765,6 +765,8 @@ it("returns focus to the pop-out composer when one of its menus closes", async (
     trigger.click();
   });
   await vi.waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
+  // The menu takes focus a frame after it opens. Before that, Escape leaves focus on the button.
+  await vi.waitFor(() => expect(popout.activeElement).not.toBe(trigger));
   const PopoutKeyboardEvent = (popoutWindow as typeof window).KeyboardEvent;
   await act(async () => {
     popout.activeElement?.dispatchEvent(

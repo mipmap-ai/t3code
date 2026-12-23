@@ -399,19 +399,17 @@ describe("MessagesTimeline work rows", () => {
       expect(distance()).toBeLessThanOrEqual(1);
     });
     const shortfalls: number[] = [];
-    // Scroll events dispatch a frame late, so one can read the content after the revealed reply
-    // grew it but before Legend pins the end. Skip the two positions that were the end when set:
-    // the initial pin, and the browser's clamp when the shrinking inset shortens the content.
-    const settledScrollTop = viewport.scrollTop;
-    const clampedScrollTop = settledScrollTop - (initialInset - shrunkInset);
-    viewport.addEventListener("scroll", () => {
-      const top = viewport.scrollTop;
-      if (top !== settledScrollTop && top !== clampedScrollTop) shortfalls.push(distance());
-    });
+    // A scroll event fires mid-frame, when the revealed reply has grown the content and Legend has
+    // not pinned the end yet. Read in a task after it, once that frame has settled and painted.
+    const frameDone = new MessageChannel();
+    frameDone.port1.onmessage = () => shortfalls.push(distance());
+    viewport.addEventListener("scroll", () => frameDone.port2.postMessage(null));
+    const initialHeight = viewport.scrollHeight;
 
     await screen.rerender(timeline(shrunkInset));
     await vi.waitFor(() => {
       expect(viewport.textContent).toContain("Previous result.");
+      expect(viewport.scrollHeight).toBeGreaterThan(initialHeight);
       expect(shortfalls.length).toBeGreaterThan(0);
       expect(distance()).toBeLessThanOrEqual(1);
     });
