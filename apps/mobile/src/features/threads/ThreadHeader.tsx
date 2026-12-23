@@ -3,6 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import { Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { serverEnvironment } from "../../state/server";
@@ -12,6 +13,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import { IconButton } from "../../components/ui/IconButton";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -23,6 +25,37 @@ import {
   useThreadGitMenuDefinition,
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
+
+function ThreadFavoriteButton(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: string;
+}) {
+  const gt = useGT();
+  const favorite = useAtomValue(
+    serverEnvironment.threadFavoritesAtom(props.environmentId),
+    (entries) => (entries === null ? null : entries[props.threadId] === true),
+  );
+  const canFavorite = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(props.environmentId),
+  );
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: true });
+  if (favorite === null || (!canFavorite && !favorite)) return null;
+  return (
+    <IconButton
+      accessibilityLabel={favorite ? gt`Remove from favorites` : gt`Add to favorites`}
+      icon={favorite ? "star.fill" : "star"}
+      selected={favorite}
+      disabled={!canFavorite}
+      tintColorClassName={favorite ? "accent-warning-foreground" : "accent-header-foreground"}
+      onPress={() => {
+        void updateSettings({
+          environmentId: props.environmentId,
+          input: { patch: { favoriteThreads: { [props.threadId]: favorite ? null : true } } },
+        });
+      }}
+    />
+  );
+}
 
 export function ThreadHeader(props: {
   readonly title: string;
@@ -117,7 +150,29 @@ export function ThreadHeader(props: {
       },
     });
   }
-  const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  // Android gives the terminal button's place to the favorite star; its entries stay in overflow.
+  const isAndroid = Platform.OS === "android";
+  if (isAndroid) {
+    const groups = (terminalMenu?.items ?? []).filter(
+      (group) => group.id !== "scripts" || props.gitControls.projectScripts.length > 0,
+    );
+    for (const group of groups) {
+      for (const item of "items" in group ? group.items : []) {
+        if ("items" in item) continue;
+        actions.push({
+          accessibilityLabel: item.title,
+          icon: "terminal",
+          subtitle: item.subtitle,
+          disabled: item.disabled,
+          overflowOnly: true,
+          onPress: item.onPress,
+        });
+      }
+    }
+  }
+  const menus = [gitMenu, isAndroid ? null : terminalMenu].filter(
+    (menu): menu is AppBarMenu => menu !== null,
+  );
 
   return (
     <AppBar
@@ -136,6 +191,14 @@ export function ThreadHeader(props: {
       }
       actions={actions}
       menus={menus}
+      trailing={
+        isAndroid && !props.draft ? (
+          <ThreadFavoriteButton
+            environmentId={environmentId}
+            threadId={String(props.gitControls.threadId)}
+          />
+        ) : undefined
+      }
       hideBottomBorder
     />
   );

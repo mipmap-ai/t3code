@@ -883,7 +883,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "feature-supernova-workspace",
     title: msg("Supernova workspace"),
     to: "/settings/features",
-    searchTerms: [msg("supernova focus studio mode needs you running filters turn review")],
+    searchTerms: [msg("supernova tags running favorites filters turn review")],
   },
   {
     id: "feature-model-evals-sidebar-pill",
