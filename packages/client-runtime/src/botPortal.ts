@@ -20,11 +20,13 @@ export const portalLabels = {
   found: msg("Reviewing results"),
   reply: msg("Writing a reply"),
   waiting: msg("Waiting for you"),
+  queue: msg("Waiting for capacity"),
 };
 export type PortalActivity = keyof typeof portalLabels | "idle";
-export type PortalClip = "work" | "idle" | "reply" | "found";
+export type PortalClip = "work" | "idle" | "reply" | "found" | "queue";
 export function portalClip(activity: PortalActivity): PortalClip {
   if (activity === "idle" || activity === "waiting") return "idle";
+  if (activity === "queue") return "queue";
   return activity === "reply" || activity === "found" ? activity : "work";
 }
 export function showTyping(activity: PortalActivity) {
@@ -81,8 +83,14 @@ export function portalHeadshot(
 }
 
 type Cue = Pick<OrchestrationV2TurnItem, "type" | "status" | "runId">;
-export function portalActivity(working: boolean, waiting: boolean, item?: Cue): PortalActivity {
+export function portalActivity(
+  working: boolean,
+  waiting: boolean,
+  item?: Cue,
+  waitingForCapacity = false,
+): PortalActivity {
   if (waiting) return "waiting";
+  if (waitingForCapacity) return "queue";
   if (!working) return "idle";
   if (!item || item.type === "user_message") return "starting";
   if (item.type === "assistant_message") return "reply";
@@ -120,6 +128,7 @@ export const portalStatusLabels = {
   approval: msg("Needs your approval"),
   input: msg("Needs your answer"),
   waiting: portalLabels.waiting,
+  queue: portalLabels.queue,
   offline: msg("Host offline"),
 };
 /** What the chip under a Bot's name says and the color of the ring on its avatar. */
@@ -150,13 +159,15 @@ export function portalStatus(input: {
   if (input.offline) return "offline";
   if (input.request) return input.request;
   if (input.activity === "waiting") return "waiting";
+  if (input.activity === "queue") return "queue";
   if (input.activity === "idle") return "idle";
   return input.job ? "job" : "answering";
 }
 
 /** The step a running job is on, when it says more than "working". */
 export function portalStatusDetail(status: PortalStatus, activity: PortalActivity) {
-  if (status !== "job" || activity === "idle" || activity === "waiting") return;
+  if (status !== "job" || activity === "idle" || activity === "waiting" || activity === "queue")
+    return;
   return activity === "starting" || activity === "working" ? undefined : activity;
 }
 
@@ -190,7 +201,10 @@ export function generatedAvatarFile(
   animate: boolean,
 ): string | undefined {
   if (!avatar) return;
-  return (animate ? avatar.clips[clip] : undefined) ?? avatar.still;
+  const animated = animate
+    ? (avatar.clips[clip] ?? (clip === "queue" ? avatar.clips.idle : undefined))
+    : undefined;
+  return animated ?? avatar.still;
 }
 
 /** Avatar files are attachments on the Bot's host, fetched by signed URL rather than over the socket. */

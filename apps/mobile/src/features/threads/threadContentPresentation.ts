@@ -99,11 +99,14 @@ export function threadPortalActivity(input: {
   readonly messagesPending: boolean;
   readonly working: boolean;
   readonly waiting: boolean;
+  readonly waitingForCapacity?: boolean;
   readonly shellRequestPending: boolean;
   readonly cue: Parameters<typeof portalActivity>[2];
 }): PortalActivity {
-  if (!input.messagesPending) return portalActivity(input.working, input.waiting, input.cue);
+  if (!input.messagesPending)
+    return portalActivity(input.working, input.waiting, input.cue, input.waitingForCapacity);
   if (input.waiting || input.shellRequestPending) return "waiting";
+  if (input.waitingForCapacity) return "queue";
   if (!input.working) return "idle";
   return input.cue ? portalActivity(true, false, input.cue) : "working";
 }

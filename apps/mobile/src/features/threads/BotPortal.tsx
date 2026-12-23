@@ -45,6 +45,7 @@ const statusColors: Record<PortalStatus, string | null> = {
   job: "#4d7cff",
   approval: "#f5a524",
   waiting: "#f5a524",
+  queue: "#f5a524",
   input: "#b18cff",
   offline: "#a7abb3",
 };
@@ -182,7 +183,14 @@ export function BotPortal({
   // A design still being saved or animated is a preview, shown whole.
   const closeUp = useHeadshot(environmentId, bot, pose);
   const headshot = avatar === bot.avatar ? closeUp : null;
-  const color = pose === "found" ? "#7affdc" : pose === "reply" ? "#ffa5df" : "#77ddff";
+  const color =
+    pose === "found"
+      ? "#7affdc"
+      : pose === "reply"
+        ? "#ffa5df"
+        : pose === "queue"
+          ? "#ffd17a"
+          : "#77ddff";
   const ring = statusColors[status];
   return (
     <View style={{ alignItems: "center", paddingVertical: compact ? 4 : 12 }}>

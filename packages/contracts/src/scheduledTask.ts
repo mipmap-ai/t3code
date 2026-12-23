@@ -374,7 +374,7 @@ export function botMcpToolCatalog<B extends UltraBot>(
   return entries;
 }
 
-export const BOT_AVATAR_CLIPS = ["idle", "work", "found", "reply"] as const;
+export const BOT_AVATAR_CLIPS = ["idle", "work", "found", "reply", "queue"] as const;
 export type BotAvatarClip = (typeof BOT_AVATAR_CLIPS)[number];
 export const BOT_AVATAR_OPTION_COUNT = 4;
 const BotAvatarAssetId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
@@ -387,6 +387,7 @@ export const UltraBotAvatarClips = Schema.Struct({
   work: Schema.optional(BotAvatarAssetId),
   found: Schema.optional(BotAvatarAssetId),
   reply: Schema.optional(BotAvatarAssetId),
+  queue: Schema.optional(BotAvatarAssetId),
 });
 export type UltraBotAvatarClips = typeof UltraBotAvatarClips.Type;
 

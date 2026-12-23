@@ -158,5 +158,26 @@ describe("Bot portal status", () => {
     expect(portalStatusDetail("job", "working")).toBeUndefined();
     expect(portalStatusDetail("job", "starting")).toBeUndefined();
     expect(portalStatusDetail("answering", "reply")).toBeUndefined();
+    expect(portalStatusDetail("queue", "queue")).toBeUndefined();
+  });
+  it("maps waitingForCapacity to the queue clip and falls back to idle when absent", () => {
+    expect(portalActivity(true, false, undefined, true)).toBe("queue");
+    expect(portalActivity(true, true, undefined, true)).toBe("waiting");
+    expect(portalClip("queue")).toBe("queue");
+    expect(status({ activity: "queue" })).toBe("queue");
+    expect(
+      generatedAvatarFile(
+        { description: "A snake", still: "still-1", clips: { idle: "idle-1", queue: "queue-1" } },
+        "queue",
+        true,
+      ),
+    ).toBe("queue-1");
+    expect(
+      generatedAvatarFile(
+        { description: "A snake", still: "still-1", clips: { idle: "idle-1" } },
+        "queue",
+        true,
+      ),
+    ).toBe("idle-1");
   });
 });
