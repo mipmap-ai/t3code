@@ -9,9 +9,11 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
-from mipmap.delivery import cli
+from mipmap.delivery import cli, pipeline
 from mipmap.delivery.channel import (
     channel_status,
     rollback_channel,
@@ -23,6 +25,7 @@ from mipmap.delivery.errors import (
     CommandExecutionError,
     EvidenceError,
     IntegrityError,
+    ManifestError,
     PolicyViolationError,
     TreeValidationError,
 )
@@ -657,6 +660,48 @@ class PipelineAndRollbackTests(unittest.TestCase):
             child_pid = int(pid_file.read_text(encoding="utf-8").strip())
             with self.assertRaises(ProcessLookupError):
                 os.kill(child_pid, 0)
+
+    def test_default_checks_compare_with_the_verified_upstream_commit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-upstream-") as tmp:
+            root = Path(tmp)
+            repo, upstream = root / "repo", root / "upstream"
+
+            def git(cwd: Path, *args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+            released = init_temp_git_repo(repo, make_features_document(("picks",)))
+            (repo / "mipmap/upstream.json").write_text(
+                json.dumps({"version": "0.1.17", "commit": released})
+            )
+            git(repo, "add", ".")
+            git(repo, "commit", "-q", "-m", "merge 0.1.17")
+            head = git(repo, "rev-parse", "HEAD")
+            git(root, "clone", "-q", str(repo), str(upstream))
+            config = PipelineConfig(
+                repo_root=repo,
+                shadow_root=root / "shadow",
+                build_version="0.1.17",
+                build_commands=(CommandSpec(name="build", run="echo reached the build; exit 1"),),
+            )
+            with patch.object(pipeline, "UPSTREAM", str(upstream), create=True):
+                plan = run_pipeline(replace(config, dry_run=True)).plan
+                self.assertTrue(plan["repoChecks"][0]["run"].endswith(f"check:changed {released}"))
+                for published, local, refusal in (
+                    (head, None, "Upstream tag"),
+                    (released, head, "Checkout tag"),
+                    (released, None, None),
+                    (released, released, None),
+                ):
+                    with self.subTest(published=published, local=local):
+                        git(upstream, "tag", "-f", "v0.1.17", published)
+                        git(repo, "tag", "-f", "v0.1.17", local or head)
+                        if local is None:
+                            git(repo, "tag", "-d", "v0.1.17")
+                        with self.assertRaisesRegex(
+                            ManifestError if refusal else CommandExecutionError,
+                            refusal or "build",
+                        ):
+                            run_pipeline(config)
 
     def test_truthful_check_cache_hit_tracking_and_default_check_changed(self) -> None:
         default_cmds = default_repo_check_commands("0.1.16")

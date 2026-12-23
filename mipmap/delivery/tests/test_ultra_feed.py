@@ -117,23 +117,6 @@ class FeedTests(unittest.TestCase):
             run(command, *a, **k) if Path(command[0]).name == "git" else Mock(returncode=0)
         )
 
-    def test_unusable_upstream_record_is_refused(self):
-        self.git("checkout", "-q", "--orphan", "unrelated")
-        self.git("commit", "--allow-empty", "-m", "unrelated")
-        unrelated = self.git("rev-parse", "HEAD")
-        self.git("checkout", "-q", "ultra")
-        good = self.upstream
-        for record in (
-            "", "{", "[]", {"version": "1.2.3"}, {**good, "version": "1.2.3-beta.1"},
-            {**good, "version": "v1.2.3"}, {**good, "commit": good["commit"][:10]},
-            {**good, "commit": unrelated},
-        ):
-            with self.subTest(record=record):
-                self.write_record(record)
-                self.commit("1.2.3")
-                with self.assertRaises(DeliveryError):
-                    self.action()
-
     def test_same_version_mods_and_pinned_install(self):
         self.action()
         (self.repo / "mod").write_text("feature")

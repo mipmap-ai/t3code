@@ -18,13 +18,14 @@ from .install import install_status
 from .pipeline import PipelineConfig, run_pipeline
 from .upstream_base import (
     FEATURES_PATH,
+    UPSTREAM,
     UPSTREAM_RECORD_PATH,
     parse_upstream_base,
-    read_upstream_base,
+    run_git as git,
+    verify_upstream_base,
 )
 
 FORK = "https://github.com/mipmap-ai/t3code.git"
-UPSTREAM = "https://github.com/pingdotgg/t3code.git"
 BRANCH = "refs/heads/ultra"
 SHA = re.compile("[0-9a-f]{40}")
 
@@ -33,24 +34,6 @@ def version_tuple(value):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
         raise DeliveryError("Invalid stable release version.")
     return tuple(map(int, value.split(".")))
-
-
-def git(root, *args):
-    env = dict(
-        PATH="/usr/bin:/bin",
-        HOME=str(Path.home()),
-        GIT_TERMINAL_PROMPT="0",
-        GIT_CONFIG_GLOBAL="/dev/null",
-        GIT_CONFIG_NOSYSTEM="1",
-    )
-    result = subprocess.run(
-        ["/usr/bin/git", *args], cwd=root, env=env, capture_output=True, text=True, timeout=90
-    )
-    if result.returncode:
-        raise DeliveryError(
-            "Could not verify Ultra history. Check the source volume and GitHub connection."
-        )
-    return result.stdout.strip()
 
 
 def published(root):
@@ -132,18 +115,8 @@ def prepare(base, mirror, pin, version, channel):
         repo = Path(tmp) / "source"
         git(base, "clone", "--no-checkout", "--local", str(mirror), str(repo))
         git(repo, "checkout", "--detach", pin)
-        upstream = read_upstream_base(repo)
-        if upstream.version != version:
+        if verify_upstream_base(repo, UPSTREAM).version != version:
             raise DeliveryError("The Ultra checkout names a different T3 release.")
-        tag = "refs/tags/v" + version
-        try:
-            tagged = git(repo, "rev-parse", tag + "^{commit}")
-        except DeliveryError:
-            git(repo, "fetch", "--no-tags", UPSTREAM, tag + ":" + tag)
-            tagged = git(repo, "rev-parse", tag + "^{commit}")
-        if tagged != upstream.commit:
-            raise DeliveryError("The T3 tag differs from the Ultra release manifest.")
-        git(repo, "merge-base", "--is-ancestor", tagged, pin)
         isolated = build_isolated_environment(
             repo_root=repo,
             shadow_root=channel,

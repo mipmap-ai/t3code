@@ -62,6 +62,8 @@ class FeatureCatalog:
     digest_sha256: str
     features: tuple[FeatureSpec, ...]
     upstream_base_version: str
+    """The recorded upstream commit, or none in a tree that records no upstream pair."""
+    upstream_base_commit: str | None
 
     def to_patcher_payload(self) -> list[dict[str, object]]:
         return [feature.to_patcher_payload() for feature in self.features]
@@ -248,10 +250,10 @@ def load_feature_catalog(
                 break
 
     has_bases = isinstance(parsed.get("bases"), dict) and "upstream" in parsed["bases"]
-    upstream_base_version = (
-        read_upstream_base(repo_root, str(rel_path)).version
+    upstream_base = (
+        read_upstream_base(repo_root, str(rel_path))
         if has_bases or (repo_root / UPSTREAM_RECORD_PATH).exists()
-        else features[0].base.version
+        else None
     )
 
     if expected_feature_count is not None and len(features) != expected_feature_count:
@@ -274,5 +276,6 @@ def load_feature_catalog(
         source_path=resolved_path,
         digest_sha256=digest_sha256,
         features=tuple(features),
-        upstream_base_version=upstream_base_version,
+        upstream_base_version=upstream_base.version if upstream_base else features[0].base.version,
+        upstream_base_commit=upstream_base.commit if upstream_base else None,
     )

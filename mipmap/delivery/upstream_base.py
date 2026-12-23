@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
 from .constants import COMMIT_SHA_RE
-from .errors import ManifestError
+from .errors import DeliveryError, ManifestError
 
+UPSTREAM = "https://github.com/pingdotgg/t3code.git"
 UPSTREAM_RECORD_PATH = "mipmap/upstream.json"
 FEATURES_PATH = "mipmap/features.json"
 _STABLE_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -18,6 +21,62 @@ _STABLE_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 class UpstreamBase(NamedTuple):
     version: str
     commit: str
+
+
+class UpstreamTagError(ManifestError, ValueError):
+    """Raised when a T3 release tag is not the commit Ultra recorded."""
+
+
+Git = Callable[..., str]
+
+
+def run_git(root: Path, *args: str) -> str:
+    env = dict(
+        PATH="/usr/bin:/bin",
+        HOME=str(Path.home()),
+        GIT_TERMINAL_PROMPT="0",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_NOSYSTEM="1",
+    )
+    result = subprocess.run(
+        ["/usr/bin/git", *args], cwd=root, env=env, capture_output=True, text=True, timeout=90
+    )
+    if result.returncode:
+        raise DeliveryError(
+            "Could not verify Ultra history. Check the source volume and GitHub connection."
+        )
+    return result.stdout.strip()
+
+
+def check_published_tag(base: UpstreamBase, git: Git, upstream: str) -> None:
+    ref = f"refs/tags/v{base.version}"
+    rows = git("ls-remote", "--exit-code", upstream, ref, ref + "^{}").splitlines()
+    targets = {name: sha for sha, name in (row.split() for row in rows)}
+    if targets.get(ref + "^{}", targets.get(ref)) != base.commit:
+        raise UpstreamTagError("Upstream tag differs from the Ultra upstream record")
+
+
+def check_checkout(base: UpstreamBase, git: Git, head: str) -> bool:
+    """Whether the checkout has the release's tag. A tag on another commit is refused."""
+    git("merge-base", "--is-ancestor", base.commit, head)
+    tag = f"v{base.version}"
+    if not git("tag", "--list", tag):
+        return False
+    if git("rev-parse", f"refs/tags/{tag}^{{commit}}") != base.commit:
+        raise UpstreamTagError("Checkout tag differs from the Ultra upstream record")
+    return True
+
+
+def verify_upstream_base(repo_root: Path, upstream: str = UPSTREAM) -> UpstreamBase:
+    """The recorded release, once upstream and this checkout agree on its commit."""
+
+    def git(*args: str) -> str:
+        return run_git(repo_root, *args)
+
+    base = read_upstream_base(repo_root)
+    check_published_tag(base, git, upstream)
+    check_checkout(base, git, "HEAD")
+    return base
 
 
 def parse_upstream_base(features_text: str, record_text: str | None) -> UpstreamBase:

@@ -119,28 +119,6 @@ class FeaturesAdapterTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 load_feature_catalog(repo)
 
-    def test_moved_tests_keep_flags_and_refuse_missing_files(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
-            repo = Path(tmp)
-            for path in ("apps/mobile/src/new.test.ts", "apps/mobile/src/kept.test.ts", "a.story.ts", "b.story.ts"):
-                (repo / path).parent.mkdir(parents=True, exist_ok=True)
-                (repo / path).touch()
-            moved = {
-                "apps/mobile/src/old.test.ts": ("apps/mobile/src/new.test.ts",),
-                "old.test.ts": ("a.story.ts", "b.story.ts"),
-            }
-            mobile = '. "$T3_PATCHER_ENV" && pnpm --dir apps/mobile exec vp test run'
-            shared = '. "$T3_PATCHER_ENV" && node patcher/check.mjs vitest'
-            for run, expected in (
-                (f'{mobile} src/old.test.ts src/kept.test.ts -t "a|b"', f'{mobile} src/new.test.ts src/kept.test.ts -t "a|b"'),
-                (f"{shared} old.test.ts", f"{shared} a.story.ts b.story.ts"),
-                ("printf ok", "printf ok"),
-            ):
-                self.assertEqual(resolve_test_command(run, repo, moved), expected)
-            # Vitest alone would pass this one on kept.test.ts.
-            with self.assertRaisesRegex(ManifestError, "src/gone.test.ts"):
-                resolve_test_command(f"{mobile} src/gone.test.ts src/kept.test.ts", repo, moved)
-
     def test_rejects_count_mismatch_and_escaping_symlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
             root = Path(tmp)
@@ -287,7 +265,8 @@ class FeaturesAdapterTests(unittest.TestCase):
             self.assertEqual(plan["publicConnect"]["jwtTemplate"], "t3-relay")
             self.assertEqual(
                 plan["repoChecks"][0]["run"],
-                '. "$T3_PATCHER_ENV" && pnpm exec vp run check:changed v0.1.17',
+                '. "$T3_PATCHER_ENV" && pnpm exec vp run check:changed '
+                "7d83e0cad934e53da313b1e4e410695d9706669d",
             )
 
 

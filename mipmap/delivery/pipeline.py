@@ -18,6 +18,7 @@ from .constants import (
     ALLOWED_BUILD_TARGETS,
     ALLOWED_MAC_ARCHES,
     ArtifactClass,
+    COMMIT_SHA_RE,
     DEFAULT_BUILD_TIMEOUT_SECONDS,
     DEFAULT_CHECK_TIMEOUT_SECONDS,
     DEFAULT_FEATURES_REL_PATH,
@@ -47,6 +48,7 @@ from .identity import (
 from .integrity import compute_bundle_manifest, sha256_file
 from .moved_tests import load_moved_tests, resolve_test_command
 from .paths import assert_isolated_shadow_root, resolve_contained_path
+from .upstream_base import UPSTREAM, verify_upstream_base
 
 _SAFE_LOG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -116,8 +118,9 @@ def default_build_commands(output_dir: Path, arch: str, build_version: str) -> t
     return (CommandSpec(name="build-mipmap-desktop-mac", run=cmd),)
 
 
-def default_repo_check_commands(upstream_version: str) -> tuple[CommandSpec, ...]:
-    ref = upstream_version if upstream_version.startswith("v") else f"v{upstream_version}"
+def default_repo_check_commands(upstream: str) -> tuple[CommandSpec, ...]:
+    """Checks what changed since `upstream`, a release version or a full commit."""
+    ref = upstream if upstream.startswith("v") or COMMIT_SHA_RE.fullmatch(upstream) else f"v{upstream}"
     return (
         CommandSpec(
             name="changed-files",
@@ -405,7 +408,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     repo_check_cmds = (
         config.repo_check_commands
         if config.repo_check_commands is not None
-        else default_repo_check_commands(catalog.upstream_base_version)
+        else default_repo_check_commands(
+            catalog.upstream_base_commit or catalog.upstream_base_version
+        )
     )
 
     plan_dict: dict[str, Any] = {
@@ -464,6 +469,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             evidence_dir=evidence_dir,
             plan=plan_dict,
         )
+
+    # The default checks compare with the recorded release, so prove the record before building.
+    if config.repo_check_commands is None and catalog.upstream_base_commit is not None:
+        verify_upstream_base(tree.repo_root, UPSTREAM)
 
     build_env = dict(isolated.env)
     build_env["MIPMAP_BUILD_OUTPUT_DIR"] = str(build_output_dir)

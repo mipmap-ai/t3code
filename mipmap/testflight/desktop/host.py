@@ -15,39 +15,35 @@ from mipmap.delivery.errors import CommandExecutionError
 from mipmap.delivery.features_adapter import CommandSpec
 from mipmap.delivery.integrity import sha256_file
 from mipmap.delivery.pipeline import PipelineConfig, default_repo_check_commands, run_pipeline
-from mipmap.delivery.upstream_base import read_upstream_base
+from mipmap.delivery.upstream_base import (
+    UPSTREAM,
+    check_checkout,
+    check_published_tag,
+    read_upstream_base,
+)
 from mipmap.testflight.release import redact_text
 
 REPOSITORY = "https://github.com/mipmap-ai/t3code.git"
-UPSTREAM = "https://github.com/pingdotgg/t3code.git"
 DESKTOP_WORKFLOW = "7ab160cb-d06b-4220-bbfc-334c07361276"
 
 
 def verify_base(repo: Path, commit: str, *, parents: tuple[str, ...] = ()) -> str:
     base = read_upstream_base(repo)
-    tag = "v" + base.version
 
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=repo, text=True, timeout=300).strip()
 
     if git("rev-parse", "HEAD") != commit:
         raise ValueError("Unexpected checkout")
-    ref = f"refs/tags/{tag}"
-    refs = git("ls-remote", "--exit-code", UPSTREAM, ref, ref + "^{}")
-    targets = {name: sha for sha, name in (row.split() for row in refs.splitlines())}
-    if targets.get(ref + "^{}", targets.get(ref)) != base.commit:
-        raise ValueError("Upstream tag differs from the Ultra upstream record")
+    check_published_tag(base, git, UPSTREAM)
     # Cloud can start from a shallow checkout. Fetch ancestry, never change HEAD.
     if git("rev-parse", "--is-shallow-repository") == "true":
         # Apple's temporary PR merge does not exist on the remote.
         git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--deepen=512", REPOSITORY, *(parents or (commit,)))
     for parent in parents:
         git("merge-base", "--is-ancestor", parent, commit)
-    git("merge-base", "--is-ancestor", base.commit, commit)
-    if not git("tag", "--list", tag):
-        git("tag", tag, base.commit)
-    if git("rev-parse", ref + "^{commit}") != base.commit:
-        raise ValueError("Checkout tag differs from upstream")
+    if not check_checkout(base, git, commit):
+        git("tag", "v" + base.version, base.commit)
     return base.version
 
 
