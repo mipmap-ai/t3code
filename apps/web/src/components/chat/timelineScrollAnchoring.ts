@@ -132,3 +132,12 @@ export function rememberTimelinePosition(
     if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);
   }
 }
+
+/** Saves which folds the user opened, before a frame can measure the rows they changed. */
+export function rememberTimelineDisclosures(
+  threadKey: string,
+  disclosures: NonNullable<RememberedTimelinePosition["disclosures"]>,
+) {
+  const position = rememberedTimelinePositions.get(threadKey);
+  if (position) rememberedTimelinePositions.set(threadKey, { ...position, disclosures });
+}

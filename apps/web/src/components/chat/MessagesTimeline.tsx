@@ -94,6 +94,7 @@ import {
   CHAT_TIMELINE_ANCHOR_OFFSET,
   readTimelinePosition,
   type RememberedTimelinePosition,
+  rememberTimelineDisclosures,
   rememberTimelinePosition,
 } from "./timelineScrollAnchoring";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
@@ -202,6 +203,12 @@ import {
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+
+function toggled<T>(values: ReadonlySet<T>, value: T): ReadonlySet<T> {
+  const next = new Set(values);
+  if (!next.delete(value)) next.add(value);
+  return next;
+}
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -613,41 +620,36 @@ const ConversationTimeline = memo(function ConversationTimeline({
     list.anchorVisibleContent({ key: anchorKey });
   };
 
+  const openDisclosures = {
+    runs: paintedExpandedRunIds,
+    workGroups: paintedExpandedWorkGroupIds,
+    attempts: paintedExpandedAttemptIds,
+    workGroupState: workGroupViewState,
+  };
+
   // Turn and attempt folds reveal later rows rather than growing their own row.
   const onToggleTurnFold = (runId: RunId) => {
     preserveDisclosurePosition(`turn-fold:${runId}`);
-    setExpandedRunIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(runId)) {
-        next.delete(runId);
-      } else {
-        next.add(runId);
-      }
-      return next;
+    setExpandedRunIds((existing) => toggled(existing, runId));
+    rememberTimelineDisclosures(listIdentityKey, {
+      ...openDisclosures,
+      runs: toggled(openDisclosures.runs, runId),
     });
   };
   const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
     preserveDisclosurePosition(anchorKey, true);
-    setExpandedWorkGroupIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      return next;
+    setExpandedWorkGroupIds((existing) => toggled(existing, groupId));
+    rememberTimelineDisclosures(listIdentityKey, {
+      ...openDisclosures,
+      workGroups: toggled(openDisclosures.workGroups, groupId),
     });
   };
   const onToggleAttemptFold = (attemptId: RunAttemptId) => {
     preserveDisclosurePosition(`attempt-fold:${attemptId}`);
-    setExpandedAttemptIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(attemptId)) {
-        next.delete(attemptId);
-      } else {
-        next.add(attemptId);
-      }
-      return next;
+    setExpandedAttemptIds((existing) => toggled(existing, attemptId));
+    rememberTimelineDisclosures(listIdentityKey, {
+      ...openDisclosures,
+      attempts: toggled(openDisclosures.attempts, attemptId),
     });
   };
 
@@ -1299,12 +1301,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           offsetWithinRow: element.getBoundingClientRect().top - row.getBoundingClientRect().top,
           scrollOffset: element.scrollTop,
           atEnd: isAtEnd,
-          disclosures: {
-            runs: paintedExpandedRunIds,
-            workGroups: paintedExpandedWorkGroupIds,
-            attempts: paintedExpandedAttemptIds,
-            workGroupState: workGroupViewState,
-          },
+          disclosures: openDisclosures,
         };
         lastRememberedRef.current = { data: rows, threadKey: listIdentityKey, position: measured };
         rememberTimelinePosition(listIdentityKey, measured, followingEnd);
