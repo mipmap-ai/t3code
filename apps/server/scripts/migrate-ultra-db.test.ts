@@ -1,16 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as ServerOwnership from "../src/serverOwnership.ts";
 import {
-  markPending,
+  cjkIndexIsComplete,
   ReadVolume,
   resolveTarget,
   restoreUltraDatabase,
@@ -149,6 +150,12 @@ const ultraRows = Effect.gen(function* () {
   };
 });
 
+const edit = (target: UltraUpgradeTarget, statement: string) =>
+  withDatabase(
+    target.database,
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(statement)),
+  );
+
 const head = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{ readonly head: number }>`
@@ -191,7 +198,7 @@ const applied = Effect.fnUntraced(function* (target: UltraUpgradeTarget) {
   return result.run;
 });
 
-it.layer(NodeServices.layer)("migrate-ultra-db", (it) => {
+it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-db", (it) => {
   it.effect("rehearses on a copy, upgrades keeping every Ultra row, and can go back", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -291,65 +298,121 @@ it.layer(NodeServices.layer)("migrate-ultra-db", (it) => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const target = yield* makeHome;
-      yield* withDatabase(
-        target.database,
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`CREATE TABLE orchestration_v2_projection_turn_item_ordinal_buckets (id TEXT)`;
-        }),
+      yield* edit(
+        target,
+        "CREATE TABLE orchestration_v2_projection_turn_item_ordinal_buckets (id TEXT)",
       );
-      yield* Effect.flip(apply(target));
+      const error = yield* Effect.flip(apply(target));
+      assert(error._tag === "MigrationError");
+      assert.include(error.message, "171_");
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
-      assert.isFalse(yield* fs.exists(target.pendingFile));
+      assert.isFalse(yield* fs.exists(target.staged));
       assert.deepStrictEqual(yield* fs.readDirectory(target.backupRoot), []);
     }),
   );
 
-  it.effect("puts the database back when a live step fails", () =>
+  it.effect(
+    "accepts archived and hidden messages, and notices missing pairs or index entries",
+    () =>
+      Effect.gen(function* () {
+        const archived = yield* makeHome;
+        yield* edit(
+          archived,
+          "UPDATE orchestration_v2_projection_threads SET archived_at = '2026-12-22'",
+        );
+        yield* applied(archived);
+
+        const target = yield* makeHome;
+        const setHidden = (hidden: boolean) =>
+          edit(
+            target,
+            `UPDATE orchestration_v2_projection_threads
+           SET payload_json = json_set(payload_json, '$.lineage.hidden', json('${hidden}'))`,
+          );
+        yield* setHidden(true);
+        yield* applied(target);
+        const complete = withDatabase(target.database, cjkIndexIsComplete());
+        assert.isTrue(yield* complete);
+        yield* setHidden(false);
+        assert.isTrue(yield* complete);
+        yield* edit(target, "DELETE FROM orchestration_v2_message_cjk_search");
+        assert.isFalse(yield* complete);
+        yield* edit(target, "UPDATE orchestration_v2_projection_messages SET cjk_bigrams = NULL");
+        assert.isFalse(yield* complete);
+      }),
+  );
+
+  it.effect("never restores over a database in use or over another database", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const target = yield* makeHome;
-      const reason = yield* reasonOf(
-        upgradeUltraDatabase(target, {
-          apply: true,
-          migrate: () =>
-            runMigrations({ toMigrationInclusive: 160 }).pipe(
-              Effect.andThen(Effect.die(new Error("disk went away"))),
-            ),
+      const run = yield* applied(target);
+      const discard = restoreUltraDatabase(target, {
+        runDir: run.runDir,
+        discardLaterWrites: true,
+      });
+      yield* withDatabase(
+        target.database,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`BEGIN IMMEDIATE`;
+          yield* sql`UPDATE ultra_bots SET definition = '{"name":"Renamed"}'`;
+          assert.strictEqual(yield* reasonOf(discard), "in-use");
+          yield* sql`COMMIT`;
         }),
       );
-      assert.strictEqual(reason, "failed");
-      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
-      assert.isFalse(yield* fs.exists(target.pendingFile));
-      const failed = (yield* fs.readDirectory(target.stateDir)).filter((name) =>
-        /\.replaced-.*-\d$/.test(name),
+      const [{ definition }] = (yield* inspect(target)).rows.bots as [{ definition: string }];
+      assert.strictEqual(definition, '{"name":"Renamed"}');
+
+      yield* edit(
+        target,
+        "UPDATE effect_sql_migrations SET created_at = '2020-01-01 00:00:00' WHERE migration_id = 136",
       );
-      assert.lengthOf(failed, 1);
-      assert.strictEqual(yield* withDatabase(`${target.stateDir}/${failed[0]}`, head), 160);
-      yield* applied(target);
+      assert.strictEqual(yield* reasonOf(discard), "history");
+      yield* edit(
+        target,
+        "UPDATE effect_sql_migrations SET name = 'Other' WHERE migration_id = 136",
+      );
+      assert.strictEqual(yield* reasonOf(discard), "history");
+      assert.strictEqual((yield* inspect(target)).head, 175);
     }),
   );
 
-  it.effect("recovers when the computer stops during the upgrade or during the restore", () =>
+  it.effect("keeps work done after a restore that stopped part way", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const target = yield* makeHome;
       const run = yield* applied(target);
-      yield* restoreUltraDatabase(target, { runDir: run.runDir });
+      const restore = restoreUltraDatabase(target, { runDir: run.runDir });
+      yield* fs.makeDirectory(`${target.staged}/blocked`, { recursive: true });
+      assert.strictEqual(yield* reasonOf(restore), "failed");
+      yield* fs.remove(target.staged, { recursive: true });
 
-      yield* markPending(target, run, "upgrading");
-      yield* withDatabase(target.database, runMigrations({ toMigrationInclusive: 150 }));
-      assert.strictEqual(yield* reasonOf(apply(target)), "pending");
-      yield* restoreUltraDatabase(target, { runDir: run.runDir });
-      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
+      yield* edit(target, `UPDATE ultra_bots SET definition = '{"name":"Renamed"}'`);
+      assert.strictEqual(yield* reasonOf(restore), "later-writes");
+      assert.strictEqual((yield* inspect(target)).head, 175);
+    }),
+  );
 
-      yield* markPending(target, run, "restoring");
-      yield* fs.remove(target.database);
-      yield* fs.writeFileString(`${target.database}.restore-${run.manifest.id}`, "half a copy");
-      assert.strictEqual(yield* reasonOf(apply(target)), "path");
-      yield* restoreUltraDatabase(target, { runDir: run.runDir });
+  it.effect("clears what a stopped run left before it asks for space", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const target = yield* makeHome;
+      const withLeftover = <A, E, R>(leftover: string, effect: Effect.Effect<A, E, R>) =>
+        fs.writeFileString(leftover, "half a copy").pipe(
+          Effect.andThen(effect),
+          Effect.provideService(ReadVolume, () =>
+            fs.exists(leftover).pipe(
+              Effect.orDie,
+              Effect.map((full) => ({ dev: 1n, freeBytes: full ? 1024 : 1024 ** 4 })),
+            ),
+          ),
+        );
+      const abandoned = `${target.backupRoot}/145-to-175-abcdef`;
+      yield* fs.makeDirectory(abandoned, { recursive: true });
+      const run = yield* withLeftover(`${abandoned}/backup.sqlite`, applied(target));
+      yield* withLeftover(target.staged, restoreUltraDatabase(target, { runDir: run.runDir }));
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
-      assert.isFalse(yield* fs.exists(target.pendingFile));
+      assert.isTrue(yield* fs.exists(run.backup));
     }),
   );
 
@@ -358,14 +421,8 @@ it.layer(NodeServices.layer)("migrate-ultra-db", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const target = yield* makeHome;
       const run = yield* applied(target);
-      yield* withDatabase(
-        target.database,
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`UPDATE ultra_bots SET definition = '{"name":"Renamed"}'`;
-        }),
-      );
       const restore = restoreUltraDatabase(target, { runDir: run.runDir });
+      yield* edit(target, "UPDATE scheduled_tasks SET last_run_queued = 1");
       assert.strictEqual(yield* reasonOf(restore), "later-writes");
 
       const good = yield* fs.readFile(run.backup);
@@ -382,11 +439,14 @@ it.layer(NodeServices.layer)("migrate-ultra-db", (it) => {
       yield* fs.writeFile(run.backup, good);
       const { kept } = yield* discard;
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
-      const replaced = yield* Effect.exit(withDatabase(kept!, ultraRows));
-      assert(Exit.isSuccess(replaced));
-      assert.deepStrictEqual(replaced.value.bots, [
-        { id: "bot", definition: '{"name":"Renamed"}', thread_id: "bot-thread" },
-      ]);
+      const replaced = yield* withDatabase(
+        kept!,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql`SELECT DISTINCT last_run_queued FROM scheduled_tasks`;
+        }),
+      );
+      assert.deepStrictEqual(replaced, [{ last_run_queued: 1 }]);
     }),
   );
 });

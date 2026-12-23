@@ -33,11 +33,13 @@ Run manually with `gh workflow run mipmap-upstream-sync.yml --repo mipmap-ai/t3c
 
 ## Upgrading an Ultra database to 0.1.17
 
-Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. Upgrade it with the server stopped, before starting the new build:
+Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. The script therefore upgrades a copy, checks it, and then replaces the database with it in one rename. Run it on macOS or Linux, with the server stopped, before starting the new build:
 
 1. Stop the T3 server and close every Ultra app that uses the T3 home. The script stops nothing itself and refuses while either has the database open.
 2. In the new build's checkout, run `node apps/server/scripts/migrate-ultra-db.ts --base-dir <T3 home>`. This upgrades a copy, checks every original row and changes nothing.
-3. Run it again with `--apply`. It keeps a verified backup under `<T3 home>/ultra-upgrades` and puts it back by itself if a step fails.
+3. Run it again with `--apply`. It keeps a verified backup under `<T3 home>/ultra-upgrades` and puts the upgraded copy in place. If it fails or the computer stops, the database is still the old one or already the new one; run the same command again.
 4. Start the new build. Delete the backup once you no longer need to go back.
 
-To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces stays beside the restored one as `statev2.sqlite.replaced-…` until you delete it. If the computer stopped during an upgrade, `--apply` names the folder to restore first.
+The disk needs room for about three more copies of the database while this runs.
+
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.
