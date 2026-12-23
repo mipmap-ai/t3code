@@ -137,6 +137,11 @@ describe("runMigrations", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
+      yield* sql`UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136`;
+      const stock = String(yield* Effect.exit(runMigrations()));
+      assert.include(stock, "Regular T3 Code has used this database, so Ultra cannot open it.");
+      assert.include(stock, "136_UltraBots (recorded: DropUnusedNodeAndTurnItemIndexes)");
+      yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBots' WHERE migration_id = 136`;
       assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
