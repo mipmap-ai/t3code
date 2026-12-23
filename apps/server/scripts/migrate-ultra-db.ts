@@ -975,7 +975,7 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
   );
 });
 
-export const migrateUltraDbCommand = Command.make(
+const migrateUltraDbCommand = Command.make(
   "migrate-ultra-db",
   {
     baseDir: Flag.String("base-dir").pipe(
