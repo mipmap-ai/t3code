@@ -1084,6 +1084,9 @@ function ThreadDetailBody(
           props.activePendingApproval !== null ||
           props.activePendingUserInput !== null ||
           props.activityRun?.status === "waiting",
+        waitingForCapacity:
+          props.activityRun?.status === "starting" &&
+          props.selectedThread.source.waitingForCapacity === true,
         shellRequestPending: shellRequest !== null,
         cue: portalCue,
       })

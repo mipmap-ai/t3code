@@ -18,6 +18,9 @@
 [data-bot-portal][data-pose="reply"] {
   --edge: #ffa5df;
 }
+[data-bot-portal][data-pose="queue"] {
+  --edge: #ffd17a;
+}
 [data-bot-portal] button {
   pointer-events: auto;
   display: flex;
@@ -42,7 +45,8 @@
   --status: #4d7cff;
 }
 [data-bot-portal][data-status="approval"],
-[data-bot-portal][data-status="waiting"] {
+[data-bot-portal][data-status="waiting"],
+[data-bot-portal][data-status="queue"] {
   --status: #f5a524;
 }
 [data-bot-portal][data-status="input"] {

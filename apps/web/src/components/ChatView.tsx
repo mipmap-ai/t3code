@@ -3940,6 +3940,7 @@ export default function ChatView(props: ChatViewProps) {
           activePendingUserInput !== null ||
           activeRuntime?.status === "waiting",
         portalCue,
+        activeRuntime?.status === "starting" && activeThread?.waitingForCapacity === true,
       )
     : "idle";
   const botPortalStatus = portalStatus({
