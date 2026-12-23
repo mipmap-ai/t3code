@@ -732,9 +732,12 @@ function claudeDescendants(
 /** What one CLI started, validated by pid and start time on every successful read. */
 function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.ProcessReader) {
   const tracked = new Map<number, ClaudeProcessRow>();
-  const cliStartedAt = reader.startedAt(cliPid)?.exact;
+  const cliStart = reader.startedAt(cliPid);
+  /** False once another process may have the CLI's pid. The exit itself is reported later. */
+  const isCli = () => reader.startedAt(cliPid)?.exact === cliStart?.exact;
   let otherSessions = new Set<string>();
-  let cliStartSeconds: number | undefined;
+  // The process table rounds apart from the launch identity, so a table that lists the CLI decides.
+  let cliStartSeconds = cliStart && cliStart.epochSeconds - 1;
   /**
    * Jobs that left the CLI's tree but not its session, which it leads. Processes only ever leave a
    * session, and its id names no other one while the CLI is alive, so that is checked last.
@@ -750,9 +753,7 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
       else others.add(key);
     }
     otherSessions = others;
-    return cliStartedAt !== undefined && reader.startedAt(cliPid)?.exact === cliStartedAt
-      ? members
-      : [];
+    return cliStart !== undefined && isCli() ? members : [];
   };
   // Another process may have taken the pid since the table was read. `ps` and `/proc` round apart.
   const withStart = (row: ClaudeProcessRow): ClaudeProcessRow => {
@@ -763,8 +764,11 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
   const record = (table: ClaudeProcessTable, cliRunning: boolean) => {
     // An empty table means the read failed. Keep the previous observations for a later read.
     if (table.byPid.size === 0) return;
-    if (cliRunning) cliStartSeconds ??= table.byPid.get(cliPid)?.startTimeSeconds;
-    const roots = cliRunning ? [cliPid] : [];
+    const roots: Array<number> = [];
+    if (cliRunning && isCli()) {
+      cliStartSeconds = table.byPid.get(cliPid)?.startTimeSeconds ?? cliStartSeconds;
+      roots.push(cliPid);
+    }
     for (const [pid, row] of tracked) {
       const current = table.byPid.get(pid);
       if (
@@ -820,7 +824,10 @@ export function makeClaudeDescendantPoll(
   // Polls, session closes and exits read one at a time, so each table is newer than all recorded,
   // and a pid and start time it no longer lists never run again.
   const reading = Semaphore.makeUnsafe(1);
-  const indexedTable = readProcessTable.pipe(Effect.map(indexClaudeProcessTable));
+  const indexedTable = reader.refresh.pipe(
+    Effect.andThen(readProcessTable),
+    Effect.map(indexClaudeProcessTable),
+  );
   const read = <A>(apply: (table: ClaudeProcessTable) => A) =>
     reading.withPermits(1)(indexedTable.pipe(Effect.map(apply)));
   return {
@@ -1726,7 +1733,7 @@ export const makeClaudeQueryRunner = (
     // Without an agent scope, a job that left the CLI's group escapes the group kill and is
     // re-parented once the CLI exits. So the CLI's tree is recorded while it runs, and what is
     // still the same process (pid and start time) is stopped after it exits.
-    const processReader = ProcessIdentity.makeProcessReader(platform);
+    const processReader = yield* ProcessIdentity.makeProcessReader(platform);
     const descendantPoll = makeClaudeDescendantPoll(readProcessTable, processReader);
     // One poll serves every CLI. The first tracked CLI starts it; it stops once none is left.
     let polling: Fiber.Fiber<unknown> | undefined;

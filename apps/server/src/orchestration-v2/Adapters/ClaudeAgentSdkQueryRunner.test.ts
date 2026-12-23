@@ -649,13 +649,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       { ...processRow(32, 31, 1000), pgid: 20 },
       { ...processRow(33, 1, 1001), pgid: 10 },
     ];
+    const childOfNewOwner = processRow(45, 10, 1013);
     const tables = [
       [processRow(10, 1, 1), job, inSession],
-      [processRow(10, 1, 1001), ...unrelated],
+      [processRow(10, 1, 1001), ...unrelated, childOfNewOwner],
       unrelated,
+      [processRow(5, 1, -5), job, ...unrelated],
     ];
     let cliStart = 1;
-    const tracker = makeClaudeDescendantPoll(
+    const descendantPoll = makeClaudeDescendantPoll(
       Effect.sync(() => tables.shift() ?? []),
       {
         startedAt: (pid) => {
@@ -663,8 +665,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           return { exact: String(started), epochSeconds: started };
         },
         sessionOf: () => 10,
+        refresh: Effect.void,
       },
-    ).track(10);
+    );
+    const tracker = descendantPoll.track(10);
     return Effect.gen(function* () {
       yield* tracker.refresh;
       assert.deepStrictEqual([...tracker.tracked.keys()], [20, 25]);
@@ -673,12 +677,21 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       assert.deepStrictEqual([...tracker.tracked.keys()], []);
       assert.deepStrictEqual((yield* tracker.leftovers).tracked, []);
 
+      // A CLI that exits before any read still has what started since checked for its marker.
+      cliStart = 1;
+      const { tracked, startedSince } = yield* descendantPoll.track(10).leftovers;
+      assert.deepStrictEqual(tracked, []);
+      assert.deepStrictEqual(
+        startedSince.map((row) => row.pid),
+        [20, 31, 32, 33],
+      );
+
       const child = NodeChildProcess.spawn("sleep", ["600"]);
       yield* Effect.addFinalizer(() => Effect.sync(() => child.kill("SIGKILL")));
       const exited = new Promise((resolve) =>
         child.once("exit", (_code, signal) => resolve(signal)),
       );
-      const reader = makeProcessReader(HostProcess.Platform.defaultValue());
+      const reader = yield* makeProcessReader(HostProcess.Platform.defaultValue());
       const row = { ...processRow(child.pid!, 1, 1), pgid: 1 };
       const startedAt = reader.startedAt(child.pid!)!.exact;
       killClaudeDescendant({ ...row, startedAt: "0.0" }, reader);
@@ -686,7 +699,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       assert.isTrue(child.kill(0));
       killClaudeDescendant({ ...row, startedAt }, reader);
       assert.strictEqual(yield* Effect.promise(() => exited), "SIGKILL");
-    });
+    }).pipe(Effect.provide(NodeServices.layer));
   });
 
   it.effect("reads the process table once per poll for every working CLI", () => {

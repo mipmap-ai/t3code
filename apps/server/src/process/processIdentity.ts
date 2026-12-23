@@ -1,6 +1,8 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- a check right before a signal cannot wait for an asynchronous read
-import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+
+import * as PosixProcessTree from "@t3tools/provider-acp/server/posixProcessTree";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 
 // A single-executable server resolves packages on disk only through `require`.
 const requireForFfi = NodeModule.createRequire(import.meta.url);
@@ -17,32 +19,45 @@ export interface ProcessReader {
   readonly startedAt: (pid: number) => ProcessStart | undefined;
   /** The id of the process's session. Undefined where the platform or the process hides it. */
   readonly sessionOf: (pid: number) => number | undefined;
+  /** Runs with every process table read, whose times follow a clock that was set since. */
+  readonly refresh: Effect.Effect<void>;
 }
 
 export const noProcessReader: ProcessReader = {
   startedAt: () => undefined,
   sessionOf: () => undefined,
+  refresh: Effect.void,
 };
 
 // USER_HZ, which every architecture Node supports fixes at 100.
 const LINUX_CLOCK_TICKS = 100;
 
-const linuxProcessReader: ProcessReader = {
-  startedAt: (pid) => {
-    try {
-      const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
-      // The command in field 2 may hold spaces and parentheses; `starttime` is field 22.
-      const exact = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-      const bootSeconds = /^btime (\d+)$/m.exec(NodeFS.readFileSync("/proc/stat", "utf8"))?.[1];
+/** Linux counts a process's start from boot, whose own time moves when the clock is set. */
+const makeLinuxProcessReader = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const { identity } = PosixProcessTree.makePosixProcessTreeController("linux");
+  let bootSeconds: number | undefined;
+  const reader: ProcessReader = {
+    startedAt: (pid) => {
+      const exact = identity(pid)?.startTime;
       if (exact === undefined || bootSeconds === undefined) return undefined;
-      const epochSeconds = Number(bootSeconds) + Math.floor(Number(exact) / LINUX_CLOCK_TICKS);
-      return { exact, epochSeconds };
-    } catch {
-      return undefined;
-    }
-  },
-  sessionOf: () => undefined,
-};
+      return {
+        exact,
+        epochSeconds: bootSeconds + Math.floor(Number(exact) / LINUX_CLOCK_TICKS),
+      };
+    },
+    sessionOf: () => undefined,
+    refresh: fs.readFileString("/proc/stat").pipe(
+      Effect.map((stat) => {
+        const boot = /^btime (\d+)$/m.exec(stat)?.[1];
+        if (boot !== undefined) bootSeconds = Number(boot);
+      }),
+      Effect.ignore,
+    ),
+  };
+  yield* reader.refresh;
+  return reader;
+});
 
 // `struct proc_bsdinfo` from <sys/proc_info.h>, read with PROC_PIDTBSDINFO.
 const BSD_INFO_FLAVOR = 3;
@@ -79,16 +94,23 @@ const makeMacProcessReader = (): ProcessReader => {
       }) as number;
       return session > 0 ? session : undefined;
     },
+    refresh: Effect.void,
   };
 };
 
-/** A platform without a reader proves nothing about a process, so its caller must leave it alone. */
-export const makeProcessReader = (platform: NodeJS.Platform): ProcessReader => {
-  if (platform === "linux") return linuxProcessReader;
-  if (platform !== "darwin") return noProcessReader;
+const openMacProcessReader = () => {
   try {
     return makeMacProcessReader();
   } catch {
     return noProcessReader;
   }
 };
+
+/** A platform without a reader proves nothing about a process, so its caller must leave it alone. */
+export const makeProcessReader = Effect.fn("makeProcessReader")(function* (
+  platform: NodeJS.Platform,
+) {
+  if (platform === "linux") return yield* makeLinuxProcessReader();
+  if (platform !== "darwin") return noProcessReader;
+  return openMacProcessReader();
+});
