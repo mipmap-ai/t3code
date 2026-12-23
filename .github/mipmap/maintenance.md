@@ -30,3 +30,14 @@ No extra token is required for automatic PR creation. To also trigger CI automat
 GitHub does not trigger push or PR CI for PRs created with `GITHUB_TOKEN`. A maintainer can close and reopen the draft PR to trigger PR CI, or explicitly run appropriate checks. Upstream workflows use custom Blacksmith runners and deployment credentials that this fork may not have; an absent, queued, or skipped check is not a pass. Configure fork-compatible runners and required checks before making updates eligible for automatic merging.
 
 Run manually with `gh workflow run mipmap-upstream-sync.yml --repo mipmap-ai/t3code --ref main`.
+
+## Upgrading an Ultra database to 0.1.17
+
+Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. Upgrade it with the server stopped, before starting the new build:
+
+1. Stop the T3 server and close every Ultra app that uses the T3 home. The script stops nothing itself and refuses while either has the database open.
+2. In the new build's checkout, run `node apps/server/scripts/migrate-ultra-db.ts --base-dir <T3 home>`. This upgrades a copy, checks every original row and changes nothing.
+3. Run it again with `--apply`. It keeps a verified backup under `<T3 home>/ultra-upgrades` and puts it back by itself if a step fails.
+4. Start the new build. Delete the backup once you no longer need to go back.
+
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. If the computer stopped during an upgrade, `--apply` names the folder to restore first.

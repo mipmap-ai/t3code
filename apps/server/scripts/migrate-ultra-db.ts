@@ -926,8 +926,12 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
           const run = yield* Effect.interruptible(
             Effect.flatMap(digestDatabase(), (tables) => takeBackup(target, tables)),
           );
-          const growthBytes = yield* Effect.interruptible(rehearse(run));
-          yield* requireSpace(yield* liveNeeds(target, run.manifest.bytes, growthBytes));
+          const growthBytes = yield* Effect.interruptible(rehearse(run)).pipe(
+            Effect.tap((growth) =>
+              Effect.flatMap(liveNeeds(target, run.manifest.bytes, growth), requireSpace),
+            ),
+            Effect.onError(() => Effect.ignore(removeRun(run.runDir))),
+          );
           if (!input.apply) return { run, growthBytes, exit: Exit.void };
 
           const now = NodeFS.statSync(target.database);

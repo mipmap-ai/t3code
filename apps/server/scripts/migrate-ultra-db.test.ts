@@ -287,6 +287,24 @@ it.layer(NodeServices.layer)("migrate-ultra-db", (it) => {
     }),
   );
 
+  it.effect("leaves the database alone when the upgrade fails on the copy", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const target = yield* makeHome;
+      yield* withDatabase(
+        target.database,
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE orchestration_v2_projection_turn_item_ordinal_buckets (id TEXT)`;
+        }),
+      );
+      yield* Effect.flip(apply(target));
+      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
+      assert.isFalse(yield* fs.exists(target.pendingFile));
+      assert.deepStrictEqual(yield* fs.readDirectory(target.backupRoot), []);
+    }),
+  );
+
   it.effect("puts the database back when a live step fails", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
