@@ -543,6 +543,50 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
   });
 
+  it("keeps the latest reply in view when one arrives while the thread opens", async () => {
+    const props = { ...baseProps(), isWorking: true };
+    const paragraph = "A paragraph long enough to wrap onto several lines of the chat. ".repeat(20);
+    const opening = [
+      ...Array.from({ length: 6 }, (_, index) => message(paragraph, {}, `context-${index}`)),
+      message(`${paragraph}\n\n${paragraph}`, { role: "assistant" }, "progress"),
+    ];
+    let receiveReply = () => {};
+    function LiveTimeline() {
+      const [entries, setEntries] = useState(opening);
+      receiveReply = () =>
+        setEntries([
+          ...opening,
+          message(`Newest reply. ${paragraph}`, { role: "assistant" }, "newest"),
+        ]);
+      return <MessagesTimeline {...props} timelineEntries={entries} />;
+    }
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    // The list's first scroll takes the opening thread to its end, before its rows show. Opening
+    // is over once the list follows live output, which it does smoothly.
+    const scrollTo = Element.prototype.scrollTo;
+    const tops: number[] = [];
+    const opened = Promise.withResolvers<void>();
+    using _scrollTo = vi.spyOn(Element.prototype, "scrollTo").mockImplementation(function (
+      this: Element,
+      ...args: Array<unknown>
+    ) {
+      Reflect.apply(scrollTo, this, args);
+      const { behavior, top } = args[0] as ScrollToOptions;
+      if (tops.push(top!) === 1) receiveReply();
+      if (behavior === "smooth" || top === 0) opened.resolve();
+    });
+    await using screen = await render(<LiveTimeline />, { container });
+
+    await opened.promise;
+    expect(Math.min(...tops)).toBeGreaterThan(0);
+    await expect.element(screen.getByText(/^Newest reply/)).toHaveStyle({ pointerEvents: "auto" });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() =>
+      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2),
+    );
+  });
+
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");
