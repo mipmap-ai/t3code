@@ -89,7 +89,7 @@ export type BotAvatarToolResult = typeof BotAvatarToolResult.Type;
 
 const BotAvatarTool = Tool.make(BOT_AVATAR_TOOL_NAME, {
   description:
-    "Design a saved Bot's composer avatar from any description. propose shows four stills above the composer in this thread; the user picks or asks for changes in chat (propose again). select records the pick; animate only that still, then apply saves it with idle/work/found/reply/queue clips. discard drops the options; reset restores the default avatar. Upload files with t3_attachment_prepare_upload first.",
+    "Design a saved Bot's composer avatar. propose shows four stills above the composer in this thread; the user picks or edits in chat (propose again). select records the pick; animate only that still, then apply saves it with idle/work/found/reply/queue clips. discard drops the options; reset restores the default avatar. Upload files with t3_attachment_prepare_upload first.",
   parameters: BotAvatarToolInput,
   success: BotAvatarToolResult,
   failure: OrchestratorMcpFailure,
