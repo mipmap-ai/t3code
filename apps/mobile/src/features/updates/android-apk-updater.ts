@@ -1,11 +1,10 @@
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
 import { useSyncExternalStore } from "react";
 import { AppState, Platform } from "react-native";
 
-import { m } from "../../i18n/messages";
 import {
   type AndroidApkReleaseManifest,
   type AndroidApkUpdateDeps,
@@ -67,7 +66,7 @@ async function defaultFetchManifest(url: string): Promise<unknown> {
 }
 
 async function defaultConfirmUpdate(manifest: AndroidApkReleaseManifest): Promise<boolean> {
-  const Dialog = await import("../../components/ui/Dialog");
+  const [Dialog, m] = await Promise.all([import("../../components/ui/Dialog"), getMessages()]);
   const versionLine = `${manifest.versionName} (${manifest.versionCode})`;
   const details = manifest.notes ? `${versionLine}\n\n${manifest.notes}` : versionLine;
   return new Promise<boolean>((resolve) => {
@@ -84,7 +83,7 @@ async function defaultConfirmUpdate(manifest: AndroidApkReleaseManifest): Promis
 }
 
 async function defaultConfirmUnknownSources(): Promise<boolean> {
-  const Dialog = await import("../../components/ui/Dialog");
+  const [Dialog, m] = await Promise.all([import("../../components/ui/Dialog"), getMessages()]);
   return new Promise<boolean>((resolve) => {
     Dialog.alert(
       m(msg("Open Settings")),
@@ -99,7 +98,7 @@ async function defaultConfirmUnknownSources(): Promise<boolean> {
 }
 
 function defaultReportError(message: string): void {
-  void import("../../components/ui/Dialog").then((Dialog) => {
+  void Promise.all([import("../../components/ui/Dialog"), getMessages()]).then(([Dialog, m]) => {
     Dialog.alert(m(msg("Update failed")), message);
   });
 }

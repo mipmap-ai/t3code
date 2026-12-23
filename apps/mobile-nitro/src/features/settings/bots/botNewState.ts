@@ -147,7 +147,7 @@ function hostStatus(
 ): NewBotHostStatus {
   return newBotHostStatus({
     connected: connected && host?.destination.connected === true,
-    outdated: needsBotHostUpdate(config?.environment.databaseMigration),
+    outdated: needsBotHostUpdate(config?.environment),
     configLoaded: config !== null,
     canMutate: host?.destination.canMutate === true,
     catalog: host?.catalog ?? null,

@@ -21,7 +21,7 @@ import {
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { scopeThreadRef, scopedThreadKey } from "./environment/scoped.ts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
-import { mFallback, msg, type M } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 
 export type BotCloudMode = "pinned" | "any";
 export type BotNotificationPolicy = "attention" | "all" | "off";
@@ -164,10 +164,22 @@ export const schedulingLabels = {
   all: msg("Manage All"),
 };
 
-// Ultra first shipped bots.command with migration 136. A supported host with no
-// saved Bots omits the bots array, just like an older host.
-export function needsBotHostUpdate(migration: number | undefined) {
-  return migration !== undefined && migration < 136;
+// Ultra first shipped bots.command with migration 136. Upstream T3 reuses those numbers, so an
+// Ultra-only capability older than Bots tells the hosts apart. A supported host with no saved Bots
+// omits the bots array, just like an older host.
+export function needsBotHostUpdate(
+  environment:
+    | {
+        readonly databaseMigration?: number | undefined;
+        readonly capabilities: { readonly threadTags?: boolean | undefined };
+      }
+    | null
+    | undefined,
+) {
+  const migration = environment?.databaseMigration;
+  return (
+    migration !== undefined && (migration < 136 || environment?.capabilities.threadTags !== true)
+  );
 }
 
 export const botHostWarning = msg(
@@ -579,7 +591,7 @@ const optionName = (id: string) => {
 };
 
 /** The Bot's fixed run settings in plain words, without provider ids or raw option keys. */
-export function botSettings(bot: UltraBot, resolve: M = mFallback) {
+export function botSettings(bot: UltraBot, resolve: M = mSource) {
   const { model, options } = bot.modelSelection;
   const interaction = botInteractionModeLabels[bot.interactionMode];
   return [
@@ -689,7 +701,7 @@ const isWordedBotError = Schema.is(
  */
 export function botMessageFailure(
   error: unknown,
-  resolve: M = mFallback,
+  resolve: M = mSource,
   resendIsSafe = false,
 ): string {
   if (isWordedBotError(error) && error.message.trim() && error.message !== UNCERTAIN_BOT_HOST_ERROR)

@@ -22,8 +22,11 @@ MIGRATIONS_INDEX = Path("apps/server/src/persistence/Migrations.ts")
 
 Safety = Literal["additive", "breaking"]
 
-_IMPORT = re.compile(r'^import (Migration\d+) from "\./(Migrations/[^"]+\.ts)";$', re.M)
-_ENTRY = re.compile(r'^\s*\[(\d+), "([^"]+)", (Migration\d+)\],$', re.M)
+# Entries load lazily; the formatter wraps the long ones over several lines.
+_ENTRY = re.compile(
+    r'^\s*\[\s*(\d+),\s*"([^"]+)",\s*\(\) => import\("\./(Migrations/[^"]+\.ts)"\),?\s*\],$', re.M
+)
+_ENTRY_ID = re.compile(r'^\s*\[\s*(\d+),\s*"', re.M)
 
 # The only migration shape whose effect can be read without running it: a fixed list of
 # `yield* sql\`...\`` statements. Any other code (loops, helpers, conditionals) is unanalyzable.
@@ -146,15 +149,14 @@ def classify_source(source: str) -> str | None:
 def load_migrations(repo_root: Path) -> list[Migration]:
     index_path = repo_root / MIGRATIONS_INDEX
     index = index_path.read_text(encoding="utf-8")
-    imports = dict(_IMPORT.findall(index))
     entries = _ENTRY.findall(index)
     if not entries:
         raise ValueError(f"no migrations found in {MIGRATIONS_INDEX}")
+    unread = set(_ENTRY_ID.findall(index)) - {raw_id for raw_id, _, _ in entries}
+    if unread:
+        raise ValueError(f"unrecognized migration entries: {', '.join(sorted(unread, key=int))}")
     migrations: list[Migration] = []
-    for raw_id, name, binding in entries:
-        relative = imports.get(binding)
-        if relative is None:
-            raise ValueError(f"migration {raw_id} {name} has no import for {binding}")
+    for raw_id, name, relative in entries:
         path = index_path.parent / relative
         reason = classify_source(path.read_text(encoding="utf-8"))
         migrations.append(

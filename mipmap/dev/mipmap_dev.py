@@ -348,6 +348,20 @@ def expand_transitive_dependents(
     return sorted(seed_features), sorted(transitive)
 
 
+# Upstream moved these tests after the import; features.json keeps the original commands verbatim.
+MOVED_TEST_TARGETS: dict[str, tuple[str, ...]] = {
+    "packages/client-runtime/src/state/commandPermissions.test.ts": (
+        "packages/client-runtime/stories/CommandPermissions.story.ts",
+        "packages/client-runtime/stories/UltraCommandPermissions.story.ts",
+    ),
+    "packages/client-runtime/src/state/threadListV2.test.ts": (
+        "packages/client-runtime/src/state/threadListLayout.test.ts",
+    ),
+    "src/features/threads/threadListV2.test.ts": ("src/features/threads/threadList.test.ts",),
+    "src/features/threads/useThreadListV2.test.tsx": ("src/features/threads/useThreadList.test.tsx",),
+}
+
+
 def deduplicate_checks(
     features: dict[str, dict[str, Any]],
     selected_feature_ids: list[str],
@@ -363,7 +377,11 @@ def deduplicate_checks(
         for chk in fdata.get("checks", []):
             raw_check_count += 1
             kind = chk.get("kind", "raw")
-            targets = chk.get("targets", [])
+            targets = [
+                moved
+                for target in chk.get("targets", [])
+                for moved in MOVED_TEST_TARGETS.get(target, (target,))
+            ]
             cmd = chk.get("command", chk.get("run", ""))
             chk_name = chk.get("name", kind)
 

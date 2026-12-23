@@ -119,7 +119,7 @@ export function useCreateBotMenu(
           ]
         : []),
       ...fleet.creatableHosts.map((host) => {
-        const outdated = needsBotHostUpdate(host.serverConfig?.environment.databaseMigration);
+        const outdated = needsBotHostUpdate(host.serverConfig?.environment);
         return {
           id: `create:${host.environmentId}`,
           title: host.label,

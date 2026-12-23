@@ -18,7 +18,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `ai.mipmap.desktop.dev.${devBundleIdSuffix || "local"}`
   : "ai.mipmap.desktop";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["mipmap-desktop-dev"] : ["mipmap-desktop"];
-const LAUNCHER_VERSION = 20;
+const LAUNCHER_VERSION = 22;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",

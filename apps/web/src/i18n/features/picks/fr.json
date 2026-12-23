@@ -59,6 +59,16 @@
   "62bc15a3e373c5f3": "Retour aux choix",
   "63da69bc22fb17ff": "Ctrl+↵",
   "66b327d89e9d53af": ["Les ", ["count"], " répondues · reprend « ", ["thread"], " »"],
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de demander des choix ", ["count"], " fois"],
+        "other": ["Tentative de demander des choix ", ["count"], " fois"]
+      }
+    ]
+  ],
   "697ca3437d87b782": ["Markdown · ", ["count"], " options"],
   "6b9ff0ebf4b64e15": "Une réponse n’a pas été enregistrée. Choisissez-la à nouveau.",
   "6ca7f482e8bb3173": [
@@ -128,6 +138,16 @@
   "d6cfe58bdbfe5f34": "Image suivante",
   "d8c0d83dc555f035": "Vérifier et envoyer",
   "d8c91b9d8fccf2d7": "Supprimer les picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Choix demandés ", ["count"], " fois"],
+        "other": ["Choix demandés ", ["count"], " fois"]
+      }
+    ]
+  ],
   "d9fdbe0440f16037": "Impossible de charger les options",
   "e5ba3680df276af0": "plus grand que cette fenêtre",
   "edc270ee4d6c35a4": ["Choix, ", ["count"], " en attente"],

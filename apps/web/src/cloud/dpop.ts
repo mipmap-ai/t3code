@@ -1,5 +1,5 @@
 import { msg } from "gt-react";
-import { m } from "../i18n/messages";
+import { MarkedText, translatableMessage } from "@t3tools/client-runtime/errors";
 import { DpopProof } from "@t3tools/client-runtime/relay";
 import { computeDpopJwkThumbprint, DpopPublicJwk } from "@t3tools/shared/dpop";
 import * as Digest from "effect/crypto/Digest";
@@ -17,6 +17,7 @@ export interface BrowserDpopKey {
 
 export class BrowserDpopError extends Schema.TaggedError<BrowserDpopError>()("BrowserDpopError", {
   message: Schema.String,
+  i18nMessage: Schema.optionalKey(MarkedText),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
@@ -33,7 +34,10 @@ export const layer = Layer.mergeAll(Digest.layerWebCrypto, Signature.layerWebCry
 );
 
 function dpopError(message: string, cause?: unknown) {
-  return new BrowserDpopError({ message, ...(cause === undefined ? {} : { cause }) });
+  return new BrowserDpopError({
+    ...translatableMessage(message),
+    ...(cause === undefined ? {} : { cause }),
+  });
 }
 
 function openDpopDatabase(): Effect.Effect<IDBDatabase, BrowserDpopError> {
@@ -41,9 +45,7 @@ function openDpopDatabase(): Effect.Effect<IDBDatabase, BrowserDpopError> {
     const request = indexedDB.open(DPOP_DATABASE_NAME, DPOP_DATABASE_VERSION);
     request.addEventListener("error", () =>
       resume(
-        Effect.fail(
-          dpopError(m(msg("Could not open DPoP key storage.")), request.error ?? undefined),
-        ),
+        Effect.fail(dpopError(msg("Could not open DPoP key storage."), request.error ?? undefined)),
       ),
     );
     request.addEventListener("upgradeneeded", () => {
@@ -71,7 +73,7 @@ function readStoredBrowserDpopKey(
           .get(keyId);
         request.addEventListener("error", () =>
           resume(
-            Effect.fail(dpopError(m(msg("Could not read DPoP key.")), request.error ?? undefined)),
+            Effect.fail(dpopError(msg("Could not read DPoP key."), request.error ?? undefined)),
           ),
         );
         request.addEventListener("success", () =>
@@ -97,7 +99,7 @@ function writeStoredBrowserDpopKey(
         transaction.addEventListener("error", () =>
           resume(
             Effect.fail(
-              dpopError(m(msg("Could not write DPoP key.")), transaction.error ?? undefined),
+              dpopError(msg("Could not write DPoP key."), transaction.error ?? undefined),
             ),
           ),
         );
@@ -153,15 +155,13 @@ const importBrowserDpopKey = Effect.fn("dpop.importBrowserDpopKey")(function* (
     crv: privateJwk.crv,
     x: privateJwk.x,
     y: privateJwk.y,
-  }).pipe(
-    Effect.mapError((cause) => dpopError(m(msg("Stored DPoP proof key is invalid.")), cause)),
-  );
+  }).pipe(Effect.mapError((cause) => dpopError(msg("Stored DPoP proof key is invalid."), cause)));
   const privateKey = yield* Effect.tryPromise({
     try: () =>
       crypto.subtle.importKey("jwk", privateJwk, { name: "ECDSA", namedCurve: "P-256" }, false, [
         "sign",
       ]),
-    catch: (cause) => dpopError(m(msg("Could not import DPoP private key.")), cause),
+    catch: (cause) => dpopError(msg("Could not import DPoP private key."), cause),
   });
   return {
     privateKey,
@@ -177,28 +177,28 @@ const generatePrivateJwk = Effect.gen(function* () {
         "sign",
         "verify",
       ]) as Promise<CryptoKeyPair>,
-    catch: (cause) => dpopError(m(msg("Could not generate DPoP proof key.")), cause),
+    catch: (cause) => dpopError(msg("Could not generate DPoP proof key."), cause),
   });
   const exported = yield* Effect.tryPromise({
     try: () => crypto.subtle.exportKey("jwk", generated.privateKey),
-    catch: (cause) => dpopError(m(msg("Could not export DPoP private key.")), cause),
+    catch: (cause) => dpopError(msg("Could not export DPoP private key."), cause),
   }).pipe(
     Effect.flatMap(decodeDpopPrivateJwk),
     Effect.mapError((cause) =>
       isBrowserDpopError(cause)
         ? cause
-        : dpopError(m(msg("Could not export DPoP private key.")), cause),
+        : dpopError(msg("Could not export DPoP private key."), cause),
     ),
   );
   const publicJwk = yield* Effect.tryPromise({
     try: () => crypto.subtle.exportKey("jwk", generated.publicKey),
-    catch: (cause) => dpopError(m(msg("Could not export DPoP public key.")), cause),
+    catch: (cause) => dpopError(msg("Could not export DPoP public key."), cause),
   }).pipe(
     Effect.flatMap((jwk) => decodeDpopPublicJwk(jwk)),
     Effect.mapError((cause) =>
       isBrowserDpopError(cause)
         ? cause
-        : dpopError(m(msg("Generated DPoP public key is invalid.")), cause),
+        : dpopError(msg("Generated DPoP public key is invalid."), cause),
     ),
   );
   return { ...publicJwk, d: exported.d } satisfies typeof DpopPrivateJwk.Type;
@@ -207,13 +207,13 @@ const generatePrivateJwk = Effect.gen(function* () {
 function desktopStorageCall<A>(run: () => Promise<A>) {
   return Effect.tryPromise({
     try: run,
-    catch: (cause) => dpopError(m(msg("Could not reach desktop DPoP key storage.")), cause),
+    catch: (cause) => dpopError(msg("Could not reach desktop DPoP key storage."), cause),
   });
 }
 
 const importStoredJwk = (stored: string) =>
   decodeDpopPrivateJwkJson(stored).pipe(
-    Effect.mapError((cause) => dpopError(m(msg("Stored DPoP proof key is invalid.")), cause)),
+    Effect.mapError((cause) => dpopError(msg("Stored DPoP proof key is invalid."), cause)),
     Effect.flatMap(importBrowserDpopKey),
   );
 
@@ -240,7 +240,7 @@ export const loadOrCreateBrowserDpopKey = Effect.fn("dpop.loadOrCreateBrowserDpo
   const privateJwk = yield* generatePrivateJwk;
   if (desktop !== null) {
     const encoded = yield* encodeDpopPrivateJwkJson(privateJwk).pipe(
-      Effect.mapError((cause) => dpopError(m(msg("Could not export DPoP private key.")), cause)),
+      Effect.mapError((cause) => dpopError(msg("Could not export DPoP private key."), cause)),
     );
     const winner = yield* desktopStorageCall(() => desktop.createIfAbsent(keyId, encoded));
     if (winner !== null) return yield* importStoredJwk(winner);
@@ -267,7 +267,7 @@ export const loadOrCreateNamedProofKey = Effect.fn("dpop.loadOrCreateNamedProofK
   const privateKey = yield* Signature.privateKeyFromCryptoKey(
     Signature.ecdsaP256,
     browserKey.privateKey,
-  ).pipe(Effect.mapError((cause) => dpopError(m(msg("Could not load DPoP proof key.")), cause)));
+  ).pipe(Effect.mapError((cause) => dpopError(msg("Could not load DPoP proof key."), cause)));
   return {
     publicJwk: browserKey.publicJwk,
     sign: (signingInput) =>
@@ -275,7 +275,7 @@ export const loadOrCreateNamedProofKey = Effect.fn("dpop.loadOrCreateNamedProofK
         Effect.mapError(
           (cause) =>
             new DpopProof.DpopProofError({
-              message: m(msg("Could not sign DPoP proof.")),
+              ...translatableMessage(msg("Could not sign DPoP proof.")),
               cause,
             }),
         ),

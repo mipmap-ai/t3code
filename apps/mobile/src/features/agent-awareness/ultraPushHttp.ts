@@ -73,7 +73,9 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
 const makePost = Effect.fnUntraced(function* (prepared: PreparedConnection, url: string) {
   const http = yield* HttpClient.HttpClient;
   const signer = Option.some(yield* ManagedRelay.ManagedRelayDpopSigner);
-  const remoteAuthorization = Option.some(yield* RemoteEnvironmentAuthorization);
+  const remoteAuthorization = Option.some(
+    yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+  );
   const post = (body: object) =>
     executeAuthenticatedEnvironmentHttpRequest({
       prepared,
@@ -134,7 +136,9 @@ export const fetchQuestionContext = Effect.fn("ultra.questionContext")(function*
   const url = base + "/api/ultra/push/question-context";
   const http = yield* HttpClient.HttpClient;
   const signer = Option.some(yield* ManagedRelay.ManagedRelayDpopSigner);
-  const remoteAuthorization = Option.some(yield* RemoteEnvironmentAuthorization);
+  const remoteAuthorization = Option.some(
+    yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
+  );
   const result = yield* executeAuthenticatedEnvironmentHttpRequest({
     prepared,
     signer,

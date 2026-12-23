@@ -380,6 +380,7 @@ describe("computeBotTriggerDraftPreview", () => {
       projectId: ProjectId.make("project"),
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",

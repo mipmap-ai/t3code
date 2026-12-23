@@ -19,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { m } from "../../../i18n/messages";
+import { mSource } from "gt-react-native";
 import {
   beginBotConfigureSave,
   botConfigureReviewExit,
@@ -330,7 +330,7 @@ describe("scope guard", () => {
     expect(issues).toEqual([
       { kind: "outside-scope", environmentId: hidden, field: "name", groupId: "g1" },
     ]);
-    const text = botScopeIssueText(issues[0]!, () => "Hidden host", m);
+    const text = botScopeIssueText(issues[0]!, () => "Hidden host", mSource);
     expect(text).toContain("Hidden host");
     expect(text).toContain("Widen the filter");
     expect(text).not.toContain("g1");
@@ -340,7 +340,7 @@ describe("scope guard", () => {
     const unread = [{ environmentId: hidden, installations: undefined, loading: true }];
     expect(botFieldScopeIssues(draft, visible, unread, "instructions", "New", "once")).toEqual([]);
     const [checking] = botFieldScopeIssues(draft, visible, unread, "name", "Renamed", "once");
-    expect(botScopeIssueText(checking!, () => "Hidden host", m)).toContain("Checking");
+    expect(botScopeIssueText(checking!, () => "Hidden host", mSource)).toContain("Checking");
     const [unavailable] = botFieldScopeIssues(
       draft,
       visible,
@@ -349,7 +349,7 @@ describe("scope guard", () => {
       "Renamed",
       "once",
     );
-    expect(botScopeIssueText(unavailable!, () => "Hidden host", m)).toContain("unavailable");
+    expect(botScopeIssueText(unavailable!, () => "Hidden host", mSource)).toContain("unavailable");
   });
 });
 

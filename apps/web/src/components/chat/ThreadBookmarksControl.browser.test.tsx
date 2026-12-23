@@ -1,10 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
-import { Activity, StrictMode } from "react";
+import { Activity, createRef, StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import {
   clearTurnBookmarkReveals,
   peekTurnBookmarkReveal,
@@ -165,13 +165,17 @@ describe("ThreadBookmarksControl", () => {
     using _cleanup = resetBookmarkState();
     const stripMap = new Map<string, HTMLSpanElement>();
     const onSelect = vi.fn();
+    const minimap = createRef<{
+      setCurrentIndex(index: number | null): void;
+      setAtEnd(atEnd: boolean): void;
+      step(direction: "next" | "previous"): boolean;
+    }>();
     await using screen = await render(
       <div className="relative h-64 w-96">
         <TimelineMinimap
           hasPersistentGutter
           hitStrip={{ left: 8, width: 28 }}
-          currentIndex={0}
-          atEnd={false}
+          ref={minimap}
           stripMap={stripMap}
           onWheel={() => {}}
           onSelect={onSelect}
@@ -194,6 +198,7 @@ describe("ThreadBookmarksControl", () => {
       </div>,
     );
 
+    await act(() => minimap.current?.setCurrentIndex(0));
     expect(stripMap.get("u1")?.dataset.bookmarked).toEqual(undefined);
     expect(stripMap.get("u2")?.dataset.bookmarked).toEqual("true");
 

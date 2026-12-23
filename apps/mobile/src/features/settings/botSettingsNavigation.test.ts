@@ -17,7 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { m } from "../../i18n/messages";
+import { mSource } from "gt-react-native";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   botSettingsStatusNotice,
@@ -70,6 +70,7 @@ describe("native bot settings navigation", () => {
       projectId: targetBot.projectId,
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: targetBot.modelSelection,
       runtimeMode: targetBot.runtimeMode,
       interactionMode: targetBot.interactionMode,
@@ -243,7 +244,7 @@ describe("native bot settings navigation", () => {
       enabled: true,
       phase: "connected" as const,
       serverConfig: {
-        environment: { databaseMigration: 136 },
+        environment: { databaseMigration: 136, capabilities: { threadTags: true } },
       } as NonNullable<
         Parameters<typeof resolveBotSettingsTarget>[0]["targetEnvironment"]
       >["serverConfig"],
@@ -381,7 +382,7 @@ describe("native bot settings navigation", () => {
       reason: "environment-disconnected",
       environmentLabel: "Remote Mini",
     });
-    expect(botSettingsStatusNotice(disconnected, m)).toEqual({
+    expect(botSettingsStatusNotice(disconnected, mSource)).toEqual({
       title: "Bot unavailable",
       description: "Reconnect Remote Mini to view its Bots.",
       tone: "danger",
@@ -401,7 +402,7 @@ describe("native bot settings navigation", () => {
       reason: "access-denied",
       environmentLabel: "Remote Mini",
     });
-    expect(botSettingsStatusNotice(denied, m)).toEqual({
+    expect(botSettingsStatusNotice(denied, mSource)).toEqual({
       title: "Bot unavailable",
       description: "You do not have permission to edit Bots on Remote Mini.",
       tone: "danger",
@@ -419,7 +420,7 @@ describe("native bot settings navigation", () => {
       queryError: null,
     });
     expect(permissionPending).toEqual({ kind: "loading", requestKey: "req-1" });
-    expect(botSettingsStatusNotice(permissionPending, m)).toEqual({
+    expect(botSettingsStatusNotice(permissionPending, mSource)).toEqual({
       title: "Loading Bots…",
       tone: "muted",
     });

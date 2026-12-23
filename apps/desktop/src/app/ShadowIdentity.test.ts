@@ -99,8 +99,9 @@ const layerInMemoryUpdater = Layer.succeed(ElectronUpdater.ElectronUpdater, {
   setAllowDowngrade: () => Effect.void,
   setFullChangelog: () => Effect.void,
   setDisableDifferentialDownload: () => Effect.void,
-  checkForUpdates: Effect.void,
+  checkForUpdates: () => Effect.void,
   downloadUpdate: Effect.void,
+  prepareInstall: Effect.void,
   quitAndInstall: () => Effect.void,
   on: () => Effect.void,
 } satisfies ElectronUpdater.ElectronUpdater["Service"]);
@@ -134,7 +135,7 @@ const layerInMemoryElectronApp = (input: {
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
-    requestSingleInstanceLock: Effect.succeed(true),
+    requestSingleInstanceLock: () => Effect.succeed(true),
     quit: Effect.void,
     exit: () => Effect.void,
     relaunch: () => Effect.void,
@@ -343,17 +344,20 @@ describe("ShadowIdentity and ShadowServices", () => {
         owner: "pingdotgg",
         repo: "t3code",
       });
-      const blockedCheck = yield* Effect.exit(updater.checkForUpdates);
+      const blockedCheck = yield* Effect.exit(updater.checkForUpdates(false));
       assert.equal(blockedCheck._tag, "Failure");
 
       yield* updater.setFeedURL({
         provider: "generic",
         url: "http://127.0.0.1:41234",
       });
-      yield* updater.checkForUpdates;
+      yield* updater.checkForUpdates(false);
 
       const blockedDownload = yield* Effect.exit(updater.downloadUpdate);
       assert.equal(blockedDownload._tag, "Failure");
+
+      const blockedPrepare = yield* Effect.exit(updater.prepareInstall);
+      assert.equal(blockedPrepare._tag, "Failure");
 
       const blockedInstall = yield* Effect.exit(
         updater.quitAndInstall({ isSilent: true, isForceRunAfter: true }),

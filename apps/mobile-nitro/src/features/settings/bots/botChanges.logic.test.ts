@@ -26,7 +26,7 @@ import {
   type ScheduledTaskListResult,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 
 import {
   applyBotTriggerChangeResult,
@@ -826,7 +826,7 @@ describe("Nitro New Bot corrections", () => {
     signed = setNewBotTriggerSecret(signed, "hook", envB, "secret-b");
 
     expect(
-      newBotIssues(signed, contexts(envA, envB, envC), { nowMs: NOW, resolve: mFallback }),
+      newBotIssues(signed, contexts(envA, envB, envC), { nowMs: NOW, resolve: mSource }),
     ).toEqual([{ kind: "secret", environmentId: envC, triggerId: "hook" }]);
     signed = setNewBotTriggerSecret(signed, "hook", envC, "secret-c");
     const first = submitted(signed, "plan-1", [envA, envB, envC]);
@@ -878,7 +878,7 @@ describe("Nitro New Bot corrections", () => {
     );
     draft = setNewBotTriggerSecret(draft, "hook", envA, "one");
     draft = setNewBotTriggerSecret(draft, "hook", envB, "two");
-    expect(newBotIssues(draft, contexts(envA, envB), { nowMs: NOW, resolve: mFallback })).toEqual([
+    expect(newBotIssues(draft, contexts(envA, envB), { nowMs: NOW, resolve: mSource })).toEqual([
       { kind: "secret_mismatch", triggerId: "hook" },
     ]);
   });
@@ -1008,6 +1008,7 @@ describe("Nitro Bot write gates", () => {
         projectId: ProjectId.make("project-a"),
         threadId: null,
         workspaceStrategy: { type: "root" },
+        sendMode: "queue",
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "m" },
         runtimeMode: "approval-required",
         interactionMode: "default",
@@ -1057,7 +1058,7 @@ describe("Nitro trigger preview copy", () => {
   ) =>
     botTriggerPreviewCopy(
       computeBotTriggerDraftPreview(draft, { nowMs: NOW, bot, hostTimeZone: "UTC" }),
-      { mode: draft.mode, nowMs: NOW, locale: "en-US", hostTimeZone: "UTC", resolve: mFallback },
+      { mode: draft.mode, nowMs: NOW, locale: "en-US", hostTimeZone: "UTC", resolve: mSource },
     );
   const event = trigger("disk", { mode: "event", eventName: "host.disk.low" });
   const webhook = trigger("hook", { mode: "webhook" });

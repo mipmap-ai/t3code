@@ -82,9 +82,6 @@ function makeTestLayer(options?: {
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: () => Effect.succeed(null),
       dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
-      sendToThread: () => Effect.die("unexpected sendToThread"),
-      getThreadRecords: () => Effect.die("unused"),
-      interruptThread: () => Effect.die("unused"),
     } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
     Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
       launch: (input: {

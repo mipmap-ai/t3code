@@ -147,7 +147,7 @@ function toModelSelection(input: EvalTurnExecutionInput): ModelSelection {
 
 export function toRuntimePolicy(
   input: EvalTurnExecutionInput,
-): ProviderAdapter.ProviderAdapterV2RuntimePolicy {
+): ProviderAdapter.ProviderAdapterRuntimePolicy {
   const isWrite = input.evalDefinition.harnessAccess === "worktree_write";
   return {
     runtimeMode: isWrite ? "full-access" : "approval-required",
@@ -265,7 +265,7 @@ export const layerLiveTurnRunner = Layer.effect(
 
           const eventStream =
             session.subscribeEvents !== undefined
-              ? (yield* session.subscribeEvents).events
+              ? (yield* session.subscribeEvents()).events
               : session.events;
 
           const eventFiber = yield* Stream.runForEach(eventStream, (event) =>

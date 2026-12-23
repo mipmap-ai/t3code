@@ -1,4 +1,4 @@
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import * as Application from "expo-application";
@@ -55,6 +55,7 @@ export function SettingsAboutRouteScreen() {
 
 function AppSettingsSection() {
   const gt = useGT();
+  const m = useMessages();
   const [checkState, setCheckState] = useState<{
     readonly state: AppUpdateCheckState;
     // "Up to date" is a confirmation that fades back to idle.
@@ -164,7 +165,7 @@ function AppSettingsSection() {
     apkUpdate.state === "checking"
       ? gt`Checking…`
       : apkUpdate.state === "downloading"
-        ? formatDownloadProgress(apkUpdate.progress)
+        ? formatDownloadProgress(apkUpdate.progress, m)
         : apkUpdate.state === "installing"
           ? gt`Install Now`
           : apkUpdate.state === "available" && apkUpdate.available

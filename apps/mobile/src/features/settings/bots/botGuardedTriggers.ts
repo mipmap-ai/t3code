@@ -14,9 +14,9 @@ import {
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 
 /**
  * How an exact-host editor writes Bot triggers. Only a loaded catalog that predates
@@ -38,7 +38,7 @@ export function botTriggerWritePath(
 
 export function botTriggerWriteBlockedText(
   path: "waiting" | "denied",
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   return path === "denied"
     ? resolve(msg("You can’t change Bots on this environment"))
@@ -46,7 +46,7 @@ export function botTriggerWriteBlockedText(
 }
 
 /** An existing trigger has no opened revision to expect; reopening shows the latest. */
-export const staleBotTriggerText = (resolve: MessageResolver = m) =>
+export const staleBotTriggerText = (resolve: MessageResolver = mSource) =>
   resolve(msg("Reload this Bot to change it."));
 
 /** Revisions of the triggers an editor opened with, so a save can refuse a newer host copy. */

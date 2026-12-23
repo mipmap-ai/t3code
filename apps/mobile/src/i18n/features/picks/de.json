@@ -42,6 +42,16 @@
   "5ca962126723f752": ["Option ", ["n"], " vor der Auswahl ansehen"],
   "5cc80ad86ba43036": "Automatisch gespeichert",
   "5df4ae7aee07f400": "Nächste Frage",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], "-mal um Auswahl zu bitten"],
+        "other": ["Versucht, ", ["count"], "-mal um Auswahl zu bitten"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Option ", ["n"], " ✓"],
   "72f0ca1328e02637": "Kein Unterschied",
   "7a63bc795493d376": "Detaillupe · zum Verschieben über die Fläche ziehen",
@@ -75,6 +85,16 @@
   "cf3dd1e409c31bf2": ["vor ", ["n"], " Std."],
   "d0d083c92b415558": "Picks-Stapel konnte nicht geöffnet werden",
   "d8c91b9d8fccf2d7": "Picks löschen",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "-mal um Auswahl gebeten"],
+        "other": [["count"], "-mal um Auswahl gebeten"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " beantwortet"],
   "ea8298d746f96555": "Detaillupe umschalten",
   "f9ecd0c81d50a0a1": "Blink-Vergleich umschalten",

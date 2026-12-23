@@ -55,7 +55,7 @@ import {
   startConfigureSession,
   toggleConfigureHost,
 } from "./botConfigure.logic";
-import { m } from "../../../i18n/messages";
+import { mSource } from "gt-react";
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
@@ -827,7 +827,7 @@ describe("Configure values", () => {
   });
 
   it("names clears instead of showing blanks", () => {
-    const context = { resolve: m, modelName: (model: string) => model };
+    const context = { resolve: mSource, modelName: (model: string) => model };
     expect(displayFieldValue("limitMinutes", undefined, context)).toBe("Unlimited");
     expect(displayFieldValue("limitMinutes", 45, context)).toBe("45 min");
     expect(displayFieldValue("autoSettle", undefined, context)).toBe("Follows conversation mode");

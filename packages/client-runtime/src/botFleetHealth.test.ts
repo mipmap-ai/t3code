@@ -127,6 +127,7 @@ const trigger = (id: string, overrides: Partial<ScheduledTask> = {}): ScheduledT
   projectId: ProjectId.make("project"),
   threadId: null,
   workspaceStrategy: { type: "root" },
+  sendMode: "queue",
   modelSelection,
   runtimeMode: "approval-required",
   interactionMode: "default",

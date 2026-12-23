@@ -60,6 +60,18 @@
   "0a74c04c39be45f0": "Its time has passed, so it will not run",
   "0a95bbff242e3372": "Saved steps are not sent again. Signing secrets are entered again for each environment.",
   "0b52a95ae252c8d3": ["Изменено · не сохранено (", ["count"], ")"],
+  "0b999d74e0365c79": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Маршрутизация моделей использована ", ["count"], " раза"],
+        "many": ["Маршрутизация моделей использована ", ["count"], " раз"],
+        "one": ["Маршрутизация моделей использована ", ["count"], " раз"],
+        "other": ["Маршрутизация моделей использована ", ["count"], " раза"]
+      }
+    ]
+  ],
   "0bd38e43e166ff96": ["У вас нет прав на редактирование ботов на ", ["label"], "."],
   "0c49b747ac216a2d": ["Last run timed out on ", ["host"]],
   "0cf8904ea9612f58": ["Retry ", ["count"], " remaining"],
@@ -222,6 +234,18 @@
   "2820c59cc5a85f33": "Outside the selected environments",
   "2836c934e1a5951c": "Created. Change its settings from the Bot's page after this finishes.",
   "283a5612d435efeb": "A Bot with this identity already exists or ran here before.",
+  "28c28eca78969a8b": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Попытка отслеживать ", ["count"], " результата"],
+        "many": ["Попытка отслеживать ", ["count"], " результатов"],
+        "one": ["Попытка отслеживать ", ["count"], " результат"],
+        "other": ["Попытка отслеживать ", ["count"], " результата"]
+      }
+    ]
+  ],
   "28fb91d5dbdad90f": [["problems"], " failed or timed out · ", ["active"], " running now"],
   "2910db31736b9d6b": [["host"], " cannot take a new Bot right now."],
   "297f415036fbc412": "History",
@@ -858,6 +882,18 @@
   "a13e8d866394d99a": "Paused with the Bot",
   "a1a57ae409f9dcd2": "Due at the next check",
   "a1b23d5731227a15": "This device could not save its progress, so the remaining steps were not sent. Retry when storage is available.",
+  "a1e0933881a96590": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Попытка использовать маршрутизацию моделей: ", ["count"], " раза"],
+        "many": ["Попытка использовать маршрутизацию моделей: ", ["count"], " раз"],
+        "one": ["Попытка использовать маршрутизацию моделей: ", ["count"], " раз"],
+        "other": ["Попытка использовать маршрутизацию моделей: ", ["count"], " раза"]
+      }
+    ]
+  ],
   "a2a1953ecb1e3207": "Чтобы сохранить, укажите имя бота.",
   "a2b7dc1090ec8661": [
     ["field"],
@@ -907,7 +943,6 @@
   "a88368441f5bfd50": ["Add trigger for ", ["name"], " on ", ["host"]],
   "a88a5f313dac798f": "Сохранено",
   "a8ed23fc0359d65a": "No Bots yet. Use New Bot to create one.",
-  "a97a2bca7216d622": "Открыть подтверждение",
   "a9b9256497550fc0": [["host"], " appears twice in this change."],
   "a9c0f726695ac8ce": "Animating…",
   "a9e5cd1bdac03428": "Current values",
@@ -1159,6 +1194,18 @@
   "d6f79f38195c3115": "Needs review",
   "d7d74ac6a9f96f6a": "Stop",
   "d858fdf28f30cdca": "Подключитесь к этой среде повторно, чтобы просмотреть её Bots.",
+  "d8784a3ad5f4d551": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Отслеживается ", ["count"], " результата"],
+        "many": ["Отслеживается ", ["count"], " результатов"],
+        "one": ["Отслеживается ", ["count"], " результат"],
+        "other": ["Отслеживается ", ["count"], " результата"]
+      }
+    ]
+  ],
   "d8d0834ac2e4d1c6": ["This also changes ", ["hosts"], ", outside your selection."],
   "d8d0fa9bbb6b11a6": "Cloud · each",
   "d8ffb36b5c7128bb": [["host"], " has not reported its Bots"],

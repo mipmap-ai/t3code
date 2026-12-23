@@ -110,14 +110,13 @@ export function newBotTargets<
   T extends {
     readonly environmentId: EnvironmentId;
     readonly serverConfig: {
-      readonly environment: { readonly databaseMigration?: number | undefined };
+      readonly environment: Parameters<typeof needsBotHostUpdate>[0];
     };
   },
 >(targets: readonly T[], canCommand: ReadonlySet<EnvironmentId>): readonly T[] {
   return targets.filter(
     (target) =>
-      canCommand.has(target.environmentId) &&
-      !needsBotHostUpdate(target.serverConfig.environment.databaseMigration),
+      canCommand.has(target.environmentId) && !needsBotHostUpdate(target.serverConfig.environment),
   );
 }
 
@@ -413,14 +412,14 @@ export function botInstallationSummary(
     readonly name: string;
     readonly label: string;
     readonly connected: boolean;
-    readonly databaseMigration: number | undefined;
+    readonly outdated: boolean;
     readonly canCommand: boolean;
   },
   resolve: MessageResolver,
 ): { readonly editable: boolean; readonly detail: string } {
   const blocked = !host.connected
     ? resolve(msg("Not connected"))
-    : needsBotHostUpdate(host.databaseMigration)
+    : host.outdated
       ? resolve(msg("Update this environment to edit its Bots."))
       : !host.canCommand
         ? resolve(msg("View only"))

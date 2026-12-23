@@ -422,11 +422,17 @@ describe("Bot ranking and host choice", () => {
   });
 });
 
-it("distinguishes pre-Bot hosts from supported and unreported migrations", () => {
-  expect(needsBotHostUpdate(135)).toBe(true);
-  expect(needsBotHostUpdate(136)).toBe(false);
-  expect(needsBotHostUpdate(137)).toBe(false);
+it("distinguishes pre-Bot and stock T3 hosts from supported and unreported migrations", () => {
+  const ultra = (databaseMigration?: number) => ({
+    databaseMigration,
+    capabilities: { threadTags: true },
+  });
+  expect(needsBotHostUpdate(ultra(135))).toBe(true);
+  expect(needsBotHostUpdate(ultra(136))).toBe(false);
+  expect(needsBotHostUpdate(ultra(137))).toBe(false);
+  expect(needsBotHostUpdate(ultra())).toBe(false);
   expect(needsBotHostUpdate(undefined)).toBe(false);
+  expect(needsBotHostUpdate({ databaseMigration: 164, capabilities: {} })).toBe(true);
 });
 
 describe("Bot skills, cloudMode, and old-host capability handling", () => {

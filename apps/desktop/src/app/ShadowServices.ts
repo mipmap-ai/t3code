@@ -335,19 +335,29 @@ export const layerShadowElectronUpdater = Layer.effect(
       setAllowDowngrade: upstream.setAllowDowngrade,
       setFullChangelog: upstream.setFullChangelog,
       setDisableDifferentialDownload: upstream.setDisableDifferentialDownload,
-      checkForUpdates: Effect.gen(function* () {
-        const allowed = yield* Ref.get(loopbackFeedConfiguredRef);
-        if (!allowed) {
-          return yield* new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
-            channel: null,
-            cause: new Error(SHADOW_UPDATES_DISABLED_REASON),
-          });
-        }
-        return yield* upstream.checkForUpdates;
-      }),
+      checkForUpdates: Effect.fn("ElectronUpdater.ElectronUpdater.checkForUpdates")(
+        function* (manualInstall) {
+          const allowed = yield* Ref.get(loopbackFeedConfiguredRef);
+          if (!allowed) {
+            return yield* new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+              channel: null,
+              cause: new Error(SHADOW_UPDATES_DISABLED_REASON),
+            });
+          }
+          return yield* upstream.checkForUpdates(manualInstall);
+        },
+      ),
       downloadUpdate: Effect.fail(
         new ElectronUpdater.ElectronUpdaterDownloadUpdateError({
           channel: null,
+          cause: new Error(SHADOW_UPDATES_DISABLED_REASON),
+        }),
+      ),
+      prepareInstall: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+          channel: null,
+          isSilent: true,
+          isForceRunAfter: true,
           cause: new Error(SHADOW_UPDATES_DISABLED_REASON),
         }),
       ),

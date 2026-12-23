@@ -9,7 +9,7 @@ import { EnvironmentId, type DesktopConnectionProbe } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "@effect/vitest";
 
-import { m } from "../../i18n/messages";
+import { mSource } from "gt-react";
 
 import type { EnvironmentPresentation } from "../../state/environments";
 import {
@@ -89,7 +89,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: MAC_PROBE_STOPPED,
-      resolve: m,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("tailscale-off");
@@ -107,7 +107,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: { ...MAC_PROBE_STOPPED, tailscaleState: "needs-login" },
-      resolve: m,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("tailscale-needs-login");
@@ -123,7 +123,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: null,
-      resolve: m,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("tailscale-off");
@@ -139,7 +139,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: { ...MAC_PROBE_STOPPED, tailscaleState: "running", hasTailscaleInterface: true },
-      resolve: m,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("host-unreachable");
@@ -159,7 +159,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: MAC_PROBE_STOPPED,
-      resolve: m,
+      resolve: mSource,
     });
     expect(local?.issue).toBe("local-host-stopped");
 
@@ -170,7 +170,7 @@ describe("deriveDesktopConnectionRecovery", () => {
       }),
       diagnosis: null,
       probe: MAC_PROBE_STOPPED,
-      resolve: m,
+      resolve: mSource,
     });
     expect(ssh?.issue).toBe("ssh-error");
   });

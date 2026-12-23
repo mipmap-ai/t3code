@@ -1,6 +1,6 @@
 import {
   repositoryGroupingKeyOf,
-  resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
   type EnvironmentId,
   type HostResourcesSnapshot,
   type ModelSelection,
@@ -163,7 +163,7 @@ export function findMatchingBalancedProvider(input: {
 }): ServerProvider | null {
   const eligible = input.providers.filter((provider) => {
     const enabled = input.settings
-      ? resolveProjectProviderInstanceEnabled(input.settings, input.projectId, provider.instanceId)
+      ? resolveReportedProviderEnabled(input.settings, input.projectId, provider)
       : provider.enabled;
     if (
       !enabled ||

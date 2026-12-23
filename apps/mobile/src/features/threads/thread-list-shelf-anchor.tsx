@@ -9,34 +9,34 @@ import {
 } from "react";
 import { View } from "react-native";
 
-import { hasCollapsedThreadListV2ActiveHeader } from "./threadListV2";
+import { hasCollapsedThreadListActiveHeader } from "./threadList";
 
-export const THREAD_LIST_SHELF_SPACER_KEY = "v2-shelf-spacer";
+export const THREAD_LIST_SHELF_SPACER_KEY = "list-shelf-spacer";
 
-export interface ThreadListV2ShelfSpacerItem {
-  readonly type: "v2-shelf-spacer";
+export interface ThreadListShelfSpacerItem {
+  readonly type: "list-shelf-spacer";
   readonly key: typeof THREAD_LIST_SHELF_SPACER_KEY;
 }
 
-const SHELF_SPACER_ITEM: ThreadListV2ShelfSpacerItem = {
-  type: "v2-shelf-spacer",
+const SHELF_SPACER_ITEM: ThreadListShelfSpacerItem = {
+  type: "list-shelf-spacer",
   key: THREAD_LIST_SHELF_SPACER_KEY,
 };
 
 function isShelfHeaderItem(item: { readonly type: string }): boolean {
   return (
-    item.type === "v2-active-bots-shelf" ||
-    item.type === "v2-working-shelf" ||
-    item.type === "v2-snoozed-shelf" ||
-    item.type === "v2-settled-shelf"
+    item.type === "list-active-bots-shelf" ||
+    item.type === "list-working-shelf" ||
+    item.type === "list-snoozed-shelf" ||
+    item.type === "list-settled-shelf"
   );
 }
 
 /** Places a single anchor spacer right before the first shelf header so shelves sit at the bottom when active content above them is short. */
 export function insertThreadListShelfSpacer<T extends { readonly type: string }>(
   items: ReadonlyArray<T>,
-): ReadonlyArray<T | ThreadListV2ShelfSpacerItem> {
-  if (hasCollapsedThreadListV2ActiveHeader(items)) return items;
+): ReadonlyArray<T | ThreadListShelfSpacerItem> {
+  if (hasCollapsedThreadListActiveHeader(items)) return items;
   const firstShelfIndex = items.findIndex(isShelfHeaderItem);
   if (firstShelfIndex <= 0) return items;
   return [...items.slice(0, firstShelfIndex), SHELF_SPACER_ITEM, ...items.slice(firstShelfIndex)];
@@ -184,7 +184,7 @@ export function useThreadListShelfAnchor(input: {
   return { store, sync };
 }
 
-export const ThreadListV2ShelfSpacer = memo(function ThreadListV2ShelfSpacer(props: {
+export const ThreadListShelfSpacer = memo(function ThreadListShelfSpacer(props: {
   readonly store: ThreadListShelfAnchorStore;
 }) {
   const height = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot);

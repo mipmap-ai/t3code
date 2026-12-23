@@ -1,7 +1,5 @@
 import { ProjectId, type EnvironmentId, type ModelRoutingStatusResponse } from "@t3tools/contracts";
-import { msg } from "gt-react";
-
-import { m } from "../../i18n/messages";
+import { getMessages, msg } from "gt-react";
 
 import { readPrimaryEnvironmentId } from "../../state/environments";
 import { evalRunOutcome } from "./modelEvals.logic";
@@ -21,12 +19,13 @@ const loadNotificationCenter = import.meta.glob<{
   recordNotificationCenterItem?: EvalNotificationRecorder;
 }>("../../notificationCenter.ts")["../../notificationCenter.ts"];
 
-export function notifyModelEvalsCompletion(run: ModelRoutingStatusResponse["activeRun"]) {
+export async function notifyModelEvalsCompletion(run: ModelRoutingStatusResponse["activeRun"]) {
   const category = evalRunOutcome(run);
   if (!category || !loadNotificationCenter) return;
   const environmentId = readPrimaryEnvironmentId();
   if (!environmentId) return;
 
+  const m = await getMessages();
   const model = run.targetLabel ?? m(msg("Model Evals"));
   const threadTitle =
     category === "completion"

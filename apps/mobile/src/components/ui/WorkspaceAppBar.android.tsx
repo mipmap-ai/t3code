@@ -218,18 +218,10 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
             // other children's new props, so changing the slot count drew the wrong glyph mid-switch.
             nativeActions={
               <>
-                <IconButton
-                  enabled={search !== undefined}
-                  onClick={search?.onOpen}
-                  modifiers={[
-                    size(ACTION_SIZE, ACTION_SIZE),
-                    ...(search
-                      ? [semantics({ contentDescription: search.accessibilityLabel })]
-                      : []),
-                  ]}
-                >
+                {/* Not a Compose button: a disabled one would stay in the accessibility tree unnamed. */}
+                <Box contentAlignment="center" modifiers={[size(ACTION_SIZE, ACTION_SIZE)]}>
                   <Icon source={SEARCH_ICON} size={24} tint={search ? tint : "transparent"} />
-                </IconButton>
+                </Box>
                 <IconButton
                   onClick={toggleNotificationCenter}
                   modifiers={[
@@ -267,6 +259,21 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
                 {unreadNotifications > 99 ? "99+" : String(unreadNotifications)}
               </AppText>
             </View>
+          ) : null}
+          {search ? (
+            <Pressable
+              accessibilityLabel={search.accessibilityLabel}
+              accessibilityRole="button"
+              android_ripple={{ borderless: true, radius: 20 }}
+              onPress={search.onOpen}
+              className="absolute"
+              style={{
+                right: ACTION_END_INSET + ACTION_SIZE * 2,
+                top: (height - ACTION_SIZE) / 2,
+                width: ACTION_SIZE,
+                height: ACTION_SIZE,
+              }}
+            />
           ) : null}
           {filter ? (
             <View

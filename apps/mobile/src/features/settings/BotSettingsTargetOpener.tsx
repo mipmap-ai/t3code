@@ -68,7 +68,7 @@ export function useBotSettingsTargetResolution(target: ParsedBotSettingsTarget, 
     targetEnvironment.enabled &&
     targetEnvironment.phase === "connected" &&
     targetEnvironment.serverConfig !== null &&
-    !needsBotHostUpdate(targetEnvironment.serverConfig.environment.databaseMigration) &&
+    !needsBotHostUpdate(targetEnvironment.serverConfig.environment) &&
     !accessDenied;
   const query = useEnvironmentQuery(
     canQueryTarget

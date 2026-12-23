@@ -6,9 +6,9 @@
 // Needs no GT credentials or network.
 import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
-
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 
 import {
   hasFeatureTranslations,
@@ -34,10 +34,21 @@ const STATIC_REGISTRIES_BY_APP: Readonly<
   ],
 };
 
-function runGtGenerateCheck(
-  appDir: string,
-  configPath?: string,
-): Promise<{ readonly ok: boolean; readonly output: string }> {
+const gtCliExists = (cwd: string) =>
+  Effect.runPromise(
+    FileSystem.FileSystem.use((fs) =>
+      fs.exists(NodePath.join(cwd, "node_modules/gt/bin/main.js")),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+interface GtCheckResult {
+  readonly ok: boolean;
+  /** False when the check itself could not run, so regenerating catalogs would not help. */
+  readonly drifted: boolean;
+  readonly output: string;
+}
+
+function runGtGenerateCheck(appDir: string, configPath?: string): Promise<GtCheckResult> {
   return new Promise((resolve) => {
     const args = ["node_modules/gt/bin/main.js", "generate", "--check"];
     if (configPath !== undefined) {
@@ -59,10 +70,18 @@ function runGtGenerateCheck(
       stderr += chunk;
     });
     child.once("error", (error) => {
-      resolve({ ok: false, output: error.message });
+      resolve({
+        ok: false,
+        drifted: false,
+        output: `GT check did not complete: ${error.message}`,
+      });
     });
-    child.once("close", (status) => {
-      resolve({ ok: status === 0, output: stdout + stderr });
+    child.once("close", (status, signal) => {
+      if (signal !== null) {
+        resolve({ ok: false, drifted: false, output: `GT check did not complete: ${signal}` });
+        return;
+      }
+      resolve({ ok: status === 0, drifted: status !== 0, output: stdout + stderr });
     });
   });
 }
@@ -71,6 +90,14 @@ const perAppResults = await Promise.all(
   APPS.map(async (app) => {
     const appDir = NodePath.join(root, app);
     try {
+      if (!(await gtCliExists(appDir))) {
+        return {
+          app,
+          ok: false,
+          drifted: false,
+          output: "GT CLI is missing. Install this app's dependencies before checking catalogs.",
+        };
+      }
       const hasFeatures = await Effect.runPromise(
         hasFeatureTranslations(appDir).pipe(Effect.provide(NodeServices.layer)),
       );
@@ -98,23 +125,27 @@ const perAppResults = await Promise.all(
       return { app, ...result };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { app, ok: false, output: message };
+      return { app, ok: false, drifted: true, output: message };
     }
   }),
 );
 
 let failed = false;
-for (const { app, ok, output } of perAppResults) {
-  if (!ok) {
+let drifted = false;
+for (const { app, output, ...result } of perAppResults) {
+  if (!result.ok) {
     failed = true;
-    console.error(`${app}: catalogs are out of date\n${output}`);
+    drifted ||= result.drifted;
+    console.error(`${app}: catalog check failed\n${output}`);
   }
 }
 
 if (failed) {
-  console.error(
-    "\nRun `pnpm --filter @t3tools/web i18n:generate <feature>` or `pnpm --filter @t3tools/mobile i18n:generate <feature>` (or `node scripts/i18n-feature-extract.ts <app> <feature>`) for feature-owned translations, or `pnpm --filter @t3tools/desktop i18n:generate` for desktop catalogs, then translate any new keys in every locale.",
-  );
+  if (drifted) {
+    console.error(
+      "\nRun `pnpm --filter @t3tools/web i18n:generate <feature>` or `pnpm --filter @t3tools/mobile i18n:generate <feature>` (or `node scripts/i18n-feature-extract.ts <app> <feature>`) for feature-owned translations, or `pnpm --filter @t3tools/desktop i18n:generate` for desktop catalogs, then translate any new keys in every locale.",
+    );
+  }
   process.exitCode = 1;
 } else {
   console.log(`i18n catalogs match the source in ${APPS.join(", ")}.`);

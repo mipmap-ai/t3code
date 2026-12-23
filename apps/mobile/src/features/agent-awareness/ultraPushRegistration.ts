@@ -6,6 +6,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { directPushBase, syncUltraPush } from "./ultraPushHttp";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { getMessages } from "gt-react-native";
 import * as Notifications from "expo-notifications";
 import { AppState, Platform } from "react-native";
 import { environmentCatalog } from "../../connection/catalog";
@@ -67,7 +68,7 @@ export function installUltraPush(): () => void {
     const { preferences, targets } = snapshot;
     const granted = preferences.enabled && (await Notifications.getPermissionsAsync()).granted;
     if (granted && platform === "ios") {
-      const categories = ultraIosCategories();
+      const categories = ultraIosCategories(await getMessages());
       const signature = JSON.stringify(categories);
       if (signature !== registeredCategories) {
         // Expo reads and replaces the whole set, so concurrent writes can drop a category.

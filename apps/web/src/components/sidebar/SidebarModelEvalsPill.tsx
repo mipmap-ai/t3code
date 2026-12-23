@@ -63,7 +63,7 @@ const modelEvalsStatusAtom = Atom.make((get): ModelEvalsLoad => {
       const status = await readStatus(signal);
       if (lifetime.signal.aborted) return;
       if (snapshot.status?.activeRun.running && status && !status.activeRun.running) {
-        notifyModelEvalsCompletion(status.activeRun);
+        void notifyModelEvalsCompletion(status.activeRun);
       }
       snapshot = { status, stale: false };
     } catch {

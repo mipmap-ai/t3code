@@ -94,6 +94,7 @@ function makeTask(
     prompt: "Check build status and summarize any failing jobs.",
     enabled: true,
     schedule: { type: "interval", everyMs: 3_600_000 },
+    sendMode: "auto",
     projectId: PROJECT_A,
     threadId: null,
     workspaceStrategy: { type: "root" },

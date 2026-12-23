@@ -111,7 +111,7 @@ function makeHarness(options: {
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
-    requestSingleInstanceLock: Effect.succeed(true),
+    requestSingleInstanceLock: () => Effect.succeed(true),
     quit: Effect.sync(() => {
       quitCalls.push("quit");
     }),
@@ -156,8 +156,9 @@ function makeHarness(options: {
     setAllowDowngrade: () => Effect.die("stock ElectronUpdater must not be used"),
     setFullChangelog: () => Effect.die("stock ElectronUpdater must not be used"),
     setDisableDifferentialDownload: () => Effect.die("stock ElectronUpdater must not be used"),
-    checkForUpdates: Effect.die("stock ElectronUpdater must not be used"),
+    checkForUpdates: () => Effect.die("stock ElectronUpdater must not be used"),
     downloadUpdate: Effect.die("stock ElectronUpdater must not be used"),
+    prepareInstall: Effect.die("stock ElectronUpdater must not be used"),
     quitAndInstall: () => Effect.die("stock ElectronUpdater must not be used"),
     on: () => Effect.die("stock ElectronUpdater must not be used"),
   } satisfies ElectronUpdater.ElectronUpdater["Service"]);

@@ -5,7 +5,6 @@ import type {
   UltraBot,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
-import type { ThreadFeedEntry } from "./work-log/threadFeed.ts";
 import { type Headshot, measuredHeadshot } from "./botHeadshot.ts";
 
 export const portalLabels = {
@@ -178,20 +177,6 @@ export function latestPortalCue(
 ) {
   if (!runId) return;
   return entries.findLast(({ item }) => item.runId === runId)?.item;
-}
-export function mobilePortalCue(
-  feed: readonly ThreadFeedEntry[],
-  runId: string | null | undefined,
-) {
-  if (!runId) return;
-  for (let i = feed.length - 1; i >= 0; i--) {
-    const row = feed[i];
-    if (row?.type === "message" && row.message.runId === runId)
-      return row.message.projectedItem?.item;
-    if (row?.type === "activity-group" && row.runId === runId)
-      return row.activities.at(-1)?.projectedItem.item;
-    if (row?.type === "work-toggle" && row.runId === runId && row.live) return row.liveItem;
-  }
 }
 
 /** A generated avatar's file for a pose: its clip while animating, otherwise (or if missing) the still. */

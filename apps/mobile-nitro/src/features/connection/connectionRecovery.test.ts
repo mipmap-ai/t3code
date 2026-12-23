@@ -10,7 +10,7 @@ import {
 import type { WorkspaceState } from "@t3tools/client-runtime/state/workspace";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "@effect/vitest";
 
 import { deriveWorkspaceConnectionRecovery } from "./connectionRecovery.ts";
@@ -105,7 +105,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "inactive" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
 
     expect(model).not.toBeNull();
@@ -134,7 +134,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "unknown" },
       platform: "ios",
-      resolve: mFallback,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("tailscale-off");
@@ -159,7 +159,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "active" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("host-unreachable");
@@ -183,7 +183,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "active" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
 
     expect(model?.issue).toBe("auto-recovering");
@@ -202,7 +202,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "offline", kind: "none", vpn: "inactive" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
     expect(offline?.issue).toBe("offline");
     expect(offline?.tip).toContain("local Wi-Fi");
@@ -225,7 +225,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "active" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
     expect(expired?.issue).toBe("session-expired");
     expect(expired?.primaryAction.kind).toBe("open-environments");
@@ -246,7 +246,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "active" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
     expect(proxy?.issue).toBe("proxy-error");
     expect(proxy?.nodes[2]?.status).toBe("HTTP 502");
@@ -263,7 +263,7 @@ describe("deriveWorkspaceConnectionRecovery", () => {
       ],
       networkPath: { status: "online", kind: "wifi", vpn: "active" },
       platform: "android",
-      resolve: mFallback,
+      resolve: mSource,
     });
 
     expect(model).toBeNull();

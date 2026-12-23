@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
-import { m } from "../../../i18n/messages";
+import { mSource } from "gt-react-native";
 import {
   botFleetRowNarrow,
   botCatalogsPending,
@@ -79,7 +79,7 @@ describe("Fleet loading", () => {
     expect(botsNeedingAttention(view)).toEqual([]);
     expect(botStatusCounts(view)).toMatchObject({ loading: 1, unknown: 0 });
     // The pending host is not reported as unable to answer.
-    expect(botFleetCoverageNotes(view, hostLabel, m)).toEqual([]);
+    expect(botFleetCoverageNotes(view, hostLabel, mSource)).toEqual([]);
   });
 
   it("waits on a pending host before calling the Fleet empty when another host is disconnected", () => {
@@ -148,10 +148,10 @@ describe("Fleet loading", () => {
     expect(loading.size).toBe(0);
     const [scout] = view.bots;
     expect(botDisplayStatus(scout!, loading)).toBe("unknown");
-    expect(botIssueSummary(primaryIssue(scout!, loading)!, hostLabel, m)).toBe(
+    expect(botIssueSummary(primaryIssue(scout!, loading)!, hostLabel, mSource)).toBe(
       "Mac mini has not reported this Bot's runs",
     );
-    expect(botFleetCoverageNotes(view, hostLabel, m)).toContain(
+    expect(botFleetCoverageNotes(view, hostLabel, mSource)).toContain(
       "A host could not report runs for this window.",
     );
     expect(botFleetChartBuckets(view.timeline, view.totals.runs)).toEqual([]);
@@ -169,10 +169,10 @@ describe("Fleet loading", () => {
     );
     const loading = loadingHosts(view);
     const [legacy] = view.bots;
-    expect(botIssueSummary(primaryIssue(legacy!, loading)!, hostLabel, m)).toBe(
+    expect(botIssueSummary(primaryIssue(legacy!, loading)!, hostLabel, mSource)).toBe(
       "Update Old box to see this Bot's runs",
     );
-    expect(botFleetCoverageNotes(view, hostLabel, m)).toEqual([
+    expect(botFleetCoverageNotes(view, hostLabel, mSource)).toEqual([
       "Update Old box to include its runs.",
     ]);
   });
@@ -233,7 +233,7 @@ describe("Fleet health", () => {
     expect(botDisplayStatus(byName("Triage"), loading)).toBe("healthy");
     expect(botStatusCounts(view)).toMatchObject({ healthy: 1, degraded: 1, paused: 1, unknown: 0 });
     expect(botsNeedingAttention(view).map((bot) => bot.logicalBotId)).toEqual(["deploy"]);
-    expect(botIssueSummary(primaryIssue(byName("Deploy"), loading)!, hostLabel, m)).toBe(
+    expect(botIssueSummary(primaryIssue(byName("Deploy"), loading)!, hostLabel, mSource)).toBe(
       "Last run failed on Mac mini",
     );
   });

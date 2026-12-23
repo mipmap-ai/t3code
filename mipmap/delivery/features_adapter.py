@@ -6,7 +6,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .constants import COMMIT_SHA_RE, DEFAULT_FEATURES_REL_PATH, PATCH_ID_RE
+from .constants import (
+    COMMIT_SHA_RE,
+    DEFAULT_FEATURES_REL_PATH,
+    DEFAULT_UPSTREAM_VERSION,
+    PATCH_ID_RE,
+)
 from .errors import ManifestError
 from .paths import assert_safe_relative_path, resolve_contained_path
 
@@ -50,13 +55,30 @@ class FeatureSpec:
         }
 
 
+def _merged_upstream_version(features_path: Path) -> str | None:
+    """Version of the last upstream release merged after the import.
+
+    features.json keeps the import base unchanged because check_drift.py verifies it.
+    """
+    record = features_path.with_name("upstream.json")
+    if not record.is_file():
+        return None
+    try:
+        version = json.loads(record.read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ManifestError(f"invalid upstream record {record}: {exc}") from exc
+    if not isinstance(version, str) or not version.strip():
+        raise ManifestError(f"invalid upstream version in {record}")
+    return version.strip()
+
+
 @dataclass(frozen=True)
 class FeatureCatalog:
     schema_version: int | str
     source_path: Path
     digest_sha256: str
     features: tuple[FeatureSpec, ...]
-    upstream_base_version: str = "0.1.16"
+    upstream_base_version: str = DEFAULT_UPSTREAM_VERSION
 
     def to_patcher_payload(self) -> list[dict[str, object]]:
         return [feature.to_patcher_payload() for feature in self.features]
@@ -250,6 +272,7 @@ def load_feature_catalog(
             raw_upstream_ver = upstream.get("version")
             if isinstance(raw_upstream_ver, str) and raw_upstream_ver.strip():
                 upstream_base_version = raw_upstream_ver.strip()
+    upstream_base_version = _merged_upstream_version(resolved_path) or upstream_base_version
 
     if expected_feature_count is not None and len(features) != expected_feature_count:
         raise ManifestError(

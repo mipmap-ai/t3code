@@ -62,6 +62,7 @@ const baseTask: ScheduledTask = {
   threadId: null,
   threadMode: "continue",
   workspaceStrategy: { type: "root" },
+  sendMode: "queue",
   modelSelection,
   runtimeMode: "approval-required",
   interactionMode: "default",

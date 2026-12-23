@@ -160,7 +160,7 @@ export function resolveBotSettingsTarget(input: {
       environmentLabel: input.targetEnvironment.label,
     };
   }
-  if (needsBotHostUpdate(input.targetEnvironment.serverConfig.environment.databaseMigration)) {
+  if (needsBotHostUpdate(input.targetEnvironment.serverConfig.environment)) {
     return {
       kind: "unavailable",
       requestKey: target.requestKey,

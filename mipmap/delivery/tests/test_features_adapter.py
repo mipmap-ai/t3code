@@ -209,7 +209,7 @@ class FeaturesAdapterTests(unittest.TestCase):
 
         catalog = load_feature_catalog(reference_repo, expected_feature_count=actual_count)
         self.assertEqual(catalog.schema_version, 1)
-        self.assertEqual(catalog.upstream_base_version, "0.1.16")
+        self.assertEqual(catalog.upstream_base_version, "0.1.17")
         self.assertEqual(len(catalog.features), actual_count)
         self.assertTrue(
             any(
@@ -246,14 +246,14 @@ class FeaturesAdapterTests(unittest.TestCase):
                 plan["manifestJourneyCount"],
                 sum(len(f.journeys) for f in catalog.features),
             )
-            self.assertEqual(plan["upstreamBaseVersion"], "0.1.16")
+            self.assertEqual(plan["upstreamBaseVersion"], "0.1.17")
             self.assertTrue(plan["publicConnect"]["enabled"])
             self.assertEqual(plan["publicConnect"]["source"], ".env.example")
             self.assertEqual(plan["publicConnect"]["relayUrl"], "https://relay.t3.codes")
             self.assertEqual(plan["publicConnect"]["jwtTemplate"], "t3-relay")
             self.assertEqual(
                 plan["repoChecks"][0]["run"],
-                '. "$T3_PATCHER_ENV" && pnpm exec vp run check:changed v0.1.16',
+                '. "$T3_PATCHER_ENV" && pnpm exec vp run check:changed v0.1.17',
             )
 
 

@@ -196,7 +196,7 @@ export function BotsSettings(target: {
     botTargetEnvironment.serverConfig !== null;
   const botTargetOutdated =
     botTargetEnvironment !== null &&
-    needsBotHostUpdate(botTargetEnvironment.serverConfig?.environment.databaseMigration);
+    needsBotHostUpdate(botTargetEnvironment.serverConfig?.environment);
   const linkedBotQuery = useEnvironmentQuery(
     botTargetEnvironmentId !== undefined &&
       botTargetConnected &&
@@ -353,7 +353,7 @@ export function BotsSettings(target: {
     environmentId: entry.environmentId,
     label: entry.label,
     connected: isConnected(entry),
-    outdated: needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+    outdated: needsBotHostUpdate(entry.serverConfig?.environment),
     machine: resolveEnvironmentMachineKind(entry.serverConfig),
   }));
   const catalogs = new Map<EnvironmentId, BotsHostCatalog>();
@@ -603,7 +603,7 @@ export function BotsSettings(target: {
     return (
       entry !== undefined &&
       botPermissions[index] === true &&
-      !needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration)
+      !needsBotHostUpdate(entry.serverConfig?.environment)
     );
   };
   const creationEnvironment =
@@ -847,7 +847,7 @@ export function BotsSettings(target: {
     });
 
   const anyOutdated = connectedEnvironments.some((entry) =>
-    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration),
+    needsBotHostUpdate(entry.serverConfig?.environment),
   );
   // A host still on its first attempt has not failed, so it is not asked to reconnect yet.
   const disconnectedLabels = hostLinks
