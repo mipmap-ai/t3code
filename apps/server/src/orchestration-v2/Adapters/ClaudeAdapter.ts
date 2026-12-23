@@ -734,7 +734,7 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
   const tracked = new Map<number, ClaudeProcessRow>();
   const cliStart = reader.startedAt(cliPid);
   /** False once another process may have the CLI's pid. The exit itself is reported later. */
-  const isCli = () => reader.startedAt(cliPid)?.exact === cliStart?.exact;
+  const isCli = () => cliStart !== undefined && reader.startedAt(cliPid)?.exact === cliStart.exact;
   let otherSessions = new Set<string>();
   // The process table rounds apart from the launch identity, so a table that lists the CLI decides.
   let cliStartSeconds = cliStart && cliStart.epochSeconds - 1;
@@ -753,7 +753,7 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
       else others.add(key);
     }
     otherSessions = others;
-    return cliStart !== undefined && isCli() ? members : [];
+    return isCli() ? members : [];
   };
   // Another process may have taken the pid since the table was read. `ps` and `/proc` round apart.
   const withStart = (row: ClaudeProcessRow): ClaudeProcessRow => {
@@ -818,7 +818,7 @@ function makeClaudeDescendantTracker(cliPid: number, reader: ProcessIdentity.Pro
  */
 export function makeClaudeDescendantPoll(
   readProcessTable: Effect.Effect<ReadonlyArray<ClaudeProcessRow>>,
-  reader: ProcessIdentity.ProcessReader = ProcessIdentity.noProcessReader,
+  reader: ProcessIdentity.ProcessReader,
 ) {
   const live = new Set<ReturnType<typeof makeClaudeDescendantTracker>>();
   // Polls, session closes and exits read one at a time, so each table is newer than all recorded,

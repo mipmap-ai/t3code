@@ -608,6 +608,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     pgid: pid,
     startTimeSeconds: startedSecond,
   });
+  // Only the CLIs, whose pids are whole thousands, have a start time to read.
+  const cliReader = {
+    startedAt: (pid: number) => (pid % 1000 === 0 ? { exact: "cli", epochSeconds: 0 } : undefined),
+    sessionOf: () => undefined,
+    refresh: Effect.void,
+  };
 
   it.effect(
     "stops at exit only what the CLI left running, never a process that took a job's pid",
@@ -627,7 +633,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         [processRow(1000, 10, 0), ...unrelated, orphan],
         [...unrelated, orphan],
       ];
-      const tracker = makeClaudeDescendantPoll(Effect.sync(() => tables.shift() ?? [])).track(1000);
+      const tracker = makeClaudeDescendantPoll(
+        Effect.sync(() => tables.shift() ?? []),
+        cliReader,
+      ).track(1000);
       return Effect.gen(function* () {
         yield* tracker.refresh;
         yield* tracker.refresh;
@@ -655,14 +664,17 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       [processRow(10, 1, 1001), ...unrelated, childOfNewOwner],
       unrelated,
       [processRow(5, 1, -5), job, ...unrelated],
+      [processRow(10, 1, 1001), childOfNewOwner],
     ];
-    let cliStart = 1;
+    let cliStart: number | undefined = 1;
     const descendantPoll = makeClaudeDescendantPoll(
       Effect.sync(() => tables.shift() ?? []),
       {
         startedAt: (pid) => {
           const started = pid === 10 ? cliStart : pid <= 25 ? 2 : pid + 968;
-          return { exact: String(started), epochSeconds: started };
+          return started === undefined
+            ? undefined
+            : { exact: String(started), epochSeconds: started };
         },
         sessionOf: () => 10,
         refresh: Effect.void,
@@ -685,6 +697,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         startedSince.map((row) => row.pid),
         [20, 31, 32, 33],
       );
+
+      // Without a start time from launch, nothing shows that the pid is still the CLI's.
+      cliStart = undefined;
+      const unproven = descendantPoll.track(10);
+      yield* unproven.refresh;
+      assert.deepStrictEqual([...unproven.tracked.keys()], []);
 
       const child = NodeChildProcess.spawn("sleep", ["600"]);
       yield* Effect.addFinalizer(() => Effect.sync(() => child.kill("SIGKILL")));
@@ -714,6 +732,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           processRow(2100, 2000, 1),
         ];
       }),
+      cliReader,
     );
     const first = descendantPoll.track(1000);
     const second = descendantPoll.track(2000);

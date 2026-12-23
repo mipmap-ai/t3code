@@ -23,7 +23,7 @@ export interface ProcessReader {
   readonly refresh: Effect.Effect<void>;
 }
 
-export const noProcessReader: ProcessReader = {
+const noProcessReader: ProcessReader = {
   startedAt: () => undefined,
   sessionOf: () => undefined,
   refresh: Effect.void,
