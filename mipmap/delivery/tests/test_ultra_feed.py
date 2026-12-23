@@ -156,3 +156,22 @@ class FeedTests(unittest.TestCase):
         self.git("branch", "-f", "ultra", "HEAD")
         with self.assertRaises(DeliveryError):
             self.action()
+
+        # Nor is a build whose upstream record is malformed or names a commit it does not contain.
+        unrelated = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "ultra")
+        self.git("reset", "-q", "--hard", self.active)
+        good = self.upstream
+        for record in (
+            "", "{", "[]", {"version": "1.2.3"}, {**good, "version": "1.2.3-beta.1"},
+            {**good, "version": "v1.2.3"}, {**good, "commit": good["commit"][:10]},
+            {**good, "commit": unrelated},
+        ):
+            with self.subTest(record=record):
+                self.write_record(record)
+                self.commit("1.2.3")
+                with self.assertRaises(DeliveryError):
+                    self.action()
+        self.write_record(good)
+        self.commit("1.2.3")
+        self.assertEqual(self.action()["status"], "available")

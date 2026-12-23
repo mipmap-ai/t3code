@@ -70,6 +70,25 @@ class FeaturesAdapterTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 load_feature_catalog(repo)
 
+            for path in ("apps/mobile/src/new.test.ts", "apps/mobile/src/kept.test.ts", "a.story.ts", "b.story.ts"):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).touch()
+            moved = {
+                "apps/mobile/src/old.test.ts": ("apps/mobile/src/new.test.ts",),
+                "old.test.ts": ("a.story.ts", "b.story.ts"),
+            }
+            mobile = '. "$T3_PATCHER_ENV" && pnpm --dir apps/mobile exec vp test run'
+            shared = '. "$T3_PATCHER_ENV" && node patcher/check.mjs vitest'
+            for run, expected in (
+                (f'{mobile} src/old.test.ts src/kept.test.ts -t "a|b"', f'{mobile} src/new.test.ts src/kept.test.ts -t "a|b"'),
+                (f"{shared} old.test.ts", f"{shared} a.story.ts b.story.ts"),
+                ("printf ok", "printf ok"),
+            ):
+                self.assertEqual(resolve_test_command(run, repo, moved), expected)
+            # Vitest alone would pass this one on kept.test.ts.
+            with self.assertRaisesRegex(ManifestError, "src/gone.test.ts"):
+                resolve_test_command(f"{mobile} src/gone.test.ts src/kept.test.ts", repo, moved)
+
     def test_rejects_invalid_json_and_empty_features(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
             repo = Path(tmp) / "repo"
