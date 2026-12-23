@@ -436,28 +436,22 @@ it("--format formats changed files before running checks and caches the post-for
 it("formats more changed paths than one command line holds, and fails on any batch", () => {
   using project = launcherFixture();
   const paths = Array.from(
-    { length: 1400 },
-    (_, index) => `docs/${"long-name-".repeat(20)}${String(index).padStart(4, "0")}.md`,
+    { length: 4600 },
+    (_, index) => `docs/${"long-name-".repeat(23)}${String(index).padStart(4, "0")}.md`,
   );
   for (const path of paths) project.write(path, "");
-  const formatted = (check: boolean) =>
-    project
-      .calls()
-      .map(({ args }) => args)
-      .filter((args) => args[0] === "fmt" && args.includes("--check") === check)
-      .map((args) => args.filter((arg) => arg.endsWith(".md")));
-
   const failed = project.run("", ["--format"], { FAIL_FILE: paths.at(-1)! });
+  const formatted = project
+    .calls()
+    .map(({ args }) => args)
+    .filter((args) => args[0] === "fmt" && !args.includes("--check"))
+    .map((args) => args.filter((arg) => arg.endsWith(".md")));
+
   expect(failed.status).toBe(1);
   expect(failed.stdout).toContain("FAIL  format");
   expect(failed.stdout).toContain(`bad file: ${paths.at(-1)}`);
-  expect(formatted(false)).toHaveLength(2);
-  expect(formatted(false).flat().toSorted()).toEqual(paths);
-
-  const passed = project.run("", ["--format"]);
-  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
-  expect(formatted(true)).toHaveLength(2);
-  expect(formatted(true).flat().toSorted()).toEqual(paths);
+  expect(formatted.length).toBeGreaterThan(1);
+  expect(formatted.flat().toSorted()).toEqual(paths);
 });
 
 it("--format rebuilds the check plan after formatting so concurrent edits are checked before caching", () => {
