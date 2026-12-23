@@ -42,4 +42,6 @@ Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps comm
 
 The disk needs room for about three more copies of the database while this runs.
 
+Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `145-to-175-*` folder without `upgrade.json`, the database was not replaced from it.
+
 To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.

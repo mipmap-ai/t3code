@@ -5,13 +5,17 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runMigrations } from "../src/persistence/Migrations.ts";
 import * as ServerOwnership from "../src/serverOwnership.ts";
 import {
   cjkIndexIsComplete,
+  digestFile,
+  partialBackup,
   ReadVolume,
   resolveTarget,
   restoreUltraDatabase,
@@ -198,6 +202,42 @@ const applied = Effect.fnUntraced(function* (target: UltraUpgradeTarget) {
   return result.run;
 });
 
+/** Lets a test see each named file operation, or fail it with a message. */
+const watchFiles =
+  (watch: (operation: "sync" | "rename" | "chmod", path: string) => string | undefined) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const check = (operation: "sync" | "rename" | "chmod", path: string) =>
+        Effect.suspend(() => {
+          const description = watch(operation, path);
+          return description === undefined
+            ? Effect.void
+            : Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: operation,
+                  pathOrDescriptor: path,
+                  description,
+                }),
+              );
+        });
+      return yield* effect.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          chmod: (path, mode) => Effect.andThen(check("chmod", path), fs.chmod(path, mode)),
+          rename: (from, to) => Effect.andThen(check("rename", to), fs.rename(from, to)),
+          open: (path, options) =>
+            Effect.map(fs.open(path, options), (file) =>
+              Object.defineProperty(file, "sync", {
+                value: Effect.andThen(check("sync", path), file.sync),
+              }),
+            ),
+        }),
+      );
+    });
+
 it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-db", (it) => {
   it.effect("rehearses on a copy, upgrades keeping every Ultra row, and can go back", () =>
     Effect.gen(function* () {
@@ -278,10 +318,17 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         }),
       );
       assert.strictEqual(yield* reasonOf(apply(target)), "history");
+      yield* edit(
+        target,
+        "UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136",
+      );
+      const stock = yield* Effect.flip(apply(target));
+      assert.include(stock.message, "Regular T3 Code has used this database");
       yield* withDatabase(
         target.database,
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBots' WHERE migration_id = 136`;
           yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBotMutations' WHERE migration_id = 145`;
           yield* runMigrations({ toMigrationInclusive: 150 });
         }),
@@ -389,30 +436,100 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
 
       yield* edit(target, `UPDATE ultra_bots SET definition = '{"name":"Renamed"}'`);
       assert.strictEqual(yield* reasonOf(restore), "later-writes");
+      const discard = restoreUltraDatabase(target, {
+        runDir: run.runDir,
+        discardLaterWrites: true,
+      });
+      for (const operation of ["chmod", "rename"] as const) {
+        const last = operation === "chmod" ? target.staged : target.database;
+        assert.strictEqual(
+          yield* reasonOf(discard).pipe(
+            watchFiles((name, path) => (name === operation && path === last ? "full" : undefined)),
+          ),
+          "failed",
+        );
+        assert.deepStrictEqual((yield* fs.readDirectory(run.runDir)).toSorted(), [
+          "backup.sqlite",
+          "upgrade.json",
+        ]);
+      }
       assert.strictEqual((yield* inspect(target)).head, 175);
     }),
   );
 
-  it.effect("clears what a stopped run left before it asks for space", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const target = yield* makeHome;
-      const withLeftover = <A, E, R>(leftover: string, effect: Effect.Effect<A, E, R>) =>
-        fs.writeFileString(leftover, "half a copy").pipe(
-          Effect.andThen(effect),
-          Effect.provideService(ReadVolume, () =>
-            fs.exists(leftover).pipe(
-              Effect.orDie,
-              Effect.map((full) => ({ dev: 1n, freeBytes: full ? 1024 : 1024 ** 4 })),
+  it.effect(
+    "clears what its own stopped run left, and nothing else, before it asks for space",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const target = yield* makeHome;
+        const withLeftover = <A, E, R>(leftover: string, effect: Effect.Effect<A, E, R>) =>
+          fs.writeFileString(leftover, "half a copy").pipe(
+            Effect.andThen(effect),
+            Effect.provideService(ReadVolume, () =>
+              fs.exists(leftover).pipe(
+                Effect.orDie,
+                Effect.map((full) => ({ dev: 1n, freeBytes: full ? 1024 : 1024 ** 4 })),
+              ),
             ),
-          ),
+          );
+        const unfinished = (database: UltraUpgradeTarget) =>
+          fs
+            .lstat(database.database)
+            .pipe(
+              Effect.flatMap((info) =>
+                partialBackup(
+                  { ...database, backupRoot: target.backupRoot },
+                  { ino: Option.getOrUndefined(info.ino) },
+                ),
+              ),
+            );
+        const others = [
+          `${target.backupRoot}/145-to-175-manual/notes.txt`,
+          `${target.backupRoot}/145-to-175-abcdef/replaced-1.sqlite`,
+          yield* unfinished(yield* makeHome),
+        ];
+        for (const other of others) {
+          yield* fs.makeDirectory(other.slice(0, other.lastIndexOf("/")), { recursive: true });
+          yield* fs.writeFileString(other, "someone's work");
+        }
+        const run = yield* withLeftover(yield* unfinished(target), applied(target));
+        yield* withLeftover(target.staged, restoreUltraDatabase(target, { runDir: run.runDir }));
+        assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
+        assert.isTrue(yield* fs.exists(run.backup));
+        for (const other of others) {
+          assert.strictEqual(yield* fs.readFileString(other), "someone's work");
+        }
+      }),
+  );
+
+  it.effect("saves the folder of a new backup root before it replaces the database", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const home = yield* makeHome;
+      const parent = path.dirname(home.backupRoot);
+      const target = { ...home, backupRoot: path.join(parent, "backups", "ultra") };
+      for (const directory of [parent, path.join(parent, "backups"), target.backupRoot]) {
+        const refused = apply(target).pipe(
+          watchFiles((name, at) => (name === "sync" && at === directory ? "EPERM" : undefined)),
         );
-      const abandoned = `${target.backupRoot}/145-to-175-abcdef`;
-      yield* fs.makeDirectory(abandoned, { recursive: true });
-      const run = yield* withLeftover(`${abandoned}/backup.sqlite`, applied(target));
-      yield* withLeftover(target.staged, restoreUltraDatabase(target, { runDir: run.runDir }));
-      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
-      assert.isTrue(yield* fs.exists(run.backup));
+        assert.strictEqual(yield* reasonOf(refused), "failed");
+        assert.strictEqual((yield* inspect(target)).head, 145);
+        yield* (yield* FileSystem.FileSystem).remove(path.join(parent, "backups"), {
+          recursive: true,
+        });
+      }
+      const done: Array<string> = [];
+      yield* apply(target).pipe(
+        watchFiles((name, at) => void done.push(`${name} ${path.relative(parent, at)}`)),
+      );
+      const replaced = done.indexOf(`rename ${path.relative(parent, target.database)}`);
+      assert.isAbove(replaced, 0);
+      assert.includeMembers(done.slice(0, replaced), [
+        "sync ",
+        "sync backups",
+        "sync backups/ultra",
+      ]);
     }),
   );
 
@@ -422,6 +539,14 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       const target = yield* makeHome;
       const run = yield* applied(target);
       const restore = restoreUltraDatabase(target, { runDir: run.runDir });
+      const setHidden = (hidden: 0 | 1) =>
+        edit(
+          target,
+          `UPDATE orchestration_v2_projection_turn_items SET inline_work_output = ${1 - hidden}`,
+        );
+      yield* setHidden(1);
+      assert.strictEqual(yield* reasonOf(restore), "later-writes");
+      yield* setHidden(0);
       yield* edit(target, "UPDATE scheduled_tasks SET last_run_queued = 1");
       assert.strictEqual(yield* reasonOf(restore), "later-writes");
 
@@ -436,7 +561,41 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       assert.strictEqual(yield* reasonOf(discard), "backup");
       assert.strictEqual((yield* inspect(target)).head, 175);
 
+      // A record that was made to match the wrong file.
+      const recordFile = `${run.runDir}/upgrade.json`;
+      const record = yield* fs.readFileString(recordFile);
+      const change = (statement: string) =>
+        fs
+          .writeFile(run.backup, good)
+          .pipe(Effect.andThen(edit({ ...target, database: run.backup }, statement)));
+      for (const [detail, replace] of [
+        ["empty", fs.writeFileString(run.backup, "")],
+        ["rows", change("UPDATE ultra_bots SET definition = '{}'")],
+        [
+          "Regular T3 Code",
+          change(
+            "UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136",
+          ),
+        ],
+        ["history", fs.copyFile(target.database, run.backup)],
+      ] as const) {
+        yield* replace;
+        const sha256 = yield* digestFile(run.backup);
+        const { size } = yield* fs.stat(run.backup);
+        yield* fs.writeFileString(
+          recordFile,
+          record
+            .replace(`"bytes":${run.manifest.bytes}`, `"bytes":${size}`)
+            .replace(run.manifest.sha256, sha256),
+        );
+        const refused = yield* Effect.flip(discard);
+        assert.deepInclude(refused, { reason: "backup" });
+        assert.include(refused.message, detail);
+        assert.strictEqual((yield* inspect(target)).head, 175);
+      }
+
       yield* fs.writeFile(run.backup, good);
+      yield* fs.writeFileString(recordFile, record);
       const { kept } = yield* discard;
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
       const replaced = yield* withDatabase(
@@ -447,6 +606,8 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         }),
       );
       assert.deepStrictEqual(replaced, [{ last_run_queued: 1 }]);
+      yield* setHidden(0);
+      assert.strictEqual(yield* reasonOf(restore), "later-writes");
     }),
   );
 });

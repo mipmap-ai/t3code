@@ -32,7 +32,6 @@ import {
   applyStagedWal,
   copyDatabaseFile,
   copyWithoutOpening,
-  syncDirectory,
   syncFile,
 } from "../src/serviceLauncher.ts";
 
@@ -44,6 +43,8 @@ const MiB = 1024 ** 2;
 const RUN_PREFIX = "145-to-175-";
 const MANIFEST_FILE = "upgrade.json";
 const BACKUP_FILE = "backup.sqlite";
+// The copy a restore is making of the database it is about to replace.
+const REPLACED_PARTIAL = "replaced.sqlite.partial";
 const SIDECARS = ["-wal", "-shm", "-journal"] as const;
 const TURN_ITEMS = "orchestration_v2_projection_turn_items";
 // Derived from other rows by migration 171, so rows in it are not user writes.
@@ -159,8 +160,30 @@ type FileFacts = NonNullable<Effect.Success<ReturnType<typeof statOf>>>;
 
 const fileBytes = (path: string) => Effect.map(statOf(path), (info) => info?.bytes ?? 0);
 
+/** Makes the names in a directory durable. Any failure stops the run. */
 const syncFolder = (directory: string) =>
-  files(`save ${directory}`, () => syncDirectory(directory));
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* (yield* fs.open(directory, { flag: "r" })).sync;
+    }),
+  ).pipe(orFail(`save ${directory}`));
+
+/** Creates a directory and any missing parents, each saved in the one above it. */
+const makeDurableDirectory = Effect.fn("migrateUltraDb.makeDurableDirectory")(function* (
+  directory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const { dirname } = yield* Path.Path;
+  const missing: Array<string> = [];
+  for (let next = directory; (yield* statOf(next)) === undefined; next = dirname(next)) {
+    missing.unshift(next);
+  }
+  for (const next of missing) {
+    yield* fs.makeDirectory(next, { mode: 0o700 }).pipe(orFail("create the backup folder"));
+    yield* syncFolder(dirname(next));
+  }
+});
 
 /** Replaces a small file so a crash leaves the old or the new one, never part of either. */
 const writeDurably = Effect.fnUntraced(function* (path: string, text: string) {
@@ -196,7 +219,7 @@ const chainedDigest = Effect.map(Digest.Digest, (service) => {
   };
 });
 
-const digestFile = (path: string) =>
+export const digestFile = (path: string) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -363,6 +386,13 @@ const foldWal = Effect.gen(function* () {
   }
 });
 
+const sameLedger = (a: Ledger, b: Ledger) =>
+  a.length === b.length &&
+  a.every(({ id, name, at }, index) => {
+    const other = b[index]!;
+    return other.id === id && other.name === name && other.at === at;
+  });
+
 const manifestThrough = (id: number) => migrationManifest.filter(([entry]) => entry <= id);
 
 /** Which upgrade state the recorded history is. Anything but these exact histories is refused. */
@@ -407,11 +437,7 @@ const checkIntegrity = Effect.fn("migrateUltraDb.checkIntegrity")(function* (lab
 const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 /** Each value with its type, without the rounding a JavaScript number would add. */
-const cellSql = (table: string, column: string, index: number) => {
-  const value =
-    table === TURN_ITEMS && column === "inline_work_output"
-      ? `CASE WHEN ${WIDGET_OUTPUT_HIDDEN} THEN 1 ELSE inline_work_output END`
-      : quoted(column);
+const cellSql = (value: string, index: number) => {
   return `typeof(${value}) AS t${index}, CASE typeof(${value})
     WHEN 'integer' THEN CAST(${value} AS TEXT)
     WHEN 'real' THEN format('%!.17g', ${value})
@@ -421,9 +447,13 @@ const cellSql = (table: string, column: string, index: number) => {
 
 const DIGEST_PAGE_ROWS = 100;
 
-/** Hashes every row of the table in key order. Row contents never leave this function. */
+/**
+ * Hashes every row of the table in key order. Row contents never leave this function. `replaced`
+ * gives the SQL to read in place of a column.
+ */
 const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
   table: Pick<TableDigest, "name" | "columns" | "keys">,
+  replaced: Readonly<Record<string, string>> = {},
 ) {
   const sql = yield* SqlClient.SqlClient;
   const digest = yield* chainedDigest;
@@ -435,7 +465,9 @@ const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
   const after = byRowid
     ? "rowid > CAST(? AS INTEGER)"
     : `(${order}) > (${table.keys.map(() => "?").join(", ")})`;
-  const cells = table.columns.map((column, index) => cellSql(table.name, column, index)).join(", ");
+  const cells = table.columns
+    .map((column, index) => cellSql(replaced[column] ?? quoted(column), index))
+    .join(", ");
   let cursor: ReadonlyArray<unknown> | undefined;
   let rows = 0;
   for (;;) {
@@ -459,7 +491,8 @@ const digestTable = Effect.fn("migrateUltraDb.digestTable")(function* (
     if (last === undefined || page.length < DIGEST_PAGE_ROWS) break;
     cursor = byRowid ? [last.k0] : table.keys.map((_, index) => last[`k${index}`]);
   }
-  return { ...table, rows, sha256: digest.hex() } satisfies TableDigest;
+  const { name, columns, keys } = table;
+  return { name, columns, keys, rows, sha256: digest.hex() } satisfies TableDigest;
 });
 
 /** Ordinary tables, less SQLite's own, FTS storage and the migration ledger. */
@@ -491,16 +524,29 @@ const listTables = Effect.fn("migrateUltraDb.listTables")(function* () {
 });
 
 const digestDatabase = Effect.fn("migrateUltraDb.digestDatabase")(function* () {
-  return yield* Effect.forEach(yield* listTables(), digestTable);
+  return yield* Effect.forEach(yield* listTables(), (table) => digestTable(table));
 });
 
-/** The tables whose original columns no longer hold what `before` recorded. */
-const changedTables = Effect.fn("migrateUltraDb.changedTables")(function* (
+/** What the original columns should hold after the upgrade. Migration 159 alone rewrites any. */
+const expectAfterUpgrade = Effect.fn("migrateUltraDb.expectAfterUpgrade")(function* (
   before: ReadonlyArray<TableDigest>,
+) {
+  return yield* Effect.forEach(before, (table) =>
+    table.name === TURN_ITEMS
+      ? digestTable(table, {
+          inline_work_output: `CASE WHEN ${WIDGET_OUTPUT_HIDDEN} THEN 1 ELSE inline_work_output END`,
+        })
+      : Effect.succeed(table),
+  );
+});
+
+/** The tables whose original columns do not hold what `expected` says. */
+const changedTables = Effect.fn("migrateUltraDb.changedTables")(function* (
+  expected: ReadonlyArray<TableDigest>,
 ) {
   const present = new Map((yield* listTables()).map((table) => [table.name, table]));
   const changed: Array<string> = [];
-  for (const table of before) {
+  for (const table of expected) {
     const now = present.get(table.name);
     if (now === undefined || table.columns.some((column) => !now.columns.includes(column))) {
       changed.push(table.name);
@@ -601,7 +647,7 @@ export const cjkIndexIsComplete = Effect.fn("migrateUltraDb.cjkIndexIsComplete")
 
 /** Everything the 30 steps should have done, and nothing else. */
 const verifyUpgraded = Effect.fn("migrateUltraDb.verifyUpgraded")(function* (
-  before: ReadonlyArray<TableDigest>,
+  expected: ReadonlyArray<TableDigest>,
   label: string,
 ) {
   const wrong = (detail: string) => upgradeError("changed", `${detail} in ${label}.`);
@@ -609,13 +655,13 @@ const verifyUpgraded = Effect.fn("migrateUltraDb.verifyUpgraded")(function* (
     return yield* wrong(`The history does not end at ${TO_MIGRATION}`);
   }
   yield* checkIntegrity(label);
-  const changed = yield* changedTables(before);
+  const changed = yield* changedTables(expected);
   if (changed.length > 0) {
     return yield* wrong(
       `The upgrade changed existing data it should not have (${changed.join(", ")})`,
     );
   }
-  const written = yield* writtenNewTables(before);
+  const written = yield* writtenNewTables(expected);
   if (written.length > 0)
     return yield* wrong(`New tables already hold rows (${written.join(", ")})`);
   if (
@@ -665,7 +711,7 @@ const verifyRevisions = Effect.gen(function* () {
 );
 
 const migrateAndVerify = Effect.fn("migrateUltraDb.migrateAndVerify")(function* (
-  before: ReadonlyArray<TableDigest>,
+  expected: ReadonlyArray<TableDigest>,
   label: string,
 ) {
   yield* migrationPragmas;
@@ -686,7 +732,7 @@ const migrateAndVerify = Effect.fn("migrateUltraDb.migrateAndVerify")(function* 
     return yield* upgradeError("changed", `A second upgrade of ${label} found more to do.`);
   }
   yield* foldWal;
-  yield* verifyUpgraded(before, label);
+  yield* verifyUpgraded(expected, label);
 });
 
 interface SpaceNeed {
@@ -731,6 +777,9 @@ const readRun = Effect.fn("migrateUltraDb.readRun")(function* (
   );
   const info = yield* statOf(backup);
   const live = yield* statOf(target.database);
+  if (manifest.ledger.length !== manifestThrough(TO_MIGRATION).length) {
+    return yield* bad(`The record in ${runDir} is incomplete.`);
+  }
   if (manifest.database !== target.database) {
     return yield* bad(`The backup in ${runDir} is of ${manifest.database}.`);
   }
@@ -756,27 +805,18 @@ const removeFiles = Effect.fnUntraced(function* (paths: ReadonlyArray<string>) {
   );
 });
 
-const removeRun = Effect.fnUntraced(function* (runDir: string) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.remove(runDir, { recursive: true, force: true }).pipe(orFail(`remove ${runDir}`));
-});
-
-/** A run writes its record last, so a folder without one is from a run that stopped before it changed anything. */
-const removeAbandoned = Effect.fn("migrateUltraDb.removeAbandoned")(function* (
+/**
+ * Where a backup is written until it is complete. Other databases may share the folder, so the name
+ * is this one's alone: a later run finds what a stopped one left, and touches nothing else there.
+ */
+export const partialBackup = Effect.fnUntraced(function* (
   target: UltraUpgradeTarget,
+  locked: Pick<FileFacts, "ino">,
 ) {
   const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  yield* removeFiles(withSidecars(target.staged));
-  if ((yield* statOf(target.backupRoot)) === undefined) return;
-  const names = yield* fs
-    .readDirectory(target.backupRoot)
-    .pipe(orFail(`read ${target.backupRoot}`));
-  for (const name of names) {
-    if (!name.startsWith(RUN_PREFIX)) continue;
-    const runDir = path.join(target.backupRoot, name);
-    if ((yield* statOf(path.join(runDir, MANIFEST_FILE))) === undefined) yield* removeRun(runDir);
-  }
+  const digest = yield* chainedDigest;
+  yield* digest.add(Buffer.from(`${target.database}\n${locked.ino}`));
+  return path.join(target.backupRoot, `unfinished-${digest.hex().slice(0, 16)}.sqlite`);
 });
 
 /** Copies the locked database and its log into one file. `cp` runs in a child process, because closing a descriptor here would drop the lock. */
@@ -798,32 +838,45 @@ const copyLocked = Effect.fnUntraced(function* (target: UltraUpgradeTarget, dest
   yield* files("save the copy", () => syncFile(destination));
 });
 
-/** Copies the locked database, then proves the copy on a connection of its own. */
-const takeBackup = Effect.fn("migrateUltraDb.takeBackup")(function* (
-  target: UltraUpgradeTarget,
+/**
+ * Opens a file and proves it is the original database: sound, at exactly the recorded history, and
+ * with every recorded row.
+ */
+const verifyOriginal = Effect.fn("migrateUltraDb.verifyOriginal")(function* (
+  file: string,
+  label: string,
   tables: ReadonlyArray<TableDigest>,
-  backup: string,
+  ledger: Ledger,
 ) {
-  yield* copyLocked(target, backup);
+  const wrong = (detail: string, cause?: unknown) =>
+    upgradeError(
+      "backup",
+      `${label} is not the original database. ${detail} The database was not touched.`,
+      cause,
+    );
+  if ((yield* fileBytes(file)) === 0) return yield* wrong("It is empty.");
   yield* withConnection(
-    backup,
+    file,
     true,
     Effect.gen(function* () {
-      if ((yield* readHistory()) !== "ready") {
-        return yield* upgradeError("backup", "The backup does not hold the database's history.");
-      }
       yield* checkIntegrity("the backup");
+      if ((yield* readHistory()) !== "ready" || !sameLedger(yield* readLedger, ledger)) {
+        return yield* wrong(`Its history is not the one recorded at ${FROM_MIGRATION}.`);
+      }
       const changed = yield* differingTables(tables);
       if (changed.length > 0) {
-        return yield* upgradeError(
-          "backup",
-          `The backup differs from the database (${changed.join(", ")}).`,
-        );
+        return yield* wrong(`Its rows are not the recorded ones (${changed.join(", ")}).`);
       }
+    }),
+  ).pipe(
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(wrong("SQLite cannot read it.", cause)),
+      UltraUpgradeError: (cause) =>
+        Effect.fail(cause.reason === "backup" ? cause : wrong(cause.detail, cause)),
     }),
   );
   // A read-only connection leaves an empty log and its index behind.
-  yield* removeFiles(SIDECARS.map((suffix) => `${backup}${suffix}`));
+  yield* removeFiles(SIDECARS.map((suffix) => `${file}${suffix}`));
 });
 
 /** Builds the file that will replace the database from a verified backup. */
@@ -888,15 +941,20 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
   const restore = Effect.gen(function* () {
     yield* removeFiles(withSidecars(target.staged));
     const run = yield* readRun(target, runDir);
+    const partial = path.join(runDir, REPLACED_PARTIAL);
+    yield* removeFiles(withSidecars(partial));
     const { manifest } = run;
+    const original = manifest.ledger.filter(({ id }) => id <= FROM_MIGRATION);
     const swap = Effect.gen(function* () {
       const locked = yield* lockedFile(target);
       const history = yield* readHistory();
       const ledger = yield* readLedger;
-      const known = manifest.ledger.slice(0, ledger.length);
       if (
         history === "partial" ||
-        known.some(({ id, at }, index) => ledger[index]?.id !== id || ledger[index]?.at !== at)
+        !sameLedger(
+          ledger.slice(0, manifest.ledger.length),
+          manifest.ledger.slice(0, ledger.length),
+        )
       ) {
         return yield* upgradeError(
           "history",
@@ -906,7 +964,10 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
       const later = yield* differingTables(
         history === "ready" ? manifest.tables : manifest.upgraded,
       );
-      if (later.length === 0 && history === "ready") return undefined;
+      if (later.length === 0 && history === "ready") {
+        yield* checkIntegrity("the database");
+        return { replaced: false, kept: undefined };
+      }
       if (later.length > 0 && input.discardLaterWrites !== true) {
         return yield* upgradeError(
           "later-writes",
@@ -919,12 +980,25 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
         { directory: target.stateDir, bytes: manifest.bytes },
         ...(keep ? [{ directory: runDir, bytes: live }] : []),
       ]);
-      const kept = keep ? yield* keepReplaced(target, runDir) : undefined;
       yield* stage(target, run.backup, manifest.sha256, locked.mode);
-      yield* swapIn(target, locked);
-      return kept;
-    });
-    return { run, kept: yield* withLiveDatabase(target, swap) };
+      yield* verifyOriginal(target.staged, `The backup in ${runDir}`, manifest.tables, original);
+      if (!keep) {
+        yield* swapIn(target, locked);
+        return { replaced: true, kept: undefined };
+      }
+      yield* copyLocked(target, partial);
+      const kept = yield* freeReplacedName(runDir);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.rename(partial, kept).pipe(orFail(`keep ${kept}`));
+      yield* syncFolder(runDir);
+      yield* swapIn(target, locked).pipe(
+        Effect.onError(() =>
+          Effect.ignore(Effect.when(removeFiles([kept]), untouched(target, locked))),
+        ),
+      );
+      return { replaced: true, kept };
+    }).pipe(Effect.ensuring(Effect.ignore(removeFiles(withSidecars(partial)))));
+    return { run, ...(yield* withLiveDatabase(target, swap)) };
   });
   return yield* withOwnership(
     target,
@@ -932,41 +1006,27 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
   );
 });
 
-/** Copies the database a restore is about to replace into the first free name in `runDir`. */
-const keepReplaced = Effect.fn("migrateUltraDb.keepReplaced")(function* (
-  target: UltraUpgradeTarget,
-  runDir: string,
-) {
+/** The first name in `runDir` for a database that a restore replaced. */
+const freeReplacedName = Effect.fnUntraced(function* (runDir: string) {
   const path = yield* Path.Path;
   const name = (attempt: number) => path.join(runDir, `replaced-${attempt}.sqlite`);
   let attempt = 1;
   while ((yield* statOf(name(attempt))) !== undefined) attempt += 1;
-  const kept = name(attempt);
-  yield* copyLocked(target, kept).pipe(
-    Effect.andThen(syncFolder(runDir)),
-    Effect.onError(() => Effect.ignore(removeFiles(withSidecars(kept)))),
-  );
-  return kept;
+  return name(attempt);
 });
+
+/** Whether the database is still the file that was locked. */
+const untouched = (target: UltraUpgradeTarget, locked: FileFacts) =>
+  Effect.map(statOf(target.database), (now) => now?.ino === locked.ino);
 
 export interface UpgradeInput {
   readonly apply: boolean;
 }
 
-export type UpgradeResult =
-  | { readonly outcome: "current" }
-  | {
-      readonly outcome: "rehearsed" | "upgraded";
-      readonly run: UltraUpgradeRun;
-      readonly growthBytes: number;
-    };
-
 export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function* (
   target: UltraUpgradeTarget,
   input: UpgradeInput,
 ) {
-  const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
   yield* requireDatabase(target);
   const upgrade = Effect.gen(function* () {
     const locked = yield* lockedFile(target);
@@ -985,29 +1045,28 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
     const bytes = (yield* databaseBytes) + (yield* fileBytes(`${target.database}-wal`));
     // The added columns and indexes, once each in the new file, its log and SQLite's sort files.
     const added = Math.ceil(bytes / 2);
-    const runDir = yield* fs
-      .makeDirectory(target.backupRoot, { recursive: true, mode: 0o700 })
-      .pipe(
-        Effect.andThen(fs.makeTempDirectory({ directory: target.backupRoot, prefix: RUN_PREFIX })),
-        orFail("create the backup folder"),
-      );
+    yield* makeDurableDirectory(target.backupRoot);
+    const partial = yield* partialBackup(target, locked);
+    yield* removeFiles(withSidecars(partial));
     const attempt = Effect.gen(function* () {
       yield* requireSpace([
-        { directory: runDir, bytes },
+        { directory: target.backupRoot, bytes },
         { directory: target.stateDir, bytes: bytes + 2 * added },
         { directory: yield* DatabaseMaintenance.sqliteTempDirectory, bytes: added },
       ]);
       yield* checkIntegrity("the database");
       const tables = yield* digestDatabase();
-      const backup = path.join(runDir, BACKUP_FILE);
-      yield* takeBackup(target, tables, backup);
-      const sha256 = yield* digestFile(backup);
-      yield* stage(target, backup, sha256, locked.mode);
+      const expected = yield* expectAfterUpgrade(tables);
+      yield* copyLocked(target, partial);
+      yield* verifyOriginal(partial, "The backup", tables, yield* readLedger);
+      const backupBytes = yield* fileBytes(partial);
+      const sha256 = yield* digestFile(partial);
+      yield* stage(target, partial, sha256, locked.mode);
       const upgraded = yield* withConnection(
         target.staged,
         false,
         Effect.gen(function* () {
-          yield* migrateAndVerify(tables, "the upgraded copy");
+          yield* migrateAndVerify(expected, "the upgraded copy");
           yield* verifyRevisions;
           const result = {
             upgraded: yield* digestDatabase(),
@@ -1022,42 +1081,71 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
       const manifest: UltraUpgradeManifest = {
         version: 1,
         database: target.database,
-        bytes: yield* fileBytes(backup),
+        bytes: backupBytes,
         sha256,
         tables,
         upgraded: upgraded.upgraded,
         ledger: upgraded.ledger,
       };
-      if (input.apply) {
-        const text = yield* encodeManifest(manifest).pipe(
-          Effect.mapError((cause) => upgradeError("failed", "Could not record the backup.", cause)),
-        );
-        yield* writeDurably(path.join(runDir, MANIFEST_FILE), text);
-        yield* syncFolder(target.backupRoot);
-        yield* swapIn(target, locked);
-      } else {
-        yield* removeRun(runDir);
-      }
-      return {
-        outcome: input.apply ? "upgraded" : "rehearsed",
-        run: { runDir, backup, manifest },
-        growthBytes: Math.max(0, upgraded.bytes - manifest.bytes),
-      } as const;
+      const growthBytes = Math.max(0, upgraded.bytes - backupBytes);
+      if (!input.apply) return { outcome: "rehearsed", manifest, growthBytes } as const;
+      const run = yield* publishBackup(target, partial, manifest);
+      yield* swapIn(target, locked).pipe(
+        // Once the new file is in place, the backup is the only way back.
+        Effect.onError(() => Effect.ignore(Effect.when(removeRun(run), untouched(target, locked)))),
+      );
+      return { outcome: "upgraded", run, manifest, growthBytes } as const;
     });
-    // Once the new file is in place, the backup is the only way back.
-    const untouched = Effect.map(statOf(target.database), (now) => now?.ino === locked.ino);
-    return yield* attempt.pipe(
-      Effect.onError(() => Effect.ignore(Effect.when(removeRun(runDir), untouched))),
-    );
+    return yield* attempt.pipe(Effect.ensuring(Effect.ignore(removeFiles(withSidecars(partial)))));
   });
   return yield* withOwnership(
     target,
-    removeAbandoned(target).pipe(
+    removeFiles(withSidecars(target.staged)).pipe(
       Effect.andThen(withLiveDatabase(target, upgrade)),
       Effect.ensuring(Effect.ignore(removeFiles(withSidecars(target.staged)))),
     ),
   );
 });
+
+/** Gives a complete backup a folder of its own, with its record, before the database is replaced. */
+const publishBackup = Effect.fn("migrateUltraDb.publishBackup")(function* (
+  target: UltraUpgradeTarget,
+  partial: string,
+  manifest: UltraUpgradeManifest,
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* encodeManifest(manifest).pipe(
+    Effect.mapError((cause) => upgradeError("failed", "Could not record the backup.", cause)),
+  );
+  const runDir = yield* fs
+    .makeTempDirectory({ directory: target.backupRoot, prefix: RUN_PREFIX })
+    .pipe(orFail("create the backup folder"));
+  const run = {
+    runDir,
+    backup: path.join(runDir, BACKUP_FILE),
+    manifest,
+  } satisfies UltraUpgradeRun;
+  yield* fs.rename(partial, run.backup).pipe(
+    orFail("keep the backup"),
+    Effect.andThen(writeDurably(path.join(runDir, MANIFEST_FILE), text)),
+    Effect.andThen(syncFolder(target.backupRoot)),
+    Effect.onError(() => Effect.ignore(removeRun(run))),
+  );
+  return run;
+});
+
+/** Removes the backup this run made. The folder goes only if nothing else is in it. */
+const removeRun = Effect.fnUntraced(function* ({ runDir, backup }: UltraUpgradeRun) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const record = path.join(runDir, MANIFEST_FILE);
+  yield* removeFiles([backup, record, `${record}.tmp`]);
+  yield* fs.remove(runDir).pipe(orFail(`remove ${runDir}`));
+});
+
+const describeRows = ({ tables }: UltraUpgradeManifest) =>
+  `${tables.reduce((total, table) => total + table.rows, 0)} rows in ${tables.length} tables`;
 
 const migrateUltraDbCommand = Command.make(
   "migrate-ultra-db",
@@ -1098,12 +1186,19 @@ const migrateUltraDbCommand = Command.make(
         backupRoot: Option.getOrUndefined(flags.backupRoot),
       });
       if (Option.isSome(flags.restore)) {
-        const { kept } = yield* restoreUltraDatabase(target, {
+        const { run, replaced, kept } = yield* restoreUltraDatabase(target, {
           runDir: flags.restore.value,
           discardLaterWrites: flags.discardLaterWrites,
         });
         yield* Console.log(
-          `${target.database} is at migration ${FROM_MIGRATION}. Start only the Ultra build from before this upgrade.${kept === undefined ? "" : ` The database it replaced is ${kept}.`}`,
+          [
+            replaced
+              ? `Restored ${target.database} from ${run.runDir}.`
+              : `${target.database} already matches the backup in ${run.runDir}. Nothing was changed.`,
+            `  Checked: migration ${FROM_MIGRATION} with the recorded history, SQLite's integrity check, and ${describeRows(run.manifest)} against the backup's record.`,
+            ...(kept === undefined ? [] : [`  The database it replaced is ${kept}.`]),
+            "  Start only the Ultra build from before this upgrade.",
+          ].join("\n"),
         );
         return;
       }
@@ -1112,16 +1207,14 @@ const migrateUltraDbCommand = Command.make(
         yield* Console.log(`${target.database} is already at migration ${TO_MIGRATION}.`);
         return;
       }
-      const { manifest, runDir } = result.run;
-      const rows = manifest.tables.reduce((total, table) => total + table.rows, 0);
       yield* Console.log(
         [
           result.outcome === "upgraded"
             ? `Upgraded ${target.database} from ${FROM_MIGRATION} to ${TO_MIGRATION}.`
             : `The upgrade works on a copy of ${target.database}. The database itself is unchanged; pass --apply to upgrade it.`,
-          `  ${rows} rows in ${manifest.tables.length} tables unchanged, ${DatabaseMaintenance.formatDatabaseBytes(result.growthBytes)} added`,
+          `  ${describeRows(result.manifest)} unchanged, ${DatabaseMaintenance.formatDatabaseBytes(result.growthBytes)} added`,
           ...(result.outcome === "upgraded"
-            ? [`  Backup: ${runDir}`, `  To go back: --restore ${runDir}`]
+            ? [`  Backup: ${result.run.runDir}`, `  To go back: --restore ${result.run.runDir}`]
             : []),
         ].join("\n"),
       );
