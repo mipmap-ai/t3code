@@ -15,7 +15,20 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => useIsFocusedMock(),
 }));
 vi.mock("./AndroidScreenHeader.android", () => ({
-  AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidScreenHeader: (props: {
+    readonly title: string;
+    readonly leading?: ReactNode;
+    readonly onBack?: () => void;
+  }) => (
+    <>
+      {props.onBack ? <button aria-label="Navigate up" onClick={props.onBack} /> : null}
+      {props.leading}
+      <h1>{props.title}</h1>
+    </>
+  ),
+  AndroidHeaderIconButton: (props: { readonly accessibilityLabel: string }) => (
+    <button aria-label={props.accessibilityLabel} />
+  ),
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: () => false,
@@ -34,14 +47,20 @@ vi.mock("./ScreenHeaderButton.android", () => ({
 }));
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./Button", () => ({ Button: () => null }));
+const useLayoutMock = vi.fn(() => ({ variant: "compact", usesSplitView: false }));
 vi.mock("../../features/layout/adaptive-workspace-context", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
+  useAdaptiveWorkspaceLayout: () => ({ layout: useLayoutMock() }),
 }));
 vi.mock("./useToolbarLayout", () => ({
   useToolbarLayout: () => ({ height: 48, paddingTop: 0, paddingBottom: 0 }),
 }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));
-vi.mock("../../features/layout/useSidebarToggle", () => ({ useSidebarToggle: () => null }));
+vi.mock("../../features/layout/useSidebarToggle", () => ({
+  useSidebarToggle: () =>
+    useLayoutMock().usesSplitView
+      ? { accessibilityLabel: "Show sidebar", icon: "sidebar.left", onPress: () => {} }
+      : null,
+}));
 vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeVariables: {} }),
 }));
@@ -87,4 +106,45 @@ it("keeps the refresh button while searching in a bottom sheet", () => {
 
   const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh branches"]');
   expect(refresh?.disabled).toBe(true);
+});
+
+const buttonLabels = (container: HTMLElement) =>
+  [...container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+it.each([
+  { variant: "medium", thread: true, buttons: ["Navigate up"] },
+  { variant: "medium", thread: false, buttons: ["Show sidebar"] },
+  { variant: "expanded", thread: true, buttons: ["Show sidebar"] },
+])(
+  "leads a page's bar with $buttons (layout $variant, thread $thread)",
+  ({ variant, thread, buttons }) => {
+    useLayoutMock.mockReturnValue({ variant, usesSplitView: true });
+    const container = render(
+      <AppBar title="Page" onBackToList={() => {}} backInsteadOfFloatingSidebar={thread} />,
+    );
+
+    expect(buttonLabels(container)).toEqual(buttons);
+  },
+);
+
+it("returns a subagent to its chat rather than the list where the sidebar would float", () => {
+  useLayoutMock.mockReturnValue({ variant: "medium", usesSplitView: true });
+  const returnToChat = vi.fn();
+  const backToList = vi.fn();
+  const container = render(
+    <AppBar
+      title="Subagent"
+      onBackToList={backToList}
+      backInSplitView={{
+        accessibilityLabel: "Return to chat",
+        icon: "chevron.left",
+        onPress: returnToChat,
+      }}
+      backInsteadOfFloatingSidebar
+    />,
+  );
+
+  act(() => container.querySelector("button")?.click());
+  expect(returnToChat).toHaveBeenCalledOnce();
+  expect(backToList).not.toHaveBeenCalled();
 });
