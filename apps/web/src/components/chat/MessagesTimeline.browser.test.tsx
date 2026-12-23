@@ -840,6 +840,14 @@ describe("MessagesTimeline work rows", () => {
     await screen.rerender(timeline(fork));
     await screen.rerender(timeline(parent));
     await expect.element(work).toHaveAttribute("aria-expanded", "true");
+
+    // The same on a first visit, which has no remembered position yet.
+    const firstVisit = `${parent}-first-visit`;
+    await screen.rerender(timeline(firstVisit));
+    (work.element() as HTMLElement).click();
+    await screen.rerender(timeline(parent));
+    await screen.rerender(timeline(firstVisit));
+    await expect.element(work).toHaveAttribute("aria-expanded", "false");
   });
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {

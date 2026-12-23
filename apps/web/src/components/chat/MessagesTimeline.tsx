@@ -92,6 +92,7 @@ import { Skeleton } from "../ui/skeleton";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
   CHAT_TIMELINE_ANCHOR_OFFSET,
+  readTimelineDisclosures,
   readTimelinePosition,
   type RememberedTimelinePosition,
   rememberTimelineDisclosures,
@@ -213,13 +214,15 @@ function toggled<T>(values: ReadonlySet<T>, value: T): ReadonlySet<T> {
 function timelineListStateFor(identity: string): {
   readonly identity: string;
   readonly rememberedPosition: RememberedTimelinePosition | undefined;
+  readonly disclosures: ReturnType<typeof readTimelineDisclosures>;
   readonly workGroupViewState: WorkGroupViewState;
 } {
-  const rememberedPosition = readTimelinePosition(identity);
+  const disclosures = readTimelineDisclosures(identity);
   return {
     identity,
-    rememberedPosition,
-    workGroupViewState: rememberedPosition?.disclosures?.workGroupState ?? {
+    rememberedPosition: readTimelinePosition(identity),
+    disclosures,
+    workGroupViewState: disclosures?.workGroupState ?? {
       scrollPositions: new Map(),
       expandedEntries: new Set(),
     },
@@ -556,13 +559,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
     findOpenAtOpening: findOpen,
   }));
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<RunId>>(
-    () => listState.rememberedPosition?.disclosures?.runs ?? new Set(),
+    () => listState.disclosures?.runs ?? new Set(),
   );
   const [expandedWorkGroupIds, setExpandedWorkGroupIds] = useState<ReadonlySet<string>>(
-    () => listState.rememberedPosition?.disclosures?.workGroups ?? new Set(),
+    () => listState.disclosures?.workGroups ?? new Set(),
   );
   const [expandedAttemptIds, setExpandedAttemptIds] = useState<ReadonlySet<RunAttemptId>>(
-    () => listState.rememberedPosition?.disclosures?.attempts ?? new Set(),
+    () => listState.disclosures?.attempts ?? new Set(),
   );
   // A list that opens on a thread with find open takes the opening step below,
   // so the restore runs and releases follow once for find.
@@ -583,7 +586,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
   const identityChanged = listState.identity !== listIdentityKey;
-  const { rememberedPosition, workGroupViewState } = identityChanged
+  const { rememberedPosition, disclosures, workGroupViewState } = identityChanged
     ? timelineListStateFor(listIdentityKey)
     : listState;
   if (identityChanged) {
@@ -591,6 +594,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setListState({
       identity: listIdentityKey,
       rememberedPosition,
+      disclosures,
       workGroupViewState,
       findOpenAtOpening: findOpen,
     });
@@ -599,9 +603,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     // A viewer pinned in another thread must not keep live follow off here,
     // nor when that thread comes back.
     setFullscreenAppRowId(null);
-    paintedExpandedRunIds = rememberedPosition?.disclosures?.runs ?? new Set();
-    paintedExpandedWorkGroupIds = rememberedPosition?.disclosures?.workGroups ?? new Set();
-    paintedExpandedAttemptIds = rememberedPosition?.disclosures?.attempts ?? new Set();
+    paintedExpandedRunIds = disclosures?.runs ?? new Set();
+    paintedExpandedWorkGroupIds = disclosures?.workGroups ?? new Set();
+    paintedExpandedAttemptIds = disclosures?.attempts ?? new Set();
     setExpandedRunIds(paintedExpandedRunIds);
     setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
     setExpandedAttemptIds(paintedExpandedAttemptIds);
@@ -1301,10 +1305,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
           offsetWithinRow: element.getBoundingClientRect().top - row.getBoundingClientRect().top,
           scrollOffset: element.scrollTop,
           atEnd: isAtEnd,
-          disclosures: openDisclosures,
         };
         lastRememberedRef.current = { data: rows, threadKey: listIdentityKey, position: measured };
         rememberTimelinePosition(listIdentityKey, measured, followingEnd);
+        rememberTimelineDisclosures(listIdentityKey, openDisclosures);
       }
     }
     return isAtEnd;
@@ -1677,7 +1681,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleWorkGroup,
-    onToggleWorkEntry: (anchorKey) => preserveDisclosurePosition(anchorKey, true),
+    onToggleWorkEntry: (anchorKey) => {
+      preserveDisclosurePosition(anchorKey, true);
+      rememberTimelineDisclosures(listIdentityKey, openDisclosures);
+    },
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
     retryableWorkspacePreparationRunIds,
     onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,

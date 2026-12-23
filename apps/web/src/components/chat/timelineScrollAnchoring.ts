@@ -96,25 +96,41 @@ export interface RememberedTimelinePosition {
   readonly offsetWithinRow: number;
   readonly scrollOffset: number;
   readonly atEnd: boolean;
-  readonly disclosures?: {
-    readonly runs: ReadonlySet<RunId>;
-    readonly workGroups: ReadonlySet<string>;
-    readonly attempts: ReadonlySet<RunAttemptId>;
-    readonly workGroupState: {
-      scrollPositions: Map<string, { readonly entryId: string; readonly offset: number }>;
-      expandedEntries: Set<string>;
-    };
+}
+
+interface TimelineDisclosures {
+  readonly runs: ReadonlySet<RunId>;
+  readonly workGroups: ReadonlySet<string>;
+  readonly attempts: ReadonlySet<RunAttemptId>;
+  readonly workGroupState: {
+    scrollPositions: Map<string, { readonly entryId: string; readonly offset: number }>;
+    expandedEntries: Set<string>;
   };
 }
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();
+const rememberedTimelineDisclosures = new Map<string, TimelineDisclosures>();
+
+function rememberRecent<T>(remembered: Map<string, T>, threadKey: string, value: T) {
+  remembered.delete(threadKey);
+  remembered.set(threadKey, value);
+  if (remembered.size > 100) {
+    const oldest = remembered.keys().next().value;
+    if (oldest !== undefined) remembered.delete(oldest);
+  }
+}
 
 export function readTimelinePosition(threadKey: string) {
   return rememberedTimelinePositions.get(threadKey);
 }
 
+export function readTimelineDisclosures(threadKey: string) {
+  return rememberedTimelineDisclosures.get(threadKey);
+}
+
 export function forgetTimelinePosition(threadKey: string): void {
   rememberedTimelinePositions.delete(threadKey);
+  rememberedTimelineDisclosures.delete(threadKey);
 }
 
 export function rememberTimelinePosition(
@@ -122,22 +138,13 @@ export function rememberTimelinePosition(
   position: RememberedTimelinePosition,
   liveFollowEnabled: boolean,
 ) {
-  rememberedTimelinePositions.delete(threadKey);
-  rememberedTimelinePositions.set(threadKey, {
+  rememberRecent(rememberedTimelinePositions, threadKey, {
     ...position,
     atEnd: liveFollowEnabled || position.atEnd,
   });
-  if (rememberedTimelinePositions.size > 100) {
-    const oldest = rememberedTimelinePositions.keys().next().value;
-    if (oldest !== undefined) rememberedTimelinePositions.delete(oldest);
-  }
 }
 
-/** Saves which folds the user opened, before a frame can measure the rows they changed. */
-export function rememberTimelineDisclosures(
-  threadKey: string,
-  disclosures: NonNullable<RememberedTimelinePosition["disclosures"]>,
-) {
-  const position = rememberedTimelinePositions.get(threadKey);
-  if (position) rememberedTimelinePositions.set(threadKey, { ...position, disclosures });
+/** Kept apart from the position, which a thread that never scrolled does not have. */
+export function rememberTimelineDisclosures(threadKey: string, disclosures: TimelineDisclosures) {
+  rememberRecent(rememberedTimelineDisclosures, threadKey, disclosures);
 }
