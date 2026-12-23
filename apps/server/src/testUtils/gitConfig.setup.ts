@@ -1,3 +1,5 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 // Override inherited autocrlf, signing and init-branch settings through env so every git child gets stable fixtures.
 const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["core.autocrlf", "false"],
@@ -17,5 +19,5 @@ entries.forEach(([key, value], index) => {
 
 // The developer's own settings (fsmonitor, untrackedCache, signing keys) change what Git writes and
 // start a daemon per repository. CI has none. Set as a file so a repository's own config still wins.
-// oxlint-disable-next-line t3code/no-global-process-runtime -- test bootstrap needs the real host before Effect is loaded.
-process.env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : "/dev/null";
+process.env.GIT_CONFIG_GLOBAL =
+  HostProcess.Platform.defaultValue() === "win32" ? "NUL" : "/dev/null";

@@ -1272,17 +1272,24 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-asset-deep-" });
-      // macOS opens no path past 1,024 bytes; Linux allows 4,096.
-      const depth = (yield* HostProcess.Platform) === "darwin" ? 4 : 16;
-      const directory = path.join(root, ...Array.from({ length: depth }, () => "d".repeat(200)));
+      // macOS opens no path past 1,024 bytes; Linux allows 4,096. So on macOS `./` segments make the
+      // requested path long, and names that JSON escapes sixfold make the signed URL long.
+      const isMac = (yield* HostProcess.Platform) === "darwin";
+      const names = isMac
+        ? Array.from({ length: 3 }, () => "\u0001".repeat(200))
+        : Array.from({ length: 16 }, () => "d".repeat(200));
+      const directory = path.join(root, ...names);
       yield* fileSystem.makeDirectory(directory, { recursive: true });
       const filePath = path.join(directory, "diagram.png");
       yield* fileSystem.writeFileString(filePath, "png bytes");
+      const requested = isMac ? filePath.replace(root, `${root}/${"./".repeat(512)}`) : filePath;
+      expect(requested.length).toBeGreaterThan(1024);
       const input = yield* decodeCreateUrlInput({
-        resource: { _tag: "workspace-file", threadId: "thread-1", path: filePath },
+        resource: { _tag: "workspace-file", threadId: "thread-1", path: requested },
       });
       const result = yield* issueAssetUrl({ ...input, workspaceRoot: root });
       yield* decodeCreateUrlResult(result);
+      expect(result.relativeUrl.length).toBeGreaterThan(4096);
     }).pipe(Effect.provide(layerTest)),
   );
 
