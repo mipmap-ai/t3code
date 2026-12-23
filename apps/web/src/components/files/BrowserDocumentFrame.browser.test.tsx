@@ -420,15 +420,16 @@ it.each([{ name: "a fitted inline frame", containScroll: true, fitted: true }])(
   },
 );
 
+// A reader scrolls a page they can see; a page can load before its frame is laid out.
+const scrolledByReader = (body: string) =>
+  `${body}<script>addEventListener("load",()=>requestAnimationFrame(()=>scrollTo(0,1200)))</script>`;
+
 describe("BrowserDocumentFrame", () => {
   it("opens the next revision where the reader left the page", async () => {
     // The first page scrolls itself, as a reader would; the second is served without scrolling.
     const tall = '<div style="height:5000px">report</div>';
     using pages = (() => {
-      const urls = [
-        `${tall}<script>addEventListener("load",()=>scrollTo(0,1200))</script>`,
-        tall,
-      ].map((body) =>
+      const urls = [scrolledByReader(tall), tall].map((body) =>
         URL.createObjectURL(new Blob([body + FILE_PREVIEW_SCROLL_SCRIPT], { type: "text/html" })),
       );
       return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };
@@ -468,11 +469,7 @@ describe("BrowserDocumentFrame", () => {
   it("reopens a page where the reader left it after switching threads", async () => {
     const tall = '<div style="height:5000px">report</div>';
     using pages = (() => {
-      const urls = [
-        `${tall}<script>addEventListener("load",()=>scrollTo(0,1200))</script>`,
-        tall,
-        tall,
-      ].map((body) =>
+      const urls = [scrolledByReader(tall), tall, tall].map((body) =>
         URL.createObjectURL(new Blob([body + FILE_PREVIEW_SCROLL_SCRIPT], { type: "text/html" })),
       );
       return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };
@@ -519,10 +516,7 @@ describe("BrowserDocumentFrame", () => {
   it("opens the next revision where the reader left the page in a thread pop-out", async () => {
     const tall = '<div style="height:5000px">report</div>';
     using pages = (() => {
-      const urls = [
-        `${tall}<script>addEventListener("load",()=>scrollTo(0,1200))</script>`,
-        tall,
-      ].map((body) =>
+      const urls = [scrolledByReader(tall), tall].map((body) =>
         URL.createObjectURL(new Blob([body + FILE_PREVIEW_SCROLL_SCRIPT], { type: "text/html" })),
       );
       return { urls, [Symbol.dispose]: () => urls.forEach((url) => URL.revokeObjectURL(url)) };

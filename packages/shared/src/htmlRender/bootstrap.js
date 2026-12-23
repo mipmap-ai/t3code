@@ -102,6 +102,9 @@ function reportHeight() {
     measure();
   });
   window.addEventListener("load", measure);
+  // A page can load before its frame has a size. Below the fold the browser then throttles it, so
+  // the observer stays silent until it is scrolled to.
+  window.addEventListener("resize", measure);
 }
 
 const sheet = document.getElementById("t3-theme");
