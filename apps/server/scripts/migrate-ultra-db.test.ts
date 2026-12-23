@@ -322,8 +322,19 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         target,
         "UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136",
       );
-      const stock = yield* Effect.flip(apply(target));
-      assert.include(stock.message, "Regular T3 Code has used this database");
+      const mixed = yield* Effect.flip(apply(target));
+      assert.include(mixed.message, "136_UltraBots");
+      assert.notInclude(mixed.message, "Regular T3 Code");
+      const stock = yield* makeHome;
+      yield* edit(stock, "DELETE FROM effect_sql_migrations WHERE migration_id > 136");
+      yield* edit(
+        stock,
+        "UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136",
+      );
+      assert.include(
+        (yield* Effect.flip(apply(stock))).message,
+        "Regular T3 Code has used this database",
+      );
       yield* withDatabase(
         target.database,
         Effect.gen(function* () {
@@ -583,7 +594,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         ["empty", fs.writeFileString(run.backup, "")],
         ["rows", change("UPDATE ultra_bots SET definition = '{}'")],
         [
-          "Regular T3 Code",
+          "136_UltraBots",
           change(
             "UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136",
           ),

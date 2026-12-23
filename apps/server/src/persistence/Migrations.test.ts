@@ -137,10 +137,12 @@ describe("runMigrations", () => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
+      const regular = "Regular T3 Code has used this database, so Ultra cannot open it.";
+      const skipped = "136_UltraBots (recorded: DropUnusedNodeAndTurnItemIndexes)";
       yield* sql`UPDATE effect_sql_migrations SET name = 'DropUnusedNodeAndTurnItemIndexes' WHERE migration_id = 136`;
-      const stock = String(yield* Effect.exit(runMigrations()));
-      assert.include(stock, "Regular T3 Code has used this database, so Ultra cannot open it.");
-      assert.include(stock, "136_UltraBots (recorded: DropUnusedNodeAndTurnItemIndexes)");
+      const mixed = (yield* Effect.flip(runMigrations())).message;
+      assert.include(mixed, skipped);
+      assert.notInclude(mixed, regular);
       yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBots' WHERE migration_id = 136`;
       assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
       yield* sql`
@@ -151,6 +153,13 @@ describe("runMigrations", () => {
       const failure = yield* Effect.flip(runMigrations());
       assert.equal(failure._tag, "MigrationError");
       assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
+
+      // Regular T3 Code 0.1.17 has Ultra's history without Ultra's own steps, ten ids lower.
+      yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id BETWEEN 136 AND 145 OR migration_id > 174`;
+      yield* sql`UPDATE effect_sql_migrations SET migration_id = migration_id - 10 WHERE migration_id > 145`;
+      const stock = (yield* Effect.flip(runMigrations())).message;
+      assert.include(stock, regular);
+      assert.include(stock, skipped);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

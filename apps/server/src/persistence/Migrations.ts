@@ -568,7 +568,7 @@ const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
 const FIRST_V2_MIGRATION_ID = 55;
 const manifestNames = new Map<number, string>(migrationManifest);
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
-// Regular T3 Code gave this id to another migration, so its name tells whose database it is.
+// Regular T3 Code gave this id to another migration. Every migration only Ultra has is named Ultra….
 const ULTRA_FIRST_MIGRATION_ID = 136;
 const STOCK_NAME_OF_ULTRA_FIRST = "DropUnusedNodeAndTurnItemIndexes";
 type MigrationRow = { readonly id: number; readonly name: string };
@@ -580,7 +580,11 @@ export function checkMigrationHistory(
   throughId = BUILD_MIGRATION_HEAD,
 ) {
   const diverged = recorded.find(({ id }) => id === ULTRA_FIRST_MIGRATION_ID)?.name;
-  if (throughId >= ULTRA_FIRST_MIGRATION_ID && diverged === STOCK_NAME_OF_ULTRA_FIRST) {
+  if (
+    throughId >= ULTRA_FIRST_MIGRATION_ID &&
+    diverged === STOCK_NAME_OF_ULTRA_FIRST &&
+    !recorded.some(({ name }) => name.startsWith("Ultra"))
+  ) {
     return {
       reason: `Regular T3 Code has used this database, so Ultra cannot open it. Nothing was changed. Keep using this T3 home with regular T3 Code, and give Ultra another one: pass a different --base-dir or set T3CODE_HOME. Details: the migration history would skip ${ULTRA_FIRST_MIGRATION_ID}_${manifestNames.get(ULTRA_FIRST_MIGRATION_ID)} (recorded: ${diverged}).`,
     };
