@@ -992,9 +992,10 @@ export const restoreUltraDatabase = Effect.fn("migrateUltraDb.restore")(function
       yield* copyLocked(target, partial);
       const kept = yield* freeReplacedName(runDir);
       const fs = yield* FileSystem.FileSystem;
-      yield* fs.rename(partial, kept).pipe(orFail(`keep ${kept}`));
-      yield* syncFolder(runDir);
-      yield* swapIn(target, locked).pipe(
+      yield* fs.rename(partial, kept).pipe(
+        orFail(`keep ${kept}`),
+        Effect.andThen(syncFolder(runDir)),
+        Effect.andThen(swapIn(target, locked)),
         Effect.onError(() =>
           Effect.ignore(Effect.when(removeFiles([kept]), untouched(target, locked))),
         ),

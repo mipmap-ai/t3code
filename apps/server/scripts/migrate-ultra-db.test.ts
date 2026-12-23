@@ -440,8 +440,11 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         runDir: run.runDir,
         discardLaterWrites: true,
       });
-      for (const operation of ["chmod", "rename"] as const) {
-        const last = operation === "chmod" ? target.staged : target.database;
+      for (const [operation, last] of [
+        ["chmod", target.staged],
+        ["sync", run.runDir],
+        ["rename", target.database],
+      ] as const) {
         assert.strictEqual(
           yield* reasonOf(discard).pipe(
             watchFiles((name, path) => (name === operation && path === last ? "full" : undefined)),
@@ -454,6 +457,18 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         ]);
       }
       assert.strictEqual((yield* inspect(target)).head, 175);
+
+      // Once the database is replaced, the copy is the only one with the later work.
+      let swapped = false;
+      const unsaved = discard.pipe(
+        watchFiles((name, path) => {
+          swapped ||= name === "rename" && path === target.database;
+          return swapped && name === "sync" && path === target.stateDir ? "full" : undefined;
+        }),
+      );
+      assert.strictEqual(yield* reasonOf(unsaved), "failed");
+      assert.strictEqual((yield* inspect(target)).head, 145);
+      assert.isTrue(yield* fs.exists(`${run.runDir}/replaced-1.sqlite`));
     }),
   );
 
