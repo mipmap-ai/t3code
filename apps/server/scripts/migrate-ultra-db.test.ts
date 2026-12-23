@@ -617,6 +617,12 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       }
 
       yield* fs.writeFile(run.backup, good);
+      const bots = run.manifest.tables.find(({ name }) => name === "ultra_bots")!;
+      const counted = (rows: number) => `"rows":${rows},"sha256":"${bots.sha256}"`;
+      yield* fs.writeFileString(recordFile, record.replace(counted(1), counted(1_000_001)));
+      assert.include((yield* Effect.flip(discard)).message, "rows are not the recorded ones");
+      assert.strictEqual((yield* inspect(target)).head, 175);
+
       yield* fs.writeFileString(recordFile, record);
       const { kept } = yield* discard;
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });

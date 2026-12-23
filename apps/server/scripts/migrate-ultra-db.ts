@@ -569,7 +569,9 @@ const differingTables = Effect.fn("migrateUltraDb.differingTables")(function* (
   const recorded = new Map(expected.map((table) => [table.name, table]));
   return [...new Set([...recorded.keys(), ...now.keys()])].filter((name) => {
     const [a, b] = [recorded.get(name), now.get(name)];
-    return a?.sha256 !== b?.sha256 || a?.columns.join() !== b?.columns.join();
+    return (
+      a?.sha256 !== b?.sha256 || a?.rows !== b?.rows || a?.columns.join() !== b?.columns.join()
+    );
   });
 });
 
