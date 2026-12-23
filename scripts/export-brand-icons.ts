@@ -2,10 +2,9 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- hashing bytes already in memory needs no service
-import * as NodeCrypto from "node:crypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -18,6 +17,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
 import { encodePngIco, readPngDimensions, WINDOWS_ICON_SIZES } from "./lib/icon-export.ts";
 import { STOCK_BRAND_ASSET_PATHS } from "./lib/stock-brand-assets.ts";
+import { ULTRA_ARTWORK_SHA256 } from "./lib/ultra-artwork.ts";
 
 const DESIGN_GENERATION = 26;
 const ICON_COMPOSER_EXECUTABLE_PARTS = [
@@ -34,12 +34,18 @@ const STANDALONE_ICON_COMPOSER_EXECUTABLE_PARTS = [
   "Executables",
   "ictool",
 ] as const;
-// Icon Composer versions render edges a little differently, so the check compares checksums taken at
-// export instead of rendering again. It then gives one answer on every machine.
 const EXPORT_RECORD_PATH = "assets/icon-exports.json";
-const decodeExportRecord = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+/** What the last export wrote, and the Icon Composer it used. Versions draw edges differently. */
+const ExportRecord = Schema.fromJsonString(
+  Schema.Struct({
+    /** Null for the exports T3 made: it did not record its version. */
+    iconComposer: Schema.NullOr(Schema.String),
+    sha256: Schema.Record(Schema.String, Schema.String),
+  }),
 );
+const decodeExportRecord = Schema.decodeUnknownEffect(ExportRecord);
+const encodeExportRecord = (record: typeof ExportRecord.Type) =>
+  Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 const IconComposerVersion = Schema.Struct({
@@ -209,7 +215,7 @@ export class IconExportAssetsStaleError extends Schema.TaggedError<IconExportAss
   },
 ) {
   override get message(): string {
-    return `Icons changed since the last \`vp run icons:export\`:\n${this.paths.map((path) => `- ${path}`).join("\n")}`;
+    return `These icons are missing or differ from the last \`vp run icons:export\` or from Ultra's artwork in scripts/lib/ultra-artwork.ts:\n${this.paths.map((path) => `- ${path}`).join("\n")}`;
   }
 }
 
@@ -415,7 +421,8 @@ const probeIconComposerTool = Effect.fn("iconExport.probeIconComposerTool")(func
   });
 });
 
-const resolveIconComposerTool = Effect.fn("iconExport.resolveIconComposerTool")(function* () {
+/** The usable exporters on this machine, newest first. */
+const findIconComposerTools = Effect.fn("iconExport.findIconComposerTools")(function* () {
   const path = yield* Path.Path;
   const environment = yield* HostProcess.Environment;
   const configuredTool = environment.ICON_COMPOSER_TOOL?.trim();
@@ -436,7 +443,7 @@ const resolveIconComposerTool = Effect.fn("iconExport.resolveIconComposerTool")(
         version: tool.value.version,
       });
     }
-    return tool.value;
+    return [tool.value];
   }
 
   const selectedDeveloperDirectory = yield* readSelectedDeveloperDirectory();
@@ -468,14 +475,17 @@ const resolveIconComposerTool = Effect.fn("iconExport.resolveIconComposerTool")(
   const probed = yield* Effect.forEach([...candidates], probeIconComposerTool, {
     concurrency: "unbounded",
   });
-  const compatibleTools = probed
+  return probed
     .filter(Option.isSome)
     .map((tool) => tool.value)
     .filter((tool) => tool.supportsDesignGeneration)
     .sort((left, right) =>
       right.bundleVersion.localeCompare(left.bundleVersion, undefined, { numeric: true }),
     );
-  const newestTool = compatibleTools[0];
+});
+
+const resolveIconComposerTool = Effect.fn("iconExport.resolveIconComposerTool")(function* () {
+  const [newestTool] = yield* findIconComposerTools();
   if (newestTool) return newestTool;
 
   return yield* new IconExportToolResolutionError({
@@ -725,19 +735,8 @@ const readRepositoryFile = Effect.fn("iconExport.readRepositoryFile")(function* 
   return Buffer.from(contents);
 });
 
-/** Ultra's web icons under the names the development server serves them. */
-const readPublicCopies = (repositoryRoot: string) =>
-  Effect.forEach(DEVELOPMENT_PUBLIC_ICON_OVERRIDES, (override) =>
-    Effect.map(
-      readRepositoryFile(repositoryRoot, override.sourceRelativePath),
-      (contents) => [override.targetRelativePath, contents] as const,
-    ),
-  );
-
-const sha256 = (contents: Buffer) => NodeCrypto.createHash("sha256").update(contents).digest("hex");
-
-const encodeExportRecord = (checksums: Readonly<Record<string, string>>) =>
-  Buffer.from(`${JSON.stringify(checksums, null, 2)}\n`);
+const sha256 = (contents: Uint8Array) =>
+  Effect.flatMap(Digest.Digest, (digest) => digest.digestHex(Digest.sha256, contents));
 
 /** Checksums of every Icon Composer layer and every file exported from it. */
 const readExportChecksums = Effect.fn("iconExport.readExportChecksums")(function* (
@@ -763,38 +762,38 @@ const readExportChecksums = Effect.fn("iconExport.readExportChecksums")(function
     );
   }
   const entries = yield* Effect.forEach(paths.toSorted(), (relativePath) =>
-    Effect.map(
-      readRepositoryFile(repositoryRoot, relativePath),
-      (contents) => [relativePath, sha256(contents)] as const,
+    readRepositoryFile(repositoryRoot, relativePath).pipe(
+      Effect.flatMap(sha256),
+      Effect.map((checksum) => [relativePath, checksum] as const),
     ),
   );
   return Object.fromEntries(entries);
 });
 
-export const checkBrandIcons = Effect.fn("checkBrandIcons")(function* () {
-  const repositoryRoot = yield* RepositoryRoot;
-  const recorded = yield* readRepositoryFile(repositoryRoot, EXPORT_RECORD_PATH).pipe(
-    Effect.flatMap((contents) => decodeExportRecord(contents.toString("utf8"))),
-  );
-  const current = yield* readExportChecksums(repositoryRoot);
-  const changed = [...new Set([...Object.keys(recorded), ...Object.keys(current)])].filter(
-    (relativePath) => recorded[relativePath] !== current[relativePath],
-  );
-  const copies = yield* readPublicCopies(repositoryRoot);
-  const staleCopies = yield* Effect.filter(copies, ([relativePath, contents]) =>
-    isCurrent(repositoryRoot, relativePath, contents).pipe(Effect.map((same) => !same)),
-  );
-  const paths = [...changed, ...staleCopies.map(([relativePath]) => relativePath)];
-  if (paths.length > 0) return yield* new IconExportAssetsStaleError({ paths });
-  yield* Console.log(
-    `All ${Object.keys(current).length} icon sources and exports and ${copies.length} public copies are current.`,
-  );
-});
+/** The files Ultra ships that are missing or are not Ultra's artwork. */
+const findWrongArtwork = (repositoryRoot: string) =>
+  Effect.filter(
+    [
+      ...Object.entries(ULTRA_ARTWORK_SHA256),
+      ...DEVELOPMENT_PUBLIC_ICON_OVERRIDES.map(
+        ({ sourceRelativePath, targetRelativePath }) =>
+          [targetRelativePath, ULTRA_ARTWORK_SHA256[sourceRelativePath]] as const,
+      ),
+    ],
+    ([relativePath, expected]) =>
+      readRepositoryFile(repositoryRoot, relativePath).pipe(
+        Effect.flatMap(sha256),
+        Effect.map((actual) => actual !== expected),
+        Effect.orElseSucceed(() => true),
+      ),
+  ).pipe(Effect.map((wrong) => wrong.map(([relativePath]) => relativePath)));
 
-export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
+/** Renders T3's icons from their Icon Composer projects, by the path each belongs at. */
+const renderBrandIcons = Effect.fn("iconExport.renderBrandIcons")(function* (
+  repositoryRoot: string,
+  tool: IconComposerTool,
+) {
   const fs = yield* FileSystem.FileSystem;
-  const repositoryRoot = yield* RepositoryRoot;
-  const tool = yield* resolveIconComposerTool();
   const temporaryDirectory = yield* fs
     .makeTempDirectoryScoped({
       prefix: "t3-icon-export-",
@@ -810,9 +809,8 @@ export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
       ),
     );
   yield* Console.log(
-    `Exporting icons with Icon Composer ${tool.version}, design generation ${DESIGN_GENERATION}.`,
+    `Rendering icons with Icon Composer ${tool.version}, design generation ${DESIGN_GENERATION}.`,
   );
-
   const generated = new Map<string, Buffer>();
   for (const variant of ICON_VARIANTS) {
     yield* Console.log(`Rendering ${variant.label} from ${variant.source}...`);
@@ -826,9 +824,50 @@ export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
       generated.set(relativePath, contents);
     }
   }
+  return generated;
+});
 
-  for (const [relativePath, contents] of yield* readPublicCopies(repositoryRoot)) {
-    generated.set(relativePath, contents);
+const checkBrandIcons = Effect.fn("checkBrandIcons")(function* () {
+  const repositoryRoot = yield* RepositoryRoot;
+  const recorded = yield* readRepositoryFile(repositoryRoot, EXPORT_RECORD_PATH).pipe(
+    Effect.flatMap((contents) => decodeExportRecord(contents.toString("utf8"))),
+  );
+  const current = yield* readExportChecksums(repositoryRoot);
+  const stale = new Set(
+    [...Object.keys(recorded.sha256), ...Object.keys(current)].filter(
+      (relativePath) => recorded.sha256[relativePath] !== current[relativePath],
+    ),
+  );
+  for (const relativePath of yield* findWrongArtwork(repositoryRoot)) stale.add(relativePath);
+
+  const tools = yield* findIconComposerTools();
+  const tool = tools.find(({ version }) => version === recorded.iconComposer);
+  if (tool) {
+    for (const [relativePath, contents] of yield* renderBrandIcons(repositoryRoot, tool)) {
+      if (!(yield* isCurrent(repositoryRoot, relativePath, contents))) stale.add(relativePath);
+    }
+  }
+  if (stale.size > 0) return yield* new IconExportAssetsStaleError({ paths: [...stale] });
+  const here = tools.map(({ version }) => version).join(", ") || "none";
+  yield* Console.log(
+    [
+      `Ultra's artwork: every shipped file matches scripts/lib/ultra-artwork.ts.`,
+      tool
+        ? `T3's exports: rendered again with Icon Composer ${tool.version}, byte for byte the same.`
+        : `T3's exports: COMPARED CHECKSUMS ONLY, not rendered. They were made with Icon Composer ${recorded.iconComposer ?? "of an unrecorded version"}; on this machine: ${here}.`,
+    ].join("\n"),
+  );
+});
+
+const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
+  const repositoryRoot = yield* RepositoryRoot;
+  const tool = yield* resolveIconComposerTool();
+  const generated = yield* renderBrandIcons(repositoryRoot, tool);
+  for (const { sourceRelativePath, targetRelativePath } of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
+    generated.set(
+      targetRelativePath,
+      yield* readRepositoryFile(repositoryRoot, sourceRelativePath),
+    );
   }
 
   yield* Effect.forEach(
@@ -839,7 +878,10 @@ export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
   yield* writeAtomically(
     repositoryRoot,
     EXPORT_RECORD_PATH,
-    encodeExportRecord(yield* readExportChecksums(repositoryRoot)),
+    encodeExportRecord({
+      iconComposer: tool.version,
+      sha256: yield* readExportChecksums(repositoryRoot),
+    }),
   );
   yield* Console.log(`Updated ${generated.size} generated icon assets.`);
 });
@@ -865,7 +907,7 @@ export const exportBrandIconsCommand = Command.make(
 
 if (import.meta.main) {
   Command.run(exportBrandIconsCommand, { version: "0.0.0" }).pipe(
-    Effect.provide(NodeServices.layer),
+    Effect.provide([NodeServices.layer, Digest.layerWebCrypto]),
     NodeRuntime.runMain,
   );
 }
