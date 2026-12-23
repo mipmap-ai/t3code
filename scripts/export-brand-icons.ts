@@ -2,6 +2,8 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- hashing bytes already in memory needs no service
+import * as NodeCrypto from "node:crypto";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -13,8 +15,9 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { BRAND_ASSET_PATHS, DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
+import { DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
 import { encodePngIco, readPngDimensions, WINDOWS_ICON_SIZES } from "./lib/icon-export.ts";
+import { STOCK_BRAND_ASSET_PATHS } from "./lib/stock-brand-assets.ts";
 
 const DESIGN_GENERATION = 26;
 const ICON_COMPOSER_EXECUTABLE_PARTS = [
@@ -31,6 +34,12 @@ const STANDALONE_ICON_COMPOSER_EXECUTABLE_PARTS = [
   "Executables",
   "ictool",
 ] as const;
+// Icon Composer versions render edges a little differently, so the check compares checksums taken at
+// export instead of rendering again. It then gives one answer on every machine.
+const EXPORT_RECORD_PATH = "assets/icon-exports.json";
+const decodeExportRecord = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 const IconComposerVersion = Schema.Struct({
@@ -200,57 +209,57 @@ export class IconExportAssetsStaleError extends Schema.TaggedError<IconExportAss
   },
 ) {
   override get message(): string {
-    return `Generated icon assets are stale:\n${this.paths.map((path) => `- ${path}`).join("\n")}`;
+    return `Icons changed since the last \`vp run icons:export\`:\n${this.paths.map((path) => `- ${path}`).join("\n")}`;
   }
 }
 
 const ICON_VARIANTS = [
   {
     label: "development",
-    source: BRAND_ASSET_PATHS.developmentIconComposerProject,
+    source: STOCK_BRAND_ASSET_PATHS.developmentIconComposerProject,
     outputs: {
-      ios: BRAND_ASSET_PATHS.developmentIosIconPng,
-      macos: BRAND_ASSET_PATHS.developmentDesktopIconPng,
-      universal: BRAND_ASSET_PATHS.developmentUniversalIconPng,
-      appleTouch: BRAND_ASSET_PATHS.developmentWebAppleTouchIconPng,
-      webIcon192: BRAND_ASSET_PATHS.developmentWebIcon192Png,
-      webIcon512: BRAND_ASSET_PATHS.developmentWebIcon512Png,
-      favicon16: BRAND_ASSET_PATHS.developmentWebFavicon16Png,
-      favicon32: BRAND_ASSET_PATHS.developmentWebFavicon32Png,
-      faviconIco: BRAND_ASSET_PATHS.developmentWebFaviconIco,
-      windowsIco: BRAND_ASSET_PATHS.developmentWindowsIconIco,
+      ios: STOCK_BRAND_ASSET_PATHS.developmentIosIconPng,
+      macos: STOCK_BRAND_ASSET_PATHS.developmentDesktopIconPng,
+      universal: STOCK_BRAND_ASSET_PATHS.developmentUniversalIconPng,
+      appleTouch: STOCK_BRAND_ASSET_PATHS.developmentWebAppleTouchIconPng,
+      webIcon192: STOCK_BRAND_ASSET_PATHS.developmentWebIcon192Png,
+      webIcon512: STOCK_BRAND_ASSET_PATHS.developmentWebIcon512Png,
+      favicon16: STOCK_BRAND_ASSET_PATHS.developmentWebFavicon16Png,
+      favicon32: STOCK_BRAND_ASSET_PATHS.developmentWebFavicon32Png,
+      faviconIco: STOCK_BRAND_ASSET_PATHS.developmentWebFaviconIco,
+      windowsIco: STOCK_BRAND_ASSET_PATHS.developmentWindowsIconIco,
     },
   },
   {
     label: "preview",
-    source: BRAND_ASSET_PATHS.nightlyIconComposerProject,
+    source: STOCK_BRAND_ASSET_PATHS.nightlyIconComposerProject,
     outputs: {
-      ios: BRAND_ASSET_PATHS.nightlyIosIconPng,
-      macos: BRAND_ASSET_PATHS.nightlyMacIconPng,
-      universal: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
-      appleTouch: BRAND_ASSET_PATHS.nightlyWebAppleTouchIconPng,
-      webIcon192: BRAND_ASSET_PATHS.nightlyWebIcon192Png,
-      webIcon512: BRAND_ASSET_PATHS.nightlyWebIcon512Png,
-      favicon16: BRAND_ASSET_PATHS.nightlyWebFavicon16Png,
-      favicon32: BRAND_ASSET_PATHS.nightlyWebFavicon32Png,
-      faviconIco: BRAND_ASSET_PATHS.nightlyWebFaviconIco,
-      windowsIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+      ios: STOCK_BRAND_ASSET_PATHS.nightlyIosIconPng,
+      macos: STOCK_BRAND_ASSET_PATHS.nightlyMacIconPng,
+      universal: STOCK_BRAND_ASSET_PATHS.nightlyLinuxIconPng,
+      appleTouch: STOCK_BRAND_ASSET_PATHS.nightlyWebAppleTouchIconPng,
+      webIcon192: STOCK_BRAND_ASSET_PATHS.nightlyWebIcon192Png,
+      webIcon512: STOCK_BRAND_ASSET_PATHS.nightlyWebIcon512Png,
+      favicon16: STOCK_BRAND_ASSET_PATHS.nightlyWebFavicon16Png,
+      favicon32: STOCK_BRAND_ASSET_PATHS.nightlyWebFavicon32Png,
+      faviconIco: STOCK_BRAND_ASSET_PATHS.nightlyWebFaviconIco,
+      windowsIco: STOCK_BRAND_ASSET_PATHS.nightlyWindowsIconIco,
     },
   },
   {
     label: "production",
-    source: BRAND_ASSET_PATHS.productionIconComposerProject,
+    source: STOCK_BRAND_ASSET_PATHS.productionIconComposerProject,
     outputs: {
-      ios: BRAND_ASSET_PATHS.productionIosIconPng,
-      macos: BRAND_ASSET_PATHS.productionMacIconPng,
-      universal: BRAND_ASSET_PATHS.productionLinuxIconPng,
-      appleTouch: BRAND_ASSET_PATHS.productionWebAppleTouchIconPng,
-      webIcon192: BRAND_ASSET_PATHS.productionWebIcon192Png,
-      webIcon512: BRAND_ASSET_PATHS.productionWebIcon512Png,
-      favicon16: BRAND_ASSET_PATHS.productionWebFavicon16Png,
-      favicon32: BRAND_ASSET_PATHS.productionWebFavicon32Png,
-      faviconIco: BRAND_ASSET_PATHS.productionWebFaviconIco,
-      windowsIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
+      ios: STOCK_BRAND_ASSET_PATHS.productionIosIconPng,
+      macos: STOCK_BRAND_ASSET_PATHS.productionMacIconPng,
+      universal: STOCK_BRAND_ASSET_PATHS.productionLinuxIconPng,
+      appleTouch: STOCK_BRAND_ASSET_PATHS.productionWebAppleTouchIconPng,
+      webIcon192: STOCK_BRAND_ASSET_PATHS.productionWebIcon192Png,
+      webIcon512: STOCK_BRAND_ASSET_PATHS.productionWebIcon512Png,
+      favicon16: STOCK_BRAND_ASSET_PATHS.productionWebFavicon16Png,
+      favicon32: STOCK_BRAND_ASSET_PATHS.productionWebFavicon32Png,
+      faviconIco: STOCK_BRAND_ASSET_PATHS.productionWebFaviconIco,
+      windowsIco: STOCK_BRAND_ASSET_PATHS.productionWindowsIconIco,
     },
   },
 ] as const satisfies ReadonlyArray<IconVariant>;
@@ -699,7 +708,90 @@ const isCurrent = Effect.fn("iconExport.isCurrent")(function* (
   return Buffer.from(actual).equals(expected);
 });
 
-export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* (checkOnly: boolean) {
+const readRepositoryFile = Effect.fn("iconExport.readRepositoryFile")(function* (
+  repositoryRoot: string,
+  relativePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const filePath = path.join(repositoryRoot, relativePath);
+  const contents = yield* fs
+    .readFile(filePath)
+    .pipe(
+      Effect.mapError(
+        (cause) => new IconExportFileSystemError({ operation: "read-file", path: filePath, cause }),
+      ),
+    );
+  return Buffer.from(contents);
+});
+
+/** Ultra's web icons under the names the development server serves them. */
+const readPublicCopies = (repositoryRoot: string) =>
+  Effect.forEach(DEVELOPMENT_PUBLIC_ICON_OVERRIDES, (override) =>
+    Effect.map(
+      readRepositoryFile(repositoryRoot, override.sourceRelativePath),
+      (contents) => [override.targetRelativePath, contents] as const,
+    ),
+  );
+
+const sha256 = (contents: Buffer) => NodeCrypto.createHash("sha256").update(contents).digest("hex");
+
+const encodeExportRecord = (checksums: Readonly<Record<string, string>>) =>
+  Buffer.from(`${JSON.stringify(checksums, null, 2)}\n`);
+
+/** Checksums of every Icon Composer layer and every file exported from it. */
+const readExportChecksums = Effect.fn("iconExport.readExportChecksums")(function* (
+  repositoryRoot: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const paths: Array<string> = [];
+  for (const { source, outputs } of ICON_VARIANTS) {
+    const layersPath = path.join(repositoryRoot, source, "Assets");
+    const layers = yield* fs
+      .readDirectory(layersPath)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new IconExportFileSystemError({ operation: "read-directory", path: layersPath, cause }),
+        ),
+      );
+    paths.push(
+      `${source}/icon.json`,
+      ...layers.filter((name) => !name.startsWith(".")).map((name) => `${source}/Assets/${name}`),
+      ...Object.values(outputs),
+    );
+  }
+  const entries = yield* Effect.forEach(paths.toSorted(), (relativePath) =>
+    Effect.map(
+      readRepositoryFile(repositoryRoot, relativePath),
+      (contents) => [relativePath, sha256(contents)] as const,
+    ),
+  );
+  return Object.fromEntries(entries);
+});
+
+export const checkBrandIcons = Effect.fn("checkBrandIcons")(function* () {
+  const repositoryRoot = yield* RepositoryRoot;
+  const recorded = yield* readRepositoryFile(repositoryRoot, EXPORT_RECORD_PATH).pipe(
+    Effect.flatMap((contents) => decodeExportRecord(contents.toString("utf8"))),
+  );
+  const current = yield* readExportChecksums(repositoryRoot);
+  const changed = [...new Set([...Object.keys(recorded), ...Object.keys(current)])].filter(
+    (relativePath) => recorded[relativePath] !== current[relativePath],
+  );
+  const copies = yield* readPublicCopies(repositoryRoot);
+  const staleCopies = yield* Effect.filter(copies, ([relativePath, contents]) =>
+    isCurrent(repositoryRoot, relativePath, contents).pipe(Effect.map((same) => !same)),
+  );
+  const paths = [...changed, ...staleCopies.map(([relativePath]) => relativePath)];
+  if (paths.length > 0) return yield* new IconExportAssetsStaleError({ paths });
+  yield* Console.log(
+    `All ${Object.keys(current).length} icon sources and exports and ${copies.length} public copies are current.`,
+  );
+});
+
+export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const repositoryRoot = yield* RepositoryRoot;
   const tool = yield* resolveIconComposerTool();
@@ -735,36 +827,19 @@ export const exportBrandIcons = Effect.fn("exportBrandIcons")(function* (checkOn
     }
   }
 
-  for (const override of DEVELOPMENT_PUBLIC_ICON_OVERRIDES) {
-    const sourceContents = generated.get(override.sourceRelativePath);
-    if (sourceContents === undefined) {
-      return yield* Effect.die(
-        new Error(`Generated development web icon is missing: ${override.sourceRelativePath}`),
-      );
-    }
-    generated.set(override.targetRelativePath, sourceContents);
-  }
-
-  if (checkOnly) {
-    const stale = yield* Effect.filter(
-      [...generated.entries()],
-      ([relativePath, contents]) =>
-        isCurrent(repositoryRoot, relativePath, contents).pipe(Effect.map((current) => !current)),
-      { concurrency: "unbounded" },
-    );
-    if (stale.length > 0) {
-      return yield* new IconExportAssetsStaleError({
-        paths: stale.map(([relativePath]) => relativePath),
-      });
-    }
-    yield* Console.log(`All ${generated.size} generated icon assets are current.`);
-    return;
+  for (const [relativePath, contents] of yield* readPublicCopies(repositoryRoot)) {
+    generated.set(relativePath, contents);
   }
 
   yield* Effect.forEach(
     generated,
     ([relativePath, contents]) => writeAtomically(repositoryRoot, relativePath, contents),
     { concurrency: 1, discard: true },
+  );
+  yield* writeAtomically(
+    repositoryRoot,
+    EXPORT_RECORD_PATH,
+    encodeExportRecord(yield* readExportChecksums(repositoryRoot)),
   );
   yield* Console.log(`Updated ${generated.size} generated icon assets.`);
 });
@@ -777,7 +852,11 @@ export const exportBrandIconsCommand = Command.make(
       Flag.withDefault(false),
     ),
   },
-  ({ check }) => exportBrandIcons(check).pipe(Effect.scoped),
+  ({ check }) =>
+    Effect.gen(function* () {
+      if (check) yield* checkBrandIcons();
+      else yield* exportBrandIcons();
+    }).pipe(Effect.scoped),
 ).pipe(
   Command.withDescription(
     "Export development, preview, and production assets from Icon Composer projects.",
