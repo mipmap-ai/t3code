@@ -391,7 +391,7 @@ export async function readServiceEnvironment(
 }
 
 // Opened read-write: Windows refuses to flush a handle without write access.
-async function syncFile(filePath: string): Promise<void> {
+export async function syncFile(filePath: string): Promise<void> {
   const handle = await NodeFSP.open(filePath, "r+");
   try {
     await handle.sync();
@@ -401,7 +401,7 @@ async function syncFile(filePath: string): Promise<void> {
 }
 
 // Fsync makes renames durable; Windows returns EPERM and NTFS journals them itself.
-async function syncDirectory(directory: string): Promise<void> {
+export async function syncDirectory(directory: string): Promise<void> {
   const handle = await NodeFSP.open(directory, "r");
   try {
     await handle.sync();
@@ -419,7 +419,7 @@ function runCp(args: ReadonlyArray<string>, signal?: AbortSignal): Promise<boole
 }
 
 // macOS fs.copyFile clone flags fall back to full copies.
-async function copyDatabaseFile(
+export async function copyDatabaseFile(
   source: string,
   destination: string,
   signal?: AbortSignal,
@@ -671,7 +671,7 @@ export async function databaseBackupBlocker(
 }
 
 // A child-process copy: closing any descriptor this process opens on the database drops the snapshot's POSIX locks.
-async function copyWithoutOpening(source: string, destination: string): Promise<void> {
+export async function copyWithoutOpening(source: string, destination: string): Promise<void> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
   if (process.platform === "win32") return NodeFSP.copyFile(source, destination);
   if (!(await runCp([source, destination]))) throw new Error(`cp ${source} failed.`);
@@ -933,7 +933,7 @@ const stagedRestorePath = async (pending: PendingServiceUpdate) =>
 
 // Fold the backup's WAL into the staged copy, so the restored database is one file. A process
 // that still has the old files open can delete `<db>-wal` by path when it closes.
-async function applyStagedWal(staged: string): Promise<void> {
+export async function applyStagedWal(staged: string): Promise<void> {
   const NodeSqlite = await import("node:sqlite");
   const db = new NodeSqlite.DatabaseSync(staged);
   try {

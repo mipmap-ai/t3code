@@ -277,7 +277,7 @@ const applyOfflinePragmas = Effect.fnUntraced(function* (sql: SqlClient.SqlClien
  * refused while any other connection has the file open, even an idle one,
  * which is how a running server or desktop app is detected.
  */
-const lockExclusively = Effect.fn("DatabaseMaintenance.lockExclusively")(function* (
+export const lockExclusively = Effect.fn("DatabaseMaintenance.lockExclusively")(function* (
   databasePath: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -541,7 +541,7 @@ export const withReclaimOnExit = Effect.fnUntraced(function* <E, R>(
 });
 
 // SQLite's search order for its temporary files (unixTempFileDir in os_unix.c).
-const sqliteTempDirectory = Effect.gen(function* () {
+export const sqliteTempDirectory = Effect.gen(function* () {
   if ((yield* HostProcess.Platform) === "win32") return NodeOS.tmpdir();
   const fs = yield* FileSystem.FileSystem;
   const env = yield* HostProcess.Environment;
@@ -562,7 +562,9 @@ const sqliteTempDirectory = Effect.gen(function* () {
   return ".";
 });
 
-const readVolume = Effect.fn("DatabaseMaintenance.readVolume")(function* (directory: string) {
+export const readVolume = Effect.fn("DatabaseMaintenance.readVolume")(function* (
+  directory: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const checkError = (cause: unknown) => new DiskSpaceCheckError({ path: directory, cause });
   const { dev } = yield* fs.stat(directory).pipe(Effect.mapError(checkError));
