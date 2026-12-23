@@ -150,7 +150,7 @@ export function FeatureControlsSettingsPanel() {
           checked={controls.supernovaWorkspace}
           ariaLabel={gt`Supernova workspace`}
           resetAriaLabel={gt`Reset Supernova workspace to default`}
-          description={gt`Show the Studio/Focus layout switch, sidebar All/Needs you/Running filters, Next thread footer link, and inline turn file edit and test summaries. Saved filters and the Supernova theme stay intact.`}
+          description={gt`Show the sidebar All/Tags/Running/Favorites filters and inline turn file edit and test summaries. Saved filters and the Supernova theme stay intact.`}
         />
       </SettingsSection>
 

@@ -1,11 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadTagKey } from "@t3tools/contracts";
 
-export type SupernovaThreadFilter = "all" | "needs-you" | "running" | "favorites";
+export type SupernovaThreadFilter = "all" | "running" | "favorites";
 
 export interface SupernovaFilterCounts {
   readonly all: number;
-  readonly needsYou: number;
   readonly running: number;
   readonly favorites: number;
 }
@@ -85,25 +84,12 @@ export const SUPERNOVA_STATUS_BANDS: Readonly<
   },
 };
 
-export type ThreadAttentionCandidate = Pick<
+export type SupernovaFilterCandidate = Pick<
   EnvironmentThreadShell,
-  | "hasPendingApprovals"
-  | "hasPendingUserInput"
-  | "latestRun"
-  | "runningSubagentCount"
-  | "remoteWorking"
-  | "tags"
+  "latestRun" | "runningSubagentCount" | "remoteWorking" | "tags"
 >;
 
-export function threadNeedsAttention(thread: ThreadAttentionCandidate): boolean {
-  return (
-    thread.hasPendingApprovals ||
-    thread.hasPendingUserInput ||
-    thread.latestRun?.status === "failed"
-  );
-}
-
-export function threadIsRunning(thread: ThreadAttentionCandidate): boolean {
+export function threadIsRunning(thread: SupernovaFilterCandidate): boolean {
   return (
     thread.latestRun?.status === "running" ||
     thread.latestRun?.status === "queued" ||
@@ -112,22 +98,19 @@ export function threadIsRunning(thread: ThreadAttentionCandidate): boolean {
   );
 }
 
-export function computeSupernovaFilterCounts<T extends ThreadAttentionCandidate>(
+export function computeSupernovaFilterCounts<T extends SupernovaFilterCandidate>(
   threads: ReadonlyArray<T>,
   isFavorite?: (thread: T) => boolean,
 ): SupernovaFilterCounts {
-  let needsYou = 0;
   let running = 0;
   let favorites = 0;
   for (const thread of threads) {
     if (isFavorite?.(thread)) favorites += 1;
-    if (threadNeedsAttention(thread)) needsYou += 1;
     if (threadIsRunning(thread)) running += 1;
   }
   return {
     all: threads.length,
     favorites,
-    needsYou,
     running,
   };
 }
@@ -142,7 +125,7 @@ export function threadMatchesTagKey(
   return (thread.tags ?? []).some((tag) => threadTagKey(tag) === normalizedTarget);
 }
 
-export function filterThreadsBySupernovaFilter<T extends ThreadAttentionCandidate>(
+export function filterThreadsBySupernovaFilter<T extends SupernovaFilterCandidate>(
   threads: ReadonlyArray<T>,
   filter: SupernovaThreadFilter,
   selectedTagKey: string | null = null,
@@ -151,7 +134,6 @@ export function filterThreadsBySupernovaFilter<T extends ThreadAttentionCandidat
   return threads.filter((thread) => {
     if (!threadMatchesTagKey(thread, selectedTagKey)) return false;
     if (filter === "favorites") return isFavorite?.(thread) === true;
-    if (filter === "needs-you") return threadNeedsAttention(thread);
     if (filter === "running") return threadIsRunning(thread);
     return true;
   });

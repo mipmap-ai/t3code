@@ -48,7 +48,7 @@ export function SupernovaFilterBar(props: {
     : isDark
       ? "#8b9cff"
       : "#1b4ed8";
-  const needsYouCountColor = isDark ? "#ffca78" : "#965a04";
+  const favoritesCountColor = isDark ? "#ffca78" : "#965a04";
   const runningCountColor = isDark ? "#74e4ff" : "#006687";
   const borderBottomColor = isDark ? "rgba(168, 184, 237, 0.16)" : "rgba(82, 97, 124, 0.18)";
 
@@ -66,13 +66,6 @@ export function SupernovaFilterBar(props: {
       count: props.counts.all,
     },
     {
-      id: "needs-you",
-      label: gt`Needs you`,
-      accessibilityLabel: gt`Show threads needing attention`,
-      count: props.counts.needsYou,
-      countColor: props.counts.needsYou > 0 ? needsYouCountColor : undefined,
-    },
-    {
       id: "running",
       label: gt`Running`,
       accessibilityLabel: gt`Show running threads`,
@@ -84,7 +77,7 @@ export function SupernovaFilterBar(props: {
       label: gt`Favorites`,
       accessibilityLabel: gt`Favorites`,
       count: props.counts.favorites,
-      countColor: props.counts.favorites > 0 ? needsYouCountColor : undefined,
+      countColor: props.counts.favorites > 0 ? favoritesCountColor : undefined,
     },
   ];
 

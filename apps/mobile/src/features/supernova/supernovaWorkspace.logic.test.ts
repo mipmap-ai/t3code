@@ -7,16 +7,15 @@ import {
   shouldFlattenSupernovaThreadList,
   SUPERNOVA_STATUS_BANDS,
   threadIsRunning,
-  threadNeedsAttention,
   type SupernovaThreadFilter,
-  type ThreadAttentionCandidate,
+  type SupernovaFilterCandidate,
 } from "./supernovaWorkspace.logic";
 
 function makeRun(
-  status: NonNullable<ThreadAttentionCandidate["latestRun"]>["status"],
-): NonNullable<ThreadAttentionCandidate["latestRun"]> {
+  status: NonNullable<SupernovaFilterCandidate["latestRun"]>["status"],
+): NonNullable<SupernovaFilterCandidate["latestRun"]> {
   return {
-    runId: "run-1" as NonNullable<ThreadAttentionCandidate["latestRun"]>["runId"],
+    runId: "run-1" as NonNullable<SupernovaFilterCandidate["latestRun"]>["runId"],
     status,
     requestedAt: null,
     startedAt: null,
@@ -26,11 +25,9 @@ function makeRun(
 }
 
 function makeCandidate(
-  overrides: Partial<ThreadAttentionCandidate> = {},
-): ThreadAttentionCandidate {
+  overrides: Partial<SupernovaFilterCandidate> = {},
+): SupernovaFilterCandidate {
   return {
-    hasPendingApprovals: false,
-    hasPendingUserInput: false,
     latestRun: makeRun("completed"),
     runningSubagentCount: 0,
     remoteWorking: false,
@@ -40,13 +37,6 @@ function makeCandidate(
 }
 
 describe("supernovaWorkspace.logic", () => {
-  it("identifies threads needing attention from approvals, user input, or failed runs", () => {
-    expect(threadNeedsAttention(makeCandidate())).toBe(false);
-    expect(threadNeedsAttention(makeCandidate({ hasPendingApprovals: true }))).toBe(true);
-    expect(threadNeedsAttention(makeCandidate({ hasPendingUserInput: true }))).toBe(true);
-    expect(threadNeedsAttention(makeCandidate({ latestRun: makeRun("failed") }))).toBe(true);
-  });
-
   it("identifies running threads from latestRun status, running subagents, or remote work", () => {
     expect(threadIsRunning(makeCandidate())).toBe(false);
     expect(threadIsRunning(makeCandidate({ latestRun: makeRun("running") }))).toBe(true);
@@ -57,7 +47,7 @@ describe("supernovaWorkspace.logic", () => {
 
   it("computes counts and filters by status and case-insensitive tag", () => {
     const threads = [
-      makeCandidate({ hasPendingApprovals: true, tags: ["Release"] }),
+      { ...makeCandidate({ tags: ["Release"] }), hasPendingApprovals: true },
       makeCandidate({ latestRun: makeRun("running"), tags: ["release", "Mobile"] }),
       makeCandidate({ latestRun: makeRun("failed"), tags: ["Desktop"] }),
       makeCandidate({ tags: [] }),
@@ -65,31 +55,29 @@ describe("supernovaWorkspace.logic", () => {
 
     expect(computeSupernovaFilterCounts(threads)).toEqual({
       all: 4,
-      needsYou: 2,
       running: 1,
       favorites: 0,
     });
 
-    const starred = (thread: ThreadAttentionCandidate) =>
+    const starred = (thread: SupernovaFilterCandidate) =>
       thread === threads[1] || thread === threads[2];
     expect(computeSupernovaFilterCounts(threads, starred).favorites).toBe(2);
     expect(filterThreadsBySupernovaFilter(threads, "favorites", "release", starred)).toEqual([
       threads[1],
     ]);
     expect(shouldFlattenSupernovaThreadList("favorites", null)).toBe(true);
-    expect(filterThreadsBySupernovaFilter(threads, "needs-you")).toHaveLength(2);
-    expect(filterThreadsBySupernovaFilter(threads, "running")).toHaveLength(1);
-    expect(filterThreadsBySupernovaFilter(threads, "all", "RELEASE")).toHaveLength(2);
-    expect(filterThreadsBySupernovaFilter(threads, "needs-you", "release")).toHaveLength(1);
+    expect(filterThreadsBySupernovaFilter(threads, "running")).toEqual([threads[1]]);
+    expect(filterThreadsBySupernovaFilter(threads, "all", "RELEASE")).toEqual([
+      threads[0],
+      threads[1],
+    ]);
     expect(filterThreadsBySupernovaFilter(threads, "running", "desktop")).toHaveLength(0);
   });
 
   it("flattens thread list shelves when filtering by running status or any tag", () => {
     expect(shouldFlattenSupernovaThreadList("all", null)).toBe(false);
-    expect(shouldFlattenSupernovaThreadList("needs-you", null)).toBe(false);
     expect(shouldFlattenSupernovaThreadList("running", null)).toBe(true);
     expect(shouldFlattenSupernovaThreadList("all", "devex")).toBe(true);
-    expect(shouldFlattenSupernovaThreadList("needs-you", "devex")).toBe(true);
     expect(shouldFlattenSupernovaThreadList("running", "devex")).toBe(true);
   });
 
@@ -107,7 +95,7 @@ describe("supernovaWorkspace.logic", () => {
   });
 
   it("derives consistent filter bar layout invariants across every state combination", () => {
-    const filters: ReadonlyArray<SupernovaThreadFilter> = ["all", "needs-you", "running"];
+    const filters: ReadonlyArray<SupernovaThreadFilter> = ["all", "running", "favorites"];
     for (const filter of filters) {
       for (const tagCount of [0, 3]) {
         for (const selectedTagKey of [null, "release"]) {
