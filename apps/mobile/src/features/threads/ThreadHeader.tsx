@@ -162,9 +162,11 @@ export function ThreadHeader(props: {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
+  const isAndroid = Platform.OS === "android";
   const actions: AppBarAction[] = [];
+  const tagActions: (AppBarAction & { readonly icon: string })[] = [];
   if (props.onOpenTags) {
-    actions.push({
+    tagActions.push({
       accessibilityLabel: gt`Thread tags`,
       icon: "tag",
       selected: (props.tagCount ?? 0) > 0,
@@ -174,7 +176,7 @@ export function ThreadHeader(props: {
   }
   if (props.onOpenBookmarks) {
     const hasBookmarks = (props.bookmarkCount ?? 0) > 0;
-    actions.push({
+    tagActions.push({
       accessibilityLabel: hasBookmarks
         ? `${gt`Bookmarks`} (${props.bookmarkCount})`
         : gt`Bookmarks`,
@@ -184,6 +186,13 @@ export function ThreadHeader(props: {
       separateBackground: false,
       onPress: props.onOpenBookmarks,
     });
+  }
+  // iOS sizes the title by the button count, and two more buttons leave a phone about one letter.
+  if (!isAndroid && panes.contentPaneWidth < 600) {
+    for (const { accessibilityLabel, icon, disabled, onPress } of tagActions)
+      titleMenu.push({ id: icon, title: accessibilityLabel, icon, disabled, onPress });
+  } else {
+    actions.push(...tagActions);
   }
   if (props.hasThreadCwd) {
     actions.push({
@@ -220,7 +229,6 @@ export function ThreadHeader(props: {
       ? { ...gitMenu, items: [...props.activityMenu.items, ...gitMenu.items] }
       : (gitMenu ?? props.activityMenu);
   // Android gives the terminal button's place to the favorite star; its entries stay in overflow.
-  const isAndroid = Platform.OS === "android";
   if (isAndroid) {
     const groups = (terminalMenu?.items ?? []).filter(
       (group) => group.id !== "scripts" || props.gitControls.projectScripts.length > 0,
