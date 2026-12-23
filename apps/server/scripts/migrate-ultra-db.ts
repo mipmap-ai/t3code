@@ -910,8 +910,10 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
               "This database is part way through an upgrade. Restore it from the backup that upgrade made (--restore), then start again.",
             );
           }
-          yield* checkIntegrity("the database");
-          if (history === "current") return undefined;
+          if (history === "current") {
+            yield* checkIntegrity("the database");
+            return undefined;
+          }
 
           const file = NodeFS.statSync(target.database);
           const bytes = (yield* databaseBytes) + (statOf(`${target.database}-wal`)?.size ?? 0);
@@ -923,6 +925,7 @@ export const upgradeUltraDatabase = Effect.fn("migrateUltraDb.upgrade")(function
             { directory: target.backupRoot, bytes: 2 * bytes + 2 * guess },
             ...(yield* liveNeeds(target, bytes, guess)),
           ]);
+          yield* checkIntegrity("the database");
           const run = yield* Effect.interruptible(
             Effect.flatMap(digestDatabase(), (tables) => takeBackup(target, tables)),
           );

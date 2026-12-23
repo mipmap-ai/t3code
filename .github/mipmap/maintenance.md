@@ -40,4 +40,4 @@ Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps comm
 3. Run it again with `--apply`. It keeps a verified backup under `<T3 home>/ultra-upgrades` and puts it back by itself if a step fails.
 4. Start the new build. Delete the backup once you no longer need to go back.
 
-To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. If the computer stopped during an upgrade, `--apply` names the folder to restore first.
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces stays beside the restored one as `statev2.sqlite.replaced-…` until you delete it. If the computer stopped during an upgrade, `--apply` names the folder to restore first.
