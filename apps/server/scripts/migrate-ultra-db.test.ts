@@ -513,23 +513,19 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         const refused = apply(target).pipe(
           watchFiles((name, at) => (name === "sync" && at === directory ? "EPERM" : undefined)),
         );
-        assert.strictEqual(yield* reasonOf(refused), "failed");
-        assert.strictEqual((yield* inspect(target)).head, 145);
-        yield* (yield* FileSystem.FileSystem).remove(path.join(parent, "backups"), {
-          recursive: true,
-        });
+        // The second attempt finds the folder that the first one made but could not save.
+        for (const attempt of ["first", "second"]) {
+          assert.strictEqual(yield* reasonOf(refused), "failed", `${attempt} at ${directory}`);
+          assert.strictEqual((yield* inspect(target)).head, 145);
+        }
       }
       const done: Array<string> = [];
-      yield* apply(target).pipe(
+      yield* apply({ ...home, backupRoot: path.join(parent, "fresh", "ultra") }).pipe(
         watchFiles((name, at) => void done.push(`${name} ${path.relative(parent, at)}`)),
       );
       const replaced = done.indexOf(`rename ${path.relative(parent, target.database)}`);
       assert.isAbove(replaced, 0);
-      assert.includeMembers(done.slice(0, replaced), [
-        "sync ",
-        "sync backups",
-        "sync backups/ultra",
-      ]);
+      assert.includeMembers(done.slice(0, replaced), ["sync ", "sync fresh", "sync fresh/ultra"]);
     }),
   );
 

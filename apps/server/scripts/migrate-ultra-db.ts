@@ -176,9 +176,12 @@ const makeDurableDirectory = Effect.fn("migrateUltraDb.makeDurableDirectory")(fu
   const fs = yield* FileSystem.FileSystem;
   const { dirname } = yield* Path.Path;
   const missing: Array<string> = [];
-  for (let next = directory; (yield* statOf(next)) === undefined; next = dirname(next)) {
-    missing.unshift(next);
+  let existing = directory;
+  for (; (yield* statOf(existing)) === undefined; existing = dirname(existing)) {
+    missing.unshift(existing);
   }
+  // A run that stopped right after creating this one never saved it.
+  yield* syncFolder(dirname(existing));
   for (const next of missing) {
     yield* fs.makeDirectory(next, { mode: 0o700 }).pipe(orFail("create the backup folder"));
     yield* syncFolder(dirname(next));
