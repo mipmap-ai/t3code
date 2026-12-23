@@ -106,6 +106,7 @@ import {
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
+import { macProcessSession } from "../../process/macProcessSession.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -661,9 +662,9 @@ function findProcessRootInTable(
 }
 
 /**
- * Selects macOS processes carrying `marker` in `ps -E` output, except LaunchServices-launched
- * `.app` bundles (`ppid === 1` with an executable under `.app/Contents/MacOS/`) and their
- * descendants in `rows`. A launchd root whose executable is unknown is spared too.
+ * macOS processes whose `ps -E` output carries `marker`, and the rest of their groups, since macOS
+ * hides the environment of its own binaries (`/bin/sh`, `sleep`). Spares LaunchServices `.app`
+ * bundles, their descendants, and any launchd root whose executable is unknown.
  */
 export function selectMarkedMacOsDescendants(
   rows: ReadonlyArray<ClaudeProcessRow>,
@@ -679,18 +680,24 @@ export function selectMarkedMacOsDescendants(
   const launchdRoots = new Set(
     candidates.flatMap(({ root }) => (root.ppid === 1 ? [root.pid] : [])),
   );
-  if (launchdRoots.size === 0) return Effect.succeed(candidates.map(({ row }) => row));
+  const withGroups = (selected: ReadonlyArray<ClaudeProcessRow>) => {
+    const groups = new Set(selected.map((row) => row.pgid));
+    return rows.filter((row) => groups.has(row.pgid));
+  };
+  if (launchdRoots.size === 0) return Effect.succeed(withGroups(candidates.map(({ row }) => row)));
   // `comm` is the executable path, never argv, so a CLI job passing a `.app` path is still stopped.
   return readExecutables([...launchdRoots]).pipe(
     Effect.map((psCommOutput) => {
       const executables = parsePsExecutablePaths(psCommOutput);
-      return candidates.flatMap(({ row, root }) => {
-        if (root.ppid !== 1) return [row];
-        const executable = executables.get(root.pid);
-        return executable === undefined || MACOS_APP_BUNDLE_EXECUTABLE.test(executable)
-          ? []
-          : [row];
-      });
+      return withGroups(
+        candidates.flatMap(({ row, root }) => {
+          if (root.ppid !== 1) return [row];
+          const executable = executables.get(root.pid);
+          return executable === undefined || MACOS_APP_BUNDLE_EXECUTABLE.test(executable)
+            ? []
+            : [row];
+        }),
+      );
     }),
   );
 }
@@ -725,6 +732,9 @@ function claudeDescendants(
 /** What one CLI started, validated by pid and start time on every successful read. */
 function makeClaudeDescendantTracker(cliPid: number) {
   const tracked = new Map<number, ClaudeProcessRow>();
+  // Groups led by a tracked process. One outlives its leader while a job is left in it, and the
+  // kernel reuses its id only once it is empty.
+  const groups = new Set<number>();
   let cliStartSeconds: number | undefined;
   const record = (table: ClaudeProcessTable, cliRunning: boolean) => {
     // An empty table means the read failed. Keep the previous observations for a later read.
@@ -749,7 +759,21 @@ function makeClaudeDescendantTracker(cliPid: number) {
         );
       } else tracked.delete(pid);
     }
+    const grouped = Map.groupBy(table.byPid.values(), (row) => row.pgid);
+    for (const pgid of groups) {
+      const members = grouped.get(pgid);
+      if (members === undefined || (table.byPid.has(pgid) && !tracked.has(pgid))) {
+        groups.delete(pgid);
+        continue;
+      }
+      for (const row of members) {
+        if (tracked.has(row.pid)) continue;
+        tracked.set(row.pid, row);
+        roots.push(row.pid);
+      }
+    }
     for (const row of claudeDescendants(table, roots)) tracked.set(row.pid, row);
+    for (const row of tracked.values()) if (row.pgid === row.pid) groups.add(row.pid);
   };
   return {
     tracked: tracked as ReadonlyMap<number, ClaudeProcessRow>,
@@ -1703,6 +1727,14 @@ export const makeClaudeQueryRunner = (
         ),
       );
     };
+    const sessionOf = (pid: number) => {
+      if (platform !== "darwin") return undefined;
+      try {
+        return macProcessSession(pid);
+      } catch {
+        return undefined;
+      }
+    };
     /** Which rows still carry `marker` (`NAME=value`) in their launch environment. */
     const withMarker = (rows: ReadonlyArray<ClaudeProcessRow>, marker: string) => {
       if (rows.length === 0) return Effect.succeed([]);
@@ -1752,11 +1784,17 @@ export const makeClaudeQueryRunner = (
       };
       work();
       // A detached job (`nohup … &`) can leave the tree before a poll sees it and sit in its dead
-      // shell's group, so what started since the CLI is also checked for the CLI's marker.
+      // shell's group, so what started since the CLI is also checked for the CLI's session (which
+      // a job leaves only by starting its own) and marker.
       const stop = tracker.leftovers.pipe(
         Effect.flatMap(({ tracked, startedSince }) => {
           for (const row of tracked) killClaudeDescendant(row);
-          return withMarker(startedSince, marker);
+          const inSession = startedSince.filter((row) => sessionOf(row.pid) === cliPid);
+          for (const row of inSession) killClaudeDescendant(row);
+          return withMarker(
+            startedSince.filter((row) => !inSession.includes(row)),
+            marker,
+          );
         }),
         Effect.map((rows) => {
           for (const row of rows) killClaudeDescendant(row);

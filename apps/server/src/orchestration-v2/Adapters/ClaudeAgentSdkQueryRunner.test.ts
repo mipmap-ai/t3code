@@ -611,6 +611,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     "stops at exit only what the CLI left running, never a process that took a job's pid",
     () => {
       const orphan = processRow(1300, 1, 1);
+      // Started by a shell a poll saw, after that poll and before the shell exited.
+      const inDeadShellGroup = { ...processRow(1401, 1, 2), pgid: 1400 };
       // Unrelated processes take both finished jobs' pids, one in the second its job started.
       const unrelated = [processRow(1100, 1, 2), processRow(1200, 1, 1)];
       const tables = [
@@ -620,10 +622,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           processRow(1100, 1001, 1),
           processRow(1200, 1001, 1),
           processRow(1300, 1001, 1),
+          processRow(1400, 1001, 1),
         ],
-        [processRow(1000, 10, 0), orphan],
-        [processRow(1000, 10, 0), ...unrelated, orphan],
-        [...unrelated, orphan],
+        [processRow(1000, 10, 0), orphan, inDeadShellGroup],
+        [processRow(1000, 10, 0), ...unrelated, orphan, inDeadShellGroup],
+        [...unrelated, orphan, inDeadShellGroup],
       ];
       const tracker = makeClaudeDescendantPoll(Effect.sync(() => tables.shift() ?? [])).track(1000);
       return Effect.gen(function* () {
@@ -632,7 +635,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         yield* tracker.refresh;
         assert.deepStrictEqual(
           (yield* tracker.leftovers).tracked.map((row) => row.pid),
-          [1300],
+          [1300, 1401],
         );
       });
     },
@@ -686,6 +689,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         processRow(5100, 1, 10),
         processRow(6001, 6000, 10),
         processRow(7000, 1, 10),
+        // System binaries, whose environment macOS hides: one beside a marked job, one alone.
+        { ...processRow(5101, 1, 10), pgid: 5100 },
+        processRow(7100, 1, 10),
       ];
       const psEnvOutput = [
         ` 4728 /Applications/My App.app/Contents/MacOS/My App PATH=/usr/bin ${marker}`,
@@ -693,6 +699,8 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         ` 5100 /usr/local/bin/node server.js /Applications/My App.app/Contents/MacOS/My App ${marker}`,
         ` 6001 /Applications/My App.app/Contents/MacOS/My App ${marker}`,
         " 7000 /usr/local/bin/node unrelated.js PATH=/usr/bin",
+        " 5101 /bin/sh ./dev.sh",
+        " 7100 /bin/sleep 600",
       ].join("\n");
       const select = (comm: string) =>
         selectMarkedMacOsDescendants(rows, psEnvOutput, marker, () => Effect.succeed(comm));
@@ -704,7 +712,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       );
       assert.deepStrictEqual(
         selected.map((row) => row.pid),
-        [5100, 6001],
+        [5100, 6001, 5101],
       );
       // An unknown executable spares the launchd root, never a job under a live parent.
       const unknown = yield* select("");
