@@ -24,6 +24,9 @@ class FeedTests(unittest.TestCase):
         self.state = {"activeBundleSha256": self.digest, "activeShortVersion": "1.2.3"}
         self.git("init", "-b", "ultra")
         (self.repo / "mipmap").mkdir()
+        self.git("commit", "--allow-empty", "-m", "upstream 1.2.3")
+        self.git("tag", "v1.2.3")
+        self.upstream = {"version": "1.2.3", "commit": self.git("rev-parse", "HEAD")}
         self.active = self.commit("1.2.3")
         (self.local / "revisions" / self.digest).write_text(json.dumps({"commit": self.active}))
         for name, value in [
@@ -47,7 +50,7 @@ class FeedTests(unittest.TestCase):
 
     def commit(self, version):
         (self.repo / "mipmap/features.json").write_text(
-            json.dumps({"bases": {"upstream": {"version": version}}})
+            json.dumps({"bases": {"upstream": {**self.upstream, "version": version}}})
         )
         self.git("add", ".")
         self.git("commit", "--allow-empty", "-m", "release")
@@ -63,6 +66,73 @@ class FeedTests(unittest.TestCase):
         self.assertIn("T3 Code 1.2.4", result["message"])
         self.assertTrue(result["upstreamPending"])
         self.queue.assert_not_called()
+
+    def merge_upstream(self, version, **record):
+        """Merges a release the way Ultra does: the import base in features.json stays put."""
+        self.git("checkout", "-q", "--detach", "v1.2.3")
+        self.git("commit", "--allow-empty", "-m", "upstream " + version)
+        self.git("tag", "-f", "v" + version)
+        upstream = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "ultra")
+        self.git("merge", "--no-ff", "-m", "merge " + version, upstream)
+        self.write_record({"version": version, "commit": upstream, **record})
+        return upstream, self.commit("1.2.3")
+
+    def write_record(self, record):
+        (self.repo / "mipmap/upstream.json").write_text(
+            record if isinstance(record, str) else json.dumps(record)
+        )
+
+    def test_merged_release_replaces_the_import_base_everywhere(self):
+        upstream, pin = self.merge_upstream("1.2.4")
+        result = self.action()
+        self.assertEqual((result["status"], result["version"]), ("available", "1.2.4"))
+        self.assertFalse(result["upstreamPending"])
+
+        built = []
+        with (
+            patch.object(feed, "build_isolated_environment", return_value=Mock(env={})),
+            patch.object(feed.subprocess, "run", side_effect=self.only_git(subprocess.run)),
+            patch.object(feed, "run_pipeline", side_effect=built.append),
+        ):
+            (self.base / "local-channel").mkdir()
+            _, _, mirror = feed.inspect(self.base, self.local, pin)
+            feed.prepare(self.base, mirror, pin, "1.2.4", self.base / "local-channel")
+            self.assertEqual([c.build_version for c in built], ["1.2.4"])
+            # The tag upstream publishes must be the commit Ultra recorded.
+            self.git("tag", "-f", "v1.2.4", "v1.2.3")
+            feed.git(mirror, "update-ref", "-d", "refs/tags/v1.2.4")
+            with self.assertRaisesRegex(DeliveryError, "tag differs"):
+                feed.prepare(self.base, mirror, pin, "1.2.4", self.base / "local-channel")
+        self.assertEqual(len(built), 1)
+
+        # An app the previous reader built is labelled with the import version.
+        (self.local / "revisions" / self.digest).write_text(json.dumps({"commit": pin}))
+        self.assertEqual(self.action()["status"], "current")
+        self.assertNotEqual(upstream, self.upstream["commit"])
+
+    @staticmethod
+    def only_git(run):
+        return lambda command, *a, **k: (
+            run(command, *a, **k) if Path(command[0]).name == "git" else Mock(returncode=0)
+        )
+
+    def test_unusable_upstream_record_is_refused(self):
+        self.git("checkout", "-q", "--orphan", "unrelated")
+        self.git("commit", "--allow-empty", "-m", "unrelated")
+        unrelated = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "ultra")
+        good = self.upstream
+        for record in (
+            "", "{", "[]", {"version": "1.2.3"}, {**good, "version": "1.2.3-beta.1"},
+            {**good, "version": "v1.2.3"}, {**good, "commit": good["commit"][:10]},
+            {**good, "commit": unrelated},
+        ):
+            with self.subTest(record=record):
+                self.write_record(record)
+                self.commit("1.2.3")
+                with self.assertRaises(DeliveryError):
+                    self.action()
 
     def test_same_version_mods_and_pinned_install(self):
         self.action()

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from mipmap.delivery.errors import ManifestError
 from mipmap.testflight.desktop import host
 from mipmap.testflight.verification.check import expected_parents
 
@@ -96,6 +97,19 @@ class TestCloudHost(unittest.TestCase):
             (repo / "mipmap").mkdir()
             base = {"version": "1.2.3", "commit": "1" * 40}
             (repo / "mipmap/features.json").write_text(json.dumps({"bases": {"upstream": base}}))
+            merged = {"version": "1.2.4", "commit": "5" * 40}
+            (repo / "mipmap/upstream.json").write_text(json.dumps(merged))
+            head = "3" * 40
+            with patch.object(host.subprocess, "check_output", side_effect=[
+                head, merged["commit"] + "\trefs/tags/v1.2.4^{}", "false", "", "v1.2.4", merged["commit"],
+            ]) as git:
+                self.assertEqual(host.verify_base(repo, head), "1.2.4")
+            self.assertIn(["git", "merge-base", "--is-ancestor", merged["commit"], head],
+                          [call.args[0] for call in git.call_args_list])
+            (repo / "mipmap/upstream.json").write_text(json.dumps({"version": "1.2.4"}))
+            with self.assertRaises(ManifestError):
+                host.verify_base(repo, head)
+            (repo / "mipmap/upstream.json").unlink()
             with patch.object(host.subprocess, "check_output", return_value="2" * 40):
                 with self.assertRaisesRegex(ValueError, "checkout"):
                     host.verify_base(repo, "3" * 40)

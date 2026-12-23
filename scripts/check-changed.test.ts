@@ -196,7 +196,9 @@ function launcherFixture() {
       console.log('fixture stdout: ' + args[0]);
       console.error('fixture stderr: ' + args[0]);
     }
-    process.exit(args[0] === process.env.FAIL_STEP ? 23 : 0);
+    const badFile = process.env.FAIL_FILE;
+    if (badFile && args.includes(badFile)) console.log('bad file: ' + badFile);
+    process.exit(args[0] === process.env.FAIL_STEP || args.includes(badFile) ? 23 : 0);
   `,
   );
   // Select the Windows launcher without changing the Effect runtime's host platform.
@@ -431,6 +433,33 @@ it("--format formats changed files before running checks and caches the post-for
   expect(second.stdout).toContain("  cache: hit");
 });
 
+it("formats more changed paths than one command line holds, and fails on any batch", () => {
+  using project = launcherFixture();
+  const paths = Array.from(
+    { length: 1400 },
+    (_, index) => `docs/${"long-name-".repeat(20)}${String(index).padStart(4, "0")}.md`,
+  );
+  for (const path of paths) project.write(path, "");
+  const formatted = (check: boolean) =>
+    project
+      .calls()
+      .map(({ args }) => args)
+      .filter((args) => args[0] === "fmt" && args.includes("--check") === check)
+      .map((args) => args.filter((arg) => arg.endsWith(".md")));
+
+  const failed = project.run("", ["--format"], { FAIL_FILE: paths.at(-1)! });
+  expect(failed.status).toBe(1);
+  expect(failed.stdout).toContain("FAIL  format");
+  expect(failed.stdout).toContain(`bad file: ${paths.at(-1)}`);
+  expect(formatted(false)).toHaveLength(2);
+  expect(formatted(false).flat().toSorted()).toEqual(paths);
+
+  const passed = project.run("", ["--format"]);
+  expect(passed.status, passed.stdout + passed.stderr).toBe(0);
+  expect(formatted(true)).toHaveLength(2);
+  expect(formatted(true).flat().toSorted()).toEqual(paths);
+});
+
 it("--format rebuilds the check plan after formatting so concurrent edits are checked before caching", () => {
   using project = launcherFixture();
   project.write(project.source, "export const value = 2;\n");
@@ -470,6 +499,8 @@ it("records only Vitest-executed passing test files in the patcher receipt and f
   const executedTest = "packages/example/executed.test.ts";
   const omittedTest = "packages/example/omitted.browser.test.tsx";
   const zeroAssertionTest = "packages/example/empty.test.ts";
+  const movedTest = "packages/example/before-upstream-moved-it.test.ts";
+  project.write("mipmap/moved-tests.json", JSON.stringify({ [movedTest]: [executedTest] }));
   project.write(executedTest, "export {};\n");
   project.write(omittedTest, "export {};\n");
   project.write(zeroAssertionTest, "export {};\n");
@@ -521,13 +552,15 @@ it("records only Vitest-executed passing test files in the patcher receipt and f
     readPassedVitestFiles(NodePath.join(project.root, "missing-report.json"), project.root),
   ).toEqual([]);
 
-  const hit = NodeChildProcess.spawnSync(
-    process.execPath,
-    ["patcher/check.mjs", "vitest", executedTest],
-    { cwd: project.root, encoding: "utf8", env },
-  );
-  expect(hit.status, hit.stdout + hit.stderr).toBe(0);
-  expect(hit.stdout).toContain("already passed in check:changed");
+  for (const requested of [executedTest, movedTest]) {
+    const hit = NodeChildProcess.spawnSync(
+      process.execPath,
+      ["patcher/check.mjs", "vitest", requested],
+      { cwd: project.root, encoding: "utf8", env },
+    );
+    expect(hit.status, hit.stdout + hit.stderr).toBe(0);
+    expect(hit.stdout).toContain("already passed in check:changed");
+  }
 
   const omittedFallback = NodeChildProcess.spawnSync(
     process.execPath,

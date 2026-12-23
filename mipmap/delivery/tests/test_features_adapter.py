@@ -11,6 +11,7 @@ from pathlib import Path
 from mipmap.delivery import cli
 from mipmap.delivery.errors import ManifestError, PathGuardError
 from mipmap.delivery.features_adapter import load_feature_catalog
+from mipmap.delivery.moved_tests import load_moved_tests, resolve_test_command
 from mipmap.delivery.tests.fixtures import (
     EIGHTEEN_FEATURE_IDS,
     FIFTEEN_FEATURE_IDS,
@@ -118,6 +119,28 @@ class FeaturesAdapterTests(unittest.TestCase):
             with self.assertRaises(ManifestError):
                 load_feature_catalog(repo)
 
+    def test_moved_tests_keep_flags_and_refuse_missing_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
+            repo = Path(tmp)
+            for path in ("apps/mobile/src/new.test.ts", "apps/mobile/src/kept.test.ts", "a.story.ts", "b.story.ts"):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).touch()
+            moved = {
+                "apps/mobile/src/old.test.ts": ("apps/mobile/src/new.test.ts",),
+                "old.test.ts": ("a.story.ts", "b.story.ts"),
+            }
+            mobile = '. "$T3_PATCHER_ENV" && pnpm --dir apps/mobile exec vp test run'
+            shared = '. "$T3_PATCHER_ENV" && node patcher/check.mjs vitest'
+            for run, expected in (
+                (f'{mobile} src/old.test.ts src/kept.test.ts -t "a|b"', f'{mobile} src/new.test.ts src/kept.test.ts -t "a|b"'),
+                (f"{shared} old.test.ts", f"{shared} a.story.ts b.story.ts"),
+                ("printf ok", "printf ok"),
+            ):
+                self.assertEqual(resolve_test_command(run, repo, moved), expected)
+            # Vitest alone would pass this one on kept.test.ts.
+            with self.assertRaisesRegex(ManifestError, "src/gone.test.ts"):
+                resolve_test_command(f"{mobile} src/gone.test.ts src/kept.test.ts", repo, moved)
+
     def test_rejects_count_mismatch_and_escaping_symlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-feat-") as tmp:
             root = Path(tmp)
@@ -211,6 +234,17 @@ class FeaturesAdapterTests(unittest.TestCase):
         self.assertEqual(catalog.schema_version, 1)
         self.assertEqual(catalog.upstream_base_version, "0.1.17")
         self.assertEqual(len(catalog.features), actual_count)
+        moved = load_moved_tests(reference_repo)
+        resolved = " ".join(
+            resolve_test_command(command.run, reference_repo, moved)
+            for feature in catalog.features
+            for command in (*feature.checks, *feature.journeys)
+        ).split()
+        for successors in moved.values():
+            for path in successors:
+                self.assertIn(path.removeprefix("apps/mobile/"), resolved)
+        self.assertIn("src/lib/mobileTheme.test.ts", resolved)
+        self.assertIn("packages/client-runtime/src/picks.test.ts", resolved)
         self.assertTrue(
             any(
                 j.name in ("feature-controls", "feature_controls")

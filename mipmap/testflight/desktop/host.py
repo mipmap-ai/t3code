@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +15,7 @@ from mipmap.delivery.errors import CommandExecutionError
 from mipmap.delivery.features_adapter import CommandSpec
 from mipmap.delivery.integrity import sha256_file
 from mipmap.delivery.pipeline import PipelineConfig, default_repo_check_commands, run_pipeline
+from mipmap.delivery.upstream_base import read_upstream_base
 from mipmap.testflight.release import redact_text
 
 REPOSITORY = "https://github.com/mipmap-ai/t3code.git"
@@ -24,10 +24,8 @@ DESKTOP_WORKFLOW = "7ab160cb-d06b-4220-bbfc-334c07361276"
 
 
 def verify_base(repo: Path, commit: str, *, parents: tuple[str, ...] = ()) -> str:
-    base = json.loads((repo / "mipmap/features.json").read_text())["bases"]["upstream"]
-    tag = "v" + base["version"]
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) or not re.fullmatch(r"[a-f0-9]{40}", base["commit"]):
-        raise ValueError("Invalid Ultra upstream version or revision")
+    base = read_upstream_base(repo)
+    tag = "v" + base.version
 
     def git(*args: str) -> str:
         return subprocess.check_output(["git", *args], cwd=repo, text=True, timeout=300).strip()
@@ -37,20 +35,20 @@ def verify_base(repo: Path, commit: str, *, parents: tuple[str, ...] = ()) -> st
     ref = f"refs/tags/{tag}"
     refs = git("ls-remote", "--exit-code", UPSTREAM, ref, ref + "^{}")
     targets = {name: sha for sha, name in (row.split() for row in refs.splitlines())}
-    if targets.get(ref + "^{}", targets.get(ref)) != base["commit"]:
-        raise ValueError("Upstream tag differs from the Ultra feature manifest")
+    if targets.get(ref + "^{}", targets.get(ref)) != base.commit:
+        raise ValueError("Upstream tag differs from the Ultra upstream record")
     # Cloud can start from a shallow checkout. Fetch ancestry, never change HEAD.
     if git("rev-parse", "--is-shallow-repository") == "true":
         # Apple's temporary PR merge does not exist on the remote.
         git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--deepen=512", REPOSITORY, *(parents or (commit,)))
     for parent in parents:
         git("merge-base", "--is-ancestor", parent, commit)
-    git("merge-base", "--is-ancestor", base["commit"], commit)
+    git("merge-base", "--is-ancestor", base.commit, commit)
     if not git("tag", "--list", tag):
-        git("tag", tag, base["commit"])
-    if git("rev-parse", ref + "^{commit}") != base["commit"]:
+        git("tag", tag, base.commit)
+    if git("rev-parse", ref + "^{commit}") != base.commit:
         raise ValueError("Checkout tag differs from upstream")
-    return base["version"]
+    return base.version
 
 
 def check_channel(shadow: Path, commit: str, digest: str) -> None:

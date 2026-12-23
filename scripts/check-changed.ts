@@ -101,6 +101,28 @@ export const compactStepOutput = (output: string, maxLines = 40): string => {
   ].join("\n");
 };
 
+// An upstream merge changes more paths than one command line holds (1 MiB on macOS, environment
+// included), and spawn then fails with E2BIG.
+const MAX_BATCH_BYTES = 256 * 1024;
+
+export const argumentBatches = (
+  paths: ReadonlyArray<string>,
+  maxBytes = MAX_BATCH_BYTES,
+): ReadonlyArray<ReadonlyArray<string>> => {
+  const batches: Array<Array<string>> = [];
+  let bytes = Infinity;
+  for (const path of paths) {
+    const size = Buffer.byteLength(path) + 1;
+    if (bytes + size > maxBytes) {
+      batches.push([]);
+      bytes = 0;
+    }
+    batches.at(-1)!.push(path);
+    bytes += size;
+  }
+  return batches;
+};
+
 export interface Step<R> {
   readonly name: string;
   readonly run: Effect.Effect<{ readonly ok: boolean; readonly output: string }, never, R>;
@@ -544,6 +566,15 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       }),
     ).pipe(Effect.catch((error) => Effect.succeed({ ok: false, output: error.message })));
   const command = (name: string, args: ReadonlyArray<string>) => ({ name, run: vp(args) });
+  const format = (args: ReadonlyArray<string>, paths: ReadonlyArray<string>) => ({
+    name: "format",
+    run: Effect.forEach(argumentBatches(paths), (batch) => vp(["fmt", ...args, ...batch])).pipe(
+      Effect.map((results) => ({
+        ok: results.every(({ ok }) => ok),
+        output: results.map(({ output }) => output.trimEnd()).join("\n"),
+      })),
+    ),
+  });
 
   // Format changed files before taking the cache baseline and building the check plan so any
   // concurrent edit during formatting is still checked by every step before caching.
@@ -556,7 +587,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     const initialPresent = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
     if (initialPresent.length > 0) {
       const formatted = yield* runSteps(
-        [command("format", ["fmt", "--no-error-on-unmatched-pattern", ...initialPresent])],
+        [format(["--no-error-on-unmatched-pattern"], initialPresent)],
         { concurrency: 1, timeoutSeconds, compact: input.compact },
       );
       if (formatted.every((result) => result.outcome === "pass")) {
@@ -732,7 +763,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
-      ? [command("format", ["fmt", "--check", "--no-error-on-unmatched-pattern", ...present])]
+      ? [format(["--check", "--no-error-on-unmatched-pattern"], present)]
       : []),
     ...(code.length > 0 || affected.length > 0
       ? [

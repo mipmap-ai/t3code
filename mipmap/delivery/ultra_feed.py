@@ -16,6 +16,12 @@ from .env import build_isolated_environment
 from .errors import DeliveryError
 from .install import install_status
 from .pipeline import PipelineConfig, run_pipeline
+from .upstream_base import (
+    FEATURES_PATH,
+    UPSTREAM_RECORD_PATH,
+    parse_upstream_base,
+    read_upstream_base,
+)
 
 FORK = "https://github.com/mipmap-ai/t3code.git"
 UPSTREAM = "https://github.com/pingdotgg/t3code.git"
@@ -62,6 +68,16 @@ def latest_stable(root):
     return max(tags, key=version_tuple)
 
 
+def published_base(mirror, pin):
+    """The upstream base recorded in the exact pinned tree."""
+
+    def show(path):
+        listed = git(mirror, "ls-tree", "--name-only", pin, "--", path)
+        return git(mirror, "show", f"{pin}:{path}") if listed else None
+
+    return parse_upstream_base(show(FEATURES_PATH) or "", show(UPSTREAM_RECORD_PATH))
+
+
 def inspect(base, local, pin):
     if not SHA.fullmatch(pin):
         raise DeliveryError("Invalid Ultra revision.")
@@ -101,8 +117,11 @@ def inspect(base, local, pin):
             raise DeliveryError(
                 "Published Ultra history differs from this build. Review it in the Ultra project."
             ) from exc
-    manifest = json.loads(git(mirror, "show", pin + ":mipmap/features.json"))
-    version = manifest["bases"]["upstream"]["version"]
+    version, upstream = published_base(mirror, pin)
+    try:
+        git(mirror, "merge-base", "--is-ancestor", upstream, pin)
+    except DeliveryError as exc:
+        raise DeliveryError("Ultra does not contain the T3 release it names.") from exc
     if version_tuple(version) < version_tuple(state["activeShortVersion"]):
         raise DeliveryError("Ultra branch would downgrade this installation.")
     return version, current, mirror
@@ -113,14 +132,16 @@ def prepare(base, mirror, pin, version, channel):
         repo = Path(tmp) / "source"
         git(base, "clone", "--no-checkout", "--local", str(mirror), str(repo))
         git(repo, "checkout", "--detach", pin)
-        upstream = json.loads((repo / "mipmap/features.json").read_text())["bases"]["upstream"]
+        upstream = read_upstream_base(repo)
+        if upstream.version != version:
+            raise DeliveryError("The Ultra checkout names a different T3 release.")
         tag = "refs/tags/v" + version
         try:
             tagged = git(repo, "rev-parse", tag + "^{commit}")
         except DeliveryError:
             git(repo, "fetch", "--no-tags", UPSTREAM, tag + ":" + tag)
             tagged = git(repo, "rev-parse", tag + "^{commit}")
-        if tagged != upstream["commit"]:
+        if tagged != upstream.commit:
             raise DeliveryError("The T3 tag differs from the Ultra release manifest.")
         git(repo, "merge-base", "--is-ancestor", tagged, pin)
         isolated = build_isolated_environment(
