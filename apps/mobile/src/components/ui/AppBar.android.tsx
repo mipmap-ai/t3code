@@ -37,11 +37,19 @@ interface SearchState {
 
 export function AppBar(barProps: AppBarProps) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const replacesSidebarButton =
+    barProps.backInsteadOfFloatingSidebar === true && layout.variant === "medium";
+  const splitBack = barProps.backInSplitView?.onPress;
   const props = {
     ...barProps,
+    backInsteadOfFloatingSidebar: replacesSidebarButton,
     onBack:
       barProps.onBack ??
-      (layout.usesSplitView ? barProps.backInSplitView?.onPress : barProps.onBackToList),
+      (replacesSidebarButton
+        ? (splitBack ?? barProps.onBackToList)
+        : layout.usesSplitView
+          ? splitBack
+          : barProps.onBackToList),
   };
   return props.search ? (
     <SearchableAppBar {...props} search={props.search} />
@@ -240,7 +248,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         ) : undefined) ??
         props.leading ??
         // Only a real button: any leading content takes the bar's navigation slot.
-        (sidebarToggle && !props.sheet ? (
+        (sidebarToggle && !props.sheet && !props.backInsteadOfFloatingSidebar ? (
           <AndroidHeaderIconButton
             accessibilityLabel={sidebarToggle.accessibilityLabel}
             icon={sidebarToggle.icon}
