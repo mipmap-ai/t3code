@@ -57,7 +57,7 @@ import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { readTimelinePosition, rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { useWorkEndTimeFormat } from "./useTimelineRows";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
@@ -784,6 +784,12 @@ describe("MessagesTimeline work rows", () => {
       expect(screen.text()).toContain("4 active agents");
       expect(screen.buttons("Open Subagent")).toHaveLength(0);
     });
+    // The timeline saves a thread's disclosures a frame after the rows they change lay out.
+    await vi.waitFor(() =>
+      expect([...readTimelinePosition(parent)!.disclosures!.workGroups]).toEqual([
+        "collapsed-work:run-1",
+      ]),
+    );
 
     await screen.rerender(timeline(fork));
     await expect.element(work).toHaveAttribute("aria-expanded", "true");
