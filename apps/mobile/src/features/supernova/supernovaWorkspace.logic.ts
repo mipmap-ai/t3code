@@ -9,13 +9,11 @@ export interface SupernovaFilterCounts {
   readonly favorites: number;
 }
 
-export type SupernovaStatusBandKind = "active" | "working" | "snoozed" | "settled";
+export type SupernovaStatusBandKind = "active" | "activeBots" | "working" | "snoozed" | "settled";
 
 export interface SupernovaStatusBandStyle {
   readonly accent: string;
-  readonly border: string;
   readonly wash: string;
-  readonly badgeBg: string;
   readonly badgeText: string;
 }
 
@@ -23,64 +21,18 @@ export const SUPERNOVA_STATUS_BANDS: Readonly<
   Record<"light" | "dark", Readonly<Record<SupernovaStatusBandKind, SupernovaStatusBandStyle>>>
 > = {
   dark: {
-    active: {
-      accent: "#80d8ae",
-      border: "rgba(128, 216, 174, 0.36)",
-      wash: "rgba(128, 216, 174, 0.11)",
-      badgeBg: "rgba(128, 216, 174, 0.18)",
-      badgeText: "#a4ebd0",
-    },
-    working: {
-      accent: "#ffca78",
-      border: "rgba(255, 202, 120, 0.38)",
-      wash: "rgba(255, 202, 120, 0.11)",
-      badgeBg: "rgba(255, 202, 120, 0.18)",
-      badgeText: "#ffe0ab",
-    },
-    snoozed: {
-      accent: "#c4a7ff",
-      border: "rgba(196, 167, 255, 0.36)",
-      wash: "rgba(196, 167, 255, 0.11)",
-      badgeBg: "rgba(196, 167, 255, 0.18)",
-      badgeText: "#ddc9ff",
-    },
-    settled: {
-      accent: "#ff938a",
-      border: "rgba(255, 147, 138, 0.34)",
-      wash: "rgba(255, 147, 138, 0.10)",
-      badgeBg: "rgba(255, 147, 138, 0.16)",
-      badgeText: "#ffb8b2",
-    },
+    active: { accent: "#80d8ae", wash: "rgba(128, 216, 174, 0.11)", badgeText: "#a4ebd0" },
+    activeBots: { accent: "#6f9bff", wash: "rgba(111, 155, 255, 0.11)", badgeText: "#a9c2ff" },
+    working: { accent: "#ffca78", wash: "rgba(255, 202, 120, 0.11)", badgeText: "#ffe0ab" },
+    snoozed: { accent: "#c4a7ff", wash: "rgba(196, 167, 255, 0.11)", badgeText: "#ddc9ff" },
+    settled: { accent: "#ff938a", wash: "rgba(255, 147, 138, 0.10)", badgeText: "#ffb8b2" },
   },
   light: {
-    active: {
-      accent: "#187453",
-      border: "rgba(24, 116, 83, 0.28)",
-      wash: "rgba(24, 116, 83, 0.08)",
-      badgeBg: "rgba(24, 116, 83, 0.14)",
-      badgeText: "#135d42",
-    },
-    working: {
-      accent: "#965a04",
-      border: "rgba(150, 90, 4, 0.28)",
-      wash: "rgba(150, 90, 4, 0.08)",
-      badgeBg: "rgba(150, 90, 4, 0.14)",
-      badgeText: "#724402",
-    },
-    snoozed: {
-      accent: "#6844b6",
-      border: "rgba(104, 68, 182, 0.28)",
-      wash: "rgba(104, 68, 182, 0.08)",
-      badgeBg: "rgba(104, 68, 182, 0.14)",
-      badgeText: "#513494",
-    },
-    settled: {
-      accent: "#b63834",
-      border: "rgba(182, 56, 52, 0.28)",
-      wash: "rgba(182, 56, 52, 0.08)",
-      badgeBg: "rgba(182, 56, 52, 0.14)",
-      badgeText: "#8f2a27",
-    },
+    active: { accent: "#187453", wash: "rgba(24, 116, 83, 0.08)", badgeText: "#135d42" },
+    activeBots: { accent: "#2557e0", wash: "rgba(37, 87, 224, 0.08)", badgeText: "#1d46b4" },
+    working: { accent: "#965a04", wash: "rgba(150, 90, 4, 0.08)", badgeText: "#724402" },
+    snoozed: { accent: "#6844b6", wash: "rgba(104, 68, 182, 0.08)", badgeText: "#513494" },
+    settled: { accent: "#b63834", wash: "rgba(182, 56, 52, 0.08)", badgeText: "#8f2a27" },
   },
 };
 

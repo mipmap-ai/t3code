@@ -19,6 +19,11 @@ import { cn } from "../lib/cn";
 import { AppText as Text } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
 import { useAndroidControlSizing } from "./ui/useAndroidControlSizing";
+import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
+import {
+  supernovaActionSize,
+  supernovaSendColors,
+} from "../features/supernova/supernovaFlat.logic";
 
 const COMPOSER_TOOLBAR_GAP = 8;
 const COMPOSER_TOOLBAR_FADE_WIDTH = 18;
@@ -296,8 +301,18 @@ export function ComposerActionButton(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const { scale, smallIconSize } = useAndroidControlSizing();
-  const circleSize = Math.round((props.size === "large" ? 44 : 30) * scale);
-  const fadeIcon = props.disabled === true && props.variant !== "danger";
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  const flat = themeId === "supernova";
+  const circleSize =
+    flat && props.size !== "large"
+      ? supernovaActionSize(scale)
+      : Math.round((props.size === "large" ? 44 : 30) * scale);
+  // Stop keeps its danger colors.
+  const sendColors =
+    flat && props.variant !== "danger"
+      ? supernovaSendColors(themeAppearance, props.disabled === true)
+      : null;
+  const fadeIcon = props.disabled === true && props.variant !== "danger" && sendColors === null;
   return (
     <Pressable
       accessibilityLabel={props.accessibilityLabel}
@@ -311,14 +326,20 @@ export function ComposerActionButton(props: {
       onTouchStart={props.onTouchStart}
     >
       <View
-        style={{ width: circleSize, height: circleSize }}
+        style={{
+          width: circleSize,
+          height: circleSize,
+          ...(sendColors ? { backgroundColor: sendColors.fill } : {}),
+        }}
         className={cn(
           "items-center justify-center rounded-full",
-          props.variant === "danger"
-            ? "bg-danger"
-            : props.disabled
-              ? "bg-foreground/12"
-              : "bg-primary",
+          sendColors
+            ? undefined
+            : props.variant === "danger"
+              ? "bg-danger"
+              : props.disabled
+                ? "bg-foreground/12"
+                : "bg-primary",
         )}
       >
         {/* Fade the icon as one layer: a translucent tint, or opacity on a Tabler icon (which
@@ -331,13 +352,16 @@ export function ComposerActionButton(props: {
             name={props.icon}
             size={props.size === "large" ? Math.round(20 * scale) : smallIconSize}
             weight="semibold"
-            tintColorClassName={
-              props.variant === "danger"
-                ? "accent-danger-foreground"
-                : props.disabled
-                  ? "accent-foreground"
-                  : "accent-primary-foreground"
-            }
+            {...(sendColors
+              ? { tintColor: sendColors.icon }
+              : {
+                  tintColorClassName:
+                    props.variant === "danger"
+                      ? "accent-danger-foreground"
+                      : props.disabled
+                        ? "accent-foreground"
+                        : "accent-primary-foreground",
+                })}
             type="monochrome"
           />
         </View>

@@ -37,7 +37,7 @@ export function ProviderSubagentBar(props: {
     props.effortLabel === null ? props.modelLabel : `${props.modelLabel}, ${props.effortLabel}`;
 
   return (
-    <ReadOnlyComposerBar>
+    <ReadOnlyComposerBar docked>
       <View
         accessible
         accessibilityLabel={gt`${{ modelDescription }} subagent, ${{ statusLabel }}. It runs on its own and cannot take messages.`}

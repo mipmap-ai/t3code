@@ -137,7 +137,8 @@ import {
 import { ThreadListFilters } from "./ThreadListFilters";
 import { useSupernovaThreadFilter } from "../supernova/useSupernovaThreadFilter";
 import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
-import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import { SupernovaBarRibbon, SupernovaRibbon } from "../supernova/SupernovaRibbon";
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { deriveHomeEmptyState } from "./home-empty-state";
@@ -224,11 +225,11 @@ const ANDROID_LIST_TOP_SPACER_HEIGHT = 16;
 function createListScrollAnchor() {
   let anchor: { readonly key: string; readonly viewOffset: number } | null = null;
   return {
-    record: (state: LegendListState | undefined) => {
+    record: (state: LegendListState | undefined, headerHeight: number) => {
       const row = state?.data[state.start] as { readonly key: string } | undefined;
       if (!state || !row) return;
       // Row positions exclude the list header (the spacer below); the scroll offset includes it.
-      const top = state.positionAtIndex(state.start) + ANDROID_LIST_TOP_SPACER_HEIGHT;
+      const top = state.positionAtIndex(state.start) + headerHeight;
       anchor = { key: row.key, viewOffset: top - state.scroll };
     },
     resolve: (rows: ReadonlyArray<{ readonly key: string }>): ListScrollTarget | undefined => {
@@ -240,8 +241,8 @@ function createListScrollAnchor() {
   };
 }
 
-function HomeTopContentSpacer() {
-  return <View style={{ height: ANDROID_LIST_TOP_SPACER_HEIGHT }} />;
+function HomeTopContentSpacer({ height }: { readonly height: number }) {
+  return <View style={{ height }} />;
 }
 
 function HomeScrollView(props: ComponentProps<typeof ScrollView>) {
@@ -276,8 +277,11 @@ export function HomeScreen(props: HomeScreenProps) {
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
   const [initialScrollOffset] = useState(() => workspace?.getScrollOffset("threads") ?? 0);
   const [scrollAnchor] = useState(createListScrollAnchor);
+  const flat = useSupernovaFlat();
+  const listTopSpacerHeight = flat ? 0 : ANDROID_LIST_TOP_SPACER_HEIGHT;
   const primaryColumn = use(NativePrimaryColumnContext);
   const sidebarSurface = usePaneRole() === "sidebar" && primaryColumn !== null;
+  const sidebarGutter = sidebarSurface && !flat ? 8 : 0;
   const contentBackground = sidebarSurface ? "bg-drawer" : "bg-screen";
   const containerClassName = cn(
     "flex-1",
@@ -384,7 +388,9 @@ export function HomeScreen(props: HomeScreenProps) {
         "threads",
         Math.max(0, event.nativeEvent.contentOffset.y + contentTopInset),
       );
-      if (Platform.OS === "android") scrollAnchor.record(listRef.current?.getState());
+      if (Platform.OS === "android") {
+        scrollAnchor.record(listRef.current?.getState(), listTopSpacerHeight);
+      }
     }
     clearTimeout(activationTimerRef.current);
     activationTimerRef.current = setTimeout(
@@ -996,6 +1002,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
+          {Platform.OS === "android" ? <SupernovaRibbon /> : null}
           <View className="flex-1">
             <View
               className={cn(
@@ -1036,6 +1043,12 @@ export function HomeScreen(props: HomeScreenProps) {
                 ) : null}
               </View>
             </View>
+            {Platform.OS === "ios" ? (
+              <SupernovaBarRibbon
+                barHeight={contentTopInset}
+                surface={sidebarSurface ? "drawer" : "screen"}
+              />
+            ) : null}
             {recentSearchesOverlay}
           </View>
         </ScreenContent>
@@ -1044,7 +1057,8 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const topSpacer = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const topSpacer =
+    Platform.OS === "ios" ? undefined : <HomeTopContentSpacer height={listTopSpacerHeight} />;
 
   const supernovaFilterBar =
     props.threads.length > 0 || supernovaFilter !== "all" || selectedTagKey !== null ? (
@@ -1063,10 +1077,11 @@ export function HomeScreen(props: HomeScreenProps) {
   const listHeader = (
     <>
       {topSpacer}
+      {Platform.OS === "ios" ? <SupernovaRibbon /> : null}
       {Platform.OS === "ios" ? supernovaFilterBar : null}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
-          gutter={sidebarSurface ? 8 : 0}
+          gutter={sidebarGutter}
           environments={props.environments}
           projects={pickableProjectGroups(
             sortHomeProjectScopes({
@@ -1139,13 +1154,13 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
+          <SupernovaRibbon />
           {supernovaFilterBar}
           <View className="flex-1">
             <View
               className="flex-1 items-center justify-center overflow-hidden px-4"
               style={{ paddingBottom: insets.bottom }}
             >
-              <SupernovaPrismBackdrop />
               {listEmpty}
             </View>
             {recentSearchesOverlay}
@@ -1159,12 +1174,12 @@ export function HomeScreen(props: HomeScreenProps) {
   return (
     <View className={containerClassName}>
       <ScreenContent surface="screen">
+        {Platform.OS === "android" ? <SupernovaRibbon /> : null}
         {Platform.OS === "android" ? supernovaFilterBar : null}
         <View
           ref={bindContainer}
           className={cn("flex-1 overflow-hidden", Platform.OS !== "android" && contentBackground)}
         >
-          <SupernovaPrismBackdrop />
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
@@ -1235,10 +1250,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 {...scrollGateHandlers}
                 scrollEventThrottle={16}
                 contentContainerStyle={{
-                  paddingLeft:
-                    (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
-                  paddingRight:
-                    (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
+                  paddingLeft: (contentSideInsets?.left ?? 0) + sidebarGutter + androidListGutter,
+                  paddingRight: (contentSideInsets?.right ?? 0) + sidebarGutter + androidListGutter,
                   paddingBottom: listPaddingBottom,
                 }}
               />

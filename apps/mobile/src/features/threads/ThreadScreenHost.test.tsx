@@ -16,6 +16,9 @@ vi.mock("react-native", () => ({
 vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("../supernova/SupernovaThreadRibbon", () => ({
+  SupernovaThreadRibbon: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
     screen.renders += 1;

@@ -1,7 +1,11 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { Platform, View, type LayoutChangeEvent } from "react-native";
 
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/adaptive-workspace-context";
+import { useSupernovaFlat } from "../../features/supernova/useSupernovaFlat";
+import { cn } from "../../lib/cn";
+import { BottomSheetContext } from "./BottomSheetContext";
+import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 
 const SURFACE_CLASS_NAMES = {
   sheet: "bg-sheet-solid",
@@ -29,6 +33,8 @@ export function ScreenContent({
   readonly onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const inSheet = use(BottomSheetContext) || use(RoutedFormSheetContext) || fitToContents;
+  const flat = useSupernovaFlat() && !inSheet;
   if (Platform.OS !== "android") {
     return onLayout ? (
       <View className="flex-1" onLayout={onLayout}>
@@ -42,14 +48,14 @@ export function ScreenContent({
   return (
     <View className={fitToContents ? "shrink bg-header" : "flex-1 bg-header"}>
       <View
-        className={`overflow-hidden rounded-t-[28px] ${SURFACE_CLASS_NAMES[surface]}`}
+        className={cn("overflow-hidden", !flat && "rounded-t-[28px]", SURFACE_CLASS_NAMES[surface])}
         collapsable={false}
         onLayout={onLayout}
         style={{
           flexShrink: 1,
           flexGrow: fitToContents ? 0 : 1,
           flexBasis: fitToContents ? "auto" : 0,
-          marginHorizontal: (insetHorizontal ?? layout.usesSplitView) ? 4 : 0,
+          marginHorizontal: !flat && (insetHorizontal ?? layout.usesSplitView) ? 4 : 0,
         }}
       >
         {children}

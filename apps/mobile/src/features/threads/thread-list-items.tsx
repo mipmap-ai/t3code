@@ -162,7 +162,10 @@ import {
 } from "./ThreadHostPressureIcon";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { SUPERNOVA_GUTTER, flatThreadRowAppearance } from "../supernova/supernovaFlat.logic";
+import { SupernovaFavoritesBand, SupernovaSectionBand } from "../supernova/SupernovaSectionBand";
 import { SUPERNOVA_STATUS_BANDS } from "../supernova/supernovaWorkspace.logic";
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { ThreadTagPills } from "../supernova/ThreadTagPills";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
@@ -471,6 +474,10 @@ function ThreadListSection(props: {
   );
 }
 
+const FLAT_ROW_CONTENT_CLASS_NAME = "px-4 py-2.5";
+// Titles in a folder start past its 20dp icon.
+const FLAT_FOLDER_ROW_CLASS_NAME = "pl-11 pr-4";
+
 const ThreadListSectionDivider = memo(function ThreadListSectionDivider(props: {
   readonly label: string;
   readonly pane?: "screen" | "sidebar";
@@ -493,7 +500,10 @@ const ACTIVE_HEADER_COPY = {
 } as const;
 
 export function ThreadListFavoritesHeader({ count }: { readonly count: number }) {
-  const { themeAppearance } = useAppearancePreferences();
+  const { themeId, themeAppearance } = useAppearancePreferences();
+  if (themeId === "supernova") {
+    return <SupernovaFavoritesBand label={<T>Favorites</T>} count={count} />;
+  }
   const band = SUPERNOVA_STATUS_BANDS[themeAppearance].working;
   return (
     <View className="bg-screen px-2 pt-2">
@@ -521,15 +531,26 @@ export const ThreadListActiveHeader = memo(function ThreadListActiveHeader(props
   readonly pane?: "screen" | "sidebar";
 }) {
   const m = useMessages();
-  const { themeId, themeAppearance } = useAppearancePreferences();
+  const flat = useSupernovaFlat();
   const sidebarPane = props.pane === "sidebar";
-  const supernovaBand =
-    themeId === "supernova" ? SUPERNOVA_STATUS_BANDS[themeAppearance].active : null;
+  if (flat) {
+    return (
+      <SupernovaSectionBand
+        kind="active"
+        label={m(ACTIVE_HEADER_COPY.label)}
+        count={props.count}
+        accessibilityLabel={m(ACTIVE_HEADER_COPY.count({ count: props.count }))}
+        accessibilityHint={m(
+          props.expanded ? ACTIVE_HEADER_COPY.collapse : ACTIVE_HEADER_COPY.expand,
+        )}
+        disabled={props.disabled}
+        expanded={props.expanded}
+        onToggle={props.onToggle}
+      />
+    );
+  }
   return (
-    <View
-      className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
-      style={supernovaBand ? { paddingHorizontal: sidebarPane ? 6 : 12, paddingTop: 8 } : undefined}
-    >
+    <View>
       <Pressable
         accessibilityHint={m(
           props.expanded ? ACTIVE_HEADER_COPY.collapse : ACTIVE_HEADER_COPY.expand,
@@ -546,28 +567,10 @@ export const ThreadListActiveHeader = memo(function ThreadListActiveHeader(props
         )}
         disabled={props.disabled}
         onPress={props.onToggle}
-        style={({ pressed }) => ({
-          opacity: pressed ? (supernovaBand ? 0.85 : 0.6) : 1,
-          ...(supernovaBand
-            ? {
-                backgroundColor: supernovaBand.wash,
-                borderTopWidth: 1,
-                borderRightWidth: 1,
-                borderLeftWidth: 2,
-                borderTopColor: supernovaBand.border,
-                borderRightColor: supernovaBand.border,
-                borderLeftColor: supernovaBand.accent,
-                borderRadius: 12,
-                paddingHorizontal: 12,
-              }
-            : {}),
-        })}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         <View className="h-4 w-4 shrink-0 items-center justify-center">
-          <View
-            className="h-2.5 w-2.5 rounded-full bg-adaptive-emerald-600-400"
-            style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
-          />
+          <View className="h-2.5 w-2.5 rounded-full bg-adaptive-emerald-600-400" />
         </View>
         <Text
           className={cn(
@@ -578,14 +581,8 @@ export const ThreadListActiveHeader = memo(function ThreadListActiveHeader(props
         >
           {m(ACTIVE_HEADER_COPY.label)}
         </Text>
-        <View
-          className="shrink-0 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5"
-          style={supernovaBand ? { backgroundColor: supernovaBand.badgeBg } : undefined}
-        >
-          <Text
-            className="text-xs font-t3-bold tabular-nums text-adaptive-emerald-700-300"
-            style={supernovaBand ? { color: supernovaBand.badgeText } : undefined}
-          >
+        <View className="shrink-0 rounded-full bg-adaptive-emerald-500-a12-a16 px-2.5 py-0.5">
+          <Text className="text-xs font-t3-bold tabular-nums text-adaptive-emerald-700-300">
             {props.count}
           </Text>
         </View>
@@ -675,24 +672,29 @@ function ThreadListShelfHeader(
   props: ThreadListShelfHeaderProps & { readonly kind: keyof typeof SHELF_COPY },
 ) {
   const m = useMessages();
-  const { themeId, themeAppearance } = useAppearancePreferences();
+  const flat = useSupernovaFlat();
   const copy = SHELF_COPY[props.kind];
   const sidebarPane = props.pane === "sidebar";
   const isActiveBots = props.kind === "activeBots";
   const isWorking = props.kind === "working";
   const isSnoozed = props.kind === "snoozed";
   const isSettled = props.kind === "settled";
-  const supernovaBand =
-    themeId === "supernova"
-      ? SUPERNOVA_STATUS_BANDS[themeAppearance][props.kind === "activeBots" ? "active" : props.kind]
-      : null;
+  if (flat) {
+    return (
+      <SupernovaSectionBand
+        kind={props.kind}
+        label={m(copy.label)}
+        count={props.count}
+        accessibilityLabel={m(copy.count({ count: props.count }))}
+        accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
+        disabled={props.disabled}
+        expanded={props.expanded}
+        onToggle={props.onToggle}
+      />
+    );
+  }
   return (
-    <View
-      className={supernovaBand ? (sidebarPane ? "bg-drawer" : "bg-screen") : undefined}
-      style={
-        supernovaBand ? { paddingHorizontal: sidebarPane ? 6 : 12, paddingTop: 10 } : undefined
-      }
-    >
+    <View>
       <Pressable
         accessibilityHint={m(props.expanded ? copy.collapse : copy.expand)}
         accessibilityLabel={m(copy.count({ count: props.count }))}
@@ -707,29 +709,11 @@ function ThreadListShelfHeader(
         )}
         disabled={props.disabled}
         onPress={props.onToggle}
-        style={({ pressed }) => ({
-          opacity: pressed ? (supernovaBand ? 0.85 : 0.6) : 1,
-          ...(supernovaBand
-            ? {
-                backgroundColor: supernovaBand.wash,
-                borderTopWidth: 1,
-                borderRightWidth: 1,
-                borderLeftWidth: 2,
-                borderTopColor: supernovaBand.border,
-                borderRightColor: supernovaBand.border,
-                borderLeftColor: supernovaBand.accent,
-                borderRadius: 12,
-                paddingHorizontal: 12,
-              }
-            : {}),
-        })}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
       >
         {isWorking ? (
           <View className="h-4 w-4 shrink-0 items-center justify-center rounded-full bg-adaptive-sky-500-a25-400-a25">
-            <View
-              className="h-2.5 w-2.5 rounded-full bg-adaptive-sky-600-400"
-              style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
-            />
+            <View className="h-2.5 w-2.5 rounded-full bg-adaptive-sky-600-400" />
           </View>
         ) : (
           <View className="h-4 w-4 shrink-0 items-center justify-center">
@@ -742,7 +726,6 @@ function ThreadListShelfHeader(
                     ? "bg-warning-foreground"
                     : "bg-danger-foreground",
               )}
-              style={supernovaBand ? { backgroundColor: supernovaBand.accent } : undefined}
             />
           </View>
         )}
@@ -760,7 +743,6 @@ function ThreadListShelfHeader(
             "shrink-0 rounded-full px-2.5 py-0.5",
             isWorking ? "bg-adaptive-sky-500-a12-a16" : isSettled ? "bg-danger" : "bg-subtle",
           )}
-          style={supernovaBand ? { backgroundColor: supernovaBand.badgeBg } : undefined}
         >
           <Text
             className={cn(
@@ -773,7 +755,6 @@ function ThreadListShelfHeader(
                     ? "text-drawer-foreground-muted"
                     : "text-foreground-muted",
             )}
-            style={supernovaBand ? { color: supernovaBand.badgeText } : undefined}
           >
             {props.count}
           </Text>
@@ -838,6 +819,7 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
   const gt = useGT();
+  const flat = useSupernovaFlat();
   const { scope, targetProject, onNewThreadInProject } = props;
   const project = scope.representative;
   const sidebarPane = props.pane === "sidebar";
@@ -854,7 +836,13 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
   return (
-    <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
+    <View
+      className={cn(
+        "mt-2 flex-row items-center",
+        sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3",
+        flat && "pl-4 pr-2",
+      )}
+    >
       <Pressable
         accessibilityLabel={folderLabel}
         accessibilityRole="button"
@@ -939,15 +927,21 @@ function ThreadGroupRail(props: {
     useControlTheme().colorScheme === "dark"
       ? { idle: 0.2, active: 0.4 }
       : THREAD_LIST_GROUP_RAIL_LIGHT_OPACITY;
+  const flat = useSupernovaFlat();
+  const left = flat
+    ? SUPERNOVA_GUTTER
+    : props.sidebarPane
+      ? THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal
+      : undefined;
   return (
     <View
       pointerEvents="none"
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
-      className={props.sidebarPane ? undefined : THREAD_LIST_GROUP_INSETS.railClassName}
+      className={left === undefined ? THREAD_LIST_GROUP_INSETS.railClassName : undefined}
       style={{
         position: "absolute",
-        ...(props.sidebarPane ? { left: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal } : {}),
+        ...(left === undefined ? {} : { left }),
         marginLeft: 6,
         top: 0,
         bottom: 0,
@@ -999,6 +993,7 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const gt = useGT();
   const m = useMessages();
   const { heading } = props;
+  const flat = useSupernovaFlat();
   const navigation = useNavigation();
   const { projectIconSize } = useThreadRowMetrics();
   const sidebarPane = props.pane === "sidebar";
@@ -1049,12 +1044,18 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     <View
       className={cn(
         "mt-1 flex-row items-center pr-1",
-        !sidebarPane && THREAD_LIST_GROUP_INSETS.headingClassName,
+        !sidebarPane && !flat && THREAD_LIST_GROUP_INSETS.headingClassName,
       )}
-      style={{
-        marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft,
-        ...(sidebarPane ? { paddingLeft: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal } : {}),
-      }}
+      style={
+        flat
+          ? { paddingLeft: SUPERNOVA_GUTTER }
+          : {
+              marginLeft: THREAD_LIST_GROUP_INSETS.marginLeft,
+              ...(sidebarPane
+                ? { paddingLeft: THREAD_LIST_SIDEBAR_ROW_STYLE.paddingHorizontal }
+                : {}),
+            }
+      }
     >
       {heading.group.icon && heading.group.icon.kind !== "emoji" ? (
         <ThreadGroupTint
@@ -1159,6 +1160,7 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
   readonly onPress: (folderKey: string) => void;
 }) {
   const gt = useGT();
+  const flat = useSupernovaFlat();
   const sidebarPane = props.pane === "sidebar";
   const count = props.hiddenCount;
   const label =
@@ -1173,6 +1175,7 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
       className={cn(
         "min-h-9 flex-row items-center gap-2",
         sidebarPane ? "pl-[38px] pr-3" : "pl-[45px] pr-5",
+        flat && FLAT_FOLDER_ROW_CLASS_NAME,
       )}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
@@ -1243,6 +1246,7 @@ export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: 
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const flat = useSupernovaFlat();
   const sidebarPane = props.pane === "sidebar";
   const nextPageCount = Math.min(props.hiddenCount, THREAD_LIST_SETTLED_PAGE_COUNT);
   const label =
@@ -1267,7 +1271,11 @@ export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: 
       }
       disabled={props.state === "loading"}
       onPress={props.onPress}
-      className={cn("min-h-9 flex-row items-center gap-2.5", sidebarPane ? "px-3" : "px-5")}
+      className={cn(
+        "min-h-9 flex-row items-center gap-2.5",
+        sidebarPane ? "px-3" : "px-5",
+        flat && "px-4",
+      )}
       style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
       <SymbolView
@@ -1335,7 +1343,11 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
   const theme = useUniwindTheme();
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected ?? false;
-  const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
+  const flat = useSupernovaFlat();
+  const rowAppearance = {
+    ...getThreadListRowAppearance(theme, sidebarPane, selected),
+    ...(flat && flatThreadRowAppearance(theme, { sidebarPane, selected, separator: true })),
+  };
   const gt = useGT();
   const m = useMessages();
   const isDraft = pendingTask.kind === "draft";
@@ -1521,8 +1533,14 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
                 rowContent
               ) : (
                 <View>
-                  <View className={THREAD_LIST_ROW_CONTENT_CLASS_NAME}>{rowContent}</View>
-                  {THREAD_LIST_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
+                  <View
+                    className={
+                      flat ? FLAT_ROW_CONTENT_CLASS_NAME : THREAD_LIST_ROW_CONTENT_CLASS_NAME
+                    }
+                  >
+                    {rowContent}
+                  </View>
+                  {THREAD_LIST_ROW_DIVIDERS && !flat && props.showTrailingDivider !== false ? (
                     <View className="ml-5 h-px bg-border-subtle" />
                   ) : null}
                 </View>
@@ -1680,7 +1698,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
-  const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
+  const flat = useSupernovaFlat();
+  const rowAppearance = {
+    ...getThreadListRowAppearance(theme, sidebarPane, selected),
+    ...(flat &&
+      flatThreadRowAppearance(theme, {
+        sidebarPane,
+        selected,
+        separator: !grouped || props.groupEnd === true,
+      })),
+  };
 
   const swipeContainerStyle =
     grouped && rowAppearance.swipeContainerStyle
@@ -2758,8 +2785,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           selectableCardContent
         ) : (
           <View>
-            <View className={THREAD_LIST_ROW_CONTENT_CLASS_NAME}>{selectableCardContent}</View>
+            <View
+              className={flat ? FLAT_ROW_CONTENT_CLASS_NAME : THREAD_LIST_ROW_CONTENT_CLASS_NAME}
+            >
+              {selectableCardContent}
+            </View>
             {THREAD_LIST_ROW_DIVIDERS &&
+            !flat &&
             props.showTrailingDivider !== false &&
             (!grouped || props.groupEnd) ? (
               <View className="ml-5 h-px bg-border-subtle" />
@@ -2801,11 +2833,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             inFolder
               ? cn(
                   "min-h-[38px] py-1.5",
-                  sidebarPane
-                    ? THREAD_LIST_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
-                    : THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME,
+                  flat
+                    ? FLAT_FOLDER_ROW_CLASS_NAME
+                    : sidebarPane
+                      ? THREAD_LIST_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
+                      : THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME,
                 )
-              : cn("min-h-[44px] py-2", THREAD_LIST_ROW_CONTENT_CLASS_NAME, sidebarPane && "px-3"),
+              : cn(
+                  "min-h-[44px] py-2",
+                  THREAD_LIST_ROW_CONTENT_CLASS_NAME,
+                  sidebarPane && "px-3",
+                  flat && "px-4",
+                ),
           )}
         >
           {selectionMode && !inFolder && props.project ? (

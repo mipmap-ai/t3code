@@ -4485,6 +4485,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         ? [
                             <li
                               key="favorites"
+                              data-testid="sidebar-favorites-header"
                               className="mt-2 flex items-center gap-2 rounded-t-lg border-l-2 border-warning bg-warning/10 px-2 py-1.5 text-xs font-semibold"
                             >
                               <StarIcon

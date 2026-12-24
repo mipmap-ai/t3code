@@ -1,3 +1,5 @@
+import { SupernovaDock, type SupernovaDockBleed } from "../supernova/SupernovaDock";
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   beginIssueCommentPost,
@@ -58,6 +60,8 @@ export function IssueCommentComposer(props: {
   readonly contentMaxWidth?: number;
   /** Resolves true once the comment is posted, which clears the draft. */
   readonly onSubmit: (body: string, audience?: IssueCommentAudience) => Promise<boolean>;
+  /** How far the page's edges are from the composer's host. */
+  readonly dockBleed: SupernovaDockBleed;
   readonly onHeightChange: (height: number) => void;
   readonly onFocusChange: (focused: boolean) => void;
 }) {
@@ -72,6 +76,8 @@ export function IssueCommentComposer(props: {
   const bodyText = useComposerTextRole();
   const textStyle = useComposerTextStyle(bodyText);
   const chrome = useComposerChrome();
+  const flat = useSupernovaFlat();
+  const tone = props.audiences && audience === "internal" ? "warning" : undefined;
   const [focused, setFocused] = useState(false);
   // Animate only while typing, as the thread composer does; a restored draft lands in place.
   const compactEditor = useCompactComposerEditor(
@@ -252,12 +258,13 @@ export function IssueCommentComposer(props: {
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange(event.nativeEvent.layout.height)}
-      className={Platform.OS === "android" ? "bg-screen px-[12px]" : "px-[12px]"}
+      className={Platform.OS === "android" && !flat ? "bg-screen px-[12px]" : "px-[12px]"}
       style={{ paddingTop: 6, paddingBottom: props.bottomInset + COMPOSER_BOTTOM_GUTTER }}
     >
+      {flat ? <SupernovaDock bleed={props.dockBleed} tone={tone} /> : null}
       <View
         className={
-          Platform.OS === "android"
+          Platform.OS === "android" || flat
             ? "hidden"
             : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
         }
@@ -270,8 +277,9 @@ export function IssueCommentComposer(props: {
           </View>
         ) : null}
         <ComposerSurface
+          docked
           animateLayout={false}
-          tone={props.audiences && audience === "internal" ? "warning" : undefined}
+          tone={tone}
           style={{
             borderRadius: chrome.borderRadius,
             borderCurve: "circular",

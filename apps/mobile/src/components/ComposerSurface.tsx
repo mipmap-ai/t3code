@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { I18nManager, Platform, type ViewStyle } from "react-native";
+import { I18nManager, Platform, View, type ViewStyle } from "react-native";
 import Animated, {
   FadeIn,
   type LayoutAnimationFunction,
@@ -29,7 +29,6 @@ import type { ScaledTextRole } from "../features/settings/appearance/useScaledTe
 import { MOBILE_TYPOGRAPHY } from "../lib/typography";
 import { useUniwindTheme } from "../lib/useUniwindTheme";
 import { GlassSurface } from "./ui/GlassSurface";
-import { SupernovaPrismBorder } from "../features/supernova/SupernovaPrismArt";
 
 const COLLAPSED_EDITOR_DEFAULT_INSET = 6;
 // iOS puts line-height slack above glyphs. DM Sans's lowercase midline is
@@ -193,22 +192,31 @@ const INLINE_EDITOR_HEIGHT = 36;
 
 const AnimatedGlassSurface = Animated.createAnimatedComponent(GlassSurface);
 
+/** Lines a docked composer's leading control glyph up with the flat rows' text. */
+const DOCKED_LEADING_PULL = -8;
+
+/**
+ * The card behind a composer or a control floating near one. `docked` is for a composer pinned to
+ * the bottom of its page: Supernova draws those straight onto the page's `SupernovaDock`.
+ */
 export function ComposerSurface(props: {
   readonly children: ReactNode;
   readonly style: ViewStyle;
   readonly animateLayout?: boolean;
   readonly tone?: "warning";
+  readonly docked?: boolean;
 }) {
   const colors = useUniwindTheme();
   const { themeId, themeAppearance } = useAppearancePreferences();
   const isSupernova = themeId === "supernova";
+  const docked = isSupernova && props.docked === true;
   const composerSurfaceColor = isSupernova
     ? themeAppearance === "dark"
       ? "#151E34"
       : "#FCFDFF"
     : colors["--color-composer-surface"];
   const targetBorderRadius =
-    typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
+    !docked && typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
   const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
   const animatedBorderRadius = useDerivedValue(() =>
     shouldAnimate
@@ -229,41 +237,52 @@ export function ComposerSurface(props: {
   return (
     <Animated.View
       className={
-        Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
+        Platform.OS === "android" || isSupernova
+          ? undefined
+          : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
       }
       layout={layoutTransition}
       style={[
         animatedShapeStyle,
         {
           overflow: "hidden",
+          marginLeft: docked ? DOCKED_LEADING_PULL : 0,
         },
       ]}
     >
-      <AnimatedGlassSurface
-        chrome="none"
-        fallbackColor={composerSurfaceColor}
-        fallbackClassName={isSupernova ? undefined : "border border-composer-border"}
-        glassEffectStyle={isSupernova ? "none" : "regular"}
-        pointerEvents="none"
-        tintColor={isSupernova ? composerSurfaceColor : "transparent"}
-        layout={layoutTransition}
-        style={[
-          { position: "absolute", inset: 0 },
-          isSupernova ? { backgroundColor: composerSurfaceColor } : undefined,
-          animatedShapeStyle,
-        ]}
-      >
-        {null}
-      </AnimatedGlassSurface>
+      {docked ? null : (
+        <AnimatedGlassSurface
+          chrome="none"
+          fallbackColor={composerSurfaceColor}
+          fallbackClassName={isSupernova ? undefined : "border border-composer-border"}
+          glassEffectStyle={isSupernova ? "none" : "regular"}
+          pointerEvents="none"
+          tintColor={isSupernova ? composerSurfaceColor : "transparent"}
+          layout={layoutTransition}
+          style={[
+            { position: "absolute", inset: 0 },
+            isSupernova ? { backgroundColor: composerSurfaceColor } : undefined,
+            animatedShapeStyle,
+          ]}
+        >
+          {null}
+        </AnimatedGlassSurface>
+      )}
       <Animated.View
         collapsable={false}
-        className={props.tone === "warning" ? "bg-warning" : undefined}
+        className={props.tone === "warning" && !docked ? "bg-warning" : undefined}
         layout={layoutTransition}
         style={[props.style, animatedShapeStyle]}
       >
         {props.children}
       </Animated.View>
-      <SupernovaPrismBorder radius={targetBorderRadius || 26} />
+      {isSupernova && !docked ? (
+        <View
+          pointerEvents="none"
+          className="absolute inset-0 border border-border"
+          style={{ borderRadius: targetBorderRadius }}
+        />
+      ) : null}
     </Animated.View>
   );
 }

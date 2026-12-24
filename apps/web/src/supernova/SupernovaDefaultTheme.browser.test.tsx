@@ -62,6 +62,21 @@ function installUltraDesktopEnvironment(): Disposable & {
   };
 }
 
+function expectRibbonAndPrism(wrapper: HTMLElement) {
+  const tokens = getComputedStyle(wrapper);
+  const ribbon = tokens.getPropertyValue("--sn-ribbon");
+  const prism = tokens.getPropertyValue("--sn-low");
+  expect(ribbon).toMatch(/^url\("data:image\/svg\+xml,/);
+  expect(prism).toMatch(/^url\("?data:image\/webp;base64,/);
+
+  const top = getComputedStyle(wrapper, "::before");
+  expect(top.display).toBe("block");
+  expect(top.backgroundImage).toBe(ribbon);
+  const bottom = getComputedStyle(wrapper, "::after");
+  expect(bottom.display).toBe("block");
+  expect(bottom.backgroundImage.replaceAll('"', "")).toBe(prism.replaceAll('"', ""));
+}
+
 describe("Supernova default theme on fresh Ultra desktop profiles", () => {
   it("applies Supernova · Parallax with Prism backdrop in preferred dark and light, and clears on stock reset", async () => {
     await page.viewport(800, 420);
@@ -80,7 +95,9 @@ describe("Supernova default theme on fresh Ultra desktop profiles", () => {
           data-slot="sidebar-inset"
           className="flex flex-1 flex-col items-center justify-center gap-4 rounded-xl border border-border bg-card/70 p-6"
         >
-          <div className="text-base font-medium text-foreground">{card.label}</div>
+          <header data-chat-header="" className="text-base font-medium text-foreground">
+            {card.label}
+          </header>
           <ThemePreviewCircles
             themeId={card.id}
             label={card.label}
@@ -102,10 +119,9 @@ describe("Supernova default theme on fresh Ultra desktop profiles", () => {
     expect(document.documentElement.dataset.themeId).toBe("supernova");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     const darkCss = readAppliedThemeCss();
-    expect(darkCss).toContain("--sn-up");
     expect(darkCss).toContain("data:image/webp;base64,");
     expect(getComputedStyle(wrapper).backgroundColor).toBe("rgb(7, 10, 20)");
-    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/webp");
+    expectRibbonAndPrism(wrapper);
     if (evidenceDir) {
       await page.screenshot({ path: `${evidenceDir}/supernova-ultra-dark.png` });
     }
@@ -114,7 +130,7 @@ describe("Supernova default theme on fresh Ultra desktop profiles", () => {
     expect(document.documentElement.dataset.themeId).toBe("supernova");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(getComputedStyle(wrapper).backgroundColor).toBe("rgb(245, 247, 253)");
-    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/webp");
+    expectRibbonAndPrism(wrapper);
     if (evidenceDir) {
       await page.screenshot({ path: `${evidenceDir}/supernova-ultra-light.png` });
     }
