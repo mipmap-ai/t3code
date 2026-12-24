@@ -41,6 +41,7 @@ import {
   type ModelRoutingValidateResult,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -89,7 +90,13 @@ import {
   type EvalTarget,
   type OfferedModel,
 } from "./evalRunner.ts";
-import { makeRouteHealthStore, type RouteHealthStore } from "./health.ts";
+import {
+  ROUTE_HEALTH_FILE_NAME,
+  encodeHolds,
+  loadHolds,
+  makeRouteHealthStore,
+  type RouteHealthStore,
+} from "./health.ts";
 import { harnessProfileVersionFor, lookupHarnessProfile } from "./harnessProfiles.ts";
 import * as LedgerLayer from "./ledgerService.ts";
 import { ModelRoutingLedgerService } from "./ledgerService.ts";
@@ -440,6 +447,26 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
+  const healthFilePath = path.join(ledger.rootDir, ROUTE_HEALTH_FILE_NAME);
+  health.restore(yield* provideFs(loadHolds(healthFilePath)));
+  let savedHolds = encodeHolds(health.holds(yield* Clock.currentTimeMillis));
+  const healthWrites = yield* Semaphore.make(1);
+  /** Reads the store only once it holds the permit, so the last save always has the latest state. */
+  const saveHolds = healthWrites.withPermits(1)(
+    Effect.gen(function* () {
+      const holds = encodeHolds(health.holds(yield* Clock.currentTimeMillis));
+      if (holds === savedHolds) return;
+      yield* provideFs(writeFileStringAtomically({ filePath: healthFilePath, contents: holds }));
+      savedHolds = holds;
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Route holds could not be saved; a restart would forget them.", {
+          cause,
+        }),
+      ),
+    ),
+  );
+
   const context = Effect.gen(function* () {
     const snapshot = yield* ledger.getActiveSnapshot;
     const catalog = catalogFor(snapshot, yield* source.modelManifest);
@@ -493,6 +520,7 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const { report, driverKind, ...route } = input;
     const stored = health.report({ ...route, driverKind }, report, now);
+    yield* saveHolds;
     return {
       key: stored.key,
       canonicalModel: stored.canonicalModel,
@@ -1376,16 +1404,18 @@ const make = Effect.gen(function* () {
     return { ok: true as const };
   });
 
-  const clearRouteTrip = (input: ModelRoutingClearTripRequest) =>
-    Effect.sync(() => {
-      const cleared = health.clearTrip({
-        environmentId: input.environmentId,
-        providerInstanceId: input.providerInstanceId,
-        canonicalModel: input.canonicalModel,
-        accountPoolId: input.accountPoolId,
-      });
-      return { cleared };
+  const clearRouteTrip = Effect.fn("ModelRoutingService.clearRouteTrip")(function* (
+    input: ModelRoutingClearTripRequest,
+  ) {
+    const cleared = health.clearTrip({
+      environmentId: input.environmentId,
+      providerInstanceId: input.providerInstanceId,
+      canonicalModel: input.canonicalModel,
+      accountPoolId: input.accountPoolId,
     });
+    yield* saveHolds;
+    return { cleared };
+  });
 
   const syncNow = ledger.sync.pipe(Effect.andThen(getSettings));
 

@@ -9,6 +9,7 @@ import {
   type ModelRoutingEffectiveHealth,
   type ModelRoutingEvalDefinition,
   type ModelRoutingEvalsFile,
+  type ModelRoutingHealthReport,
   type ModelRoutingLedgerStatus,
   type ModelRoutingPolicySnapshot,
   type ModelRoutingRecord,
@@ -27,6 +28,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Struct from "effect/Struct";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   BUILTIN_CANONICAL_CATALOG_ENTRIES,
@@ -1569,6 +1571,114 @@ describe("service", () => {
         clearNoTrip: { cleared: false },
       });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps trips and exhaustion through a restart until they end or are cleared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const { ledger, source } = makeLayer(dir, []);
+      const executor = Layer.succeed(ModelRoutingEvalExecutor, {
+        run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
+      });
+      /** Each call builds the service anew over the same folder, as a server restart does. */
+      const restarted = <A, E>(use: (routing: ModelRoutingServiceShape) => Effect.Effect<A, E>) =>
+        ModelRoutingService.pipe(
+          Effect.flatMap(use),
+          Effect.provide(
+            layerModelRoutingService.pipe(
+              Layer.provide(Layer.mergeAll(ledger, source, executor, NodeServices.layer)),
+            ),
+          ),
+        );
+      const route = (accountPoolId: string) => ({
+        environmentId: "env-1",
+        providerInstanceId: "claude",
+        driverKind: "claudeAgent",
+        model: "claude-opus-5-5",
+        accountPoolId,
+      });
+      const window = (remainingPercent: number, resetsAt: string | null = null) => ({
+        remainingPercent,
+        resetsAt,
+      });
+      const pools = ["tripped", "exhausted", "no-reset", "measured", "expired"];
+      const tiers = restarted((routing) =>
+        Effect.gen(function* () {
+          const seen: Record<string, string> = {};
+          for (const pool of pools) {
+            const admitted = yield* routing.admit({
+              grant: { kind: "production" },
+              route: { ...ROUTE, accountPoolId: pool },
+              options: {},
+              requestedAccess: "read_only",
+              requiresEvals: [],
+            });
+            const health = admitted.admitted
+              ? undefined
+              : admitted.reasons.find((reason) => reason.startsWith("Route health"));
+            seen[pool] = health ?? "usable";
+          }
+          return seen;
+        }),
+      );
+
+      yield* TestClock.setTime(T0);
+      yield* restarted((routing) =>
+        Effect.gen(function* () {
+          const report = (pool: string, health: ModelRoutingHealthReport) =>
+            routing.reportRouteHealth({ ...route(pool), report: health });
+          yield* report("tripped", {
+            state: "tripped",
+            errorClass: "auth_failed",
+            until: iso(T0 + 7_200_000),
+            reason: "401 with key sk-ant-secret",
+          });
+          yield* report("exhausted", {
+            state: "measured",
+            window5h: window(1, iso(T0 + 3_600_000)),
+            windowWeekly: window(80),
+          });
+          yield* report("no-reset", {
+            state: "measured",
+            window5h: window(1),
+            windowWeekly: window(80),
+          });
+          yield* report("measured", {
+            state: "measured",
+            window5h: window(60),
+            windowWeekly: window(80),
+          });
+          yield* report("expired", {
+            state: "tripped",
+            errorClass: "rate_limited",
+            until: iso(T0 + 60_000),
+            reason: "429",
+          });
+        }),
+      );
+
+      yield* TestClock.setTime(T0 + 120_000);
+      expect(yield* tiers).toEqual({
+        tripped: "Route health is tripped: auth_failed, reported before the server restarted.",
+        exhausted: "Route health is exhausted.",
+        "no-reset": "usable",
+        measured: "usable",
+        expired: "usable",
+      });
+      const saved = yield* fs.readFileString(path.join(dir, "route-health.json"));
+      expect(saved).not.toContain("sk-ant-secret");
+
+      yield* TestClock.setTime(T0 + 3_600_001);
+      yield* restarted((routing) =>
+        routing.clearRouteTrip({ ...route("tripped"), canonicalModel: "claude-opus-5-5" }),
+      );
+      expect(yield* tiers).toEqual(Object.fromEntries(pools.map((pool) => [pool, "usable"])));
+
+      yield* fs.writeFileString(path.join(dir, "route-health.json"), "{ not json");
+      expect((yield* tiers).tripped).toBe("usable");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
   );
 
   it.effect("evaluates a model the fetched manifest offers before this build bundles it", () =>

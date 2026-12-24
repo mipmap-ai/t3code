@@ -2,13 +2,20 @@ import {
   MODEL_ROUTING_DEGRADED_BELOW_PERCENT,
   MODEL_ROUTING_EXHAUSTED_BELOW_PERCENT,
   MODEL_ROUTING_HEALTH_TTL_MS,
+  ModelRoutingHealthErrorClass,
+  ModelRoutingQuotaWindow,
   type ModelRoutingEffectiveHealth,
   type ModelRoutingHealthReport,
-  type ModelRoutingQuotaWindow,
   type ModelRoutingRouteId,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { CanonicalCatalog } from "./canonicalCatalog.ts";
+
+export const ROUTE_HEALTH_FILE_NAME = "route-health.json";
 
 export type StoredHealth =
   | {
@@ -154,6 +161,40 @@ export function headroomRank(health: ModelRoutingEffectiveHealth): number {
   }
 }
 
+/** What a restart must not forget. A trip's `reason` is an agent's own words, so it is never written down. */
+const SavedHolds = Schema.Array(
+  Schema.Struct({
+    key: Schema.String,
+    health: Schema.Union([
+      Schema.Struct({
+        state: Schema.Literal("tripped"),
+        errorClass: ModelRoutingHealthErrorClass,
+        until: Schema.NullOr(Schema.String),
+        uncatalogedRawModelId: Schema.optionalKey(Schema.String),
+        reportedAt: Schema.Finite,
+      }),
+      Schema.Struct({
+        state: Schema.Literal("measured"),
+        window5h: ModelRoutingQuotaWindow,
+        windowWeekly: ModelRoutingQuotaWindow,
+        measuredAt: Schema.Finite,
+        ttlMs: Schema.Finite,
+      }),
+    ]),
+  }),
+);
+export type SavedHolds = typeof SavedHolds.Type;
+
+const decodeHolds = Schema.decodeUnknownOption(Schema.fromJsonString(SavedHolds));
+export const encodeHolds = Schema.encodeSync(Schema.fromJsonString(SavedHolds));
+
+/** A missing or invalid file holds nothing: an unknown route is usable. */
+export const loadHolds = Effect.fn("modelRouting.loadHolds")(function* (filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(filePath).pipe(Effect.option);
+  return Option.getOrElse(Option.flatMap(text, decodeHolds), (): SavedHolds => []);
+});
+
 export interface RouteHealthStore {
   readonly report: (
     route: ModelRoutingRouteId & { readonly driverKind: string },
@@ -163,6 +204,9 @@ export interface RouteHealthStore {
   readonly get: (key: HealthKey) => StoredHealth | undefined;
   readonly effective: (key: HealthKey, now: number) => ModelRoutingEffectiveHealth;
   readonly clearTrip: (key: HealthKey) => boolean;
+  /** Trips and exhaustion in force. Exhaustion with no known reset is left out: nobody could clear it. */
+  readonly holds: (now: number) => SavedHolds;
+  readonly restore: (holds: SavedHolds) => void;
   readonly setCatalog: (catalog: CanonicalCatalog) => void;
 }
 
@@ -217,6 +261,29 @@ export function makeRouteHealthStore(initialCatalog: CanonicalCatalog): RouteHea
         return true;
       }
       return false;
+    },
+    holds: (now) =>
+      [...entries].flatMap(([key, stored]): SavedHolds => {
+        const current = effectiveHealth(stored, now, catalog);
+        if (current.usable || stored.state === "unknown") return [];
+        if (stored.state === "measured") {
+          return current.recoversAt === null ? [] : [{ key, health: stored }];
+        }
+        const { reason: _, ...health } = stored;
+        return [{ key, health }];
+      }),
+    restore: (holds) => {
+      for (const { key, health } of holds) {
+        entries.set(
+          key,
+          health.state === "measured"
+            ? health
+            : {
+                ...health,
+                reason: `${health.errorClass}, reported before the server restarted`,
+              },
+        );
+      }
     },
   };
 }
