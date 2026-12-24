@@ -27,6 +27,7 @@ Files upload to the environment's machine as soon as you attach them, and all up
 
 - **Web and desktop**: Drag, paste, or pick files. Reloading before an upload finishes requires re-attaching.
 - **Mobile**: Pick files, share into T3 Code via the system share sheet, or drag images in Android split screen.
+- **Auto balance** (web and desktop): A draft with attachments stays on its machine while that can start work. Otherwise it moves and uploads them again, except files you attached before a reload, which exist only on that machine.
 
 In the desktop app, when the thread's environment runs on this computer, drag a
 folder onto the composer or choose **Folder…** from the attach button to add its

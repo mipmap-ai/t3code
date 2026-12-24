@@ -1722,7 +1722,6 @@ export default function ChatView(props: ChatViewProps) {
     clientSettingsHydrated &&
     canAutoBalanceDraft &&
     shouldBalanceDraft(startsOnAuto, draftThread?.environmentSelection, draftThread?.branch) &&
-    (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     !draftThread?.worktreePath,
   );
   const referencedThreadContexts = useComposerDraftStore(

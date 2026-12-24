@@ -213,10 +213,13 @@ function composerSendSettingsChanged(
   );
 }
 
-/** Watches for edits and attachment invalidation while a send waits for routing. */
+/**
+ * Watches for edits and attachment invalidation while a send waits for routing. Reading the
+ * result ends the watch unless `keepWatching` is set.
+ */
 export function watchComposerSendEdits(
   draftTarget: ComposerThreadTarget,
-): () => "ready" | "edited" | "attachments-cancelled" {
+): (options?: { readonly keepWatching: boolean }) => "ready" | "edited" | "attachments-cancelled" {
   const targetKey = composerTargetKey(draftTarget);
   const submittedImages = new Set(getPreparingComposerImages(targetKey));
   const cancelGeneration = cancelGenerations.get(targetKey);
@@ -238,9 +241,11 @@ export function watchComposerSendEdits(
       changed = true;
     }
   });
-  return () => {
-    stopWatchingDraft();
-    stopWatchingImages();
+  return (options) => {
+    if (!options?.keepWatching) {
+      stopWatchingDraft();
+      stopWatchingImages();
+    }
     if (cancelGenerations.get(targetKey) !== cancelGeneration) return "attachments-cancelled";
     return changed ? "edited" : "ready";
   };

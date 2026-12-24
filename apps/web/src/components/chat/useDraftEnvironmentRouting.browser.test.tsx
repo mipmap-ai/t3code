@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "../../state/environments";
-import type { ProjectReadFileResult, ServerProvider } from "@t3tools/contracts";
+import type { ProjectReadFileResult, ServerConfig, ServerProvider } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -428,29 +428,25 @@ it("refreshes a stored automatic choice before sending an unsent draft", async (
   );
 });
 
-it.each(["manual", "attachments", "promoted"] as const)(
-  "keeps the machine for %s drafts",
-  async (kind) => {
-    const { a, draftId, input, store } = setup();
-    if (kind === "manual") store.setDraftThreadContext(draftId, { environmentSelection: "manual" });
-    const guardedInput = {
-      ...input,
-      automaticEnvironment: kind !== "manual",
-      composerHasAttachments: kind === "attachments",
-      draftThread:
-        kind === "promoted"
-          ? {
-              ...input.draftThread!,
-              promotedTo: { environmentId: a, threadId: input.draftThread!.threadId },
-            }
-          : input.draftThread,
-    };
-    await using screen = await render(<Harness input={withOfflineMachine(guardedInput, a)} />);
-    await screen.getByRole("button", { name: "Send" }).click();
-    expect(resources.refreshSelection).not.toHaveBeenCalled();
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-  },
-);
+it.each(["manual", "promoted"] as const)("keeps the machine for %s drafts", async (kind) => {
+  const { a, draftId, input, store } = setup();
+  if (kind === "manual") store.setDraftThreadContext(draftId, { environmentSelection: "manual" });
+  const guardedInput = {
+    ...input,
+    automaticEnvironment: kind !== "manual",
+    draftThread:
+      kind === "promoted"
+        ? {
+            ...input.draftThread!,
+            promotedTo: { environmentId: a, threadId: input.draftThread!.threadId },
+          }
+        : input.draftThread,
+  };
+  await using screen = await render(<Harness input={withOfflineMachine(guardedInput, a)} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  expect(resources.refreshSelection).not.toHaveBeenCalled();
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
 
 it("routes to a machine that reads the other attached threads through a link", async () => {
   const { a, b, draftId, input, store } = setup();
@@ -916,6 +912,60 @@ it.each<{
   expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
   // A send that ends here has said why.
   expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+});
+
+it.each([
+  { copy: "its local bytes", bytes: true, ready: true, machine: "machine-b" },
+  { copy: "only its upload", bytes: false, ready: false, machine: "machine-a" },
+])("sends a draft whose machine is offline when a file has $copy", async (row) => {
+  const { a, draftId, input, store } = balancedSetup();
+  const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+  store.addFiles(draftId, [
+    {
+      type: "file",
+      id: "notes",
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      file: row.bytes ? file : null,
+      uploadedAttachmentId: "stored-on-a",
+      uploadEnvironmentId: a,
+    },
+  ]);
+  const takesFiles = {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: file.size } } },
+  } as unknown as ServerConfig;
+  const offline = withOfflineMachine(input, a);
+  const read = Promise.withResolvers<void>();
+  resources.refreshSelection.mockImplementation(async (ids) => {
+    await read.promise;
+    return ids[0] ?? null;
+  });
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{
+        ...offline,
+        composerHasAttachments: true,
+        environmentById: new Map(
+          [...offline.environmentById].map(([id, machine]) => [
+            id,
+            { ...machine, serverConfig: takesFiles },
+          ]),
+        ),
+      }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  // An upload that finishes while loads are read is not an edit.
+  await act(async () => store.setFileUpload(draftId, "notes", a, "stored-again-on-a"));
+  await act(async () => read.resolve());
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  expect(store.getComposerDraft(draftId)?.files).toMatchObject([
+    row.bytes ? { file } : { uploadedAttachmentId: "stored-again-on-a" },
+  ]);
 });
 
 it.each([

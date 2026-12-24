@@ -63,7 +63,8 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
       registry.refresh(serverEnvironment.hostResources({ environmentId, input: {} }));
     }
   };
-  const refreshSelection = async (ids: readonly EnvironmentId[]) => {
+  /** `stayOn` keeps its machine while that can start work, so attachments there upload only once. */
+  const refreshSelection = async (ids: readonly EnvironmentId[], stayOn?: EnvironmentId) => {
     const candidates = await Promise.all(
       ids.map(async (environmentId) => {
         const result = await executeAtomQuery(
@@ -80,7 +81,10 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
         };
       }),
     );
-    return chooseFallbackLoadBalancedEnvironment(candidates, Date.now()) as EnvironmentId | null;
+    const now = Date.now();
+    const staying = candidates.filter(({ environmentId }) => environmentId === stayOn);
+    return (chooseLoadBalancedEnvironment(staying, now) ??
+      chooseFallbackLoadBalancedEnvironment(candidates, now)) as EnvironmentId | null;
   };
   const { evaluatedAt, resources } = useAtomValue(hostResourcesAtom(environmentIds.join("\n")));
   const pending = resources.some((resource) => resource.pending);
