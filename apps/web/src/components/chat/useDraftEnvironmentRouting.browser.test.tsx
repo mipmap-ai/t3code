@@ -880,6 +880,7 @@ it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId 
 function balancedSetup() {
   const routing = fanoutSetup();
   const { a, draftId, input, store } = routing;
+  appAtomRegistry.set(routing.selectionsOn(a), null);
   store.setDraftThreadContext(draftId, {
     environmentSelection: "auto",
     loadBalancedEnvironmentId: a,
@@ -972,12 +973,24 @@ it.each<{
   expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
 });
 
-it.each([
+it.each<{
+  readonly machineB: string;
+  readonly models: string[];
+  readonly selected?: readonly string[];
+  readonly machine: string;
+}>([
   { machineB: "defaults to another model", models: ["luna", "sol"], machine: "machine-b" },
   { machineB: "does not offer that model", models: ["luna"], machine: "machine-a" },
   { machineB: "is still loading its models", models: [], machine: "machine-a" },
+  {
+    machineB: "lacks another selected model",
+    models: ["sol"],
+    selected: ["sol", "luna"],
+    machine: "machine-a",
+  },
 ])("sends the model the composer shows when machine-b $machineB", async (row) => {
-  const { a, draftId, input, store } = balancedSetup();
+  const { a, draftId, input, store, selectionsOn, models } = balancedSetup();
+  if (row.selected) appAtomRegistry.set(selectionsOn(a), models(...row.selected));
   const [codex] = input.providersByEnvironment.get(a)!;
   const offering = (slugs: string[]): ServerProvider[] => [
     {
@@ -1087,7 +1100,7 @@ it.each([
 });
 
 it("includes a host with a differently-named instance of the same driver and remaps modelSelection", async () => {
-  const { a, b, draftId, input, store } = fanoutSetup();
+  const { a, b, draftId, input, store, selectionsOn } = fanoutSetup();
   const directId = ProviderInstanceId.make("antigravity");
   const proxyId = ProviderInstanceId.make("antigravity_easyproxy");
   const driver = ProviderDriverKind.make("antigravity");
@@ -1114,6 +1127,7 @@ it("includes a host with a differently-named instance of the same driver and rem
   store.setModelSelection(draftId, createModelSelection(directId, "gemini-4-neon"), {
     explicit: true,
   });
+  appAtomRegistry.set(selectionsOn(a), [createModelSelection(directId, "gemini-4-neon")]);
   const onPrepared = vi.fn();
   await using screen = await render(
     <Harness
@@ -1122,6 +1136,7 @@ it("includes a host with a differently-named instance of the same driver and rem
         draftThread: store.getDraftSession(draftId),
         activeProviderInstanceId: directId,
         selectedProvider: driver,
+        modelSources: { ...input.modelSources, providers: [makeProvider(directId, true)] },
         providersByEnvironment: new Map([
           [a, [makeProvider(directId, true)]],
           [b, [makeProvider(directId, false), makeProvider(proxyId, true)]],
@@ -1140,4 +1155,7 @@ it("includes a host with a differently-named instance of the same driver and rem
   const draft = store.getComposerDraft(draftId);
   expect(draft?.activeProvider).toBe(proxyId);
   expect(draft?.modelSelectionByProvider[proxyId]?.model).toBe("gemini-4-neon");
+  expect(appAtomRegistry.get(selectionsOn(b))).toEqual([
+    createModelSelection(proxyId, "gemini-4-neon"),
+  ]);
 });

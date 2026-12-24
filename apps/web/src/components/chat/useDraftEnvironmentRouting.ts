@@ -15,9 +15,11 @@ import {
   ProviderInstanceId,
   type ScopedProjectRef,
   type ThreadContextRecord,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   findMatchingBalancedProvider,
+  resolveBalancedModelSelection,
   SCRATCH_ATTEMPT_TIMEOUT_MS,
 } from "@t3tools/client-runtime/load-balancing";
 import {
@@ -107,6 +109,10 @@ interface DraftEnvironmentRoutingInput {
   readonly sendInFlightRef: { readonly current: boolean };
 }
 
+const fanoutSelectionsOn = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(environmentId, threadId)));
+const NO_FANOUT_SELECTIONS = draftFanoutSelectionsAtom("");
+
 // Multiple-model selections are kept per route, so a draft moving machine takes them along. It
 // leaves behind which copy of the project it had there, to come back to the same clone.
 export function prepareDraftMove(
@@ -119,11 +125,9 @@ export function prepareDraftMove(
     copiesAtom,
     new Map([...appAtomRegistry.get(copiesAtom), [draft.environmentId, draft.projectId]]),
   );
-  const selectionsOn = (id: EnvironmentId) =>
-    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(id, draft.threadId)));
   appAtomRegistry.set(
-    selectionsOn(environmentId),
-    appAtomRegistry.get(selectionsOn(draft.environmentId)),
+    fanoutSelectionsOn(environmentId, draft.threadId),
+    appAtomRegistry.get(fanoutSelectionsOn(draft.environmentId, draft.threadId)),
   );
 }
 
@@ -195,18 +199,37 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           selectedInstanceId: activeProviderInstanceId,
         })
       : null;
+  const shownRun = {
+    preferredInstanceId: activeProviderInstanceId,
+    driver: selectedProvider,
+    model: shownModel?.selectedModel,
+  };
+  const fanoutSelections = useAtomValue(
+    draftThread
+      ? fanoutSelectionsOn(draftThread.environmentId, draftThread.threadId)
+      : NO_FANOUT_SELECTIONS,
+  );
+  // Every model of a multiple-model send runs on the one machine picked.
+  const runs = fanoutSelections?.length
+    ? fanoutSelections.map(({ instanceId, model }) => ({
+        preferredInstanceId: instanceId,
+        driver:
+          modelSources.providers.find((provider) => provider.instanceId === instanceId)?.driver ??
+          null,
+        model,
+      }))
+    : [shownRun];
   const findProviderForCandidate = (
     environmentId: EnvironmentId,
     projectId: ScopedProjectRef["projectId"] | null,
     requireModelMatch = false,
+    run: (typeof runs)[number] = shownRun,
   ) =>
     findMatchingBalancedProvider({
       providers: providersByEnvironment.get(environmentId) ?? [],
       settings: environmentById.get(environmentId)?.serverConfig?.settings,
       projectId,
-      preferredInstanceId: activeProviderInstanceId,
-      driver: selectedProvider,
-      model: shownModel?.selectedModel,
+      ...run,
       requireModelMatch,
     });
   const remapBalancedModelSelection = (
@@ -214,6 +237,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     environmentId: EnvironmentId,
     projectId: ScopedProjectRef["projectId"] | null,
   ) => {
+    if (draftThread && draftThread.environmentId !== environmentId) {
+      appAtomRegistry.update(
+        fanoutSelectionsOn(environmentId, draftThread.threadId),
+        (selections) =>
+          selections?.map((selection) =>
+            resolveBalancedModelSelection({
+              selection,
+              sourceProviders: modelSources.providers,
+              targetProviders: providersByEnvironment.get(environmentId) ?? [],
+              targetSettings: environmentById.get(environmentId)?.serverConfig?.settings,
+              targetProjectId: projectId,
+            }),
+          ) ?? null,
+      );
+    }
     const matched = findProviderForCandidate(environmentId, projectId);
     if (!matched) return;
     const composerDraft = getComposerDraft(targetDraftId);
@@ -287,9 +325,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     : [];
   const environmentsWithProvider = (requireModelMatch: boolean) =>
     usableEnvironments
-      .filter(
-        ({ environmentId, projectId }) =>
-          findProviderForCandidate(environmentId, projectId, requireModelMatch) !== null,
+      .filter(({ environmentId, projectId }) =>
+        runs.every(
+          (run) =>
+            findProviderForCandidate(environmentId, projectId, requireModelMatch, run) !== null,
+        ),
       )
       .map(({ environmentId }) => environmentId);
   // A model list that is still loading rules no machine out, but one known to have the model wins.
