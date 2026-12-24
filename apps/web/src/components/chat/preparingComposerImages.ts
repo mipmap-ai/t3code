@@ -164,7 +164,7 @@ const heldSends = new Map<string, (result: HeldComposerSendResult) => void>();
 const useHeldSendStore = create<{ readonly targetKeys: Readonly<Record<string, true>> }>(() => ({
   targetKeys: {},
 }));
-let preparedImagesJoiningDraft = false;
+let appChangingDraft = false;
 
 export function composerAttachmentCancelGeneration(targetKey: string) {
   return cancelGenerations.get(targetKey) ?? 0;
@@ -184,15 +184,18 @@ export function cancelHeldComposerSend(targetKey: string): void {
   heldSends.get(targetKey)?.({ status: "cancelled" });
 }
 
-/** Inserts finished images into the draft without counting as an edit to a held send. */
-export function joinPreparedImagesToDraft<T>(insert: () => T): T {
-  preparedImagesJoiningDraft = true;
+/** Applies the app's own change to the draft without counting as an edit to a waiting send. */
+export function changeDraftDuringSend<T>(change: () => T): T {
+  appChangingDraft = true;
   try {
-    return insert();
+    return change();
   } finally {
-    preparedImagesJoiningDraft = false;
+    appChangingDraft = false;
   }
 }
+
+/** Inserts finished images into the draft without counting as an edit to a held send. */
+export const joinPreparedImagesToDraft = changeDraftDuringSend;
 
 function composerSendSettingsChanged(
   before: ComposerThreadDraftState | null,
@@ -221,7 +224,7 @@ export function watchComposerSendEdits(
   let changed = false;
   const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {
     const next = state.getComposerDraft(draftTarget);
-    if (!preparedImagesJoiningDraft) {
+    if (!appChangingDraft) {
       changed ||=
         composerSendSettingsChanged(draft, next) ||
         (draft && next
@@ -277,7 +280,7 @@ export function holdComposerSend(
     const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {
       const next = state.getComposerDraft(draftTarget);
       if (
-        !preparedImagesJoiningDraft &&
+        !appChangingDraft &&
         (composerDraftContentChanged(draft, next) || composerSendSettingsChanged(draft, next))
       ) {
         settle({ status: "cancelled" });

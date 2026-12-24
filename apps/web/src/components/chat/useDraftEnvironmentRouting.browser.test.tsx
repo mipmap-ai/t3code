@@ -28,6 +28,8 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { toastManager } from "../ui/toast";
+import { watchComposerSendEdits } from "./preparingComposerImages";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
@@ -816,6 +818,123 @@ it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId 
   });
 });
 
+function balancedSetup() {
+  const routing = fanoutSetup();
+  const { a, draftId, input, store } = routing;
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "auto",
+    loadBalancedEnvironmentId: a,
+    workspaceExplicit: true,
+  });
+  return { ...routing, input: { ...input, draftThread: store.getDraftSession(draftId) } };
+}
+
+type RoutingInput = HarnessProps["input"];
+const B = EnvironmentId.make("machine-b");
+// As in ChatView, Auto balance needs a second machine.
+const withoutMachineB = (input: RoutingInput): RoutingInput => ({
+  ...input,
+  automaticEnvironment: false,
+  logicalProjectEnvironments: input.logicalProjectEnvironments.filter(
+    ({ environmentId }) => environmentId !== B,
+  ),
+});
+const neverAutoOnA = (input: RoutingInput): RoutingInput => ({
+  ...input,
+  excludedEnvironmentIds: [EnvironmentId.make("machine-a")],
+});
+
+it.each<{
+  readonly change: string;
+  readonly inputs: (input: RoutingInput) => readonly [before: RoutingInput, after: RoutingInput];
+  readonly reading: "load" | "base branch";
+  readonly prompt?: string;
+  readonly ready: boolean | "changed";
+  readonly machine: string;
+}>([
+  {
+    change: "machine-b connects",
+    inputs: (input) => [withOfflineMachine(input, B), input],
+    reading: "load",
+    ready: true,
+    machine: "machine-b",
+  },
+  {
+    change: "machine-b drops",
+    inputs: (input) => [input, withOfflineMachine(input, B)],
+    reading: "base branch",
+    ready: true,
+    machine: "machine-a",
+  },
+  {
+    change: "only machine-a is left",
+    inputs: (input) => [input, withoutMachineB(input)],
+    reading: "load",
+    ready: true,
+    machine: "machine-a",
+  },
+  {
+    change: "only machine-a is left, which is set to Never auto",
+    inputs: (input) => [neverAutoOnA(input), withoutMachineB(neverAutoOnA(input))],
+    reading: "load",
+    ready: false,
+    machine: "machine-a",
+  },
+  {
+    change: "machine-b connects and the prompt is edited",
+    inputs: (input) => [withOfflineMachine(input, B), input],
+    reading: "load",
+    prompt: "Another prompt",
+    ready: "changed",
+    machine: "machine-a",
+  },
+])("prepares a send as $ready when $change while the $reading is read", async (row) => {
+  const { draftId, input, store } = balancedSetup();
+  const [before, after] = row.inputs(input);
+  const read = Promise.withResolvers<void>();
+  const readingLoad = row.reading === "load";
+  resources.refreshSelection.mockImplementation(async (ids) => {
+    if (readingLoad) await read.promise;
+    return ids.includes(B) ? B : (ids[0] ?? null);
+  });
+  if (!readingLoad) resources.beforeRefs.mockReturnValue(read.promise);
+  using toast = vi.spyOn(toastManager, "add");
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={before} onPrepared={prepared} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  const held = readingLoad ? resources.refreshSelection : resources.beforeRefs;
+  await vi.waitFor(() => expect(held).toHaveBeenCalled());
+  await screen.rerender(<Harness input={after} onPrepared={prepared} />);
+  if (row.prompt) await act(async () => store.setPrompt(draftId, row.prompt!));
+  await act(async () => read.resolve());
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  // A send that ends here has said why.
+  expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+});
+
+it.each([
+  { picked: "machine-a", ready: true },
+  { picked: "machine-b", ready: false },
+])("picks at most 3 times while machine-b keeps reconnecting: $picked", async (row) => {
+  const { a, draftId, input, store } = balancedSetup();
+  using toast = vi.spyOn(toastManager, "add");
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={input} onPrepared={prepared} />);
+  let online = true;
+  resources.refreshSelection.mockImplementation(async () => {
+    online = !online;
+    const next = online ? { ...input } : withOfflineMachine(input, B);
+    await screen.rerender(<Harness input={next} onPrepared={prepared} />);
+    return EnvironmentId.make(row.picked);
+  });
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(resources.refreshSelection).toHaveBeenCalledTimes(3);
+  expect(toast).toHaveBeenCalledTimes(row.ready ? 0 : 1);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
+
 it("includes a host with a differently-named instance of the same driver and remaps modelSelection", async () => {
   const { a, b, draftId, input, store } = fanoutSetup();
   const directId = ProviderInstanceId.make("antigravity");
@@ -860,8 +979,11 @@ it("includes a host with a differently-named instance of the same driver and rem
       onPrepared={onPrepared}
     />,
   );
+  const finishWatching = watchComposerSendEdits(draftId);
   await screen.getByRole("button", { name: "Send" }).click();
   await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
+  // The send drops a draft it sees edited, which its own remap must not count as.
+  expect(finishWatching()).toBe("ready");
   expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
   expect(store.getDraftSession(draftId)?.environmentId).toBe(b);
   const draft = store.getComposerDraft(draftId);

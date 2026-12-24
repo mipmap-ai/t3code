@@ -51,6 +51,10 @@ import { readInitialBranchRefs } from "../../state/queries";
 import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { changeDraftDuringSend } from "./preparingComposerImages";
+
+// Enough for a machine that drops and comes back while a send picks one.
+const MACHINE_PICK_ATTEMPTS = 3;
 
 interface DraftEnvironmentRoutingInput {
   readonly draftId: DraftId | null;
@@ -190,7 +194,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       (!composerHasAttachments &&
         !draftThread?.promotedTo &&
         environmentById.get(balancedId)?.connection.phase !== "connected"));
-  const eligibleEnvironmentIds = automaticEnvironment
+  // Not only while Auto balance is on: a send that started on it can be left with one machine.
+  const eligibleEnvironmentIds = draftId
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
@@ -257,6 +262,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
   };
   const readWorktreeBaseStable = useStableCallback(readWorktreeBase);
+  /** True sends, "changed" leaves telling the user to the caller, and false has told them why. */
   const refreshBeforeSend = (isGitRepo = true) => {
     if (!draftId || !draftThread || draftThread.promotedTo) return null;
     const originalDraft = getDraftSession(draftId);
@@ -298,10 +304,10 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         current.input.activeProviderInstanceId === activeProviderInstanceId &&
         draftMatches &&
         (!shouldBalance ||
-          (current.input.automaticEnvironment &&
+          // Auto balance also turns off when one machine is left, which this send may still use.
+          ((current.input.automaticEnvironment ||
+            current.input.logicalProjectEnvironments.length === 1) &&
             !current.input.composerHasAttachments &&
-            current.input.excludedEnvironmentIds.join("\n") === excludedEnvironmentIds.join("\n") &&
-            current.loadBalancingCandidates.join("\n") === loadBalancingCandidates.join("\n") &&
             useComposerDraftStore.getState().getComposerDraft(draftId) === composerDraft))
         ? current
         : null;
@@ -329,27 +335,47 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return true;
       });
     }
-    const candidates =
-      activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
-        ? loadBalancingCandidates.filter((id) => id === originalDraft.environmentId)
-        : loadBalancingCandidates;
-    return loadBalancing.refreshSelection(candidates).then(async (environmentId) => {
-      const current = readCurrentRouting();
-      if (!current) return false;
-      const target = current.input.logicalProjectEnvironments.find(
-        (candidate) => candidate.environmentId === environmentId,
+    const findEligible = (routing: ReturnType<typeof readRouting>, id: EnvironmentId | null) =>
+      routing.input.logicalProjectEnvironments.find(
+        ({ environmentId }) =>
+          environmentId === id && routing.loadBalancingCandidates.includes(environmentId),
       );
+    const moveDraft = (move: () => void) => changeDraftDuringSend(() => flushSync(move));
+    const pickMachine = async (attemptsLeft: number): Promise<boolean | "changed"> => {
+      const candidates = readRouting().loadBalancingCandidates;
+      const environmentId =
+        attemptsLeft === 0
+          ? null
+          : await loadBalancing.refreshSelection(
+              activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
+                ? candidates.filter((id) => id === originalDraft.environmentId)
+                : candidates,
+            );
+      const current = readCurrentRouting();
+      if (!current) return "changed";
+      // Machines came or went, so pick again. The last pick stands while its machine is eligible:
+      // one that keeps reconnecting must not hold up the send.
+      if (attemptsLeft > 1 && current.loadBalancingCandidates.join("\n") !== candidates.join("\n"))
+        return pickMachine(attemptsLeft - 1);
+      const target = findEligible(current, environmentId);
       if (target && activeProjectIsScratch) {
         if (target.environmentId === originalDraft.environmentId) return true;
         const project =
           target.projectId === null
             ? await openScratchProject(target.environmentId)
             : readProject(scopeProjectRef(target.environmentId, target.projectId));
-        if (!project || !readCurrentRouting() || project.environmentId !== target.environmentId)
-          return false;
+        // A folder that would not open has been reported.
+        if (!project && target.projectId === null) return false;
+        const latest = readCurrentRouting();
+        if (!latest) return "changed";
+        if (
+          project?.environmentId !== target.environmentId ||
+          !findEligible(latest, target.environmentId)
+        )
+          return pickMachine(attemptsLeft - 1);
         const projectRef = scopeProjectRef(target.environmentId, project.id);
         carryFanoutSelections(originalDraft, target.environmentId);
-        flushSync(() => {
+        moveDraft(() => {
           setLogicalProjectDraftThreadId(
             deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
             projectRef,
@@ -362,7 +388,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               worktreePath: null,
             },
           );
-          remapBalancedModelSelection(draftId, target.environmentId, project.id);
+          // Stable, because this render may predate a machine that connected since.
+          remapBalancedModelSelectionStable(draftId, target.environmentId, project.id);
         });
         return true;
       }
@@ -373,7 +400,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             {
               pending: false,
               threadContexts: referencedThreadContexts,
-              candidateEnvironmentIds: loadBalancingCandidates,
+              candidateEnvironmentIds: current.loadBalancingCandidates,
               draftEnvironmentId,
               linkedEnvironments,
             },
@@ -392,17 +419,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           : moved
             ? null
             : originalDraft.branch;
-      if (
-        !readCurrentRouting()?.input.logicalProjectEnvironments.some(
-          (candidate) =>
-            candidate.environmentId === environmentId && candidate.projectId === target.projectId,
-        )
-      )
-        return false;
+      const latest = readCurrentRouting();
+      if (!latest) return "changed";
+      if (findEligible(latest, target.environmentId)?.projectId !== target.projectId)
+        return pickMachine(attemptsLeft - 1);
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
-      flushSync(() => {
+      moveDraft(() => {
         setDraftThreadContext(draftId, {
           projectRef,
           environmentSelection: originalDraft.environmentSelection ?? "auto",
@@ -410,10 +434,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           ...workspace,
           branch,
         });
-        remapBalancedModelSelection(draftId, target.environmentId, target.projectId);
+        remapBalancedModelSelectionStable(draftId, target.environmentId, target.projectId);
       });
       return true;
-    });
+    };
+    return pickMachine(MACHINE_PICK_ATTEMPTS);
   };
   const environmentChangeScope = `${draftId ?? ""}:${activeProjectKey ?? ""}`;
   // The busy state belongs to the request that set it, so an older request settling late

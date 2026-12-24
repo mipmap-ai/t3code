@@ -62,6 +62,7 @@ export function createScratchProjectActions(input: {
     return offering.length === 1 ? (offering[0]?.environmentId ?? null) : null;
   };
 
+  /** Null once the user has been told why it could not open. */
   const openScratchProject = async (
     environmentId: EnvironmentId,
     failureTitle?: string,
@@ -74,9 +75,12 @@ export function createScratchProjectActions(input: {
       { label: command.label, reportFailure: false, reportDefect: true },
     );
     if (result._tag === "Success") return result.value;
-    if (!isAtomCommandInterrupted(result)) {
-      await reportScratchFailure(squashAtomCommandFailure(result), failureTitle);
-    }
+    const m = await getMessages();
+    // Nothing cancels this command, so an interruption means the machine's connection closed.
+    const error = isAtomCommandInterrupted(result)
+      ? new Error(m(msg("The environment is not connected.")))
+      : squashAtomCommandFailure(result);
+    await reportScratchFailure(error, failureTitle);
     return null;
   };
 
