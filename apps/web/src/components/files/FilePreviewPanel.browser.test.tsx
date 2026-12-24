@@ -1059,7 +1059,8 @@ describe("rendered Markdown keyboard scrolling", () => {
     };
     await using _screen = await render(
       <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
-        {markdownPreview(false, longMarkdown, "long.md")}
+        {/* Its own path: the panel restores the scroll position the test above left on long.md. */}
+        {markdownPreview(false, longMarkdown, "space-paging.md")}
       </div>,
     );
     window.addEventListener("keydown", redirect, true);
@@ -1072,13 +1073,11 @@ describe("rendered Markdown keyboard scrolling", () => {
       return first!;
     });
     await userEvent.click(heading);
+    expect(scroller().scrollTop).toBe(0);
     // Space pages with a smooth scroll; a key pressed mid-animation stops short of the edge.
-    // Under load the click's own scroll can end late, still at the top.
-    const settled = new Promise<void>((resolve) => {
-      scroller().addEventListener("scrollend", () => {
-        if (scroller().scrollTop > 0) resolve();
-      });
-    });
+    const scrollEnd = () =>
+      new Promise((resolve) => scroller().addEventListener("scrollend", resolve, { once: true }));
+    const settled = scrollEnd();
     await userEvent.keyboard(" ");
     await settled;
     expect(typed).toEqual([]);
