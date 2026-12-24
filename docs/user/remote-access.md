@@ -58,7 +58,7 @@ Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://ta
 
 On web and desktop with 2+ connected machines, choose where new threads in shared projects start under **Settings → Environments → New thread machine** (per client):
 
-- **Auto balance** picks the machine with the most free CPU and memory, judged by its live reading and its load over the last hour.
+- **Auto balance** picks the machine with the most free CPU and memory, judged by its live reading and its load over the last hour. A machine that is almost out of disk space is picked last.
 - **Last used** starts on the machine you picked last, or on Auto balance if that was your last pick.
 - **Project's machine** stays on the machine you opened the project from.
 
@@ -66,7 +66,7 @@ Each machine can override this when it was your last pick, or be set to **Never 
 
 ### Machines that are often offline
 
-T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Auto balance picks it only when no other machine can take the thread, also while it is online. There is no setting.
+T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Auto balance prefers machines that stay online. It picks one that is often offline only while that machine has far more free CPU and memory, or when no other machine can take the thread. There is no setting.
 
 ## Desktop-managed SSH
 

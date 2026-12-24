@@ -276,6 +276,21 @@ it.effect("resolves built-in and extended catalog, harness profiles, and normali
       });
     }
 
+    // A mapping saved before the model was built in still resolves its dated snapshots.
+    const mappedEarly = createCanonicalCatalog([
+      {
+        driverKind: "claudeAgent",
+        providerModelId: "claude-opus-5-5",
+        canonicalModel: "claude-opus-5-5",
+        family: "anthropic",
+        harnessCapabilities: { access: ["read_only", "worktree_write"], structuredOutput: true },
+        rawModelIds: ["claude-opus-5-5"],
+      },
+    ]);
+    expect(mappedEarly.resolveServedModel("claude-opus-5-5-20261101").canonicalModel).toBe(
+      "claude-opus-5-5",
+    );
+
     // Harness profiles registry: exact lookup, evidenceComplete=true, subagent pinning contract.
     expect(listHarnessProfiles().map((p) => p.harnessProfileVersion)).toEqual([
       "claudeAgent:v1",
@@ -462,6 +477,13 @@ it.effect("computes evalDigest, injective record paths, strict validation, and p
     const validOutcomePath = encodeRecordPath(validOutcome);
     expect(Option.isSome(validateRecordAtPath(validOutcomePath, validOutcome))).toBe(true);
     expect(Option.isNone(validateRecordAtPath(`${validOutcomePath}.bad`, validOutcome))).toBe(true);
+    const usage = { meanInputTokens: 1200, meanOutputTokens: 80, meanCachedInputTokens: 0 };
+    expect(
+      Option.isSome(validateRecordAtPath(validOutcomePath, { ...validOutcome, ...usage })),
+    ).toBe(true);
+    expect(
+      Option.isNone(validateRecordAtPath(validOutcomePath, { ...validOutcome, unknownField: 1 })),
+    ).toBe(true);
     expect(
       Option.isNone(
         validateRecordAtPath(validOutcomePath, {
@@ -962,6 +984,25 @@ it.effect(
         existingStatus: "passed",
       });
 
+      // Eval turns report usage; the shared file must stay readable by builds that reject it.
+      const readLedgerFile = (recordPath: string) =>
+        fs.readFileString(path.join(booted.service.ledgerDir, ...recordPath.split("/")));
+      const measuredPass = yield* makeOutcomeRecord({
+        evalDigest: realEvalDigest,
+        options: { effort: "max", fastMode: false },
+      });
+      const measuredWritten = yield* booted.service.writeRecord({
+        ...measuredPass,
+        meanInputTokens: 1200,
+        meanOutputTokens: 80,
+        meanCachedInputTokens: 0,
+        meanCostUsd: 0.01,
+      });
+      expect(yield* readLedgerFile(measuredWritten.recordPath)).toBe(
+        `${canonicalJson(measuredPass)}\n`,
+      );
+      expect((yield* booted.service.getStatus).unpushedCount).toBe(0);
+
       // 5. Offline write, offline skip rejection, offline restart restores snapshot/lastPulledAt/staleness, and retry on reconnect.
       const parkedOrigin = path.join(sandbox, "origin-offline.git");
       yield* fs.rename(emptyOrigin, parkedOrigin);
@@ -973,7 +1014,10 @@ it.effect(
         evaluatedAt: "2026-12-01T00:00:00.000Z",
         evaluatedOnMachine: "machine-a",
       });
-      yield* booted.service.writeRecord(offlinePass);
+      const offlineWritten = yield* booted.service.writeRecord(offlinePass);
+      expect(yield* readLedgerFile(offlineWritten.recordPath)).toBe(
+        `${canonicalJson(offlinePass)}\n`,
+      );
 
       const offlineSkip = yield* makeSkippedRecord({
         evalDigest: realEvalDigest,

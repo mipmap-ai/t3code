@@ -231,7 +231,6 @@ function ThreadRouteFallbackLayout(props: {
             title={gt`Thread`}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
             onBackToList={goBack}
-            backInsteadOfFloatingSidebar
             hideBottomBorder
           />
         )

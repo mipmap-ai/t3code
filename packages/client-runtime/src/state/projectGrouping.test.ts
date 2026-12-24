@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SourceControlProviderKind,
+  type ServerConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { mSource, type M } from "gt-i18n";
@@ -15,6 +16,7 @@ import {
   chooseLoadBalancedEnvironment,
   findMatchingBalancedProvider,
   hasSharedRepository,
+  pickBalancedProject,
   resolveBalancedModelSelection,
 } from "../load-balancing.ts";
 import {
@@ -45,7 +47,7 @@ describe("load balancing shared project machines", () => {
     expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
     expect(hasSharedRepository(here, [here, there])).toBe(true);
   });
-  it("compares three machines by measured free capacity alone", () => {
+  it("compares machines by free capacity, favoring one that stays online until it is saturated", () => {
     const candidates = [
       { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 } },
       { environmentId: "idle", resources },
@@ -53,6 +55,16 @@ describe("load balancing shared project machines", () => {
     ];
     expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("idle");
     expect(chooseLoadBalancedEnvironment([candidates[0]!, candidates[2]!], now)).toBe("smaller");
+    const laptop = {
+      environmentId: "laptop",
+      resources: { ...resources, cpuUtilization: 0.05, availableMemoryBytes: 15_000 },
+      alwaysOn: false,
+    };
+    const halfBusy = { ...resources, cpuUtilization: 0.5 };
+    const saturated = { ...resources, cpuUtilization: 0.94, availableMemoryBytes: 1_000 };
+    const mini = (load: typeof resources) => ({ environmentId: "mini", resources: load });
+    expect(chooseLoadBalancedEnvironment([laptop, mini(halfBusy)], now)).toBe("mini");
+    expect(chooseLoadBalancedEnvironment([mini(saturated), laptop], now)).toBe("laptop");
   });
 
   it("weighs a machine's recent history against a momentary lull", () => {
@@ -95,7 +107,7 @@ describe("load balancing shared project machines", () => {
     ).toBe("ready");
   });
 
-  it("rejects stale, unknown and saturated machines", () => {
+  it("rejects stale, unknown, saturated and full machines", () => {
     expect(
       chooseLoadBalancedEnvironment(
         [
@@ -115,6 +127,10 @@ describe("load balancing shared project machines", () => {
           {
             environmentId: "memory-full",
             resources: { ...resources, availableMemoryBytes: 100 },
+          },
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
           },
         ],
         now,
@@ -143,6 +159,19 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("busy");
+    // A run waits on a critical host, but fails once the disk is full.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
+          },
+          { environmentId: "critical", resources: critical },
+        ],
+        now,
+      ),
+    ).toBe("critical");
     // When every host is critical, prefers the one with the shorter queue.
     expect(
       chooseFallbackLoadBalancedEnvironment(
@@ -163,6 +192,47 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("mini");
+  });
+
+  it("tries the next machine when the best cannot open its scratch folder, and opens no other", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const config = {
+      scratchWorkspaceRoot: "/scratch",
+      environment: {},
+      providers: [
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          availability: "available",
+          models: [{ slug: "model" }],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const cpuCounts = new Map([
+      [EnvironmentId.make("smallest"), 4],
+      [EnvironmentId.make("best"), 16],
+      [EnvironmentId.make("second"), 8],
+    ]);
+    const opened: Array<string> = [];
+    const picked = await pickBalancedProject({
+      now: () => now,
+      project: makeProject("draft", "/draft", { isScratch: true }),
+      projects: [],
+      selection: { instanceId, model: "model" },
+      connected: new Set(cpuCounts.keys()),
+      config: () => config,
+      read: async (id) => ({ ...resources, cpuCount: cpuCounts.get(id)! }),
+      openScratch: async (id) => {
+        opened.push(id);
+        return id === "best" ? null : makeProject("scratch", "/scratch", { environmentId: id });
+      },
+    });
+    expect(picked?.environmentId).toBe("second");
+    expect(opened).toEqual(["best", "second"]);
   });
 
   it("matches an enabled same-driver provider instance across hosts and remaps modelSelection", () => {

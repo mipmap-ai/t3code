@@ -57,11 +57,13 @@
   "28173df37ce13878": "Warteschlange, wenn alle ausgelastet: CPU ausgelastet",
   "2ad90d37365616fe": "Deaktivieren",
   "2b284ad5c0e0817c": "Der Wiederherstellungsdienst des Hosts war nicht erreichbar.",
+  "2cb5bf4af76be995": "Warteschlange, wenn alle ausgelastet: kein CPU-Messwert",
   "2d259bf7066dddca": "Erlaubt diesem Gerät, den Server neu zu starten und Updates über den Wiederherstellungsdienst des Hosts zu verwalten, auch wenn der Server hängt.",
   "2fd0bbfd41c2cc0c": ["Messung alle ", ["interval"]],
   "307f27b38c222a75": "Der Wiederherstellungsdienst startet noch.",
   "30f321097a7fe5bf": "Absturz",
   "32472d280bff73f9": "Der Wiederherstellungsdienst des Hosts startet diesen Server neu. Das Warten auf Leerlauf schützt aktive Durchgänge.",
+  "34538fc2e379b3e5": "Wird zuletzt gewählt: Festplatte fast voll",
   "35bb7134002fc27d": [
     "Der Host wartet, bis keine Durchgänge mehr laufen, installiert dann ",
     ["revision"],

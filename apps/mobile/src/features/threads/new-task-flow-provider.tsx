@@ -1052,8 +1052,8 @@ export function NewTaskFlowProvider(
             project: selectedProject,
             ...(isScratchDraft
               ? {
-                  openScratch: async (environmentId: EnvironmentId) => {
-                    const result = await openScratch({ environmentId, input: {} });
+                  openScratch: async (environmentId: EnvironmentId, signal: AbortSignal) => {
+                    const result = await openScratch({ environmentId, input: {} }, { signal });
                     return result._tag === "Success" ? result.value : null;
                   },
                 }

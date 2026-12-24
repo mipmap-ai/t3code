@@ -13,10 +13,7 @@ import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { environmentHostPressureAtom } from "~/state/presentation";
 import { serverEnvironment } from "~/state/server";
-import {
-  isExcludedFromAuto,
-  newThreadEnvironmentDefault,
-} from "../../chat/newThreadEnvironment.logic";
+import { isExcludedFromAuto, resolveNewThreadStart } from "../../chat/newThreadEnvironment.logic";
 import { EnvironmentRow } from "../EnvironmentRow";
 import { SettingsSection } from "../settingsLayout";
 import { useSearchableSetting } from "../settingsSearch";
@@ -57,8 +54,12 @@ function useRoutingLabel() {
         return gt`Queues if all busy: reading delayed`;
       case "excluded":
         return gt`Never auto`;
+      case "disk-low":
+        return gt`Picked last: disk almost full`;
       case "critical":
         return gt`Queues if all busy: under heavy load`;
+      case "cpu-unknown":
+        return gt`Queues if all busy: no CPU reading`;
       case "cpu-saturated":
         return gt`Queues if all busy: CPU saturated`;
       case "memory-low":
@@ -211,7 +212,8 @@ export function FleetOverview({
     newThreadEnvironmentRules: current.newThreadEnvironmentRules,
     newThreadLastEnvironment: current.newThreadLastEnvironment,
   }));
-  const balancingEnabled = newThreadEnvironmentDefault(settings) !== "project";
+  // Starting on the last-used machine still falls back to Auto when that machine cannot take it.
+  const balancingEnabled = resolveNewThreadStart(settings).kind !== "project";
   const { id, title } = useSearchableSetting()("fleet-overview");
   if (environments.length === 0) return null;
   return (

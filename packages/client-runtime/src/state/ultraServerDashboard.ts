@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import type { Atom } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
-import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
+import { notReadyReason, type NotReadyReason } from "../load-balancing.ts";
 import { request, type EnvironmentRpcInput } from "../rpc/client.ts";
 import {
   createEnvironmentQueryAtomFamily,
@@ -181,12 +181,19 @@ export type UltraAutoIneligibleReason =
   | "stale"
   /** Kept for older clients; autopilot mode never takes a host out of routing. */
   | "autopilot-off"
+  | "disk-low"
   | "overloaded"
   | "unsupported";
 
-// Mirrors the sample window in `chooseLoadBalancedEnvironment`; only the reason label uses it.
-const ROUTING_SAMPLE_MAX_AGE_MS = 15_000;
-const ROUTING_SAMPLE_MAX_FUTURE_MS = 5_000;
+const AUTO_INELIGIBLE_REASONS: Record<NotReadyReason, UltraAutoIneligibleReason> = {
+  "no-reading": "unsupported",
+  stale: "stale",
+  "disk-low": "disk-low",
+  critical: "overloaded",
+  "memory-low": "overloaded",
+  "cpu-unknown": "unsupported",
+  "cpu-saturated": "overloaded",
+};
 
 export interface UltraFleetRow {
   readonly environmentId: string;
@@ -219,32 +226,17 @@ export function ultraFleetRow(input: {
   const { snapshot } = input;
   const resources = snapshot?.resources ?? input.resources;
   const freshness = ultraFreshness(input);
-  const eligible =
-    resources === null
-      ? null
-      : chooseLoadBalancedEnvironment(
-          [
-            {
-              environmentId: input.environmentId,
-              resources,
-              ...(input.receivedAt === null ? {} : { receivedAt: input.receivedAt }),
-            },
-          ],
-          input.now,
-        ) !== null;
-  const sampledAt = input.receivedAt ?? resources?.sampledAt ?? 0;
-  const sampleStale =
-    input.now - sampledAt > ROUTING_SAMPLE_MAX_AGE_MS ||
-    sampledAt > input.now + ROUTING_SAMPLE_MAX_FUTURE_MS;
+  const notReady = notReadyReason(
+    {
+      environmentId: input.environmentId,
+      resources,
+      ...(input.receivedAt === null ? {} : { receivedAt: input.receivedAt }),
+    },
+    input.now,
+  );
   const reason: UltraAutoIneligibleReason | null = !input.connected
     ? "offline"
-    : resources === null
-      ? "unsupported"
-      : eligible === true
-        ? null
-        : sampleStale
-          ? "stale"
-          : "overloaded";
+    : notReady && AUTO_INELIGIBLE_REASONS[notReady];
   return {
     environmentId: input.environmentId,
     label: input.label,

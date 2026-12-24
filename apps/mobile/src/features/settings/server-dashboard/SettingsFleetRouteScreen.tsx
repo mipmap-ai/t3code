@@ -174,6 +174,8 @@ function routingText(gt: ReturnType<typeof useGT>, row: UltraFleetRow): string {
       return gt`Queues if all busy: reading delayed`;
     case "autopilot-off":
       return gt`Not routed: Autopilot is off`;
+    case "disk-low":
+      return gt`Picked last: disk almost full`;
     case "overloaded":
       return gt`Queues if all busy: under heavy load`;
     case "unsupported":

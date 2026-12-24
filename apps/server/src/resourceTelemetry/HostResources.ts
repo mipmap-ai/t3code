@@ -10,6 +10,7 @@ import type {
   HostResourcesSnapshot,
 } from "@t3tools/contracts";
 import {
+  diskSevereBytes,
   diskWarningBytes,
   CALM_HOST_PRESSURE,
   HOST_PRESSURE_KINDS,
@@ -274,7 +275,7 @@ const DISK_RECOVERY_FACTOR = 1.25;
 function diskLevel(previous: HostPressureLevel, free: number, total: number): HostPressureLevel {
   const below = (level: HostPressureLevel, limit: number) =>
     free < (RANK[previous] >= RANK[level] ? limit * DISK_RECOVERY_FACTOR : limit);
-  if (below("severe", Math.min(5 * GiB, total * 0.05))) return "severe";
+  if (below("severe", diskSevereBytes(total))) return "severe";
   return below("elevated", diskWarningBytes(total)) ? "elevated" : "none";
 }
 

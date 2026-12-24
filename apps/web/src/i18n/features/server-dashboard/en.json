@@ -57,11 +57,13 @@
   "28173df37ce13878": "Queues if all busy: CPU saturated",
   "2ad90d37365616fe": "Turn off",
   "2b284ad5c0e0817c": "Couldn't reach the host's recovery service.",
+  "2cb5bf4af76be995": "Queues if all busy: no CPU reading",
   "2d259bf7066dddca": "Lets this device restart the server and manage updates through the host's recovery service, even when the server hangs.",
   "2fd0bbfd41c2cc0c": ["Samples every ", ["interval"]],
   "307f27b38c222a75": "The recovery service is still starting.",
   "30f321097a7fe5bf": "Crash",
   "32472d280bff73f9": "The host's recovery service restarts this server. Waiting for idle protects active turns.",
+  "34538fc2e379b3e5": "Picked last: disk almost full",
   "35bb7134002fc27d": [
     "The host waits until no turns are running, then installs ",
     ["revision"],

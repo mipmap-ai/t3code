@@ -37,19 +37,11 @@ interface SearchState {
 
 export function AppBar(barProps: AppBarProps) {
   const { layout } = useAdaptiveWorkspaceLayout();
-  const replacesSidebarButton =
-    barProps.backInsteadOfFloatingSidebar === true && layout.variant === "medium";
-  const splitBack = barProps.backInSplitView?.onPress;
+  const splitBack = layout.usesSplitView ? barProps.backInSplitView?.onPress : undefined;
+  const listBeside = layout.usesSplitView && !layout.listFillsWindow;
   const props = {
     ...barProps,
-    backInsteadOfFloatingSidebar: replacesSidebarButton,
-    onBack:
-      barProps.onBack ??
-      (replacesSidebarButton
-        ? (splitBack ?? barProps.onBackToList)
-        : layout.usesSplitView
-          ? splitBack
-          : barProps.onBackToList),
+    onBack: barProps.onBack ?? splitBack ?? (listBeside ? undefined : barProps.onBackToList),
   };
   return props.search ? (
     <SearchableAppBar {...props} search={props.search} />
@@ -96,6 +88,7 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
   const { height, paddingTop, paddingBottom } = useToolbarLayout(props.sheet || inFormSheet);
   const { themeVariables } = useAppearancePreferences();
   const inWorkspace = useHasWorkspaceAppBar();
+  const { layout } = useAdaptiveWorkspaceLayout();
   const sidebarToggle = useSidebarToggle();
   const closeInspector = use(InspectorCloseContext);
   // A bottom sheet owns the pull at its top, so refresh needs a button there.
@@ -248,7 +241,8 @@ function AppBarView(props: AppBarProps & { readonly searchState?: SearchState })
         ) : undefined) ??
         props.leading ??
         // Only a real button: any leading content takes the bar's navigation slot.
-        (sidebarToggle && !props.sheet && !props.backInsteadOfFloatingSidebar ? (
+        // Back already leads to the list where the list has the window to itself.
+        (sidebarToggle && !props.sheet && !(layout.listFillsWindow && props.onBack) ? (
           <AndroidHeaderIconButton
             accessibilityLabel={sidebarToggle.accessibilityLabel}
             icon={sidebarToggle.icon}

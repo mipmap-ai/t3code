@@ -1,4 +1,5 @@
 import {
+  diskSevereBytes,
   repositoryGroupingKeyOf,
   resolveReportedProviderEnabled,
   type EnvironmentId,
@@ -17,6 +18,12 @@ import type { EnvironmentProject } from "./state/models.ts";
 // Mirrors the server's placement-history half-life: history counts fully once it spans one.
 const HISTORY_FULL_TRUST_MS = 20 * 60_000;
 const HISTORY_SHARE = 0.4;
+// An often offline machine can leave mid-task, so its free capacity counts a quarter: an identical
+// machine that stays online wins until it is about half busy on both CPU and memory.
+const OFTEN_OFFLINE_WEIGHT = 1 / 4;
+// The sender waits through every machine that fails to open its scratch folder.
+const MAX_SCRATCH_ATTEMPTS = 3;
+const SCRATCH_ATTEMPT_TIMEOUT_MS = 15_000;
 
 export interface LoadBalancingCandidate {
   readonly environmentId: string;
@@ -34,60 +41,108 @@ function withHistory(live: number, learned: number | null | undefined, coveredMs
   return live * (1 - share) + learned * share;
 }
 
-function isFreshSample(resources: HostResourcesSnapshot | null, sampledAt: number, now: number) {
+function isFresh({ resources, receivedAt }: LoadBalancingCandidate, now: number) {
+  const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
   return resources !== null && now - sampledAt <= 15_000 && sampledAt <= now + 5_000;
 }
 
+/** Agents fail once T3's volume is full. A size the host does not report is unknown, not full. */
+function isDiskAlmostFull(resources: HostResourcesSnapshot | null) {
+  const free = resources?.diskFreeBytes ?? null;
+  const total = resources?.diskTotalBytes ?? null;
+  return free !== null && total !== null && free < diskSevereBytes(total);
+}
+
 /**
- * Scores machines on measured capacity only: free cores and memory now, blended with each
- * host's recent history, discounted by Autopilot's queue and how often it has been constrained.
+ * Free cores and memory now, blended with the host's recent history and discounted by Autopilot's
+ * queue and how often it has been constrained. Zero without a usable reading.
+ */
+function placementScore({ resources, alwaysOn }: LoadBalancingCandidate): number {
+  if (!resources || resources.totalMemoryBytes <= 0 || resources.cpuCount <= 0) return 0;
+  const memoryAvailable = Math.max(
+    0.01,
+    Math.min(1, resources.availableMemoryBytes / resources.totalMemoryBytes),
+  );
+  const history = resources.history;
+  const covered = history?.coveredMs ?? 0;
+  const cpuBusy = withHistory(resources.cpuUtilization ?? 1, history?.cpuUtilization, covered);
+  const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
+  const load = resources.autopilot;
+  const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
+  const recentlyConstrained = withHistory(
+    load?.constrained ? 1 : 0,
+    history?.constrainedShare,
+    covered,
+  );
+  const freeCapacity =
+    (resources.cpuCount * Math.max(0.01, 1 - cpuBusy) * Math.max(0.01, memoryFree)) /
+    ((1 + backlog) * (1 + recentlyConstrained));
+  return alwaysOn === false ? freeCapacity * OFTEN_OFFLINE_WEIGHT : freeCapacity;
+}
+
+export type NotReadyReason =
+  | "no-reading"
+  | "stale"
+  | "disk-low"
+  | "critical"
+  | "memory-low"
+  | "cpu-unknown"
+  | "cpu-saturated";
+
+/** Why the machine cannot start work now, or null when it can. Dashboards show this reason. */
+export function notReadyReason(
+  candidate: LoadBalancingCandidate,
+  now: number,
+): NotReadyReason | null {
+  const { resources } = candidate;
+  if (resources === null || resources.totalMemoryBytes <= 0) return "no-reading";
+  if (!isFresh(candidate, now)) return "stale";
+  if (isDiskAlmostFull(resources)) return "disk-low";
+  if (resources.autopilot?.critical) return "critical";
+  if (resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05) return "memory-low";
+  if (resources.cpuUtilization === null || resources.cpuCount <= 0) return "cpu-unknown";
+  return resources.cpuUtilization >= 0.95 ? "cpu-saturated" : null;
+}
+
+/** Compares by the first entry that differs. */
+function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>) {
+  const index = left.findIndex((value, position) => value !== right[position]);
+  return index === -1 ? 0 : left[index]! - right[index]!;
+}
+
+/**
+ * Every candidate, best first: machines ready to start work now, then those a run can queue on.
+ * A nearly full disk ranks last, because a run waits for a busy host but fails on a full one.
  * Callers supply only connected machines hosting the project and selected provider.
  */
+export function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCandidate>(
+  candidates: ReadonlyArray<Candidate>,
+  now: number,
+): ReadonlyArray<Candidate> {
+  return candidates
+    .map((candidate) => ({
+      candidate,
+      rank: [
+        notReadyReason(candidate, now) === null,
+        !isDiskAlmostFull(candidate.resources),
+        isFresh(candidate, now),
+        !candidate.resources?.autopilot?.critical,
+        placementScore(candidate),
+        // Only a tie-break: every score is 0 when no machine sent telemetry.
+        candidate.alwaysOn !== false,
+      ].map(Number),
+    }))
+    .sort((left, right) => compareRanks(right.rank, left.rank))
+    .map(({ candidate }) => candidate);
+}
+
+/** The best machine ready to start work now, or null when a run would have to queue. */
 export function chooseLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
 ): string | null {
-  let selected: string | null = null;
-  let bestScore = 0;
-  // A machine that is often offline can leave in the middle of the work it is given.
-  let selectedStays = false;
-  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
-    const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
-    if (
-      !resources ||
-      !isFreshSample(resources, sampledAt, now) ||
-      resources.autopilot?.critical ||
-      resources.cpuUtilization === null ||
-      resources.cpuUtilization >= 0.95 ||
-      resources.totalMemoryBytes <= 0 ||
-      resources.cpuCount <= 0
-    ) {
-      continue;
-    }
-    const memoryAvailable = resources.availableMemoryBytes / resources.totalMemoryBytes;
-    if (memoryAvailable <= 0.05) continue;
-    const history = resources.history;
-    const covered = history?.coveredMs ?? 0;
-    const cpuBusy = withHistory(resources.cpuUtilization, history?.cpuUtilization, covered);
-    const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
-    const load = resources.autopilot;
-    const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
-    const recentlyConstrained = withHistory(
-      load?.constrained ? 1 : 0,
-      history?.constrainedShare,
-      covered,
-    );
-    const score =
-      (resources.cpuCount * (1 - cpuBusy) * memoryFree) /
-      ((1 + backlog) * (1 + recentlyConstrained));
-    const stays = alwaysOn !== false;
-    if (stays === selectedStays ? score > bestScore : stays) {
-      selected = environmentId;
-      bestScore = score;
-      selectedStays = stays;
-    }
-  }
-  return selected;
+  const ready = candidates.filter((candidate) => notReadyReason(candidate, now) === null);
+  return rankLoadBalancedEnvironments(ready, now)[0]?.environmentId ?? null;
 }
 
 /**
@@ -98,50 +153,7 @@ export function chooseFallbackLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
 ): string | null {
-  const ready = chooseLoadBalancedEnvironment(candidates, now);
-  if (ready !== null) return ready;
-  let selected: string | null = null;
-  let bestRank: readonly [number, number, number, number] | null = null;
-  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
-    const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
-    const fresh = isFreshSample(resources, sampledAt, now) ? 1 : 0;
-    const notCritical = resources?.autopilot?.critical ? 0 : 1;
-    const stays = alwaysOn !== false ? 1 : 0;
-    let score = 0;
-    if (resources && resources.totalMemoryBytes > 0 && resources.cpuCount > 0) {
-      const memoryAvailable = Math.max(
-        0.01,
-        Math.min(1, resources.availableMemoryBytes / resources.totalMemoryBytes),
-      );
-      const history = resources.history;
-      const covered = history?.coveredMs ?? 0;
-      const cpuBusy = withHistory(resources.cpuUtilization ?? 1, history?.cpuUtilization, covered);
-      const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
-      const load = resources.autopilot;
-      const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
-      const recentlyConstrained = withHistory(
-        load?.constrained ? 1 : 0,
-        history?.constrainedShare,
-        covered,
-      );
-      score =
-        (resources.cpuCount * Math.max(0.01, 1 - cpuBusy) * Math.max(0.01, memoryFree)) /
-        ((1 + backlog) * (1 + recentlyConstrained));
-    }
-    const rank = [fresh, notCritical, stays, score] as const;
-    if (
-      bestRank === null ||
-      rank[0] > bestRank[0] ||
-      (rank[0] === bestRank[0] &&
-        (rank[1] > bestRank[1] ||
-          (rank[1] === bestRank[1] &&
-            (rank[2] > bestRank[2] || (rank[2] === bestRank[2] && rank[3] > bestRank[3])))))
-    ) {
-      selected = environmentId;
-      bestRank = rank;
-    }
-  }
-  return selected;
+  return rankLoadBalancedEnvironments(candidates, now)[0]?.environmentId ?? null;
 }
 
 function providerSupportsModel(provider: ServerProvider, model: string): boolean {
@@ -240,7 +252,7 @@ export function hasSharedRepository(
 export async function pickBalancedProject(input: {
   now: () => number;
   project: EnvironmentProject;
-  openScratch?: (id: EnvironmentId) => Promise<EnvironmentProject | null>;
+  openScratch?: (id: EnvironmentId, signal: AbortSignal) => Promise<EnvironmentProject | null>;
   projects: readonly EnvironmentProject[];
   selection: ModelSelection;
   connected: ReadonlySet<EnvironmentId>;
@@ -304,7 +316,14 @@ export async function pickBalancedProject(input: {
       alwaysOn: input.config(environmentId)?.environment.alwaysOn,
     })),
   );
-  const chosen = chooseFallbackLoadBalancedEnvironment(candidates, input.now());
-  const id = candidates.find((c) => c.environmentId === chosen)?.environmentId;
-  return id ? (eligible.get(id) ?? input.openScratch?.(id) ?? null) : null;
+  let attemptsLeft = MAX_SCRATCH_ATTEMPTS;
+  for (const { environmentId } of rankLoadBalancedEnvironments(candidates, input.now())) {
+    const project =
+      eligible.get(environmentId) ??
+      (attemptsLeft-- > 0
+        ? await input.openScratch?.(environmentId, AbortSignal.timeout(SCRATCH_ATTEMPT_TIMEOUT_MS))
+        : null);
+    if (project) return project;
+  }
+  return null;
 }

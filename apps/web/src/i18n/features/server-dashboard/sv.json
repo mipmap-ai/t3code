@@ -57,11 +57,13 @@
   "28173df37ce13878": "Köar om alla är upptagna: CPU mättad",
   "2ad90d37365616fe": "Stäng av",
   "2b284ad5c0e0817c": "Kunde inte nå värdens återställningstjänst.",
+  "2cb5bf4af76be995": "Köar om alla är upptagna: inget CPU-mätvärde",
   "2d259bf7066dddca": "Låter den här enheten starta om servern och hantera uppdateringar via värdens återställningstjänst, även när servern hänger sig.",
   "2fd0bbfd41c2cc0c": ["Mäter var ", ["interval"]],
   "307f27b38c222a75": "Återställningstjänsten startar fortfarande.",
   "30f321097a7fe5bf": "Krasch",
   "32472d280bff73f9": "Värdens återställningstjänst startar om den här servern. Att vänta på inaktivitet skyddar aktiva turer.",
+  "34538fc2e379b3e5": "Väljs sist: disken är nästan full",
   "35bb7134002fc27d": [
     "Värden väntar tills inga turer körs, installerar sedan ",
     ["revision"],

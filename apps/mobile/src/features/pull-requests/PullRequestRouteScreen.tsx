@@ -1030,7 +1030,7 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
           subtitle={
             connected ? params.repository : gt`${{ repository: params.repository }} · Offline`
           }
-          onBack={layout.usesSplitView ? undefined : returnToList}
+          onBack={layout.usesSplitView && !layout.listFillsWindow ? undefined : returnToList}
           menus={verticalControls ? undefined : [pullRequestMenu]}
         />
         <ScreenContent onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}>

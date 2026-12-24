@@ -13,6 +13,9 @@ const SPLIT_LAYOUT_MIN_HEIGHT = 600;
 const SPLIT_SIDEBAR_MIN_WIDTH = 280;
 const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
 
+/** The Settings list's width where the workspace list has the window to itself. */
+export const MEDIUM_SETTINGS_LIST_WIDTH = SPLIT_SIDEBAR_MIN_WIDTH;
+
 export const CHAT_CONTENT_MAX_WIDTH = 960;
 // Limit Android reading width for wide foldables and keyboard-open split views.
 export const ANDROID_READING_MAX_WIDTH = 640;
@@ -77,7 +80,8 @@ export const NARROW_INSPECTOR_MIN_VIEWPORT_WIDTH =
 
 /**
  * The window's width class. Compact: the sidebar is the root and pages push over it. Medium: the
- * sidebar floats over the content. Expanded: the sidebar sits beside the content.
+ * list and a page take turns, on iOS with the sidebar floating over the page. Expanded: the
+ * sidebar sits beside the content.
  */
 export type LayoutVariant = "compact" | "medium" | "expanded";
 
@@ -85,6 +89,8 @@ export interface Layout {
   readonly variant: LayoutVariant;
   /** Medium or expanded: pages replace the content beside the sidebar instead of pushing. */
   readonly usesSplitView: boolean;
+  /** Android's medium window, such as a Fold opened in portrait: the list or a page, never both. */
+  readonly listFillsWindow: boolean;
   readonly listPaneWidth: number | null;
   readonly listPaneGap?: number;
   readonly shellPadding: number;
@@ -152,6 +158,7 @@ export function deriveLayout(input: {
     return {
       variant,
       usesSplitView: false,
+      listFillsWindow: false,
       listPaneWidth: null,
       shellPadding: 0,
     };
@@ -167,6 +174,7 @@ export function deriveLayout(input: {
   return {
     variant,
     usesSplitView: true,
+    listFillsWindow: variant === "medium" && input.nativeWorkspace !== true,
     listPaneWidth:
       division?.x ??
       (input.nativeWorkspace === true && variant === "medium"
