@@ -1,0 +1,62 @@
+{
+  "0b8ebb2d7116b139": "Allt klart",
+  "1cf25107c7b29313": [
+    "Skickar till ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Fråga ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Väntar på dig",
+  "289f176226b4cf95": "Visa vad som väntar på dig",
+  "321de757f3cb7b62": "Ditt eget svar",
+  "3442571a8101a589": "Väntar på dig: visa eller dölj",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " väntar på dig"],
+        "other": [["count"], " väntar på dig"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Öppna val",
+  "47c77a112e5698f7": "Eller skriv ett eget svar",
+  "4b90ad11b84053d7": "Senare",
+  "4cef2634da3d5f73": "Ditt svar kunde inte skickas. Försök igen.",
+  "782e8b817a3f5a64": "Läser in frågan…",
+  "82fcc134a197c722": "Hoppa över",
+  "933c4daa7a25d05f": [
+    "Skickat till ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Bakåt",
+  "9c7c2e4be405184b": "väntar på dig frågor godkännanden svara lista antal",
+  "9e9c02e28cd05462": "Frågor och godkännanden från dina trådar visas här.",
+  "a71644a6669b6de1": "Visar hur många trådar som väntar på ditt svar och låter dig svara från en enda lista. När det är av finns frågor och godkännanden kvar i sina trådar.",
+  "ac897e11071548cd": "Skicka",
+  "b2452755c3ba979b": "Stäng listan över väntande",
+  "b42f22eecd4a8dd2": "Nästa",
+  "be69e9b96d98a7cd": "Inget väntar på dig",
+  "c23447ebb769e0d1": "Återställ ”Väntar på dig” till standard",
+  "c9f6fab93f8e9c38": "Svar",
+  "da1fcc6086c5661b": "Svara på den här i dess tråd.",
+  "da3798c874adead1": ["Rekommenderad. ", ["description"]],
+  "f510356291976f4f": "Ångra"
+}

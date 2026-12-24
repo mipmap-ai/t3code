@@ -1,0 +1,64 @@
+{
+  "0b8ebb2d7116b139": "Wszystko załatwione",
+  "1cf25107c7b29313": [
+    "Wysyłanie do ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Pytanie ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Czeka na Ciebie",
+  "289f176226b4cf95": "Pokaż, co na Ciebie czeka",
+  "321de757f3cb7b62": "Własna odpowiedź",
+  "3442571a8101a589": "Czeka na Ciebie: przełącz",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " czekają na Ciebie"],
+        "many": [["count"], " czeka na Ciebie"],
+        "one": [["count"], " czeka na Ciebie"],
+        "other": [["count"], " czeka na Ciebie"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Otwórz wybory",
+  "47c77a112e5698f7": "Albo wpisz własną odpowiedź",
+  "4b90ad11b84053d7": "Później",
+  "4cef2634da3d5f73": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
+  "782e8b817a3f5a64": "Wczytywanie pytania…",
+  "82fcc134a197c722": "Pomiń",
+  "933c4daa7a25d05f": [
+    "Wysłano do ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Wstecz",
+  "9c7c2e4be405184b": "czeka na ciebie pytania zatwierdzenia odpowiedź lista liczba",
+  "9e9c02e28cd05462": "Tutaj pojawiają się pytania i prośby o zatwierdzenie z Twoich wątków.",
+  "a71644a6669b6de1": "Pokazuje, ile wątków czeka na Twoją odpowiedź, i pozwala odpowiadać z jednej listy. Po wyłączeniu pytania i prośby o zatwierdzenie pozostają dostępne w swoich wątkach.",
+  "ac897e11071548cd": "Wyślij",
+  "b2452755c3ba979b": "Zamknij listę oczekujących",
+  "b42f22eecd4a8dd2": "Dalej",
+  "be69e9b96d98a7cd": "Nic na Ciebie nie czeka",
+  "c23447ebb769e0d1": "Przywróć domyślne ustawienie „Czeka na Ciebie”",
+  "c9f6fab93f8e9c38": "Odpowiedzi",
+  "da1fcc6086c5661b": "Odpowiedz na to w odpowiednim wątku.",
+  "da3798c874adead1": ["Zalecane. ", ["description"]],
+  "f510356291976f4f": "Cofnij"
+}

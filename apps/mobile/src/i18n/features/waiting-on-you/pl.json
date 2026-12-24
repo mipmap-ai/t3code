@@ -1,0 +1,43 @@
+{
+  "1fc71196d0bec92b": [
+    "Pytanie ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Własna odpowiedź",
+  "38f796092bf8ccab": "Zamknij",
+  "3f3d43d4d8f7c4c6": "Nic na Ciebie nie czeka",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["count"], " czekają na Ciebie"],
+        "many": [["count"], " czeka na Ciebie"],
+        "one": [["count"], " czeka na Ciebie"],
+        "other": [["count"], " czeka na Ciebie"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Albo wpisz własną odpowiedź",
+  "4aa21a5ca1af5b03": ["Wysłano do ", ["title"]],
+  "4b90ad11b84053d7": "Później",
+  "4cef2634da3d5f73": "Nie udało się wysłać odpowiedzi. Spróbuj ponownie.",
+  "782e8b817a3f5a64": "Wczytywanie pytania…",
+  "7ba7c1447d41ae5e": "Tutaj pojawiają się pytania i prośby o zatwierdzenie z Twoich wątków.",
+  "82fcc134a197c722": "Pomiń",
+  "98d64b53fda81abb": "Wstecz",
+  "ac897e11071548cd": "Wyślij",
+  "b42f22eecd4a8dd2": "Dalej",
+  "da1fcc6086c5661b": "Odpowiedz na to w odpowiednim wątku.",
+  "da3798c874adead1": ["Zalecane. ", ["description"]],
+  "dd31d135d000310a": ["Wysyłanie do ", ["title"]],
+  "f0974c4ebb196184": "Wpisz swoją odpowiedź"
+}

@@ -1,0 +1,41 @@
+{
+  "1fc71196d0bec92b": [
+    "Question ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "321de757f3cb7b62": "Your own answer",
+  "38f796092bf8ccab": "Close",
+  "3f3d43d4d8f7c4c6": "Nothing is waiting on you",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " waiting on you"],
+        "other": [["count"], " waiting on you"]
+      }
+    ]
+  ],
+  "47c77a112e5698f7": "Or type your own answer",
+  "4aa21a5ca1af5b03": ["Sent to ", ["title"]],
+  "4b90ad11b84053d7": "Later",
+  "4cef2634da3d5f73": "Your answer could not be sent. Try again.",
+  "782e8b817a3f5a64": "Loading the question…",
+  "7ba7c1447d41ae5e": "Questions and approvals from your threads show up here.",
+  "82fcc134a197c722": "Skip",
+  "98d64b53fda81abb": "Back",
+  "ac897e11071548cd": "Send",
+  "b42f22eecd4a8dd2": "Next",
+  "da1fcc6086c5661b": "Answer this one in its thread.",
+  "da3798c874adead1": ["Recommended. ", ["description"]],
+  "dd31d135d000310a": ["Sending to ", ["title"]],
+  "f0974c4ebb196184": "Type your answer"
+}
