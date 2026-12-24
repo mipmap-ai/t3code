@@ -216,6 +216,31 @@ describe("load balancing shared project machines", () => {
       model: "gemini-4-neon",
       options: [{ id: "thought_level", value: "medium" }],
     });
+
+    // A list still loading cannot rule the model out, but never beats a provider that has it.
+    const checking = makeProvider("antigravity", "antigravity", {
+      installed: false,
+      status: "warning",
+      auth: { status: "unknown" },
+      models: [],
+    });
+    const withoutModel = makeProvider("antigravity", "antigravity", {
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: null }],
+    });
+    const match = (providers: ServerProvider[], requireModelMatch = false) =>
+      findMatchingBalancedProvider({
+        providers,
+        projectId: null,
+        preferredInstanceId: ProviderInstanceId.make("antigravity"),
+        driver: ProviderDriverKind.make("antigravity"),
+        model: "gemini-4-neon",
+        requireModelMatch,
+      })?.instanceId ?? null;
+    expect(match([checking])).toBe("antigravity");
+    expect(match([checking], true)).toBeNull();
+    expect(match([checking, airProviders[1]!])).toBe("antigravity_easyproxy");
+    expect(match([withoutModel])).toBeNull();
+    expect(match([{ ...withoutModel, modelsIncomplete: true }])).toBe("antigravity");
   });
 });
 const repositoryIdentity = {

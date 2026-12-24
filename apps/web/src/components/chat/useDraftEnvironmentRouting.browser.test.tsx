@@ -239,6 +239,13 @@ function setup() {
     referencedThreadContexts: [],
     activeProviderInstanceId: provider.instanceId,
     selectedProvider: provider.driver,
+    modelSources: {
+      providers: [provider],
+      requestedInstanceId: provider.instanceId,
+      threadModelSelection: null,
+      projectModelSelection: null,
+      settings: DEFAULT_UNIFIED_SETTINGS,
+    },
     composerHasAttachments: false,
     activeProjectKey: "project",
     activeProjectIsScratch: false,
@@ -912,6 +919,44 @@ it.each<{
   expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
   // A send that ends here has said why.
   expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+});
+
+it.each([
+  { machineB: "defaults to another model", models: ["luna", "sol"], machine: "machine-b" },
+  { machineB: "does not offer that model", models: ["luna"], machine: "machine-a" },
+  { machineB: "is still loading its models", models: [], machine: "machine-a" },
+])("sends the model the composer shows when machine-b $machineB", async (row) => {
+  const { a, draftId, input, store } = balancedSetup();
+  const [codex] = input.providersByEnvironment.get(a)!;
+  const offering = (slugs: string[]): ServerProvider[] => [
+    {
+      ...codex!,
+      models: slugs.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+    },
+  ];
+  // The draft saved no model, so the composer shows machine-a's default.
+  const providers = offering(["sol", "luna"]);
+  resources.refreshSelection.mockImplementation(async (ids) => (ids.includes(B) ? B : ids[0]!));
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{
+        ...input,
+        providersByEnvironment: new Map([
+          [a, providers],
+          [B, offering(row.models)],
+        ]),
+        modelSources: { ...input.modelSources, providers },
+      }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(true));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  expect(store.getComposerDraft(draftId)?.modelSelectionByProvider[codex!.instanceId]?.model).toBe(
+    row.machine === "machine-b" ? "sol" : undefined,
+  );
 });
 
 it.each([

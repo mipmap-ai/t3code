@@ -1756,7 +1756,11 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
-  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
+  const {
+    selectedProviderEntry,
+    requestedDriverKind,
+    requestedInstanceId: requestedProviderInstanceId,
+  } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
       selectedProviderByThreadId,
@@ -2348,6 +2352,13 @@ export default function ChatView(props: ChatViewProps) {
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,
+    modelSources: {
+      providers: providerStatuses,
+      requestedInstanceId: requestedProviderInstanceId,
+      threadModelSelection: composerThreadModelSelection,
+      projectModelSelection: activeProjectDefaultModelSelection,
+      settings,
+    },
     composerHasAttachments,
     activeProjectKey,
     activeProjectIsScratch,
