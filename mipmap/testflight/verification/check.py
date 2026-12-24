@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from mipmap.delivery.env import build_isolated_environment
 from mipmap.delivery.errors import CommandExecutionError

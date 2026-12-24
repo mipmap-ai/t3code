@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from mipmap.delivery.env import load_public_connect_env
 from mipmap.delivery.errors import DeliveryError
@@ -24,7 +24,7 @@ def check_clerk_pin(repo: Path) -> None:
     # same even when Clerk's podspec changes its exact Swift package requirement.
     podspec = ios.mobile_dir(repo) / "node_modules/@clerk/expo-native-components/ios/ClerkExpo.podspec"
     lock = repo / "mipmap/testflight/mobile/UltraMobile.xcworkspace/xcshareddata/swiftpm/Package.resolved"
-    match = re.search(r"""^clerk_ios_version\s*=\s*['"]([^'"]+)['"]""", podspec.read_text(), re.M)
+    match = re.search(r"""^clerk_ios_version\s*=\s*['"]([^'"]+)['"]""", podspec.read_text(), re.MULTILINE)
     if not match:
         raise DeliveryError("Check the Clerk Swift package requirement in ClerkExpo.podspec.")
     pins = json.loads(lock.read_text())["pins"]
