@@ -839,6 +839,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
                   blocked={commentBlocked}
                   audiences={detail.commentAudiences === true}
                   bottomInset={composerBottomInset}
+                  dockBleed={controlInsets}
                   contentMaxWidth={contentMaxWidth}
                   onSubmit={submitComment}
                   onHeightChange={setComposerHeight}

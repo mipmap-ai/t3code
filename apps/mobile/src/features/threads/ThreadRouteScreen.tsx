@@ -1,7 +1,6 @@
 import { threadHeaderTitle } from "@t3tools/client-runtime/bot-editor";
 import * as Dialog from "../../components/ui/Dialog";
 import { useMobileThreadTurnBookmarks } from "../../state/turn-bookmarks";
-import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
 import { ThreadBookmarksSheet } from "../supernova/ThreadBookmarksSheet";
 import { ThreadTagPills } from "../supernova/ThreadTagPills";
 import { ThreadTagsSheet } from "../supernova/ThreadTagsSheet";
@@ -1711,39 +1710,38 @@ function ThreadRouteContent(
       <ThreadScreenBinding
         header={
           props.inspectorPresentation ? null : (
-            <View style={{ overflow: "hidden" }}>
-              <SupernovaPrismBackdrop placement="header" />
-              <ThreadRouteHeader
-                {...(selectedThreadListed ? { thread: selectedThread } : {})}
-                title={threadHeaderTitle(selectedThread.title)}
-                project={selectedThreadProject}
-                statusLabel={threadStatusLabel}
-                statusAccent={syncingMessages}
-                environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
-                originLabel={headerOriginLabel}
-                gitControls={threadGitControlProps}
-                activityMenu={activityMenu}
-                hasThreadCwd={selectedThreadCwd !== null}
-                cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
-                inspectorMode={inspectorMode}
-                onOpenFilesInspector={handleOpenFilesInspector}
-                onReturnToThread={props.onReturnToThread}
-                tagCount={selectedThread.tags?.length ?? 0}
-                onOpenTags={() => setTagsSheetOpen(true)}
-                bookmarkCount={turnBookmarks.bookmarks.length}
-                onOpenBookmarks={() => setBookmarksSheetOpen(true)}
-              />
-              {selectedThread.tags && selectedThread.tags.length > 0 ? (
-                <View className="border-b border-border/60 bg-header px-4 pb-2 pt-0.5">
-                  <ThreadTagPills
-                    maxVisible={6}
-                    onPress={() => setTagsSheetOpen(true)}
-                    tags={selectedThread.tags}
-                  />
-                </View>
-              ) : null}
-            </View>
+            <ThreadRouteHeader
+              {...(selectedThreadListed ? { thread: selectedThread } : {})}
+              title={threadHeaderTitle(selectedThread.title)}
+              project={selectedThreadProject}
+              statusLabel={threadStatusLabel}
+              statusAccent={syncingMessages}
+              environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
+              originLabel={headerOriginLabel}
+              gitControls={threadGitControlProps}
+              activityMenu={activityMenu}
+              hasThreadCwd={selectedThreadCwd !== null}
+              cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
+              inspectorMode={inspectorMode}
+              onOpenFilesInspector={handleOpenFilesInspector}
+              onReturnToThread={props.onReturnToThread}
+              tagCount={selectedThread.tags?.length ?? 0}
+              onOpenTags={() => setTagsSheetOpen(true)}
+              bookmarkCount={turnBookmarks.bookmarks.length}
+              onOpenBookmarks={() => setBookmarksSheetOpen(true)}
+            />
           )
+        }
+        headerAccessory={
+          !props.inspectorPresentation && selectedThread.tags && selectedThread.tags.length > 0 ? (
+            <View className="border-b border-border/60 bg-header px-4 pb-2 pt-0.5">
+              <ThreadTagPills
+                maxVisible={6}
+                onPress={() => setTagsSheetOpen(true)}
+                tags={selectedThread.tags}
+              />
+            </View>
+          ) : null
         }
         canOperateThread={canOperateThread}
         onOpenBotSettings={props.inspectorPresentation ? undefined : openBotSettingsPane}

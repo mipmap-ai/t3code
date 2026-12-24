@@ -45,7 +45,9 @@ import {
 import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
 import { useSupernovaThreadFilter } from "../supernova/useSupernovaThreadFilter";
 import { SupernovaFilterBar } from "../supernova/SupernovaFilterBar";
+import { SupernovaRibbon } from "../supernova/SupernovaRibbon";
 import type { SupernovaThreadFilter } from "../supernova/supernovaWorkspace.logic";
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { useMobileThreadTagCatalog } from "../../state/thread-tags";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
@@ -177,6 +179,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const { themeVariables: materialTheme } = useAppearancePreferences();
+  const flat = useSupernovaFlat();
   const drawerColor = materialTheme["--color-drawer"];
 
   const insets = useSafeAreaInsets();
@@ -918,7 +921,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 ref={listRef}
                 onLayout={shelfAnchor.sync}
                 onLoad={shelfAnchor.sync}
-                ListHeaderComponent={supernovaFilterBar}
+                ListHeaderComponent={
+                  <>
+                    <SupernovaRibbon />
+                    {supernovaFilterBar}
+                  </>
+                }
                 renderScrollComponent={NativeScrollView}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
                 data={listItems}
@@ -936,13 +944,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 automaticallyAdjustsScrollIndicatorInsets
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
                 contentInsetAdjustmentBehavior="automatic"
-                contentContainerStyle={[
-                  styles.threadListContent,
-                  {
-                    paddingBottom: iosListPaddingBottom,
-                    paddingTop: 6,
-                  },
-                ]}
+                contentContainerStyle={{
+                  paddingBottom: iosListPaddingBottom,
+                  paddingTop: flat ? 0 : 6,
+                  paddingHorizontal: flat ? 0 : 8,
+                }}
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
                 {...scrollGateHandlers}
@@ -973,14 +979,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         ref={bindContainer}
         className="flex-1"
         style={{
-          marginHorizontal: 4,
+          marginHorizontal: flat ? 0 : 4,
           paddingBottom: insets.bottom,
           backgroundColor: drawerColor,
-          borderTopLeftRadius: 28,
-          borderTopRightRadius: 28,
+          borderTopLeftRadius: flat ? 0 : 28,
+          borderTopRightRadius: flat ? 0 : 28,
           overflow: "hidden",
         }}
       >
+        <SupernovaRibbon />
         {supernovaFilterBar}
         {listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
@@ -1007,7 +1014,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 renderItem={renderListItem}
                 contentContainerStyle={{
                   paddingBottom: androidListPaddingBottom,
-                  paddingTop: 6,
+                  paddingTop: flat ? 0 : 6,
                 }}
                 keyboardDismissMode="on-drag"
                 keyboardShouldPersistTaps="handled"
@@ -1037,8 +1044,5 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
 const styles = StyleSheet.create({
   threadList: {
     flex: 1,
-  },
-  threadListContent: {
-    paddingHorizontal: 8,
   },
 });

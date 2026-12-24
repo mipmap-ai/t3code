@@ -1,3 +1,4 @@
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
@@ -31,6 +32,7 @@ export function ThreadGroupTint(props: {
   readonly end: boolean;
 }) {
   const { colorScheme } = useControlTheme();
+  const flat = useSupernovaFlat();
   const enabled = useAtomValue(
     mobilePreferencesAtom,
     (prefs) => AsyncResult.isSuccess(prefs) && prefs.value.sidebarThreadGroupTint === true,
@@ -41,13 +43,17 @@ export function ThreadGroupTint(props: {
       className="absolute inset-y-0"
       style={{
         opacity: colorScheme === "dark" ? 0.1 : 0.08,
-        left: 8 - THREAD_LIST_GROUP_INSETS.marginLeft,
-        right: props.heading ? 8 : 8 - THREAD_LIST_GROUP_INSETS.marginLeft,
         backgroundColor: PROJECT_ICON_COLORS[props.color],
-        borderTopLeftRadius: props.heading ? 10 : 0,
-        borderTopRightRadius: props.heading ? 10 : 0,
-        borderBottomLeftRadius: props.end ? 10 : 0,
-        borderBottomRightRadius: props.end ? 10 : 0,
+        ...(flat
+          ? { left: 0, right: 0 }
+          : {
+              left: 8 - THREAD_LIST_GROUP_INSETS.marginLeft,
+              right: props.heading ? 8 : 8 - THREAD_LIST_GROUP_INSETS.marginLeft,
+              borderTopLeftRadius: props.heading ? 10 : 0,
+              borderTopRightRadius: props.heading ? 10 : 0,
+              borderBottomLeftRadius: props.end ? 10 : 0,
+              borderBottomRightRadius: props.end ? 10 : 0,
+            }),
       }}
     />
   ) : null;

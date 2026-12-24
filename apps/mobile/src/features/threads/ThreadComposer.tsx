@@ -1,3 +1,4 @@
+import { SupernovaDock, type SupernovaDockBleed } from "../supernova/SupernovaDock";
 import { BotPortal } from "./BotPortal";
 import { BotChoiceList, BotThumb, botHostLabel } from "./BotChoiceList";
 import {
@@ -211,6 +212,8 @@ export interface ThreadComposerProps {
   readonly draftControls?: (bot: ReactNode) => ReactNode;
   readonly commandMenuStyle?: ComponentProps<typeof Animated.View>["style"];
   readonly bottomInset?: number;
+  /** How far the page's edges are from the composer, which stays inside the content column. */
+  readonly dockBleed: SupernovaDockBleed;
   /** The editor row, and its height on the UI thread, which leads the row's layout while it animates. */
   readonly rowRef?: AnimatedRef<Animated.View>;
   readonly rowHeight?: SharedValue<number>;
@@ -348,8 +351,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const messages = useMessages();
   const project = useProject(scopeProjectRef(props.environmentId, props.selectedThread.projectId));
   const projects = useProjects();
-  const { themeVariables: materialTheme } = useAppearancePreferences();
-  const composerPanel = materialTheme["--color-composer-panel"];
+  const { themeId, themeVariables: materialTheme } = useAppearancePreferences();
+  const flat = themeId === "supernova";
+  const composerPanel = materialTheme[flat ? "--color-card" : "--color-composer-panel"];
   const navigation = useNavigation();
   const foregroundColor = useUniwindTheme()["--color-foreground"];
   const bodyText = useComposerTextRole();
@@ -1206,13 +1210,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         paddingTop: 6,
         paddingBottom: (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
         backgroundColor:
-          Platform.OS === "android" ? themeColorWithAlpha(composerPanel, 1) : undefined,
+          Platform.OS === "android" && !flat ? themeColorWithAlpha(composerPanel, 1) : undefined,
       }}
     >
+      {flat ? <SupernovaDock bleed={props.dockBleed} /> : null}
       {/* Use a plain View: Reanimated Animated.View drops experimental_backgroundImage on Android. */}
       <View
         className={
-          Platform.OS === "android"
+          Platform.OS === "android" || flat
             ? "hidden"
             : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
         }
@@ -1541,6 +1546,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         ) : null}
 
         <ComposerSurface
+          docked
           animateLayout={false}
           style={{
             borderRadius: usesLargeControls ? 31 : 27,
