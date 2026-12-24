@@ -40,6 +40,8 @@ import {
   previewText,
   requestPreview,
   candidate,
+  clearPayload,
+  deliverNotice,
   isPaired,
   loadConfig,
   makeRegistry,
@@ -254,6 +256,7 @@ describe("Ultra push", () => {
         progressCurrent: "1",
         progressTotal: "2",
         step: "Test",
+        at: 0,
       },
     );
     const question = { id: "sound", header: "Alerts", question: "Play a sound?", options: [] };
@@ -344,6 +347,124 @@ describe("Ultra push", () => {
       assert.equal(previewText("Authorization: Bearer sample", 180), undefined);
       assert.equal(previewText("Yarn token=abc", 180), undefined);
       assert.equal(previewText("Status\nready", 180), "Status ready");
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect("titles thread alerts by thread and falls back when the relay predates them", () =>
+    Effect.gen(function* () {
+      const { create, sent, statuses } = yield* fixture;
+      const registry = yield* create;
+      const older = {
+        ...second,
+        rich: true,
+        preferences: { ...second.preferences, completion: true, previews: true },
+      } as const;
+      const phone = { ...older, threadAlerts: true } as const;
+      const done = {
+        ...notice,
+        kind: "completed",
+        at: 1_798_141_774_843,
+        attention: true,
+        summary: "Want me to merge it?",
+      } as const;
+      yield* registry.register(sessionId, phone);
+      statuses.push(400, 204);
+      yield* registry.deliver(done, current, noPreview);
+      assert.deepEqual(sent, [
+        yield* payload(done, phone, context),
+        yield* payload(done, older, context),
+      ]);
+      assert.deepInclude(sent[0], {
+        at: "1798141774843",
+        attention: "1",
+        threadTitle: "Project thread",
+        detail: "Want me to merge it?",
+      });
+      assert.deepInclude(sent[1], { detail: "Project thread" });
+      for (const key of ["at", "attention", "threadTitle"]) assert.notProperty(sent[1], key);
+      const hidden = yield* payload(
+        done,
+        { ...phone, preferences: { ...phone.preferences, previews: false } },
+        context,
+      );
+      assert.deepInclude(hidden, { at: "1798141774843", attention: "1" });
+      assert.notProperty(hidden, "threadTitle");
+      assert.notProperty(hidden, "detail");
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+  it.effect("decides from the reply and the thread whether a finished turn alerts, and how", () =>
+    Effect.gen(function* () {
+      const at = 10_000;
+      const phone = {
+        ...second,
+        rich: true,
+        threadAlerts: true,
+        preferences: { ...second.preferences, completion: true, progress: true },
+      } as const;
+      const done = { ...notice, kind: "completed", sourceId: "run", at } as const;
+      const unread = { ...context, settledOverride: null, lastVisitedAt: null, opens: null };
+      const run = Effect.fnUntraced(function* (
+        input: {
+          notice?: Parameters<typeof deliverNotice>[0];
+          thread?: Partial<Omit<typeof unread, "lastVisitedAt" | "settledOverride">> & {
+            lastVisitedAt?: DateTime.Utc;
+            settledOverride?: "settled";
+          };
+          skip?: Effect.Effect<boolean, string>;
+          covered?: boolean;
+          reply?: Effect.Effect<string, string>;
+        } = {},
+      ) {
+        const sent: Array<object> = [];
+        yield* deliverNotice(input.notice ?? done, {
+          current: Effect.succeed({ ...unread, ...input.thread }),
+          devices: Effect.succeed([{ ...phone, sessionId }]),
+          skip: input.skip ?? Effect.succeed(false),
+          reply: input.reply ?? Effect.succeed("Merged.\n\nWant me to deploy it?"),
+          track: () => Effect.succeed(!input.covered),
+          deliver: (alert, thread) =>
+            Effect.map(thread, (found) => {
+              if (found) sent.push(alert);
+              return true;
+            }),
+        });
+        return sent;
+      });
+      const asks = { ...done, attention: true, summary: "Want me to deploy it?" };
+      const quiet = { ...done, attention: false, summary: "Merged." };
+      const lastVisitedAt = DateTime.makeUnsafe(at + 1);
+      assert.deepEqual(yield* run(), [asks]);
+      assert.deepEqual(yield* run({ thread: { lastVisitedAt } }), [asks]);
+      assert.deepEqual(yield* run({ reply: Effect.succeed("Merged.") }), [quiet]);
+      assert.deepEqual(
+        yield* run({ reply: Effect.succeed("Merged."), thread: { lastVisitedAt } }),
+        [],
+      );
+      assert.deepEqual(yield* run({ thread: { settledOverride: "settled" } }), [quiet]);
+      assert.deepEqual(yield* run({ reply: Effect.fail("unreadable") }), [
+        { ...done, attention: false },
+      ]);
+      assert.deepEqual(yield* run({ skip: Effect.succeed(true) }), []);
+      assert.deepEqual(yield* run({ skip: Effect.fail("unreadable") }), [asks]);
+      assert.deepEqual(yield* run({ covered: true }), []);
+      const failed = { ...done, kind: "failed" } as const;
+      assert.deepEqual(yield* run({ notice: failed, thread: { lastVisitedAt } }), [failed]);
+      assert.deepEqual(yield* run({ notice: failed, skip: Effect.succeed(true) }), []);
+    }),
+  );
+  it.effect("clears a read thread only on phones that show one alert per thread", () =>
+    Effect.gen(function* () {
+      const { create, sent, revoked } = yield* fixture;
+      const registry = yield* create;
+      const phone = { ...second, rich: true, threadAlerts: true } as const;
+      yield* registry.register(sessionId, { ...first, rich: true });
+      yield* registry.register(secondId, phone);
+      const read = { threadId: notice.threadId, at: 1_798_141_774_900 };
+      yield* registry.clear(read, notice.environmentId);
+      assert.deepEqual(sent, [yield* clearPayload(read, notice.environmentId, phone)]);
+      revoked.add(secondId);
+      yield* registry.clear(read, notice.environmentId);
+      assert.lengthOf(sent, 1);
+      assert.lengthOf(yield* registry.read, 1);
     }).pipe(Effect.provide(NodeCrypto.layer)),
   );
   it.effect(

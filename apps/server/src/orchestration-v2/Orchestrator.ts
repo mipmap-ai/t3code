@@ -279,7 +279,7 @@ import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, snoozeHoldsLimitResume } from "./usageLimitRecovery.ts";
 import { pickRequestDeletedWake, pickRequestWake } from "../picks/pickWake.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -8712,14 +8712,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         recovery.requestId !== command.usageLimitRecoveryRequestId ||
         recovery.runId !== run.id ||
         recovery.resetAt !== failure.resetAt ||
-        Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) ||
+        (Date.parse(recovery.resetAt) > DateTime.toEpochMillis(now) &&
+          command.usageLimitRefilled !== true) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
         projection.runtimeRequests.some((request) => request.status === "pending") ||
-        (projection.thread.snoozedUntil != null &&
-          DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
+        snoozeHoldsLimitResume(
+          projection.thread.snoozedUntil,
+          recovery,
+          command.usageLimitRefilled === true,
+          DateTime.toEpochMillis(now),
+        )
       ) {
         yield* emit(
           events,
@@ -8735,9 +8740,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             recovery.runId === command.usageLimitContinuationOfRunId &&
             (projection.thread.providerInstanceId !== run?.providerInstanceId ||
               projection.runtimeRequests.some((request) => request.status === "pending") ||
-              (projection.thread.snoozedUntil != null &&
-                DateTime.toEpochMillis(projection.thread.snoozedUntil) >
-                  DateTime.toEpochMillis(now)))
+              snoozeHoldsLimitResume(
+                projection.thread.snoozedUntil,
+                recovery,
+                command.usageLimitRefilled === true,
+                DateTime.toEpochMillis(now),
+              ))
               ? { limitRecovery: { ...recovery, requestId: command.commandId } }
               : {}),
           },

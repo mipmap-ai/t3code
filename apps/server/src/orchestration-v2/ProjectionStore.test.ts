@@ -159,6 +159,13 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
       .pipe(Effect.withTracer(tracer));
     assert.deepEqual(targeted.threads.map(awareness), [awareness(shell)]);
     assert.deepEqual(targeted.threads[0]?.archivedAt, shell.archivedAt);
+    // Push alerts decide from these whether the user already dealt with a result.
+    const read = (thread: typeof shell | (typeof targeted.threads)[number] | undefined) => [
+      thread?.settledAt,
+      thread?.lastVisitedAt,
+      thread?.opens,
+    ];
+    assert.deepEqual(read(targeted.threads[0]), read(shell));
   }
   assert.isFalse(statements.some((statement) => /COUNT\(\*\)|GROUP BY/i.test(statement)));
   // The relay reads this per thread event; the event log is not awareness state.
@@ -2998,9 +3005,17 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
       ...reordered.thread,
       pinnedAt: DateTime.add(createdAt, { minutes: 52 }),
       pinOrderKey: "m",
+      settledAt: DateTime.add(createdAt, { minutes: 51 }),
+      lastVisitedAt: DateTime.add(createdAt, { minutes: 51 }),
+      opens: { openedAt: DateTime.toEpochMillis(createdAt), score: 1, picks: [] },
     },
   });
   const pinned = yield* readActivity;
+  const [alertState] = (yield* store.getAgentAwarenessSnapshot(threadId)).threads;
+  assert.isTrue(
+    Boolean(alertState?.settledAt && alertState.lastVisitedAt && alertState.opens),
+    "push alerts see when the thread was settled, visited and opened",
+  );
   yield* assertShellIndexCoversShells();
 
   // An already-unpinned thread keeps its activity time even when replay's envelope advances.

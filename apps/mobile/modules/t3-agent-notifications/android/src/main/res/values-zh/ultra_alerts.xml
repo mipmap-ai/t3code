@@ -20,4 +20,10 @@
     <string name="ultra_blocked">验证受阻</string>
     <string name="ultra_usage_reset_title">使用额度提前重置</string>
     <string name="ultra_usage_reset_message">使用额度已再次可用。</string>
+    <string name="ultra_results">已完成的结果</string>
+    <string name="ultra_state_needs_you">需要你处理</string>
+    <string name="ultra_state_approval">需要批准</string>
+    <string name="ultra_state_working">进行中</string>
+    <string name="ultra_state_done">已完成</string>
+    <string name="ultra_state_failed">失败</string>
 </resources>

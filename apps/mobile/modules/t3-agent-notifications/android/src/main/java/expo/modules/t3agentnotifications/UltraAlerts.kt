@@ -25,6 +25,7 @@ import org.json.JSONObject
 
 internal object UltraAlerts {
   private const val CHANNEL = "agent-alerts"
+  private const val RESULTS_CHANNEL = "agent-results"
   private const val STORE = "ultra-alerts"
   private val digest = Regex("[a-f0-9]{64}")
 
@@ -36,6 +37,13 @@ internal object UltraAlerts {
     "completed" to (R.string.ultra_completed_title to R.string.ultra_completed_message),
     "failed" to (R.string.ultra_failed_title to R.string.ultra_failed_message),
     "usageReset" to (R.string.ultra_usage_reset_title to R.string.ultra_usage_reset_message)
+  )
+  private val states = mapOf(
+    "approval" to R.string.ultra_state_approval,
+    "question" to R.string.ultra_state_needs_you,
+    "progress" to R.string.ultra_state_working,
+    "completed" to R.string.ultra_state_done,
+    "failed" to R.string.ultra_state_failed
   )
   private val routingKeys = setOf(
     "rich",
@@ -53,6 +61,10 @@ internal object UltraAlerts {
 
   @Synchronized
   fun receive(context: Context, data: Map<String, String>) {
+    if (data["kind"] == "clear") {
+      clear(context, data)
+      return
+    }
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled()) return
     val request = prepare(context, data) ?: return
@@ -62,6 +74,13 @@ internal object UltraAlerts {
           CHANNEL,
           context.getString(R.string.ultra_alerts),
           NotificationManager.IMPORTANCE_HIGH
+        )
+      )
+      manager.createNotificationChannel(
+        NotificationChannel(
+          RESULTS_CHANNEL,
+          context.getString(R.string.ultra_results),
+          NotificationManager.IMPORTANCE_LOW
         )
       )
     }
@@ -83,6 +102,38 @@ internal object UltraAlerts {
     return true
   }
 
+  private fun threadTag(data: Map<String, String>) =
+    "ultra-thread:${Uri.encode(data["environmentId"])}/${Uri.encode(data["threadId"])}"
+
+  /** Pushes can overtake each other, so a thread only ever moves forward in host time. */
+  private fun advance(context: Context, tag: String, at: Long, clearing: Boolean): Boolean {
+    val store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    val times = store.getString("threads", null)?.lines().orEmpty().mapNotNull { line ->
+      val parts = line.split('\t', limit = 2)
+      parts.getOrNull(1)?.let { key -> parts[0].toLongOrNull()?.let { key to it } }
+    }.toMap()
+    val last = times[tag] ?: Long.MIN_VALUE
+    if (at < last || (at == last && !clearing)) return false
+    val kept = (times - tag).entries.toList().takeLast(127).map { "${it.value}\t${it.key}" }
+    store.edit().putString("threads", (kept + "$at\t$tag").joinToString("\n")).apply()
+    return true
+  }
+
+  @Synchronized
+  internal fun clear(context: Context, data: Map<String, String>) {
+    val at = data["at"]?.toLongOrNull()
+    if (at == null || data["environmentId"].isNullOrBlank() || data["threadId"].isNullOrBlank()) return
+    val tag = threadTag(data)
+    if (advance(context, tag, at, true)) {
+      ExpoPresentationDelegate(context).dismissNotifications(listOf(tag))
+    }
+  }
+
+  /** A result nobody is waiting on. A verdict was asked for, so it still alerts. */
+  private fun isQuiet(data: Map<String, String>) =
+    data["kind"] == "completed" && data.containsKey("at") &&
+      data["attention"] != "1" && !data.containsKey("outcome")
+
   internal fun prepare(context: Context, data: Map<String, String>): Notification? {
     val event = data["eventId"].orEmpty()
     val environment = data["environmentId"].orEmpty()
@@ -100,14 +151,20 @@ internal object UltraAlerts {
       "completed", "failed", "progress" -> data["runId"]?.takeIf(digest::matches)
       else -> null
     }
-    val tag = if (run == null) "ultra-event:$event" else "ultra-run:$run"
+    val at = data["at"]?.toLongOrNull()?.takeUnless { usage }
+    val tag = when {
+      at != null -> threadTag(data)
+      run == null -> "ultra-event:$event"
+      else -> "ultra-run:$run"
+    }
     val group = data["groupId"]?.takeIf(digest::matches)?.let { "ultra-project:$it" }
     val terminal = run != null && kind != "progress"
     val path = "/threads/${Uri.encode(environment)}/${Uri.encode(thread)}"
     return when {
       !remember(context, event, run, terminal) -> null
+      at != null && !advance(context, tag, at, false) -> null
       !usage && AgentNotifications.isThreadVisible(path) -> {
-        if (terminal) ExpoPresentationDelegate(context).dismissNotifications(listOf(tag))
+        if (terminal || at != null) ExpoPresentationDelegate(context).dismissNotifications(listOf(tag))
         null
       }
       else -> {
@@ -148,17 +205,32 @@ internal object UltraAlerts {
     }
     val limit = listOfNotNull(data["provider"]?.take(40), data["window"]?.take(40))
       .joinToString(" · ").takeIf { kind == "usageReset" && it.isNotEmpty() }
-    val message = limit ?: context.getString(if (verdict == null) messageId else R.string.ultra_proof)
-    val title = if (verdict == null) context.getString(titleId) else
-      listOfNotNull(context.getString(verdict), data["check"]?.take(64)).joinToString(" · ")
+    val message = limit ?: context.getString(
+      when {
+        verdict != null -> R.string.ultra_proof
+        kind == "completed" && data["attention"] == "1" -> R.string.ultra_question_message
+        else -> messageId
+      }
+    )
+    val attention = kind == "completed" && data["attention"] == "1"
+    val threadTitle = data["threadTitle"]?.take(80)
+    val state = if (attention) R.string.ultra_state_needs_you else states[kind]
+    val title = when {
+      verdict != null ->
+        listOfNotNull(context.getString(verdict), data["check"]?.take(64)).joinToString(" · ")
+      threadTitle != null && state != null -> "${context.getString(state)} · $threadTitle"
+      attention -> context.getString(R.string.ultra_question_title)
+      else -> context.getString(titleId)
+    }
+    val channel = if (isQuiet(data)) RESULTS_CHANNEL else CHANNEL
     val detail = data["detail"]?.take(180)
     val group = notification.notificationRequest.content.group
-    val publicVersion = NotificationCompat.Builder(context, CHANNEL)
+    val publicVersion = NotificationCompat.Builder(context, channel)
       .setSmallIcon(icon)
       .setContentTitle("Ultra Code")
       .setContentText(context.getString(R.string.ultra_alerts))
       .build()
-    val builder = NotificationCompat.Builder(context, CHANNEL)
+    val builder = NotificationCompat.Builder(context, channel)
       .setSmallIcon(icon)
       .setContentTitle(title)
       .setContentText(detail ?: message)
@@ -169,7 +241,7 @@ internal object UltraAlerts {
       .setPublicVersion(publicVersion)
       .setStyle(
         NotificationCompat.BigTextStyle().bigText(
-          if (verdict != null) detail ?: message else listOfNotNull(message, detail).joinToString("\n")
+          if (verdict != null || threadTitle != null) detail ?: message else listOfNotNull(message, detail).joinToString("\n")
         )
       )
     if (group != null) {
@@ -246,7 +318,7 @@ internal object UltraAlerts {
   // PRIVATE alone can expose content on devices configured to show every lock-screen detail.
   private fun visibility(data: Map<String, String>): Int {
     val hasPreview =
-      data.containsKey("check") || data.containsKey("detail") || data.containsKey("project") || data.containsKey("image")
+      listOf("check", "detail", "project", "image", "threadTitle").any(data::containsKey)
     val unprotectedReply = Build.VERSION.SDK_INT < 31 && data["replyable"] == "1"
     return if (hasPreview ||
       unprotectedReply
