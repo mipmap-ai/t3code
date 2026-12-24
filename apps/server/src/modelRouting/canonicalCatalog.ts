@@ -8,7 +8,7 @@ import {
   type ModelRoutingResolvedProviderModel,
   type ModelRoutingResolvedServedModel,
 } from "@t3tools/contracts";
-import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
+import { BUNDLED_MODEL_MANIFEST, type ModelManifestData } from "../provider/ModelManifest.ts";
 
 const BUILTIN_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
 type BuiltinDriver = (typeof BUILTIN_DRIVERS)[number];
@@ -42,15 +42,18 @@ const DRIVER_CAPABILITIES: Readonly<
   },
 };
 
-function collectOfferedModelSlugs(driver: BuiltinDriver): ReadonlyArray<string> {
+function collectOfferedModelSlugs(
+  manifest: ModelManifestData,
+  driver: BuiltinDriver,
+): ReadonlyArray<string> {
   const slugs = new Set<string>();
-  const providerCatalog = BUNDLED_MODEL_MANIFEST.providers?.[driver];
+  const providerCatalog = manifest.providers?.[driver];
   if (providerCatalog) {
     for (const model of providerCatalog.models) {
       slugs.add(model.slug);
     }
   }
-  const current = BUNDLED_MODEL_MANIFEST.currentModels[driver];
+  const current = manifest.currentModels[driver];
   if (current) {
     for (const slug of current) {
       slugs.add(slug);
@@ -65,12 +68,14 @@ function collectOfferedModelSlugs(driver: BuiltinDriver): ReadonlyArray<string> 
   return [...slugs];
 }
 
-function buildBuiltinCatalogEntries(): ReadonlyArray<ModelRoutingCatalogEntry> {
+function buildBuiltinCatalogEntries(
+  manifest: ModelManifestData,
+): ReadonlyArray<ModelRoutingCatalogEntry> {
   const entries: Array<ModelRoutingCatalogEntry> = [];
   for (const driver of BUILTIN_DRIVERS) {
     const family = DRIVER_FAMILY[driver];
     const caps = DRIVER_CAPABILITIES[driver];
-    const slugs = collectOfferedModelSlugs(driver);
+    const slugs = collectOfferedModelSlugs(manifest, driver);
     for (const slug of slugs) {
       const base: ModelRoutingCatalogEntry = {
         driverKind: driver,
@@ -91,7 +96,7 @@ function buildBuiltinCatalogEntries(): ReadonlyArray<ModelRoutingCatalogEntry> {
 }
 
 export const BUILTIN_CANONICAL_CATALOG_ENTRIES: ReadonlyArray<ModelRoutingCatalogEntry> =
-  buildBuiltinCatalogEntries();
+  buildBuiltinCatalogEntries(BUNDLED_MODEL_MANIFEST);
 
 function providerKey(driverKind: string, providerModelId: string): string {
   return `${driverKind}\0${providerModelId}`;
@@ -120,13 +125,24 @@ export interface CanonicalCatalog {
 
 export function createCanonicalCatalog(
   additions: ReadonlyArray<ModelRoutingCatalogEntry> = [],
+  manifest: ModelManifestData = BUNDLED_MODEL_MANIFEST,
 ): CanonicalCatalog {
   const byProviderKey = new Map<string, ModelRoutingCatalogEntry>();
-  for (const entry of BUILTIN_CANONICAL_CATALOG_ENTRIES) {
+  // A fetched manifest offers models newer than this build, and must not drop ones the build knows.
+  for (const entry of [
+    ...BUILTIN_CANONICAL_CATALOG_ENTRIES,
+    ...buildBuiltinCatalogEntries(manifest),
+  ]) {
     byProviderKey.set(providerKey(entry.driverKind, entry.providerModelId), entry);
   }
   for (const addition of additions) {
-    byProviderKey.set(providerKey(addition.driverKind, addition.providerModelId), addition);
+    const key = providerKey(addition.driverKind, addition.providerModelId);
+    const builtin = byProviderKey.get(key);
+    // Mappings saved before a model was built in lack its dated-snapshot rule.
+    byProviderKey.set(
+      key,
+      builtin?.canonicalModel === addition.canonicalModel ? { ...builtin, ...addition } : addition,
+    );
   }
 
   const mergedEntries = [...byProviderKey.values()];

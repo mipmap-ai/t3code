@@ -44,7 +44,12 @@ import {
   validateOverridesFile,
 } from "./evals.ts";
 import { computePolicyDigest } from "./policyDigest.ts";
-import { encodeRecordPath, resolveRecordConflict, validateRecordAtPath } from "./records.ts";
+import {
+  encodeRecordPath,
+  omitRecordUsage,
+  resolveRecordConflict,
+  validateRecordAtPath,
+} from "./records.ts";
 
 const GIT_AUTHOR_ARGS = [
   "-c",
@@ -1747,7 +1752,7 @@ const makeModelRoutingLedgerService = Effect.gen(function* () {
               "Model routing policy is unavailable until the first successful pull or bootstrap.",
           });
         }
-        const written = yield* commitRecordUnlocked(record, "Record eval result");
+        const written = yield* commitRecordUnlocked(omitRecordUsage(record), "Record eval result");
         return {
           status: "written" as const,
           recordPath: written.recordPath,
