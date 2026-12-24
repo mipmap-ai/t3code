@@ -20,4 +20,10 @@
     <string name="ultra_blocked">Проверка заблокирована</string>
     <string name="ultra_usage_reset_title">Лимит использования сброшен досрочно</string>
     <string name="ultra_usage_reset_message">Лимит использования снова доступен.</string>
+    <string name="ultra_results">Готовые результаты</string>
+    <string name="ultra_state_needs_you">Ждёт вас</string>
+    <string name="ultra_state_approval">Нужно одобрение</string>
+    <string name="ultra_state_working">В работе</string>
+    <string name="ultra_state_done">Готово</string>
+    <string name="ultra_state_failed">Сбой</string>
 </resources>

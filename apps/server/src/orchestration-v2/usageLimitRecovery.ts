@@ -1,14 +1,34 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2LimitRecovery,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+/** An early resume ends the snooze the limit itself set; a snooze the user chose still holds. */
+export function snoozeHoldsLimitResume(
+  snoozedUntil: DateTime.Utc | null | undefined,
+  recovery: Pick<OrchestrationV2LimitRecovery, "resetAt" | "snooze">,
+  refilled: boolean,
+  nowMs: number,
+): boolean {
+  if (snoozedUntil == null) return false;
+  const untilMs = DateTime.toEpochMillis(snoozedUntil);
+  if (untilMs <= nowMs) return false;
+  return !(refilled && recovery.snooze === true && untilMs === Date.parse(recovery.resetAt));
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
   autoResume: boolean,
   nowMs: number,
   snooze = false,
+  /** The limit's account has allowance again, so the scheduled reset no longer applies. */
+  refilled = false,
 ): OrchestrationV2Command | null {
   if (
     thread.status !== "failed" ||
@@ -44,13 +64,15 @@ export function limitRecoveryCommand(
       },
     };
   }
+  const early = resetMs > nowMs;
   if (
     !recovery.autoResume ||
-    resetMs > nowMs ||
-    (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
+    (early && !refilled) ||
+    snoozeHoldsLimitResume(thread.snoozedUntil, recovery, early, nowMs)
   )
     return null;
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
+  // A refused early resume keeps its own identity, so the scheduled one still runs.
+  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}${early ? ":refilled" : ""}`;
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
@@ -60,6 +82,7 @@ export function limitRecoveryCommand(
     ...(recovery.requestId === undefined
       ? {}
       : { usageLimitRecoveryRequestId: recovery.requestId }),
+    ...(early ? { usageLimitRefilled: true as const } : {}),
     text: "Continue where you left off.",
     attachments: [],
     dispatchMode: { type: "start_immediately" },

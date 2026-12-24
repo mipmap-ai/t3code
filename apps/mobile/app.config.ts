@@ -407,7 +407,8 @@ const config: ExpoConfig = {
       UIViewControllerBasedStatusBarAppearance: true,
       NSPhotoLibraryAddUsageDescription: `Allow ${brandDisplayName} to save images and videos to your photo library.`,
       // System picture in picture needs background audio to start and survive outside the app.
-      UIBackgroundModes: ["audio"],
+      // Ultra hosts push silently to remove an alert once its thread is read elsewhere.
+      UIBackgroundModes: isUltraIosTestFlightBuild ? ["audio", "remote-notification"] : ["audio"],
       ITSAppUsesNonExemptEncryption: false,
       // Capture builds disable multitasking because iPadOS otherwise ignores orientation requests.
       ...(process.env.T3_SHOWCASE_CAPTURE_BUILD === "1"

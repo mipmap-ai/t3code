@@ -49,8 +49,14 @@ export const syncUltraPush = Effect.fn("ultra.syncPush")(function* (
   const usageReset = register && preferences.usageReset === true;
   const post = yield* makePost(prepared, url);
   const send = Effect.fnUntraced(function* (body: object) {
+    const watching = watch ? { ...body, tagWatch: true, ...watch } : body;
+    if (register) {
+      // Lets the host send one alert per thread and take it back once the thread is read.
+      const status = yield* post({ ...watching, threadAlerts: true });
+      if (status !== 400) return status;
+    }
     if (register && watch) {
-      const status = yield* post({ ...body, tagWatch: true, ...watch });
+      const status = yield* post(watching);
       if (status !== 400) return status;
     }
     return yield* post(body);
