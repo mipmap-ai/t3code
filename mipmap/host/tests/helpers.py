@@ -105,6 +105,7 @@ class FakeRuntime:
         self.dir = test_dir
         self.port = free_port()
         self.busy = False
+        self.hung = None  # A child whose checks fail at once instead of waiting out the timeout.
         self.fail_revisions = set()
         self.started = []
         self.snapshots = 0
@@ -131,7 +132,7 @@ class FakeRuntime:
         raise RuntimeError("readiness failed")
 
     def probe(self, child, release):
-        if child.poll() is not None:
+        if child is self.hung or child.poll() is not None:
             return False
         try:
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
