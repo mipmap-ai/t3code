@@ -180,13 +180,23 @@ const read = Effect.gen(function* () {
 });
 
 describe("HostResources.layer", () => {
-  it.effect("reports the CPU quota and usage of the server's cgroup", () =>
+  it.effect("reports the CPU quota and usage of the server's cgroup since the last sample", () =>
     Effect.gen(function* () {
       const snapshot = yield* read;
 
       // One CPU of quota, 150 ms of it used during the 200 ms sample.
       assert.strictEqual(snapshot.cpuCount, 1);
       assert.strictEqual(snapshot.cpuUtilization, 0.75);
+
+      // 2 s of it used in the next 10 s, however busy the moment it is read.
+      yield* TestClock.adjust("10 seconds");
+      assert.closeTo((yield* read).cpuUtilization ?? Number.NaN, 0.2, 1e-9);
+      // Then all of it: a machine that stays busy shows it on the next sample.
+      yield* TestClock.adjust("6 seconds");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
+      // Counters from before a long gap would average the new load away.
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
     }).pipe(
       Effect.provide(
         linuxHost({
@@ -195,6 +205,10 @@ describe("HostResources.layer", () => {
           [`${cgroup}/cpu.stat`]: [
             "usage_usec 5000000\nuser_usec 4000000\nsystem_usec 1000000\n",
             "usage_usec 5150000\nuser_usec 4100000\nsystem_usec 1050000\n",
+            "usage_usec 7150000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13550000\n",
           ],
         }),
       ),
