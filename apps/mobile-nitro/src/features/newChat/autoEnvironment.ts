@@ -30,6 +30,7 @@ interface AutoEnvironmentSource {
     readonly environmentId: EnvironmentId;
     readonly connected: boolean;
   }>;
+  readonly autoExcludedEnvironments: ReadonlyArray<EnvironmentId>;
 }
 
 /**
@@ -46,9 +47,15 @@ export function autoEnvironmentEligible(
   if (source.draft.pullRequestReference || attachmentCount > 0 || composer.records.length > 0) {
     return false;
   }
-  if (!source.isScratchDraft) return hasSharedRepository(source.project, source.allProjects);
+  const excluded = new Set(source.autoExcludedEnvironments);
+  if (!source.isScratchDraft) {
+    return hasSharedRepository(source.project, source.allProjects, excluded);
+  }
   const scratchHosts = source.targets.filter(
-    (target) => target.connected && configOf(target.environmentId)?.scratchWorkspaceRoot,
+    ({ connected, environmentId }) =>
+      connected &&
+      configOf(environmentId)?.scratchWorkspaceRoot &&
+      (environmentId === source.environmentId || !excluded.has(environmentId)),
   );
   return scratchHosts.length > 1 && !isTriagePrompt(composer.text);
 }
@@ -98,6 +105,7 @@ export async function resolveAutoEnvironmentTarget(
     selection,
     config: configOf,
     connected: new Set(source.targets.filter((t) => t.connected).map((t) => t.environmentId)),
+    excluded: new Set(source.autoExcludedEnvironments),
     read: async (id, signal) => {
       const result = await executeAtomQuery(
         appAtomRegistry,

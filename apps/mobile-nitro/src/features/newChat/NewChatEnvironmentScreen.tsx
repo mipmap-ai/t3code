@@ -38,6 +38,7 @@ function EnvironmentRow(props: {
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly pinned: boolean;
+  readonly neverAuto: boolean;
   readonly selected: boolean;
   readonly onPress: () => void;
 }) {
@@ -102,7 +103,7 @@ function EnvironmentRow(props: {
                 }}
               />
               <Text fontSize={12} color={theme.muted} numberOfLines={2} layout={{ flexShrink: 1 }}>
-                {status}
+                {props.neverAuto ? [status, m(msg("Never auto"))].join(" · ") : status}
               </Text>
             </View>
           </View>
@@ -246,6 +247,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         environmentId={target.environmentId}
         title={target.label}
         pinned={target.pinned}
+        neverAuto={context.autoExcludedEnvironments.includes(target.environmentId)}
         selected={!autoSelected && target.environmentId === environmentId}
         onPress={() => select(target.environmentId)}
       />

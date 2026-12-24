@@ -183,7 +183,8 @@ export type UltraAutoIneligibleReason =
   | "autopilot-off"
   | "disk-low"
   | "overloaded"
-  | "unsupported";
+  | "unsupported"
+  | "excluded";
 
 const AUTO_INELIGIBLE_REASONS: Record<NotReadyReason, UltraAutoIneligibleReason> = {
   "no-reading": "unsupported",
@@ -218,6 +219,8 @@ export function ultraFleetRow(input: {
   readonly environmentId: string;
   readonly label: string;
   readonly connected: boolean;
+  /** The user keeps Auto off this machine. */
+  readonly excluded: boolean;
   readonly snapshot: UltraDashboardSnapshot | null;
   readonly resources: HostResourcesSnapshot | null;
   readonly receivedAt: number | null;
@@ -236,7 +239,9 @@ export function ultraFleetRow(input: {
   );
   const reason: UltraAutoIneligibleReason | null = !input.connected
     ? "offline"
-    : notReady && AUTO_INELIGIBLE_REASONS[notReady];
+    : input.excluded
+      ? "excluded"
+      : notReady && AUTO_INELIGIBLE_REASONS[notReady];
   return {
     environmentId: input.environmentId,
     label: input.label,

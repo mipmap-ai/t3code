@@ -7,6 +7,7 @@ import {
   ultraFleetRow,
   type UltraFleetRow,
 } from "@t3tools/client-runtime/state/ultra-server-dashboard";
+import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -16,6 +17,7 @@ import { RowPressable } from "../../../components/ui/RowPressable";
 import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
 import { useNowAfter } from "../../../lib/clock";
 import { cn } from "../../../lib/cn";
+import { mobilePreferencesAtom } from "../../../state/preferences";
 import { environmentPresentations } from "../../../state/presentation";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
@@ -73,12 +75,16 @@ function FleetRow(props: {
   const snapshot = data.snapshot.state === "ready" ? data.snapshot : null;
   const fallback = data.fallback.state === "ready" ? data.fallback : null;
   const receivedAt = snapshot?.receivedAt ?? fallback?.receivedAt ?? null;
+  const preferences = useAtomValue(mobilePreferencesAtom);
   // Re-reads the clock when this row would turn stale, instead of ticking every row each second.
   const now = useNowAfter(receivedAt === null ? null : receivedAt + ULTRA_LIVE_MS);
   const row = ultraFleetRow({
     environmentId,
     label: entry.target.label,
     connected,
+    excluded:
+      AsyncResult.isSuccess(preferences) &&
+      preferences.value.newThreadAutoExcludedEnvironments?.includes(environmentId) === true,
     snapshot: snapshot?.value ?? null,
     resources: fallback?.value ?? null,
     receivedAt,
@@ -125,7 +131,8 @@ function FleetRow(props: {
           className={cn(
             "text-sm",
             row.autoEligible === true ? "text-foreground-muted" : "text-warning-foreground",
-            row.autoIneligibleReason === "offline" && "text-foreground-muted",
+            (row.autoIneligibleReason === "offline" || row.autoIneligibleReason === "excluded") &&
+              "text-foreground-muted",
           )}
         >
           {routing}
@@ -172,6 +179,8 @@ function routingText(gt: ReturnType<typeof useGT>, row: UltraFleetRow): string {
       return gt`Not routed while offline`;
     case "stale":
       return gt`Queues if all busy: reading delayed`;
+    case "excluded":
+      return gt`Never auto`;
     case "autopilot-off":
       return gt`Not routed: Autopilot is off`;
     case "disk-low":

@@ -226,6 +226,8 @@ type NewTaskFlowContextValue = {
   } | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly pickAutoEnvironment: (() => Promise<EnvironmentProject | null>) | null;
+  /** Machines Auto never picks on this device. */
+  readonly autoExcludedEnvironments: ReadonlySet<EnvironmentId>;
   /** The draft runs on Auto: the machine is picked when it is sent. */
   readonly autoEnvironmentSelected: boolean;
   readonly selectAutoEnvironment: () => void;
@@ -347,6 +349,9 @@ export function NewTaskFlowProvider(
   const preferences = useAtomValue(mobilePreferencesAtom);
   const prefersAutoEnvironment =
     AsyncResult.isSuccess(preferences) && preferences.value.newThreadAutoEnvironment === true;
+  const autoExcludedEnvironments = new Set(
+    AsyncResult.isSuccess(preferences) ? preferences.value.newThreadAutoExcludedEnvironments : [],
+  );
   // Continuations read the flow at use time, with the route's draft applied.
   const readFlow = (): NewTaskFlowState => {
     const stored = readNewTaskFlowState(flowKey);
@@ -1044,8 +1049,11 @@ export function NewTaskFlowProvider(
     !selectedProjectDraft.context?.records.length &&
     !selectedProjectDraft.workspaceSelection?.pullRequestReference &&
     (isScratchDraft
-      ? scratchEnvironments.length > 1 && !isTriagePrompt(prompt)
-      : hasSharedRepository(selectedProject, projects))
+      ? scratchEnvironments.filter(
+          ({ environmentId }) =>
+            environmentId === selectedEnvironmentId || !autoExcludedEnvironments.has(environmentId),
+        ).length > 1 && !isTriagePrompt(prompt)
+      : hasSharedRepository(selectedProject, projects, autoExcludedEnvironments))
       ? () =>
           pickBalancedProject({
             now: Date.now,
@@ -1065,6 +1073,7 @@ export function NewTaskFlowProvider(
                 .filter((e) => e.connectionState === "connected")
                 .map((e) => e.environmentId),
             ),
+            excluded: autoExcludedEnvironments,
             config: (id) => serverConfigs.get(id),
             read: async (environmentId, signal) => {
               const result = await executeAtomQuery(
@@ -1158,6 +1167,7 @@ export function NewTaskFlowProvider(
         : null,
     selectEnvironment,
     pickAutoEnvironment,
+    autoExcludedEnvironments,
     autoEnvironmentSelected,
     selectAutoEnvironment: () => {
       updateFlow({ autoEnvironment: true });

@@ -60,6 +60,7 @@ function EnvironmentPickerRow(props: {
   environmentId: EnvironmentId;
   title: string;
   pinned: boolean;
+  neverAuto: boolean;
   selected: boolean;
   disabled: boolean;
   isLast: boolean;
@@ -76,12 +77,13 @@ function EnvironmentPickerRow(props: {
   const status =
     diagnosis?.headline ??
     (connection ? environmentStatusText({ ...connection, error: null }, messages) : gt`Offline`);
+  const summary = props.neverAuto ? [status, gt`Never auto`].join(" · ") : status;
   return (
     <View className={cn("bg-grouped-card", !props.isLast && "border-b border-border-subtle")}>
       <View className="flex-row items-center">
         <Pressable
           accessibilityRole="radio"
-          accessibilityLabel={`${props.title}, ${status}`}
+          accessibilityLabel={`${props.title}, ${summary}`}
           accessibilityState={{ checked: props.selected }}
           disabled={props.disabled}
           onPress={props.onPress}
@@ -99,7 +101,7 @@ function EnvironmentPickerRow(props: {
             <View className="flex-row items-center gap-1.5">
               <ConnectionStatusDot state={connection?.phase ?? "offline"} pulse={false} size={6} />
               <Text className="shrink text-xs text-foreground-muted" numberOfLines={2}>
-                {status}
+                {summary}
               </Text>
             </View>
           </View>
@@ -220,6 +222,7 @@ export function NewTaskEnvironmentPickerRouteScreen() {
           key={String(environment.environmentId)}
           environmentId={environment.environmentId}
           pinned={environment.isPinned}
+          neverAuto={flow.autoExcludedEnvironments.has(environment.environmentId)}
           isLast={index === environments.length - 1}
           disabled={flow.switchingToEnvironmentId !== null}
           onPress={() => {

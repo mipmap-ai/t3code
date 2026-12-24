@@ -1,6 +1,8 @@
 {
+  "3e1a3a62ec89be47": "Nunca automático",
   "43679dd7aa6c6db3": "No hay ninguna máquina disponible",
   "443839b22b95ac98": "Automático",
+  "4af72966c68d04ed": "El modo automático nunca elige este entorno para los hilos que inicias en este dispositivo. Aún puedes elegirlo tú.",
   "51415343a90d21d6": "Se ejecuta en la máquina menos ocupada al enviar",
   "5681ca2c56f1ce6d": "Elegir entorno, Automático",
   "c9d64f6d351683dc": "Automático",

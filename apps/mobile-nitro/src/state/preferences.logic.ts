@@ -280,6 +280,8 @@ const Preferences = Schema.Struct({
   useLastProjectForNewThreads: Schema.Boolean,
   /** New threads start on Auto, which picks the least-loaded machine at send time. */
   newThreadAutoEnvironment: Schema.Boolean,
+  /** Machines Auto never picks, chosen on this device. */
+  newThreadAutoExcludedEnvironments: Schema.Array(EnvironmentId),
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
   navigationTabOrder: Schema.Array(NavigationTabSchema),
   hiddenNavigationTabs: Schema.Array(NavigationTabSchema),
@@ -354,6 +356,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   labsWarningAccepted: false,
   useLastProjectForNewThreads: true,
   newThreadAutoEnvironment: false,
+  newThreadAutoExcludedEnvironments: [],
   lastThreadProject: null,
   navigationTabOrder: [],
   hiddenNavigationTabs: [],
@@ -547,6 +550,9 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.newThreadAutoEnvironment,
       DEFAULT_PREFERENCES.newThreadAutoEnvironment,
     ),
+    newThreadAutoExcludedEnvironments: Array.isArray(record.newThreadAutoExcludedEnvironments)
+      ? record.newThreadAutoExcludedEnvironments.filter(cachedSchemaIs(EnvironmentId))
+      : DEFAULT_PREFERENCES.newThreadAutoExcludedEnvironments,
     lastThreadProject: nullableFieldOr(
       ThreadProjectRef,
       record.lastThreadProject,

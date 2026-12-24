@@ -11,6 +11,7 @@ import { View } from "nitro-ui-renderer";
 import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { environmentSession } from "../../state/server.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -27,6 +28,11 @@ export function EnvironmentScreen() {
   const presentation = useAtomValue(environmentPresentations.presentationAtom(environmentId));
   const sessionResult = useAtomValue(environmentSession.sessionStateAtom(environmentId));
   const [expanded, setExpanded] = useState(false);
+  const severalSaved = useAtomValue(
+    environmentPresentations.presentationsAtom,
+    (presentations) => presentations.size > 1,
+  );
+  const autoExcluded = useAtomValue(preferencesAtom, (p) => p.newThreadAutoExcludedEnvironments);
 
   if (presentation === null) {
     return (
@@ -79,6 +85,23 @@ export function EnvironmentScreen() {
           value={entry.pinned === true}
           onChange={(pinned) => setEnvironmentPinned(environmentId, pinned)}
         />
+        {severalSaved ? (
+          <ToggleRow
+            title={m(msg("Never auto"))}
+            description={m(
+              msg(
+                "Auto never picks this environment for threads you start on this device. You can still choose it yourself.",
+              ),
+            )}
+            value={autoExcluded.includes(environmentId)}
+            onChange={(neverAuto) => {
+              const others = autoExcluded.filter((id) => id !== environmentId);
+              void savePreferences({
+                newThreadAutoExcludedEnvironments: neverAuto ? [...others, environmentId] : others,
+              });
+            }}
+          />
+        ) : null}
       </GroupedSection>
       <GroupedSection>
         <GroupedRow

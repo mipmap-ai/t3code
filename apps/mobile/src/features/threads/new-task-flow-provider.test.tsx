@@ -148,6 +148,7 @@ import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 
 interface SavedPreferences {
   readonly newThreadAutoEnvironment?: boolean;
+  readonly newThreadAutoExcludedEnvironments?: ReadonlyArray<EnvironmentId>;
 }
 const preferencesAtom = Atom.make<AsyncResult.AsyncResult<SavedPreferences>>(
   AsyncResult.success({}),
@@ -588,6 +589,31 @@ it("keeps a draft on Auto, remembering it, until a machine is picked by hand", a
   await act(async () => void (await screen.current.chooseEnvironment(EnvironmentId.make("one"))));
   expect(screen.current.autoEnvironmentSelected).toBe(false);
   expect(savedAuto(screen)).toBe(false);
+});
+
+it("leaves machines excluded from Auto out of it, the draft's own included", async () => {
+  using screen = setup();
+  const [one, two] = [EnvironmentId.make("one"), EnvironmentId.make("two")];
+  const projects = await renderSharedDraft(screen, {
+    newThreadAutoEnvironment: true,
+    newThreadAutoExcludedEnvironments: [two],
+  });
+  expect(screen.current.pickAutoEnvironment).toBeNull();
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
+
+  act(() =>
+    screen.registry.set(
+      preferencesAtom,
+      AsyncResult.success({
+        newThreadAutoEnvironment: true,
+        newThreadAutoExcludedEnvironments: [one],
+      }),
+    ),
+  );
+  expect(screen.current.autoEnvironmentSelected).toBe(true);
+  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
+  await act(async () => void (await screen.current.resolveAutoTarget()));
+  expect(mocks.pickBalancedProject.mock.lastCall?.[0].excluded).toEqual(new Set([one]));
 });
 
 it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {
