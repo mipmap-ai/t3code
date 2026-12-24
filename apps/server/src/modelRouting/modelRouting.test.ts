@@ -477,6 +477,13 @@ it.effect("computes evalDigest, injective record paths, strict validation, and p
     const validOutcomePath = encodeRecordPath(validOutcome);
     expect(Option.isSome(validateRecordAtPath(validOutcomePath, validOutcome))).toBe(true);
     expect(Option.isNone(validateRecordAtPath(`${validOutcomePath}.bad`, validOutcome))).toBe(true);
+    const usage = { meanInputTokens: 1200, meanOutputTokens: 80, meanCachedInputTokens: 0 };
+    expect(
+      Option.isSome(validateRecordAtPath(validOutcomePath, { ...validOutcome, ...usage })),
+    ).toBe(true);
+    expect(
+      Option.isNone(validateRecordAtPath(validOutcomePath, { ...validOutcome, unknownField: 1 })),
+    ).toBe(true);
     expect(
       Option.isNone(
         validateRecordAtPath(validOutcomePath, {
@@ -988,7 +995,19 @@ it.effect(
         evaluatedAt: "2026-12-01T00:00:00.000Z",
         evaluatedOnMachine: "machine-a",
       });
-      yield* booted.service.writeRecord(offlinePass);
+      // Eval turns report usage; the shared file must stay readable by builds that reject it.
+      const offlineWritten = yield* booted.service.writeRecord({
+        ...offlinePass,
+        meanInputTokens: 1200,
+        meanOutputTokens: 80,
+        meanCachedInputTokens: 0,
+        meanCostUsd: 0.01,
+      });
+      expect(
+        yield* fs.readFileString(
+          path.join(booted.service.ledgerDir, ...offlineWritten.recordPath.split("/")),
+        ),
+      ).toBe(`${canonicalJson(offlinePass)}\n`);
 
       const offlineSkip = yield* makeSkippedRecord({
         evalDigest: realEvalDigest,
