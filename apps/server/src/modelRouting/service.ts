@@ -62,6 +62,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { loopbackUrlHostForAddress } from "../startupAccess.ts";
@@ -117,6 +118,7 @@ export class ModelRoutingRouteSource extends Context.Service<
     readonly environmentId: Effect.Effect<string>;
     readonly routeCandidates: Effect.Effect<ReadonlyArray<RouteCandidate>>;
     readonly offeredModels: Effect.Effect<ReadonlyArray<OfferedModel>>;
+    readonly modelManifest: Effect.Effect<ModelManifest.ModelManifestData>;
   }
 >()("t3/modelRouting/service/ModelRoutingRouteSource") {}
 
@@ -273,8 +275,10 @@ const EMPTY_DISCOVERY: ModelRoutingDiscovery = {
   uncatalogedSnapshots: [],
 };
 
-const catalogFor = (snapshot: ModelRoutingPolicySnapshot | null): CanonicalCatalog =>
-  createCanonicalCatalog(snapshot?.catalogAdditions.additions ?? []);
+const catalogFor = (
+  snapshot: ModelRoutingPolicySnapshot | null,
+  manifest: ModelManifest.ModelManifestData,
+): CanonicalCatalog => createCanonicalCatalog(snapshot?.catalogAdditions.additions ?? [], manifest);
 
 const randomToken = () => {
   const bytes = new Uint8Array(24);
@@ -438,7 +442,7 @@ const make = Effect.gen(function* () {
 
   const context = Effect.gen(function* () {
     const snapshot = yield* ledger.getActiveSnapshot;
-    const catalog = catalogFor(snapshot);
+    const catalog = catalogFor(snapshot, yield* source.modelManifest);
     health.setCatalog(catalog);
     const routesFile = yield* provideFs(loadRoutesFile(routesFilePath));
     const routes = buildRouteInventory(yield* source.routeCandidates, routesFile, catalog);
@@ -1121,7 +1125,7 @@ const make = Effect.gen(function* () {
     }
     const environmentId = yield* source.environmentId;
     const harness = harnessProfileVersionFor(request.driverKind);
-    const family = catalogFor(snapshot).entries.find(
+    const family = catalogFor(snapshot, yield* source.modelManifest).entries.find(
       (entry) =>
         entry.driverKind === request.driverKind && entry.canonicalModel === request.canonicalModel,
     )?.family;
@@ -1178,7 +1182,7 @@ const make = Effect.gen(function* () {
     const environmentId = yield* source.environmentId;
     const config = yield* ledger.getConfig;
     const snapshot = yield* ledger.getActiveSnapshot;
-    const catalog = catalogFor(snapshot);
+    const catalog = catalogFor(snapshot, yield* source.modelManifest);
     health.setCatalog(catalog);
     const candidates = yield* source.routeCandidates;
     const routesFile = yield* provideFs(loadRoutesFile(routesFilePath));
@@ -1631,6 +1635,7 @@ const layerRouteSource = Layer.effect(
   Effect.gen(function* () {
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const environment = yield* ServerEnvironment.ServerEnvironment;
+    const manifest = yield* ModelManifest.ModelManifest;
     const environmentId = Effect.map(environment.getEnvironmentId, String);
     return ModelRoutingRouteSource.of({
       environmentId,
@@ -1638,6 +1643,7 @@ const layerRouteSource = Layer.effect(
         return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders);
       }),
       offeredModels: Effect.map(registry.getProviders, offeredModelsFromProviders),
+      modelManifest: manifest.current,
     });
   }),
 );

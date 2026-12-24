@@ -55,6 +55,7 @@ import {
   type SolverCandidate,
   type StoredHealth,
 } from "./index.ts";
+import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { harnessProfileVersionFor } from "./harnessProfiles.ts";
 import { offeredModelsFromProviders, routeCandidatesFromProviders } from "./service.ts";
 import {
@@ -1228,6 +1229,7 @@ describe("service", () => {
         },
       ]),
       offeredModels: Effect.succeed([]),
+      modelManifest: Effect.succeed(BUNDLED_MODEL_MANIFEST),
     });
     return { ledger, source };
   };
@@ -1329,6 +1331,7 @@ describe("service", () => {
           },
         ]),
         offeredModels: Effect.succeed([]),
+        modelManifest: Effect.succeed(BUNDLED_MODEL_MANIFEST),
       });
       const executor = Layer.succeed(ModelRoutingEvalExecutor, {
         run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
@@ -1405,6 +1408,65 @@ describe("service", () => {
         afterTrustAttestation: "attested",
         clearNoTrip: { cleared: false },
       });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("evaluates a model the fetched manifest offers before this build bundles it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const { ledger } = makeLayer(dir, []);
+      const slug = "claude-newer-than-build";
+      const source = Layer.succeed(ModelRoutingRouteSource, {
+        environmentId: Effect.succeed("env-1"),
+        routeCandidates: Effect.succeed([
+          {
+            environmentId: "env-1",
+            providerInstanceId: "claude",
+            driverKind: "claudeAgent",
+            model: slug,
+            reportsRequestEvidence: true,
+          },
+        ]),
+        offeredModels: Effect.succeed([
+          { driverKind: "claudeAgent", providerModelId: slug, optionDescriptors: [] },
+        ]),
+        modelManifest: Effect.succeed({
+          ...BUNDLED_MODEL_MANIFEST,
+          currentModels: { claudeAgent: [slug] },
+          providers: {},
+        }),
+      });
+      const executor = Layer.succeed(ModelRoutingEvalExecutor, {
+        run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
+      });
+
+      yield* Effect.gen(function* () {
+        const routing = yield* ModelRoutingService;
+        const { discovery } = yield* routing.getStatus;
+        expect(discovery.uncatalogedModels).toEqual([]);
+        expect(discovery.unevaluatedModels).toMatchObject([
+          { canonicalModel: slug, family: "anthropic" },
+        ]);
+        const { catalog, routes } = yield* routing.getSettings;
+        expect(routes).toMatchObject([{ canonicalModel: slug, family: "anthropic" }]);
+        expect(catalog.map((entry) => entry.canonicalModel)).toContain("claude-opus-5-5");
+        expect(
+          yield* routing.startRun({
+            driverKind: "claudeAgent",
+            providerModelId: slug,
+            canonicalModel: slug,
+            options: {},
+          }),
+        ).toMatchObject({ status: "started" });
+        yield* routing.awaitRun;
+      }).pipe(
+        Effect.provide(
+          layerModelRoutingService.pipe(
+            Layer.provide(Layer.mergeAll(ledger, source, executor, NodeServices.layer)),
+          ),
+        ),
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -1625,6 +1687,7 @@ describe("service", () => {
             },
           ]),
           offeredModels: Effect.succeed([]),
+          modelManifest: Effect.succeed(BUNDLED_MODEL_MANIFEST),
         });
         let inFlight = 0;
         let maxInFlight = 0;

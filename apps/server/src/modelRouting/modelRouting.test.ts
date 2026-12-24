@@ -276,6 +276,21 @@ it.effect("resolves built-in and extended catalog, harness profiles, and normali
       });
     }
 
+    // A mapping saved before the model was built in still resolves its dated snapshots.
+    const mappedEarly = createCanonicalCatalog([
+      {
+        driverKind: "claudeAgent",
+        providerModelId: "claude-opus-5-5",
+        canonicalModel: "claude-opus-5-5",
+        family: "anthropic",
+        harnessCapabilities: { access: ["read_only", "worktree_write"], structuredOutput: true },
+        rawModelIds: ["claude-opus-5-5"],
+      },
+    ]);
+    expect(mappedEarly.resolveServedModel("claude-opus-5-5-20261101").canonicalModel).toBe(
+      "claude-opus-5-5",
+    );
+
     // Harness profiles registry: exact lookup, evidenceComplete=true, subagent pinning contract.
     expect(listHarnessProfiles().map((p) => p.harnessProfileVersion)).toEqual([
       "claudeAgent:v1",
