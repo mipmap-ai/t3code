@@ -106,11 +106,6 @@ export interface AppBarProps {
    */
   readonly onBackToList?: () => void;
   /**
-   * Android: where the sidebar would float over the page (a Fold opened in portrait), the bar
-   * shows Back in place of the sidebar button. iOS ignores it.
-   */
-  readonly backInsteadOfFloatingSidebar?: boolean;
-  /**
    * The bar of a sheet or modal: a close button leads the bar in place of Back and the sidebar
    * button, on both platforms.
    */
