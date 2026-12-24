@@ -984,6 +984,25 @@ it.effect(
         existingStatus: "passed",
       });
 
+      // Eval turns report usage; the shared file must stay readable by builds that reject it.
+      const readLedgerFile = (recordPath: string) =>
+        fs.readFileString(path.join(booted.service.ledgerDir, ...recordPath.split("/")));
+      const measuredPass = yield* makeOutcomeRecord({
+        evalDigest: realEvalDigest,
+        options: { effort: "max", fastMode: false },
+      });
+      const measuredWritten = yield* booted.service.writeRecord({
+        ...measuredPass,
+        meanInputTokens: 1200,
+        meanOutputTokens: 80,
+        meanCachedInputTokens: 0,
+        meanCostUsd: 0.01,
+      });
+      expect(yield* readLedgerFile(measuredWritten.recordPath)).toBe(
+        `${canonicalJson(measuredPass)}\n`,
+      );
+      expect((yield* booted.service.getStatus).unpushedCount).toBe(0);
+
       // 5. Offline write, offline skip rejection, offline restart restores snapshot/lastPulledAt/staleness, and retry on reconnect.
       const parkedOrigin = path.join(sandbox, "origin-offline.git");
       yield* fs.rename(emptyOrigin, parkedOrigin);
@@ -995,19 +1014,10 @@ it.effect(
         evaluatedAt: "2026-12-01T00:00:00.000Z",
         evaluatedOnMachine: "machine-a",
       });
-      // Eval turns report usage; the shared file must stay readable by builds that reject it.
-      const offlineWritten = yield* booted.service.writeRecord({
-        ...offlinePass,
-        meanInputTokens: 1200,
-        meanOutputTokens: 80,
-        meanCachedInputTokens: 0,
-        meanCostUsd: 0.01,
-      });
-      expect(
-        yield* fs.readFileString(
-          path.join(booted.service.ledgerDir, ...offlineWritten.recordPath.split("/")),
-        ),
-      ).toBe(`${canonicalJson(offlinePass)}\n`);
+      const offlineWritten = yield* booted.service.writeRecord(offlinePass);
+      expect(yield* readLedgerFile(offlineWritten.recordPath)).toBe(
+        `${canonicalJson(offlinePass)}\n`,
+      );
 
       const offlineSkip = yield* makeSkippedRecord({
         evalDigest: realEvalDigest,

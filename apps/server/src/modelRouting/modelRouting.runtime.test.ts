@@ -5,6 +5,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ModelRoutingCandidateRef,
+  type ModelRoutingCatalogEntry,
   type ModelRoutingEffectiveHealth,
   type ModelRoutingEvalDefinition,
   type ModelRoutingEvalsFile,
@@ -28,6 +29,7 @@ import * as Path from "effect/Path";
 import * as Struct from "effect/Struct";
 
 import {
+  BUILTIN_CANONICAL_CATALOG_ENTRIES,
   ModelRoutingEvalExecutor,
   ModelRoutingLedgerService,
   ModelRoutingRouteSource,
@@ -1450,7 +1452,11 @@ describe("service", () => {
         ]);
         const { catalog, routes } = yield* routing.getSettings;
         expect(routes).toMatchObject([{ canonicalModel: slug, family: "anthropic" }]);
-        expect(catalog.map((entry) => entry.canonicalModel)).toContain("claude-opus-5-5");
+        const bundledOpus = (entry: ModelRoutingCatalogEntry) =>
+          entry.driverKind === "claudeAgent" && entry.providerModelId === "claude-opus-5-5";
+        expect(catalog.filter(bundledOpus)).toEqual(
+          BUILTIN_CANONICAL_CATALOG_ENTRIES.filter(bundledOpus),
+        );
         expect(
           yield* routing.startRun({
             driverKind: "claudeAgent",
