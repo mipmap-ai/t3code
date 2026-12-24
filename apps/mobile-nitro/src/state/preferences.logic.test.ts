@@ -106,6 +106,7 @@ describe("decodePreferences", () => {
       labsWarningAccepted: true,
       useLastProjectForNewThreads: false,
       newThreadAutoEnvironment: true,
+      newThreadAutoExcludedEnvironments: [EnvironmentId.make("env-1")],
       lastThreadProject: { environmentId: "env-1", projectId: "proj-1" },
       navigationTabOrder: ["threads", "issues", "pullRequests", "usage"],
       hiddenNavigationTabs: ["usage"],

@@ -136,6 +136,7 @@ const ThreadProject = Schema.Struct({
   projectId: Schema.NonEmptyString,
 });
 const isThreadProject = Schema.is(ThreadProject);
+const isEnvironmentId = Schema.is(EnvironmentId);
 
 export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
@@ -212,6 +213,8 @@ export interface Preferences {
   readonly useLastProjectForNewThreads?: boolean;
   /** New threads start on Auto, which picks the least-loaded machine at send time. */
   readonly newThreadAutoEnvironment?: boolean;
+  /** Machines Auto never picks, chosen on this device. */
+  readonly newThreadAutoExcludedEnvironments?: ReadonlyArray<EnvironmentId>;
   readonly lastThreadProject?: typeof ThreadProject.Type;
   readonly modelFavorites?: ReadonlyArray<{
     readonly provider: ProviderInstanceId;
@@ -335,6 +338,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workflowQuestionKind?: string;
     useLastProjectForNewThreads?: boolean;
     newThreadAutoEnvironment?: boolean;
+    newThreadAutoExcludedEnvironments?: ReadonlyArray<EnvironmentId>;
     lastThreadProject?: typeof ThreadProject.Type;
     modelFavorites?: Preferences["modelFavorites"];
     threadListActiveShelfExpanded?: boolean;
@@ -567,6 +571,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.newThreadAutoEnvironment === "boolean") {
     preferences.newThreadAutoEnvironment = parsed.newThreadAutoEnvironment;
+  }
+  if (Array.isArray(parsed.newThreadAutoExcludedEnvironments)) {
+    preferences.newThreadAutoExcludedEnvironments =
+      parsed.newThreadAutoExcludedEnvironments.filter(isEnvironmentId);
   }
   if (isThreadProject(parsed.lastThreadProject)) {
     preferences.lastThreadProject = parsed.lastThreadProject;

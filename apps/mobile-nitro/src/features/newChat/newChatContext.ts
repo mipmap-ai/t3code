@@ -100,6 +100,10 @@ export function useNewChatContext(draft: NewChatDraft) {
   const m = useMessages();
   const useLastProject = useAtomValue(preferencesAtom, (p) => p.useLastProjectForNewThreads);
   const projectGroupingMode = useAtomValue(preferencesAtom, (p) => p.projectGroupingMode);
+  const autoExcludedEnvironments = useAtomValue(
+    preferencesAtom,
+    (p) => p.newThreadAutoExcludedEnvironments,
+  );
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const targets = useAtomValue(newChatTargetsAtom);
   const allProjects = useAtomValue(environmentProjects.projectsAtom);
@@ -119,7 +123,8 @@ export function useNewChatContext(draft: NewChatDraft) {
     (project) => project.environmentId === environmentId,
   );
   const projects = environmentAllProjects.filter(
-    (project) => !isScratchProject(project, config?.scratchWorkspaceRoot),
+    (project) =>
+      project.archivedAt == null && !isScratchProject(project, config?.scratchWorkspaceRoot),
   );
   const latestProject = useDefaultProject(environmentId, projects);
   const fallbackProject = useLastProject
@@ -198,6 +203,7 @@ export function useNewChatContext(draft: NewChatDraft) {
 
   return {
     targets,
+    autoExcludedEnvironments,
     allProjects,
     target,
     environmentId,

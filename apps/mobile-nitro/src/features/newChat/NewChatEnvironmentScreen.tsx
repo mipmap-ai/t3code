@@ -1,7 +1,12 @@
 import { useDraftAttachments } from "../../state/composerAttachments.ts";
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { readRefExists } from "@t3tools/client-runtime/state/vcs";
-import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  repositoryGroupingKeyOf,
+  resolveEnvironmentMachineKind,
+} from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
@@ -19,6 +24,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { alert } from "../../ui/uikit.ts";
 import { ENVIRONMENT_MACHINE_SYMBOLS } from "../home/ThreadListRow.tsx";
 import {
   ConnectionDiagnosisDetails,
@@ -38,6 +44,7 @@ function EnvironmentRow(props: {
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly pinned: boolean;
+  readonly neverAuto: boolean;
   readonly selected: boolean;
   readonly onPress: () => void;
 }) {
@@ -102,7 +109,7 @@ function EnvironmentRow(props: {
                 }}
               />
               <Text fontSize={12} color={theme.muted} numberOfLines={2} layout={{ flexShrink: 1 }}>
-                {status}
+                {props.neverAuto ? [status, m(msg("Never auto"))].join(" · ") : status}
               </Text>
             </View>
           </View>
@@ -184,6 +191,30 @@ function AutoEnvironmentRow(props: { readonly selected: boolean; readonly onPres
   );
 }
 
+/**
+ * The open copy of a project on another machine, by the repository key Auto uses. A title only
+ * chooses between copies, or stands in when either side's repository is unknown.
+ */
+function projectCopyOn(
+  environmentId: EnvironmentId,
+  project: EnvironmentProject | null,
+  projects: ReadonlyArray<EnvironmentProject>,
+) {
+  const keyOf = (entry: EnvironmentProject | null) =>
+    entry?.repositoryIdentity ? repositoryGroupingKeyOf(entry.repositoryIdentity) : null;
+  const key = keyOf(project);
+  const isCopy = (entry: EnvironmentProject) => key !== null && keyOf(entry) === key;
+  const open = projects.filter(
+    (entry) => entry.environmentId === environmentId && entry.archivedAt == null,
+  );
+  const sameTitle = open.filter((entry) => entry.title === project?.title);
+  return (
+    sameTitle.find(isCopy) ??
+    open.find(isCopy) ??
+    sameTitle.find((entry) => key === null || keyOf(entry) === null)
+  );
+}
+
 function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
@@ -203,10 +234,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const select = (chosen: EnvironmentId) => {
     setNewChatAutoEnvironment(false);
     if (chosen !== environmentId) {
-      // The same project on the other machine, matched by title as apps/mobile falls back to.
-      const match = allProjects.find(
-        (entry) => entry.environmentId === chosen && entry.title === project?.title,
-      );
+      const match = projectCopyOn(chosen, project, allProjects);
       // A base picked for a new worktree goes along; one the destination lacks falls back below.
       const base =
         match !== undefined && match.workspaceRoot !== "" && workspaceMode === "worktree"
@@ -226,12 +254,25 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         }).then((exists) => {
           const draft = appAtomRegistry.get(newChatDraftAtom);
           if (
-            exists === false &&
-            draft?.environmentId === chosen &&
-            draft.projectId === match.id &&
-            draft.baseBranch === base
+            exists === true ||
+            draft?.environmentId !== chosen ||
+            draft.projectId !== match.id ||
+            draft.baseBranch !== base
           )
+            return;
+          if (exists === false) {
             updateNewChat({ baseBranch: null });
+            return;
+          }
+          const machine =
+            targets.find((target) => target.environmentId === chosen)?.label ??
+            m(msg("Environment"));
+          alert(
+            m(msg("Could not check base branch")),
+            m(
+              msg`The thread can only start on ${{ machine }} if it has the branch "${{ branch: base }}".`,
+            ),
+          );
         });
       }
     }
@@ -246,6 +287,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
         environmentId={target.environmentId}
         title={target.label}
         pinned={target.pinned}
+        neverAuto={context.autoExcludedEnvironments.includes(target.environmentId)}
         selected={!autoSelected && target.environmentId === environmentId}
         onPress={() => select(target.environmentId)}
       />

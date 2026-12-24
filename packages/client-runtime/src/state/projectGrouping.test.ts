@@ -46,6 +46,7 @@ describe("load balancing shared project machines", () => {
     expect(hasSharedRepository(here, [here])).toBe(false);
     expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
     expect(hasSharedRepository(here, [here, there])).toBe(true);
+    expect(hasSharedRepository(here, [here, there], new Set([there.environmentId]))).toBe(false);
   });
   it("compares machines by free capacity, favoring one that stays online until it is saturated", () => {
     const candidates = [
@@ -194,28 +195,52 @@ describe("load balancing shared project machines", () => {
     ).toBe("mini");
   });
 
+  const instanceId = ProviderInstanceId.make("codex");
+  const config = {
+    scratchWorkspaceRoot: "/scratch",
+    environment: {},
+    providers: [
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        availability: "available",
+        models: [{ slug: "model" }],
+      },
+    ],
+  } as unknown as ServerConfig;
+
+  it("never picks a machine excluded from Auto, even the draft's own", async () => {
+    const own = EnvironmentId.make("own");
+    const spare = EnvironmentId.make("spare");
+    const here = makeProject("here", "/here", { environmentId: own });
+    const there = makeProject("there", "/there", { environmentId: spare });
+    const pick = (...excluded: ReadonlyArray<EnvironmentId>) =>
+      pickBalancedProject({
+        now: () => now,
+        project: here,
+        projects: [here, there],
+        selection: { instanceId, model: "model" },
+        connected: new Set([own, spare]),
+        excluded: new Set(excluded),
+        config: () => config,
+        read: async (id) => ({ ...resources, cpuCount: id === own ? 16 : 4 }),
+      });
+    expect(await pick()).toBe(here);
+    expect(await pick(own)).toBe(there);
+    expect(await pick(own, spare)).toBeNull();
+  });
+
   it("tries the next machine when the best cannot open its scratch folder, and opens no other", async () => {
-    const instanceId = ProviderInstanceId.make("codex");
-    const config = {
-      scratchWorkspaceRoot: "/scratch",
-      environment: {},
-      providers: [
-        {
-          instanceId,
-          driver: ProviderDriverKind.make("codex"),
-          enabled: true,
-          installed: true,
-          status: "ready",
-          auth: { status: "authenticated" },
-          availability: "available",
-          models: [{ slug: "model" }],
-        },
-      ],
-    } as unknown as ServerConfig;
+    const excluded = EnvironmentId.make("excluded");
     const cpuCounts = new Map([
       [EnvironmentId.make("smallest"), 4],
       [EnvironmentId.make("best"), 16],
       [EnvironmentId.make("second"), 8],
+      [excluded, 32],
     ]);
     const opened: Array<string> = [];
     const picked = await pickBalancedProject({
@@ -224,6 +249,7 @@ describe("load balancing shared project machines", () => {
       projects: [],
       selection: { instanceId, model: "model" },
       connected: new Set(cpuCounts.keys()),
+      excluded: new Set([excluded]),
       config: () => config,
       read: async (id) => ({ ...resources, cpuCount: cpuCounts.get(id)! }),
       openScratch: async (id) => {
