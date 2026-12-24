@@ -1028,7 +1028,7 @@ describe("Autopilot", () => {
     pilot.release(child.id);
     expect(pilot.admit(sibling.id, 5000)).toBe(true);
   });
-  it("reserves build and test work for package manager commands", () => {
+  it("reserves jobs for commands and requests, not for messages that only mention one", () => {
     for (const tool of ["vp", "pnpm", "bun", "yarn"]) {
       for (const action of ["build", "test"]) {
         expect(predictWork(`${tool} ${action}`)).toBe(action);
@@ -1037,6 +1037,18 @@ describe("Autopilot", () => {
     }
     expect(predictWork("npm run build")).toBe("build");
     expect(predictWork("npm run test")).toBe("test");
+    expect(predictWork("run npm install")).toBe("install");
+    expect(predictWork("Can you please run `cargo build`?")).toBe("build");
+    expect(predictWork("Run the tests and fix what fails")).toBe("test");
+    for (const mention of [
+      "Explain why npm install is slow, don't run it",
+      "Do not run the tests; just read the file",
+      "What does cargo build do?",
+      "cargo build --release fails with a linker error",
+      "Fix the login redirect, then run the tests",
+    ]) {
+      expect([mention, predictWork(mention)]).toEqual([mention, "general"]);
+    }
   });
   it("admits a delegated child and its wake-up without a fixed delay under low disk", () => {
     const pilot = new Autopilot();

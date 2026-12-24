@@ -14,23 +14,53 @@ const GiB = 2 ** 30;
 const initialMemoryGiB = { general: 0.5, browser: 1, test: 1.5, build: 2, install: 1 };
 const writesHeavily = (kind: WorkKind) => kind === "build" || kind === "install";
 
-// These are reservations for expected work. Provider-owned shells may change tasks mid-turn.
+/** `command` counts after "run" or on its own; `request` is a plain-words way to ask for the job. */
+const jobs: ReadonlyArray<{
+  readonly kind: WorkKind;
+  readonly command: RegExp;
+  readonly request?: RegExp;
+}> = [
+  {
+    kind: "install",
+    command: /^(?:npm ci|(?:npm|pnpm|bun|yarn|vp|pod|pip) (?:i|install))\b/i,
+  },
+  {
+    kind: "build",
+    command:
+      /^(?:xcodebuild|(?:gradlew )?assembleDebug|(?:cargo|swift|gradlew?|go|npm run|(?:pnpm|bun|vp|yarn)(?: run)?) build|gradlew)\b/i,
+    request: /^compile (?:the )?(?:app|project|workspace)\b/i,
+  },
+  {
+    kind: "browser",
+    command: /^(?:npx )?(?:playwright(?: test)?|puppeteer)\b/i,
+    request: /^use (?:playwright|puppeteer|browser automation)\b/i,
+  },
+  {
+    kind: "test",
+    command:
+      /^(?:vitest|pytest|(?:vp run )?check:changed|(?:cargo|go|swift|(?:npm|pnpm|vp|bun|yarn)(?: run)?) test)\b/i,
+    request: /^(?:(?:re-?)?run|execute) (?:the )?(?:full )?tests?\b/i,
+  },
+];
+
+/**
+ * The job a message opens by asking for, or is nothing but the command for. A wrong guess holds a
+ * chat behind someone else's build for that whole turn. A missed job only starts early, and
+ * measured pressure still catches it. So a job named anywhere else in the message does not count.
+ */
 export function predictWork(text: string): WorkKind {
-  if (/\b(?:npm ci|(?:npm|pnpm|bun|yarn|vp|pod|pip) (?:i|install))\b/i.test(text)) return "install";
-  if (
-    /\b(?:xcodebuild|assembleDebug|gradlew|(?:cargo|swift|gradle|go|npm run|(?:pnpm|bun|vp|yarn)(?: run)?) build|compile (?:the )?(?:app|project|workspace))\b/i.test(
-      text,
-    )
-  )
-    return "build";
-  if (/\b(?:playwright|puppeteer|browser automation)\b/i.test(text)) return "browser";
-  if (
-    /\b(?:vitest|pytest|check:changed|(?:cargo|go|swift|(?:npm|pnpm|vp|bun|yarn)(?: run)?) test|run (?:the )?(?:full )?tests?)\b/i.test(
-      text,
-    )
-  )
-    return "test";
-  return "general";
+  const ask = text.replace(
+    /^\W*(?:(?:please|now|just|then|ok(?:ay)?|yes|(?:can|could|would) you|go ahead and|let['’]?s)\W+)*/i,
+    "",
+  );
+  const command = ask.replace(/^(?:(?:re-?)?run|execute)\W+(?:(?:the|an?|sh|bash)\W+)?/i, "");
+  const job = jobs.find((candidate) => {
+    if (candidate.request?.test(ask)) return true;
+    const named = candidate.command.exec(command)?.[0];
+    if (named === undefined) return false;
+    return command !== ask || /^(?:\s+-\S+)*\W*$/.test(command.slice(named.length));
+  });
+  return job?.kind ?? "general";
 }
 
 export interface Work {
