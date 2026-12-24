@@ -50,6 +50,7 @@ import { SidebarTstackLoopsPill } from "./SidebarTstackLoopsPill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { WaitingOnYouPillSpace } from "../waitingOnYou/WaitingOnYouPill";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -73,7 +74,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   return (
     <div
       className={cn(
-        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
+        "@container/sidebar-header relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-3",
         isElectron && "drag-region",
       )}
     >
@@ -106,6 +107,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       {isSidebarVisible ? (
         <div className="relative z-10 ml-auto flex shrink-0 items-center">
           <NotificationCenterButton
+            inSidebar
             onBackdrop={backdropVariant !== null}
             onNavigate={() => {
               if (isMobile) setOpenMobile(false);
@@ -140,6 +142,7 @@ export function SidebarBrandWidthProbe({
         <SidebarBrandMark onBackdrop={false} />
         {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
         <div className="ml-1 w-[var(--workspace-titlebar-control-size)]" />
+        <WaitingOnYouPillSpace />
       </div>
     </div>
   );

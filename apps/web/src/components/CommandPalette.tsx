@@ -74,6 +74,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  MessageCircleQuestionIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -296,6 +297,8 @@ import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindin
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { setWaitingOnYouOpen } from "./waitingOnYou/waitingOnYouOpen";
+import { isFeatureEnabled } from "../featureControls";
 import { suggestAppAccessForRemote } from "./sourceControlAppAccessToast";
 import { ComposerHandleContext, useComposerHandleContext } from "../composerHandleContext";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
@@ -2128,6 +2131,20 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/usage" });
     },
   });
+
+  if (isFeatureEnabled("waitingOnYou")) {
+    actionItems.push({
+      kind: "action",
+      value: "action:waiting-on-you",
+      searchTerms: ["waiting", "questions", "approvals", "answer", "pending", "inbox"],
+      title: gt`Show what is waiting on you`,
+      icon: <MessageCircleQuestionIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "waitingOnYou.toggle",
+      run: async () => {
+        setWaitingOnYouOpen(true);
+      },
+    });
+  }
 
   for (const direction of [1, -1] as const) {
     const title =

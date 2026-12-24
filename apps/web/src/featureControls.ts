@@ -14,6 +14,7 @@ export const FEATURE_CONTROL_KEYS = [
   "supernovaWorkspace",
   "modelEvalsSidebarPill",
   "environmentPatchDetails",
+  "waitingOnYou",
 ] as const;
 
 export type FeatureControlKey = (typeof FEATURE_CONTROL_KEYS)[number];
@@ -31,6 +32,7 @@ export const DEFAULT_FEATURE_CONTROLS: FeatureControls = {
   supernovaWorkspace: true,
   modelEvalsSidebarPill: true,
   environmentPatchDetails: true,
+  waitingOnYou: true,
 };
 
 let fallbackSerialized: string | null = null;

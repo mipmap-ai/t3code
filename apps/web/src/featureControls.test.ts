@@ -153,6 +153,7 @@ describe("featureControls", () => {
       supernovaWorkspace: false,
       modelEvalsSidebarPill: false,
       environmentPatchDetails: false,
+      waitingOnYou: true,
     });
 
     resetFeatureControls();

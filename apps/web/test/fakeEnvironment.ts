@@ -6,12 +6,14 @@ import {
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  NodeId,
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
   RunId,
+  RuntimeRequestId,
   ServerConfig,
   ThreadId,
   TurnItemId,
@@ -29,6 +31,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2UserInputQuestion,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
@@ -291,6 +294,7 @@ const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSub
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const latest = thread.runs.at(-1);
   const modelSelection = thread.modelSelection ?? MODEL;
+  const request = thread.runtimeRequests?.find(({ status }) => status === "pending");
   return {
     id: thread.id,
     projectId: PROJECT_ID,
@@ -319,7 +323,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest ? "completed" : "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: request
+      ? { id: request.id, kind: request.kind, createdAt: request.createdAt }
+      : null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
@@ -700,5 +706,66 @@ export function answerRpc(method: string, handler: (input: never) => unknown): D
       if (previous) handlers[method] = previous;
       else delete handlers[method];
     },
+  };
+}
+
+/** One question with options, as an agent asks it. */
+export const askedQuestion = (
+  id: string,
+  text: string,
+  options: ReadonlyArray<string>,
+): OrchestrationV2UserInputQuestion => ({
+  id,
+  header: id,
+  question: text,
+  options: options.map((label) => ({ label, description: `About ${label}` })),
+  multiSelect: false,
+});
+
+/** A thread whose agent asked `questions` at `minute` past the hour and waits for the answer. */
+export function askingThread(
+  name: string,
+  minute: number,
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const askedAt = DateTime.makeUnsafe(Date.UTC(2026, 2, 17, 20, minute));
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  const nodeId = NodeId.make(`${name}-node`);
+  const asked = {
+    id: TurnItemId.make(`${name}-question`),
+    threadId: thread.id,
+    runId: null,
+    nodeId,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 10,
+    status: "completed",
+    title: null,
+    startedAt: askedAt,
+    completedAt: askedAt,
+    updatedAt: askedAt,
+    type: "user_input_request",
+    requestId,
+    questions,
+  } satisfies OrchestrationV2TurnItem;
+  return {
+    ...thread,
+    items: [...thread.items, asked],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: askedAt,
+        resolvedAt: null,
+      },
+    ],
   };
 }
