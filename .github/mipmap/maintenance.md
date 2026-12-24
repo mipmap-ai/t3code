@@ -1,6 +1,6 @@
 # Maintaining the Mipmap fork
 
-This repository tracks `pingdotgg/t3code`. Its `main` branch is the maintained Mipmap version, including upstream history and our customizations. Use short-lived feature branches and PRs into this fork's `main`; no extra permanent customization branch is needed.
+This repository tracks `pingdotgg/t3code`. Use short-lived branches and pull requests into `ultra` for Ultra releases. The separate `main` branch tracks upstream development.
 
 ## Rules for agents
 
@@ -11,11 +11,19 @@ This repository tracks `pingdotgg/t3code`. Its `main` branch is the maintained M
 - Follow existing boundaries for server services, contracts, and clients. Access skills on the destination environment's server through authorized service methods; do not assume the browser or desktop is on the same machine as the files.
 - Keep reusable skill parsing/storage independent of provider-specific discovery paths and UI. Use small provider adapters where needed. Review support for web, desktop, mobile, remote environments, and each relevant provider.
 - Test meaningful feature behavior and affected integration points. Include applicable checks and remaining limitations in the PR. Do not claim that a clean Git merge establishes behavioral compatibility.
-- Preserve upstream history with merge commits. Never rebase or force-push shared `main`, automatically choose `ours`/`theirs`, or discard upstream fixes to make a conflict disappear.
+- Preserve upstream history with merge commits. Never rebase or force-push shared `main` or `ultra`, automatically choose `ours`/`theirs`, or discard upstream fixes to make a conflict disappear.
 - Resolve conflicts deliberately, preserving upstream fixes and the fork's intended behavior, then run affected checks. Keep unresolved updates as drafts.
 - Keep upstream-facing improvements separable when practical. Publishing contributions to upstream still requires the maintainer's authorization.
 
-## Updating upstream
+## Updating Ultra to a stable release
+
+1. Run `./ultra updates` to compare the published `origin/ultra` base with stable T3 tags. Check for an existing update PR first. The hourly checker can run from an older checkout.
+2. From a clean branch off the latest `origin/ultra`, run `./ultra updates --prepare BRANCH` with the checked-out branch name. Add `--version X.Y.Z` to pick a specific release. Git keeps both parents and the command stages the release in `mipmap/upstream.json`. Leave the original import in `mipmap/features.json` untouched.
+3. If Git stops, use `./ultra updates --review` to divide conflicts and automatic merges by area and Ultra feature. For example, `./ultra updates --review apps/mobile` lists individual files and comparison commands. Resolve and stage each file, then repeat the prepare command. It resumes the same release. Review automatic merges even when no conflicts occurred. Neither command pushes.
+4. Install the frozen dependencies. On a Mac with access to the [Android release repository](../../mipmap/play/README.md), run `./ultra updates --verify` on the committed candidate. It checks both stores' dependency pins, release helpers, mobile tests, iOS and Android JS bundles, the desktop bundle and six Electron flows in temporary profiles. It prints the log and screenshot directory. Run `vp run check:changed origin/ultra` and verify the affected flows on devices.
+5. Push the branch and use a PR into `ultra`. Require Ultra Verification on the current head and use a merge commit to preserve the release ancestry. Check the merged tree against the candidate, then verify [Apple](../../mipmap/testflight/README.md) and [Android](../../mipmap/play/README.md) on the merged revision. Hosted builds own packaged checks, signing and distribution.
+
+## Updating the development branch
 
 `.github/workflows/mipmap-upstream-sync.yml` runs on pushes to this fork's `main`, including feature PR merges, and on manual dispatch. There is no schedule and no trigger for upstream-only changes. If nobody changes the fork, it stays at its current upstream version until a manual run.
 
