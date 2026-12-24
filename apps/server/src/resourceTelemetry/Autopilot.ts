@@ -159,11 +159,12 @@ export class Autopilot {
     }
     if (mode === "off") {
       this.probeUntil = -Infinity;
-      this.lastPressure = -Infinity;
       this.lastDiskStart = -Infinity;
     }
-    this.critical = mode !== "off" && severe;
-    this.constrained = mode !== "off" && now - this.lastPressure < 15_000;
+    // Reported in every mode, so clients can prefer another machine. With Autopilot off nothing
+    // here acts on them: `capacity`, `admit` and `reclaimIdle` follow the mode.
+    this.critical = severe;
+    this.constrained = now - this.lastPressure < 15_000;
     const scale = mode === "conservative" ? 0.25 : mode === "performance" ? 1 : 0.5;
     const ceiling = Math.max(
       1,
@@ -176,11 +177,12 @@ export class Autopilot {
       pressure.memory === "elevated" || pressure.io === "elevated"
         ? Math.max(1, Math.floor(ceiling / 2))
         : ceiling;
-    this.capacity = this.critical
-      ? 0
-      : this.constrained
-        ? Math.min(cap, Math.max(floor, Math.floor(freeCores * scale)))
-        : ceiling;
+    this.capacity =
+      mode === "off" || !this.constrained
+        ? ceiling
+        : this.critical
+          ? 0
+          : Math.min(cap, Math.max(floor, Math.floor(freeCores * scale)));
     if (host.sampledAt <= this.lastSample) return;
     this.lastSample = host.sampledAt;
     const previous = this.baseline;

@@ -1393,7 +1393,7 @@ describe("Autopilot", () => {
     pilot.release(a.id);
     expect(pilot.admit(b.id, 31000)).toBe(true);
   });
-  it("reserves more capacity for a previously costly class and bypasses limits when off", () => {
+  it("reserves more for a previously costly class, and when off reports pressure without acting on it", () => {
     const pilot = new Autopilot();
     const a = work("a", "vp test"),
       b = work("b", "vp test");
@@ -1413,5 +1413,7 @@ describe("Autopilot", () => {
     expect(pilot.admit(b.id, 5000)).toBe(false);
     pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, cpu: "severe" }, "off", 5001);
     expect(pilot.admit(b.id, 5001)).toBe(true);
+    expect(pilot.reclaimIdle).toBe(false);
+    expect(pilot.snapshot).toMatchObject({ critical: true, constrained: true, capacity: 4 });
   });
 });
