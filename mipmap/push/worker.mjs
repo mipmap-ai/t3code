@@ -12,6 +12,12 @@ const messages = {
 const encoder = new TextEncoder();
 const maxBytes = 16384;
 const retention = 24 * 60 * 60 * 1000;
+// A phone that was offline when a thread was read still drops its alert when it reconnects.
+const clearTtl = 24 * 60 * 60;
+const threadKey = (data) =>
+  NodeCrypto.createHash("sha256")
+    .update(JSON.stringify([data.environmentId, data.threadId]))
+    .digest("hex");
 const oauthUrl = "https://oauth2.googleapis.com/token";
 
 function result(status) {
@@ -34,7 +40,36 @@ function validId(id) {
   );
 }
 
+const validTime = (at) => /^[1-9]\d{12}$/.test(at);
+
+const clearKeys = [
+  "at",
+  "environmentId",
+  "eventId",
+  "kind",
+  "platform",
+  "rich",
+  "threadId",
+  "token",
+];
+function validClear(event) {
+  return (
+    Object.keys(event).sort().join() === clearKeys.join() &&
+    event.rich === "1" &&
+    validTime(event.at) &&
+    /^[a-f0-9]{64}$/.test(event.eventId) &&
+    validId(event.environmentId) &&
+    validId(event.threadId) &&
+    (event.platform === "ios"
+      ? /^[a-fA-F0-9]{64}$/.test(event.token)
+      : event.platform === "android" && /^[!-~]{16,4096}$/.test(event.token))
+  );
+}
+
 const richKeys = new Set([
+  "at",
+  "attention",
+  "threadTitle",
   "eventId",
   "environmentId",
   "threadId",
@@ -117,6 +152,9 @@ function validRich(event) {
     return false;
   if ("replyable" in event && (event.kind !== "question" || event.replyable !== "1")) return false;
   if ("botId" in event && !validId(event.botId)) return false;
+  if ("at" in event && !validTime(event.at)) return false;
+  if ("attention" in event && (event.kind !== "completed" || event.attention !== "1")) return false;
+  if (("attention" in event || "threadTitle" in event) && !("at" in event)) return false;
   if ("progressCurrent" in event || "progressTotal" in event) {
     if (
       event.kind !== "progress" ||
@@ -128,6 +166,7 @@ function validRich(event) {
   }
   for (const [key, maximum] of [
     ["project", 80],
+    ["threadTitle", 80],
     ["detail", 180],
     ["check", 64],
   ]) {
@@ -155,6 +194,25 @@ const titles = {
   usageReset: "Usage limit reset early",
 };
 
+// Phones that send "at" show one alert per thread, titled by what the thread needs.
+const states = {
+  approval: "Needs approval",
+  question: "Needs you",
+  progress: "Working",
+  completed: "Done",
+  failed: "Failed",
+};
+
+/** A finished turn that asks for nothing and has no requested verdict can wait silently. */
+const quiet = (data) =>
+  data.at !== undefined && data.kind === "completed" && !data.attention && !data.outcome;
+
+function threadHeadline(data) {
+  if (data.attention && !data.threadTitle) return "An agent needs your reply";
+  if (!data.threadTitle) return titles[data.kind];
+  return (data.attention ? states.question : states[data.kind]) + " · " + data.threadTitle;
+}
+
 function applePayload(data, releaseAlert) {
   const { kind, groupId, project, detail, image, replyable, progressCurrent, progressTotal } = data;
   const verdict = {
@@ -181,6 +239,7 @@ function applePayload(data, releaseAlert) {
     project: _project,
     detail: _detail,
     check: _check,
+    threadTitle: _threadTitle,
     provider: _provider,
     window: _window,
     ...routing
@@ -188,13 +247,15 @@ function applePayload(data, releaseAlert) {
   return {
     aps: {
       alert: releaseAlert ?? {
-        title: verdict ? [verdict, data.check].filter(Boolean).join(" · ") : titles[kind],
+        title: verdict ? [verdict, data.check].filter(Boolean).join(" · ") : threadHeadline(data),
         ...(project ? { subtitle: project } : {}),
         body: verdict && !detail ? "Open Ultra to review the check." : body,
       },
       ...(kind === "usageReset" ? {} : { category }),
       "thread-id": groupId,
-      ...(kind === "progress" ? { "interruption-level": "passive" } : { sound: "default" }),
+      ...(kind === "progress" || quiet(data)
+        ? { "interruption-level": "passive" }
+        : { sound: "default" }),
       ...(image ? { "mutable-content": 1 } : {}),
     },
     body: routing,
@@ -203,7 +264,15 @@ function applePayload(data, releaseAlert) {
 
 function richPayload(data, apple, releaseAlert) {
   const fields = !apple && releaseAlert ? { ...data, detail: releaseAlert.body } : { ...data };
-  for (const drop of ["image", "detail", "project", "check", "proofMessageId", null]) {
+  for (const drop of [
+    "image",
+    "detail",
+    "project",
+    "check",
+    "threadTitle",
+    "proofMessageId",
+    null,
+  ]) {
     const payload = apple ? applePayload(fields, releaseAlert) : fields;
     if (encoder.encode(JSON.stringify(payload)).length <= (apple ? 4096 : 3900)) return payload;
     if (releaseAlert) return null;
@@ -243,6 +312,7 @@ async function parseEvent(request) {
   )
     return null;
   if (event.kind === "tagWatch") return validWatch(event, validId) ? event : null;
+  if (event.kind === "clear") return validClear(event) ? event : null;
   if (event.kind === "usageReset") {
     const { eventId, environmentId, platform, token } = event;
     if (
@@ -468,7 +538,15 @@ export class PushEvents {
     const { bearer, project } = await this.credentials(platform);
 
     const watch = kind === "tagWatch";
+    const clear = kind === "clear";
     let message;
+    if (clear) {
+      const { environmentId, threadId, at } = data;
+      message =
+        platform === "ios"
+          ? { aps: { "content-available": 1 }, body: { kind, environmentId, threadId, at } }
+          : data;
+    }
     if (watch) {
       const now = Date.now();
       for (const [id, hosts] of this.watches) {
@@ -512,8 +590,8 @@ export class PushEvents {
       : null;
     const alert = releaseAlert ?? { title: "Ultra", body: messages[kind] };
     const apple = platform === "ios";
-    const rich = data.rich === "1" ? richPayload(data, apple, releaseAlert) : null;
-    if (data.rich && !rich) return 400;
+    const rich = data.rich === "1" && !clear ? richPayload(data, apple, releaseAlert) : null;
+    if (data.rich && !rich && !clear) return 400;
     const response = apple
       ? await post(
           "https://api.push.apple.com/3/device/" + token,
@@ -522,10 +600,19 @@ export class PushEvents {
             authorization: "bearer " + bearer,
             "content-type": "application/json",
             "apns-topic": watch ? "ai.mipmap.ultra.push-type.liveactivity" : "ai.mipmap.ultra",
-            "apns-push-type": watch ? "liveactivity" : "alert",
-            "apns-priority": watch && data.mode === "update" ? "5" : "10",
-            "apns-expiration": String(Math.floor(Date.now() / 1000) + 300),
-            "apns-collapse-id": watch ? "ultra-tag-watch" : (data.runId ?? eventId),
+            "apns-push-type": watch ? "liveactivity" : clear ? "background" : "alert",
+            // Apple rejects background pushes sent at high priority.
+            "apns-priority": clear || (watch && data.mode === "update") ? "5" : "10",
+            "apns-expiration": String(Math.floor(Date.now() / 1000) + (clear ? clearTtl : 300)),
+            ...(clear
+              ? {}
+              : {
+                  "apns-collapse-id": watch
+                    ? "ultra-tag-watch"
+                    : data.at
+                      ? threadKey(data)
+                      : (data.runId ?? eventId),
+                }),
           },
         )
       : await post(
@@ -533,13 +620,13 @@ export class PushEvents {
           JSON.stringify({
             message: {
               token,
-              ...(rich || watch ? {} : { notification: alert }),
+              ...(rich || message ? {} : { notification: alert }),
               data: message ?? rich ?? data,
               android: {
-                priority: watch ? "normal" : "high",
+                priority: message ? "normal" : "high",
                 ...(watch ? { collapse_key: "ultra-tag-watch" } : {}),
-                ttl: "300s",
-                ...(rich || watch
+                ttl: (clear ? clearTtl : 300) + "s",
+                ...(rich || message
                   ? {}
                   : {
                       notification: { channel_id: "agent-alerts", sound: "default", tag: eventId },

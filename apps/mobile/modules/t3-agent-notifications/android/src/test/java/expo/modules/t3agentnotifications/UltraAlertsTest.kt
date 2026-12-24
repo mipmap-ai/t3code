@@ -1,6 +1,7 @@
 package expo.modules.t3agentnotifications
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.util.Base64
@@ -186,5 +187,64 @@ class UltraAlertsTest : AgentNotificationsFixture() {
     AgentNotifications.setThreadOnScreen("/threads/environment/other")
     assertNull(UltraAlerts.prepare(context, approval))
     assertTrue(UltraAlerts.prepare(context, payload("question", "b")) != null)
+  }
+
+  private fun threadAlert(kind: String, event: String, at: Long) = payload(kind, event) + mapOf(
+    "runId" to event.repeat(64),
+    "at" to at.toString(),
+    "threadTitle" to "Garden plan"
+  )
+
+  @Test
+  fun oneThreadKeepsOneAlertAndIgnoresPushesThatArriveLate() {
+    val first = requireNotNull(UltraAlerts.prepare(context, threadAlert("completed", "1", 100)))
+    val next = requireNotNull(UltraAlerts.prepare(context, threadAlert("failed", "2", 200)))
+    assertEquals(first.notificationRequest.identifier, next.notificationRequest.identifier)
+    assertNull(UltraAlerts.prepare(context, threadAlert("completed", "3", 150)))
+    val other = threadAlert("completed", "4", 150) + ("threadId" to "other")
+    assertFalse(
+      requireNotNull(UltraAlerts.prepare(context, other)).notificationRequest.identifier ==
+        next.notificationRequest.identifier
+    )
+  }
+
+  @Test
+  fun readingAThreadRemovesItsAlertButNotANewerOne() {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val clear = mapOf("kind" to "clear", "environmentId" to "environment", "threadId" to "thread")
+    val data = threadAlert("completed", "1", 200)
+    val request = requireNotNull(UltraAlerts.prepare(context, data))
+    manager.notify(
+      request.notificationRequest.identifier,
+      0,
+      UltraAlerts.render(context, request, data)
+    )
+    UltraAlerts.clear(context, clear + ("at" to "199"))
+    assertEquals(1, manager.activeNotifications.size)
+    UltraAlerts.clear(context, clear + ("at" to "200"))
+    assertEquals(0, manager.activeNotifications.size)
+    // The alert this read answered can still be in flight.
+    assertNull(UltraAlerts.prepare(context, threadAlert("completed", "2", 200)))
+    assertTrue(UltraAlerts.prepare(context, threadAlert("completed", "3", 201)) != null)
+  }
+
+  @Test
+  fun onlyFinishedResultsNobodyIsWaitingOnAreSilent() {
+    fun title(alert: Notification) = alert.extras.getString(Notification.EXTRA_TITLE)
+    val done = render(threadAlert("completed", "1", 1))
+    assertEquals("agent-results", done.channelId)
+    assertEquals("${context.getString(R.string.ultra_state_done)} · Garden plan", title(done))
+    assertEquals("Private detail", done.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString())
+    assertEquals(Notification.VISIBILITY_SECRET, done.visibility)
+    val asking = render(threadAlert("completed", "2", 2) + ("attention" to "1"))
+    assertEquals("agent-alerts", asking.channelId)
+    assertEquals("${context.getString(R.string.ultra_state_needs_you)} · Garden plan", title(asking))
+    assertEquals("agent-alerts", render(threadAlert("failed", "3", 3)).channelId)
+    assertEquals(
+      "agent-alerts",
+      render(threadAlert("completed", "4", 4) + ("outcome" to "passed")).channelId
+    )
+    val older = render(payload("completed", "5") + ("runId" to "5".repeat(64)))
+    assertEquals("agent-alerts", older.channelId)
   }
 }

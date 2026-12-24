@@ -1653,7 +1653,10 @@ export type AgentAwarenessThread = Pick<OrchestrationV2ThreadShell, "tags"> &
     | "activeRunId"
     | "latestRunId"
     | "hasActionableProposedPlan"
-  >;
+    | "settledAt"
+  > &
+  // Required so a read state the mapping leaves out fails to compile instead of reading as unread.
+  Required<Pick<OrchestrationV2ThreadShell, "lastVisitedAt" | "opens">>;
 
 type ShellThreadRow = {
   readonly thread_id: string;
@@ -13205,6 +13208,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : { delegatedFrom: state.thread.delegatedFrom }),
               modelSelection: state.thread.modelSelection,
               settledOverride: state.thread.settledOverride,
+              settledAt: state.thread.settledAt,
+              lastVisitedAt: state.thread.lastVisitedAt,
+              opens: state.thread.opens ?? null,
               updatedAt: state.updatedAt,
               status: state.latestRunStatus,
               activityRunStatus: state.activityRunStatus,

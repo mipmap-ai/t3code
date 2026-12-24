@@ -20,4 +20,10 @@
     <string name="ultra_blocked">검증 차단됨</string>
     <string name="ultra_usage_reset_title">사용 한도가 예정보다 일찍 초기화됨</string>
     <string name="ultra_usage_reset_message">사용 한도를 다시 사용할 수 있습니다.</string>
+    <string name="ultra_results">완료된 결과</string>
+    <string name="ultra_state_needs_you">응답 필요</string>
+    <string name="ultra_state_approval">승인 필요</string>
+    <string name="ultra_state_working">작업 중</string>
+    <string name="ultra_state_done">완료</string>
+    <string name="ultra_state_failed">실패</string>
 </resources>
