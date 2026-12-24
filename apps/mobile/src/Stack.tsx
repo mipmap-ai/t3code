@@ -52,6 +52,7 @@ import {
 } from "./components/RenderErrorBoundary";
 import { ArchivedThreadsRouteScreen } from "./features/archive/ArchivedThreadsRouteScreen";
 import { PickBatchScreen } from "./features/picks/PickBatchScreen";
+import { WaitingOnYouScreen } from "./features/waiting-on-you/WaitingOnYouScreen";
 import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboardingRouteScreen";
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
@@ -867,6 +868,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     PickBatch: createNativeStackScreen({
       screen: PickBatchScreen,
       linking: "picks/:environmentId/:threadId/:batchId",
+      options: immersiveRoute({ fullWidth: true }),
+    }),
+    WaitingOnYou: createNativeStackScreen({
+      screen: WaitingOnYouScreen,
+      linking: "waiting",
       options: immersiveRoute({ fullWidth: true }),
     }),
     ThreadReview: createNativeStackScreen({

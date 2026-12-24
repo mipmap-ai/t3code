@@ -72,7 +72,7 @@ function seededDraft(
   return seedUserInputDraftAnswers([question], drafts ?? {})[question.id];
 }
 
-function setUserInputDraftOption(
+export function setUserInputDraftOption(
   requestKey: string,
   question: ThreadUserInputQuestion,
   value: string,
@@ -91,7 +91,7 @@ function setUserInputDraftOption(
   });
 }
 
-function setUserInputDraftCustomAnswer(
+export function setUserInputDraftCustomAnswer(
   requestKey: string,
   question: ThreadUserInputQuestion,
   customAnswer: string,
@@ -202,7 +202,7 @@ onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unanswer
  * Drops `answeredRequestId`'s drafts as soon as the server accepts the
  * response, before the projection push that resolves it lands.
  */
-function collectAnsweredRequestDrafts(
+export function collectAnsweredRequestDrafts(
   environmentId: EnvironmentId,
   threadId: ThreadId,
   answeredRequestId: RuntimeRequestId,
