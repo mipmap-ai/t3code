@@ -22,12 +22,30 @@ describe("PlacementHistory", () => {
     expect(coveredMs).toBe(PLACEMENT_HISTORY_HALF_LIFE_MS / 2);
   });
 
-  it("counts a long unwatched gap as only a few minutes", () => {
+  it("trusts load from before a sleep less and less, and lets new readings replace it", () => {
     const history = new PlacementHistory();
-    history.record(sample(0, 1));
-    history.record(sample(10 * PLACEMENT_HISTORY_HALF_LIFE_MS, 0));
-    expect(history.snapshot.cpuUtilization).toBe(1);
-    expect(history.snapshot.coveredMs).toBe(5 * 60_000);
+    let minute = 0;
+    const record = (cpuUtilization: number, minutes: number) => {
+      for (const end = minute + minutes; minute < end; minute++) {
+        history.record(sample(minute * 60_000, cpuUtilization));
+      }
+    };
+    record(0.95, 61);
+    // Clients trust history in full from one half-life on.
+    expect(history.snapshot.coveredMs).toBeGreaterThanOrEqual(PLACEMENT_HISTORY_HALF_LIFE_MS);
+    // An hour asleep: the last reading held for five minutes, nothing is known of the other 55.
+    minute += 59;
+    record(0.95, 1);
+    expect(history.snapshot.cpuUtilization).toBeCloseTo(0.95, 5);
+    expect(history.snapshot.coveredMs).toBe(
+      Math.round(PLACEMENT_HISTORY_HALF_LIFE_MS * 0.5 ** (55 / 20)),
+    );
+    minute += 600;
+    record(0.1, 1);
+    expect(history.snapshot).toMatchObject({ coveredMs: 0 });
+    record(0.1, 20);
+    expect(history.snapshot.cpuUtilization).toBeCloseTo(0.1, 5);
+    expect(history.snapshot.coveredMs).toBe(PLACEMENT_HISTORY_HALF_LIFE_MS);
   });
 
   it("ignores readings that are not newer", () => {
