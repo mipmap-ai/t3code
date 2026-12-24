@@ -11,11 +11,30 @@ import subprocess
 import xml.etree.ElementTree as ET
 
 from mipmap.delivery.env import load_public_connect_env
+from mipmap.delivery.errors import DeliveryError
 from mipmap.delivery.identity import validate_source_tree
 from mipmap.testflight import ios, release
 
 HERE = Path(__file__).resolve().parent
 SCHEME = HERE / "UltraMobile.xcworkspace/xcshareddata/xcschemes/UltraMobile.xcscheme"
+
+
+def check_clerk_pin(repo: Path) -> None:
+    # Xcode Cloud disables dependency resolution. The workspace hash can stay the
+    # same even when Clerk's podspec changes its exact Swift package requirement.
+    podspec = ios.mobile_dir(repo) / "node_modules/@clerk/expo-native-components/ios/ClerkExpo.podspec"
+    lock = repo / "mipmap/testflight/mobile/UltraMobile.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+    match = re.search(r"""^clerk_ios_version\s*=\s*['"]([^'"]+)['"]""", podspec.read_text(), re.M)
+    if not match:
+        raise DeliveryError("Check the Clerk Swift package requirement in ClerkExpo.podspec.")
+    pins = json.loads(lock.read_text())["pins"]
+    versions = [p["state"].get("version") for p in pins if p["identity"] == "clerk-ios"]
+    if versions != [match[1]]:
+        raise DeliveryError(
+            f"ClerkExpo needs clerk-ios {match[1]}, but Package.resolved has {versions}. "
+            "Refresh the workspace lockfile following mipmap/testflight/mobile/README.md."
+        )
+    print(f"UltraMobile pins clerk-ios {match[1]} as required by ClerkExpo.", flush=True)
 
 
 def configuration() -> ios.UltraIosTestFlightConfig:
@@ -55,6 +74,7 @@ def prepare() -> None:
     repo = Path.cwd()
     commit = os.environ["CI_COMMIT"].lower()
     validate_source_tree(repo, expected_head_commit=commit)
+    check_clerk_pin(repo)
     cfg = configuration()
     mobile = ios.mobile_dir(repo)
     native = mobile / "ios"
