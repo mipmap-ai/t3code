@@ -22,4 +22,10 @@
     <string name="ultra_usage_reset_message">A usage limit is available again.</string>
     <string name="ultra_bot_investigate">Investigate</string>
     <string name="ultra_bot_pause">Pause bot</string>
+    <string name="ultra_results">Finished results</string>
+    <string name="ultra_state_needs_you">Needs you</string>
+    <string name="ultra_state_approval">Needs approval</string>
+    <string name="ultra_state_working">Working</string>
+    <string name="ultra_state_done">Done</string>
+    <string name="ultra_state_failed">Failed</string>
 </resources>

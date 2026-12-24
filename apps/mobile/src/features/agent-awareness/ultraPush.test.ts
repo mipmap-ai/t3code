@@ -138,6 +138,7 @@ describe("direct Ultra notifications", () => {
       expect(await new Response(init?.body).json()).toEqual({
         ...device,
         rich: true,
+        threadAlerts: true,
         preferences: {
           approval: true,
           question: false,
@@ -149,9 +150,10 @@ describe("direct Ultra notifications", () => {
       });
     },
   );
-  it("keeps rich delivery when a paired host predates tag watches", async () => {
+  it("keeps rich delivery when a paired host predates thread alerts or tag watches", async () => {
     const send = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "ios", token: "fixture-device" } as const;
@@ -161,14 +163,27 @@ describe("direct Ultra notifications", () => {
     const bodies = await Promise.all(
       send.mock.calls.map(([, init]) => new Response(init?.body).json()),
     );
-    expect(bodies[0]).toMatchObject({ tagWatch: true, startToken: "fixture-start", rich: true });
-    expect(bodies[1]).toMatchObject({ rich: true });
-    expect(bodies[1]).not.toHaveProperty("startToken");
+    const rich = {
+      ...device,
+      rich: true,
+      preferences: {
+        approval: true,
+        question: false,
+        completion: true,
+        failure: true,
+        previews: false,
+        progress: false,
+      },
+    };
+    const watching = { ...rich, tagWatch: true, startToken: "fixture-start" };
+    expect(bodies).toEqual([{ ...watching, threadAlerts: true }, watching, rich]);
   });
   it("asks for usage reset alerts without losing rich delivery on hosts that predate them", async () => {
     const send = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "ios", token: "fixture-device" } as const;
@@ -178,14 +193,31 @@ describe("direct Ultra notifications", () => {
     const bodies = await Promise.all(
       send.mock.calls.map(([, init]) => new Response(init?.body).json()),
     );
-    expect(bodies[0].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[1].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[2]).toMatchObject({ rich: true });
-    expect(bodies[2].preferences).not.toHaveProperty("usageReset");
+    const rich = {
+      ...device,
+      rich: true,
+      preferences: {
+        approval: true,
+        question: false,
+        completion: true,
+        failure: true,
+        previews: false,
+        progress: false,
+      },
+    };
+    const resets = { ...rich, preferences: { ...rich.preferences, usageReset: true } };
+    expect(bodies).toEqual([
+      { ...resets, threadAlerts: true },
+      { ...resets, threadAlerts: true },
+      resets,
+      { ...rich, threadAlerts: true },
+      rich,
+    ]);
   });
   it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
     const send = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "android", token: "fixture-device" } as const;
@@ -196,6 +228,12 @@ describe("direct Ultra notifications", () => {
     expect(
       await Promise.all(send.mock.calls.map(([, init]) => new Response(init?.body).json())),
     ).toEqual([
+      {
+        ...device,
+        rich: true,
+        threadAlerts: true,
+        preferences: { ...basic, progress: true, previews: true },
+      },
       { ...device, rich: true, preferences: { ...basic, progress: true, previews: true } },
       { ...device, preferences: basic },
     ]);

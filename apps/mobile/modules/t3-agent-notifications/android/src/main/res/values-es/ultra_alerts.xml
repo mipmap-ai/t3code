@@ -20,4 +20,10 @@
     <string name="ultra_blocked">Verificación bloqueada</string>
     <string name="ultra_usage_reset_title">Límite de uso restablecido antes de tiempo</string>
     <string name="ultra_usage_reset_message">Un límite de uso vuelve a estar disponible.</string>
+    <string name="ultra_results">Resultados terminados</string>
+    <string name="ultra_state_needs_you">Te necesita</string>
+    <string name="ultra_state_approval">Requiere aprobación</string>
+    <string name="ultra_state_working">En curso</string>
+    <string name="ultra_state_done">Listo</string>
+    <string name="ultra_state_failed">Error</string>
 </resources>

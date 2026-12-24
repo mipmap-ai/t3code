@@ -20,4 +20,10 @@
     <string name="ultra_blocked">Verifieringen blockerades</string>
     <string name="ultra_usage_reset_title">Användningsgräns återställd i förtid</string>
     <string name="ultra_usage_reset_message">En användningsgräns är tillgänglig igen.</string>
+    <string name="ultra_results">Färdiga resultat</string>
+    <string name="ultra_state_needs_you">Behöver dig</string>
+    <string name="ultra_state_approval">Behöver godkännande</string>
+    <string name="ultra_state_working">Pågår</string>
+    <string name="ultra_state_done">Klart</string>
+    <string name="ultra_state_failed">Misslyckades</string>
 </resources>

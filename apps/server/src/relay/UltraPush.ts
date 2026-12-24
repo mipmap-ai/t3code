@@ -38,6 +38,15 @@ import { ServerConfig } from "../config.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { readReleaseBuilds, type ReleaseBuild } from "./UltraReleaseReceipts.ts";
 import { thumbnail } from "./UltraPushThumbnail.ts";
+import { summarizeResult } from "./UltraResultSummary.ts";
+import {
+  alreadyHandled,
+  dismissal,
+  isAgentFollowUp,
+  makeThreadAlerts,
+  settledItself,
+  type Dismissal,
+} from "./UltraThreadAlerts.ts";
 import {
   makeWatches,
   resolveOutcome,
@@ -122,6 +131,7 @@ export const Registration = Schema.Struct({
   activityToken: Schema.optionalKey(activityToken),
   startToken: Schema.optionalKey(activityToken),
   rich: Schema.optionalKey(Schema.Literal(true)),
+  threadAlerts: Schema.optionalKey(Schema.Literal(true)),
   platform: Schema.Literals(["ios", "android"]),
   token: Schema.String.check(Schema.isPattern(/^[!-~]{16,4096}$/)),
   preferences: Schema.Struct({
@@ -189,6 +199,13 @@ interface Notification {
   readonly progressTotal?: string;
   readonly step?: string;
   readonly resumable?: boolean;
+  /** When the thread reached this state. Phones use it to drop pushes that arrive out of order. */
+  readonly at?: number;
+  /** A finished turn that ends by asking the user for something. */
+  readonly attention?: boolean;
+  readonly summary?: string;
+  /** The run a Bot sent this message from. */
+  readonly botRun?: string;
 }
 
 export function candidate(
@@ -196,7 +213,11 @@ export function candidate(
   environmentId: EnvironmentId,
 ): Notification | null {
   if (event.cleanup) return null;
-  const base = { environmentId, threadId: event.threadId };
+  const base = {
+    environmentId,
+    threadId: event.threadId,
+    at: DateTime.toEpochMillis(event.occurredAt),
+  };
   if (
     event.type === "run.updated" &&
     (event.payload.status === "completed" || event.payload.status === "failed")
@@ -377,7 +398,7 @@ const describe = Effect.fnUntraced(function* (
 
 export const payload = Effect.fnUntraced(function* (
   notice: Notification,
-  { token, platform, rich, preferences: prefs }: Registration,
+  { token, platform, rich, threadAlerts, preferences: prefs }: Registration,
   context?: ContextInfo,
   preview: Preview = {},
 ) {
@@ -416,10 +437,18 @@ export const payload = Effect.fnUntraced(function* (
   const groupId = yield* hash([environmentId, context.projectId]);
   const project =
     !notice.release && prefs.previews && preview.project && previewText(preview.project, 80);
-  const text =
-    notice.customDetail ??
-    notice.outcome?.detail ??
-    (kind === "completed" ? context.title : preview.detail);
+  const byThread = threadAlerts === true && !notice.release && notice.at !== undefined;
+  const threadTitle = byThread && prefs.previews && previewText(context.title, 80);
+  const fallback = byThread
+    ? kind === "completed"
+      ? notice.summary
+      : preview.detail === context.title
+        ? undefined
+        : preview.detail
+    : kind === "completed"
+      ? context.title
+      : preview.detail;
+  const text = notice.customDetail ?? notice.outcome?.detail ?? fallback;
   const check = prefs.previews && notice.outcome && previewText(notice.outcome.check, 64);
   const detail = !notice.release && prefs.previews && text && previewText(text, 180);
   return {
@@ -438,6 +467,11 @@ export const payload = Effect.fnUntraced(function* (
     ...(notice.outcome && notice.proofMessageId ? { proofMessageId: notice.proofMessageId } : {}),
     ...(check ? { check } : {}),
     ...(project ? { project } : {}),
+    ...(byThread ? { at: String(notice.at) } : {}),
+    ...(byThread && kind === "completed" && notice.attention && !notice.outcome
+      ? { attention: "1" }
+      : {}),
+    ...(threadTitle ? { threadTitle } : {}),
     ...(detail ? { detail } : {}),
     ...(kind === "completed" &&
     !notice.release &&
@@ -446,6 +480,30 @@ export const payload = Effect.fnUntraced(function* (
     preview.image
       ? { image: preview.image }
       : {}),
+  };
+});
+
+/** Takes a thread's alert off a phone once the user has dealt with it somewhere else. */
+export const clearPayload = Effect.fnUntraced(function* (
+  { threadId, at }: Pick<Dismissal, "threadId" | "at">,
+  environmentId: EnvironmentId,
+  { token, platform }: Registration,
+) {
+  const digest = yield* Digest.Digest;
+  return {
+    eventId: yield* digest.digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(
+        yield* encodeIdentity([environmentId, threadId, "clear", String(at), platform, token]),
+      ),
+    ),
+    environmentId,
+    threadId,
+    kind: "clear" as const,
+    platform,
+    token,
+    rich: "1",
+    at: String(at),
   };
 });
 
@@ -479,7 +537,77 @@ export const resetPayload = Effect.fnUntraced(function* (
   };
 });
 
+type NoticeThread = ContextInfo &
+  Parameters<typeof alreadyHandled>[0] & {
+    readonly settledOverride?: "settled" | "active" | null;
+  };
+
+/** Decides whether a thread's news still deserves an alert, and what that alert says. */
+export const deliverNotice = Effect.fnUntraced(function* <
+  T extends NoticeThread,
+  E,
+  E2,
+  E3,
+  E4,
+  E5,
+  R,
+  R4,
+>(
+  item: Notification,
+  deps: {
+    readonly current: Effect.Effect<T | null, E, R>;
+    readonly devices: Effect.Effect<ReadonlyArray<Registration>, E2>;
+    readonly skip: Effect.Effect<boolean, E3>;
+    readonly reply: Effect.Effect<string, E5>;
+    readonly track: (alert: Notification) => Effect.Effect<boolean>;
+    readonly deliver: (
+      alert: Notification,
+      unread: Effect.Effect<T | null, E, R>,
+    ) => Effect.Effect<boolean, E4, R4>;
+  },
+) {
+  const devices = yield* deps.devices;
+  if (!devices.some((device) => device.preferences[preferences[item.kind]])) return true;
+  const result = item.kind === "completed";
+  if (
+    (result || item.kind === "failed" || item.kind === "progress") &&
+    (yield* deps.skip.pipe(Effect.orElseSucceed(() => false)))
+  )
+    return true;
+  const thread = yield* deps.current;
+  if (!thread) return false;
+  let alert = item;
+  if (item.outcome) {
+    // The user asked to hear this verdict, so a window left open must not swallow it.
+    alert = { ...item, attention: true };
+  } else if (result && !item.release) {
+    const text = yield* deps.reply.pipe(Effect.orElseSucceed(() => ""));
+    const { line, ask } = summarizeResult(text);
+    const attention = ask !== undefined && thread.settledOverride !== "settled";
+    const summary = attention ? ask : line;
+    alert = { ...item, attention, ...(summary ? { summary } : {}) };
+  }
+  if (
+    !alert.release &&
+    devices.some((device) => device.threadAlerts) &&
+    !(yield* deps.track(alert))
+  )
+    return true;
+  const { at } = alert;
+  if (at === undefined || alert.release || (!result && alert.kind !== "failed"))
+    return yield* deps.deliver(alert, deps.current);
+  // Tracked first: a read committed before this check stops the alert here, and a later one
+  // finds the tracked alert and clears it.
+  const unread = Effect.map(deps.current, (now) =>
+    now && alreadyHandled(now, at, alert.kind === "failed" || alert.attention === true)
+      ? null
+      : now,
+  );
+  return yield* deps.deliver(alert, unread);
+});
+
 export type PushBody =
+  | Effect.Success<ReturnType<typeof clearPayload>>
   | Effect.Success<ReturnType<typeof payload>>
   | Effect.Success<ReturnType<typeof resetPayload>>;
 
@@ -559,10 +687,18 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
                     d.platform === device.platform,
                 );
                 if (!latest?.preferences[key] || latest.rich !== device.rich) return;
-                const status = yield* send(yield* payload(notice, latest, context, preview)).pipe(
-                  Effect.timeout("8 seconds"),
-                  Effect.orElseSucceed(() => 503),
-                );
+                const push = (device: Registration) =>
+                  payload(notice, device, context, preview).pipe(
+                    Effect.flatMap(send),
+                    Effect.timeout("8 seconds"),
+                    Effect.orElseSucceed(() => 503),
+                  );
+                let status = yield* push(latest);
+                // A relay deployed before thread alerts rejects their fields outright.
+                if (status === 400 && latest.threadAlerts) {
+                  const { threadAlerts: _, ...older } = latest;
+                  status = yield* push(older);
+                }
                 if (status === 410) return yield* unregister(device.sessionId, device.token);
                 if (status !== 429 && status < 500) return status === 204;
               }
@@ -609,7 +745,30 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
         ),
       ),
     );
-  return { register, unregister, deliver, deliverReset, read, active };
+  const clear = (event: Pick<Dismissal, "threadId" | "at">, environmentId: EnvironmentId) =>
+    read.pipe(
+      Effect.flatMap((devices) =>
+        Effect.forEach(
+          devices.filter((device) => device.rich && device.threadAlerts),
+          (device) =>
+            Effect.gen(function* () {
+              for (const delay of [0, 1000, 4000]) {
+                if (delay > 0) yield* Effect.sleep(delay);
+                if (!(yield* active(device.sessionId, true)))
+                  return yield* unregister(device.sessionId, device.token);
+                const status = yield* send(yield* clearPayload(event, environmentId, device)).pipe(
+                  Effect.timeout("8 seconds"),
+                  Effect.orElseSucceed(() => 503),
+                );
+                if (status === 410) return yield* unregister(device.sessionId, device.token);
+                if (status !== 429 && status < 500) return;
+              }
+            }).pipe(Effect.catch(() => Effect.logWarning("Ultra push device check failed"))),
+          { concurrency: 4, discard: true },
+        ),
+      ),
+    );
+  return { register, unregister, deliver, deliverReset, clear, read, active };
 });
 
 export const Recheck = Schema.Struct({
@@ -699,6 +858,7 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest;
     const hash = (value: string) =>
       digest.digestHex(Digest.sha256, new TextEncoder().encode(value));
+    const threadAlerts = yield* makeThreadAlerts(store).pipe(Effect.orElseSucceed(() => null));
     const watches = config && (yield* makeWatches(store).pipe(Effect.orElseSucceed(() => null)));
     const watch = Effect.fn("UltraPush.watch")(
       function* (id: ThreadId, input: typeof WatchInput.Type | null) {
@@ -829,6 +989,22 @@ export const layer = Layer.effect(
       },
       Effect.orElseSucceed(() => false),
     );
+    const trackAlert = ({ threadId, at, kind, attention, sourceId, botRun }: Notification) =>
+      threadAlerts === null || at === undefined
+        ? Effect.succeed(true)
+        : // A progress card expires by itself, and tracking each step would rewrite the store.
+          kind === "progress"
+          ? Effect.sync(() => !threadAlerts.covered(threadId, sourceId))
+          : threadAlerts.shown(
+              {
+                threadId,
+                at,
+                attention: kind === "completed" ? attention === true : true,
+                ...(botRun ? { pinned: botRun } : {}),
+                ...(kind === "approval" || kind === "question" ? { requestId: sourceId } : {}),
+              },
+              sourceId,
+            );
     const notifyBot = Effect.fn("UltraPush.notifyBot")(
       function* (threadId: ThreadId, input: typeof BotNotifyInput.Type) {
         if (config === null) {
@@ -863,9 +1039,13 @@ export const layer = Layer.effect(
           environmentId,
           threadId,
           sourceId,
+          at: now,
+          attention: input.severity !== "info",
           customDetail: input.message,
+          botRun: thread.activeRunId,
           ...(owner ? { botId: owner.id, ...(owner.name ? { botName: owner.name } : {}) } : {}),
         };
+        yield* trackAlert(notice);
         const delivered = yield* registry
           .deliver(
             notice,
@@ -981,6 +1161,31 @@ export const layer = Layer.effect(
           Effect.orElseSucceed(() => null),
         );
       const announce = yield* makeReleaseNotifier(store);
+      if (threadAlerts !== null) {
+        yield* forkParked(
+          threads.streamDomainEvents.pipe(
+            Stream.map(dismissal),
+            Stream.filter((event) => event !== null),
+            Stream.mapEffect(
+              (event) =>
+                (event.by === "settled"
+                  ? settledItself(sql, event.threadId)
+                  : Effect.succeed(false)
+                ).pipe(
+                  Effect.flatMap((itself) =>
+                    itself ? Effect.succeed(false) : threadAlerts.dismiss(event),
+                  ),
+                  Effect.flatMap((shown) =>
+                    shown ? registry.clear(event, environmentId) : Effect.void,
+                  ),
+                  Effect.catch(() => Effect.logWarning("Ultra thread alert not cleared")),
+                ),
+              { concurrency: 4 },
+            ),
+            Stream.runDrain,
+          ),
+        );
+      }
       yield* forkParked(
         threads.streamDomainEvents.pipe(
           Stream.map((event) => candidate(event, environmentId)),
@@ -996,9 +1201,14 @@ export const layer = Layer.effect(
                   isSnoozed(thread, yield* Clock.currentTimeMillis)
                 )
                   return null;
+                const finished = notice.kind === "completed" || notice.kind === "failed";
+                const closedItself =
+                  finished &&
+                  thread.settledOverride === "settled" &&
+                  (yield* settledItself(sql, notice.threadId));
                 const phase = projectThreadAwarenessV2({
                   environmentId,
-                  thread,
+                  thread: closedItself ? { ...thread, settledOverride: null } : thread,
                   project: { title: "" },
                 })?.phase;
                 if (notice.kind === "approval" || notice.kind === "question") {
@@ -1019,9 +1229,37 @@ export const layer = Layer.effect(
                   : null;
               });
               const send = (item: Notification) =>
-                registry.deliver(item, current, (context, previews) =>
-                  describe(item, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
-                );
+                deliverNotice(item, {
+                  current,
+                  devices: registry.read,
+                  skip:
+                    item.release || item.outcome || item.botId
+                      ? Effect.succeed(false)
+                      : isAgentFollowUp(sql, RunId.make(item.sourceId)),
+                  reply: threads
+                    .getThreadRecords(item.threadId, ["messages"], {
+                      messageRunIds: [RunId.make(item.sourceId)],
+                      messageRoles: ["assistant"],
+                      recentMessageLimit: 3,
+                    })
+                    .pipe(
+                      Effect.map(
+                        ({ messages }) =>
+                          messages.findLast(
+                            (message) =>
+                              message.role === "assistant" &&
+                              !message.streaming &&
+                              message.runId === item.sourceId &&
+                              message.text.trim() !== "",
+                          )?.text ?? "",
+                      ),
+                    ),
+                  track: trackAlert,
+                  deliver: (alert, unread) =>
+                    registry.deliver(alert, unread, (context, previews) =>
+                      describe(alert, context, previews).pipe(Effect.orElseSucceed(() => ({}))),
+                    ),
+                });
               return Effect.gen(function* () {
                 if (polls && (notice.kind === "completed" || notice.kind === "progress")) {
                   const { turnItems } = yield* threads.getThreadRecords(
