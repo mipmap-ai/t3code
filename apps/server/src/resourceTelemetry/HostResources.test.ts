@@ -180,13 +180,23 @@ const read = Effect.gen(function* () {
 });
 
 describe("HostResources.layer", () => {
-  it.effect("reports the CPU quota and usage of the server's cgroup", () =>
+  it.effect("reports the CPU quota and usage of the server's cgroup since the last sample", () =>
     Effect.gen(function* () {
       const snapshot = yield* read;
 
       // One CPU of quota, 150 ms of it used during the 200 ms sample.
       assert.strictEqual(snapshot.cpuCount, 1);
       assert.strictEqual(snapshot.cpuUtilization, 0.75);
+
+      // 2 s of it used in the next 10 s, however busy the moment it is read.
+      yield* TestClock.adjust("10 seconds");
+      assert.closeTo((yield* read).cpuUtilization ?? Number.NaN, 0.2, 1e-9);
+      // Then all of it: a machine that stays busy shows it on the next sample.
+      yield* TestClock.adjust("6 seconds");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
+      // Counters from before a long gap would average the new load away.
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
     }).pipe(
       Effect.provide(
         linuxHost({
@@ -195,6 +205,10 @@ describe("HostResources.layer", () => {
           [`${cgroup}/cpu.stat`]: [
             "usage_usec 5000000\nuser_usec 4000000\nsystem_usec 1000000\n",
             "usage_usec 5150000\nuser_usec 4100000\nsystem_usec 1050000\n",
+            "usage_usec 7150000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13550000\n",
           ],
         }),
       ),
@@ -1028,7 +1042,7 @@ describe("Autopilot", () => {
     pilot.release(child.id);
     expect(pilot.admit(sibling.id, 5000)).toBe(true);
   });
-  it("reserves build and test work for package manager commands", () => {
+  it("reserves jobs for commands and requests, not for messages that only mention one", () => {
     for (const tool of ["vp", "pnpm", "bun", "yarn"]) {
       for (const action of ["build", "test"]) {
         expect(predictWork(`${tool} ${action}`)).toBe(action);
@@ -1037,6 +1051,18 @@ describe("Autopilot", () => {
     }
     expect(predictWork("npm run build")).toBe("build");
     expect(predictWork("npm run test")).toBe("test");
+    expect(predictWork("run npm install")).toBe("install");
+    expect(predictWork("Can you please run `cargo build`?")).toBe("build");
+    expect(predictWork("Run the tests and fix what fails")).toBe("test");
+    for (const mention of [
+      "Explain why npm install is slow, don't run it",
+      "Do not run the tests; just read the file",
+      "What does cargo build do?",
+      "cargo build --release fails with a linker error",
+      "Fix the login redirect, then run the tests",
+    ]) {
+      expect([mention, predictWork(mention)]).toEqual([mention, "general"]);
+    }
   });
   it("admits a delegated child and its wake-up without a fixed delay under low disk", () => {
     const pilot = new Autopilot();
@@ -1103,6 +1129,41 @@ describe("Autopilot", () => {
     expect(pilot.admit(c.id, 16000)).toBe(false);
     expect(pilot.admit(c.id, 21000)).toBe(true);
     expect(pilot.snapshot).toMatchObject({ running: 2, parked: 0 });
+  });
+  it("starts parked work slowly, users first, while severe pressure never ends", () => {
+    const starts = (jobs: ReadonlyArray<Work>, running: ReadonlyArray<Work> = [], freeGiB = 8) => {
+      const pilot = new Autopilot();
+      const host = { ...snapshot, availableMemoryBytes: freeGiB * 2 ** 30 };
+      pilot.sample(host, CALM_HOST_PRESSURE, "balanced", 0);
+      for (const job of running) {
+        pilot.enqueue(job);
+        pilot.admit(job.id, 0);
+      }
+      for (const job of jobs) pilot.enqueue(job);
+      const started: Array<string> = [];
+      for (let now = 0; now <= 600_000; now += 5_000) {
+        const pressure = { ...CALM_HOST_PRESSURE, io: "severe" } as const;
+        pilot.sample({ ...host, sampledAt: now }, pressure, "balanced", now);
+        for (const job of jobs) {
+          if (pilot.admit(job.id, now)) started.push(`${job.id} ${now / 1000}s`);
+        }
+      }
+      return started;
+    };
+    const parent = work("parent");
+    const child = { ...work("child", "", true), parentThreadId: parent.threadId };
+    const sibling = { ...work("sibling", "", true), parentThreadId: parent.threadId };
+    expect(starts([work("chat")])).toEqual(["chat 15s"]);
+    expect(starts([work("bot", "", true), work("chat"), work("later", "", false, 5_000)])).toEqual([
+      "chat 15s",
+      "later 75s",
+      "bot 195s",
+    ]);
+    expect(starts([child, sibling], [parent])).toEqual(["child 15s", "sibling 75s"]);
+    // A build without memory still waits for the run beside it, but holds up no chat.
+    expect(starts([work("build", "cargo build"), work("chat")], [work("long")], 1.5)).toEqual([
+      "chat 60s",
+    ]);
   });
   it("reopens multiple slots on recovery and keeps pressure limits on a busy host", () => {
     const pilot = new Autopilot();
@@ -1332,7 +1393,7 @@ describe("Autopilot", () => {
     pilot.release(a.id);
     expect(pilot.admit(b.id, 31000)).toBe(true);
   });
-  it("reserves more capacity for a previously costly class and bypasses limits when off", () => {
+  it("reserves more for a previously costly class, and when off reports pressure without acting on it", () => {
     const pilot = new Autopilot();
     const a = work("a", "vp test"),
       b = work("b", "vp test");
@@ -1352,5 +1413,7 @@ describe("Autopilot", () => {
     expect(pilot.admit(b.id, 5000)).toBe(false);
     pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, cpu: "severe" }, "off", 5001);
     expect(pilot.admit(b.id, 5001)).toBe(true);
+    expect(pilot.reclaimIdle).toBe(false);
+    expect(pilot.snapshot).toMatchObject({ critical: true, constrained: true, capacity: 4 });
   });
 });

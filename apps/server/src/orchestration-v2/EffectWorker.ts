@@ -136,7 +136,7 @@ export const layerExecutor: Layer.Layer<
       yield* Effect.gen(function* () {
         while (true) {
           yield* Effect.sleep("5 seconds");
-          if (pilot.snapshot.running > 0 || pilot.snapshot.constrained) yield* sample;
+          if (pilot.snapshot.running > 0 || pilot.reclaimIdle) yield* sample;
         }
       }).pipe(Effect.forkScoped);
     }

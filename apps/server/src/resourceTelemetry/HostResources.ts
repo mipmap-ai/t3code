@@ -106,9 +106,10 @@ function parseCpuList(list: string): ReadonlySet<number> | null {
 
 // os.cpus() compacts online CPUs, so its indices are not CPU ids; /proc/stat lines are keyed.
 function pinnedCpu(stat: string, allowed: ReadonlySet<number>) {
-  const cpu = { idle: 0, total: 0, count: 0 };
+  const cpu = { idle: 0, total: 0, count: 0, cpus: "" };
   for (const [, id, fields] of stat.matchAll(/^cpu(\d+) (.+)$/gm)) {
     if (!allowed.has(Number(id))) continue;
+    cpu.cpus += `${id} `;
     const counters = (fields ?? "").trim().split(/\s+/).map(Number);
     const at = (index: number) => counters[index] ?? 0;
     // user nice system idle iowait irq softirq steal
@@ -129,7 +130,7 @@ function readCpu(getCpus: () => ReadonlyArray<HostCpuSample>) {
     }),
     { idle: 0, total: 0 },
   );
-  return { ...cpu, count: cpus.length };
+  return { ...cpu, count: cpus.length, cpus: "all" };
 }
 
 interface CpuLimit {
@@ -181,6 +182,16 @@ function cpuIdleBetween(before: CpuReading | null, after: CpuReading | null): nu
     ),
   );
 }
+
+/** Far enough apart to outlast a spike, and counting the same CPUs under the same quota. */
+const spansCpuWindow = (before: CpuReading, after: CpuReading) =>
+  after.at - before.at >= CPU_WINDOW_MS &&
+  after.at - before.at <= CPU_SAMPLE_MAX_AGE_MS &&
+  before.cpus === after.cpus &&
+  before.count === after.count &&
+  before.quota === after.quota &&
+  after.total > before.total &&
+  after.idle >= before.idle;
 
 function darwinAvailableMemory(output: string): number | null {
   const pageSize = /page size of (\d+) bytes/.exec(output)?.[1];
@@ -341,6 +352,7 @@ const EPISODE_GAP_MS = 30_000;
 const MAX_UNREAD_PRESSURE_SAMPLES = 6;
 const HEAVIEST_AGENT_COUNT = 3;
 const CPU_SAMPLE_MAX_AGE_MS = 30_000;
+const CPU_WINDOW_MS = 5_000;
 // Below a quarter core is idle noise (keepalives, epoll wakeups), not CPU overload.
 const MIN_REPORTED_CPU_CORES = 0.25;
 
@@ -709,6 +721,8 @@ const make = Effect.fn("makeHostResources")(function* () {
   const lastSampledAt = yield* Ref.make<number | null>(null);
   const unreadSamples = yield* Ref.make({ memory: 0, cpu: 0, io: 0, disk: 0 });
   const lastHostCpu = yield* Ref.make<CpuReading | null>(null);
+  // Oldest first. Both samplers add one every few seconds, so eight reach back past the window.
+  const serverCpuReadings = yield* Ref.make<ReadonlyArray<CpuReading>>([]);
   const lastAgentCpu = yield* Ref.make<{
     readonly at: number;
     readonly usage: ReadonlyMap<string, number>;
@@ -774,6 +788,9 @@ const make = Effect.fn("makeHostResources")(function* () {
       at: yield* Clock.currentTimeMillis,
     } satisfies CpuReading;
   });
+
+  const keepServerCpu = (reading: CpuReading) =>
+    Ref.update(serverCpuReadings, (readings) => [...readings.slice(-7), reading]);
 
   // libuv cannot cancel started `statfs`/`realpath` calls; keep separate bounded budgets for primary
   // T3 storage (2) and optional discovery (1) so total probes stay below libuv's 4-worker default.
@@ -1280,9 +1297,17 @@ const make = Effect.fn("makeHostResources")(function* () {
 
   const sample = Effect.fn("HostResources.sample")(function* () {
     const cgroup = yield* serverCgroup;
-    const previousCpu = yield* readServerCpu(cgroup);
-    yield* Effect.sleep("200 millis");
-    const cpu = yield* readServerCpu(cgroup);
+    let cpu = yield* readServerCpu(cgroup);
+    // The newest reading that spans the window: older ones would average a new load away.
+    let previousCpu = (yield* Ref.get(serverCpuReadings)).findLast((reading) =>
+      spansCpuWindow(reading, cpu),
+    );
+    if (previousCpu === undefined) {
+      previousCpu = cpu;
+      yield* Effect.sleep("200 millis");
+      cpu = yield* readServerCpu(cgroup);
+    }
+    yield* keepServerCpu(cpu);
     const elapsedMicros = (cpu.at - previousCpu.at) * 1000;
     const totalDelta = cpu.total - previousCpu.total;
     const idleDelta = cpu.idle - previousCpu.idle;
@@ -1366,7 +1391,12 @@ const make = Effect.fn("makeHostResources")(function* () {
     timeToLive: "5 seconds",
   });
   const pressure = yield* Stream.fromEffectSchedule(
-    samplePressure(),
+    // Nothing else reads an idle machine more than once a minute, too far apart for `sample`.
+    serverCgroup.pipe(
+      Effect.flatMap((cgroup) => readServerCpu(cgroup)),
+      Effect.flatMap(keepServerCpu),
+      Effect.andThen(samplePressure()),
+    ),
     Schedule.spaced(PRESSURE_INTERVAL),
   ).pipe(
     Stream.changesWith((previous, next) => JSON.stringify(previous) === JSON.stringify(next)),

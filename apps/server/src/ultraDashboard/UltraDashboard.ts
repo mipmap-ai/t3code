@@ -339,10 +339,16 @@ const make = Effect.gen(function* () {
       resources,
       swap,
       pressure,
+      // `resources` carries the host's pressure in every mode. Clients word these two as Autopilot
+      // holding turns back, which it never does while off.
       autopilot:
         resources.autopilot === undefined || mode === null
           ? null
-          : { mode, ...resources.autopilot },
+          : {
+              mode,
+              ...resources.autopilot,
+              ...(mode === "off" ? { constrained: false, critical: false } : {}),
+            },
       restart: restartState,
       management: {
         supervised: supervisor !== null,
