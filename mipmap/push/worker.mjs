@@ -12,6 +12,8 @@ const messages = {
 const encoder = new TextEncoder();
 const maxBytes = 16384;
 const retention = 24 * 60 * 60 * 1000;
+// Thread titles are private, so storage keeps only the fields watchState reads.
+const watchFields = ["active", "attention", "done", "rows", "threadId", "phase", "title", "tag"];
 const oauthUrl = "https://oauth2.googleapis.com/token";
 
 function result(status) {
@@ -361,7 +363,6 @@ export class PushEvents {
   constructor(ctx, env) {
     this.env = env;
     this.storage = ctx.storage;
-    this.watches = new Map();
     this.watchQueues = new Map();
     this.inflight = new Map();
     this.auth = new Map();
@@ -369,6 +370,9 @@ export class PushEvents {
       "CREATE TABLE IF NOT EXISTS delivered (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
     );
     this.storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON delivered(expires)");
+    this.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS watches (device TEXT, host TEXT, time INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY (device, host)) WITHOUT ROWID",
+    );
   }
 
   async fetch(request) {
@@ -395,9 +399,18 @@ export class PushEvents {
   }
 
   async alarm() {
-    this.storage.sql.exec("DELETE FROM delivered WHERE expires <= ?", Date.now());
-    const [next] = this.storage.sql.exec("SELECT expires FROM delivered ORDER BY expires LIMIT 1");
-    if (next) await this.storage.setAlarm(next.expires);
+    const now = Date.now();
+    this.storage.sql.exec("DELETE FROM delivered WHERE expires <= ?", now);
+    this.storage.sql.exec("DELETE FROM watches WHERE time + 300000 <= ?", now);
+    await this.schedule(null);
+  }
+
+  // Takes the pending alarm so nothing awaits between finding the earliest expiry and setting it.
+  async schedule(alarm) {
+    const [next] = this.storage.sql.exec(
+      "SELECT expires FROM delivered UNION ALL SELECT time + 300000 FROM watches ORDER BY expires LIMIT 1",
+    );
+    if (next && (alarm === null || alarm > next.expires)) await this.storage.setAlarm(next.expires);
   }
 
   async credentials(platform) {
@@ -471,14 +484,25 @@ export class PushEvents {
     let message;
     if (watch) {
       const now = Date.now();
-      for (const [id, hosts] of this.watches) {
-        if (Array.from(hosts.values()).every((entry) => entry.time + 300000 <= now))
-          this.watches.delete(id);
-      }
-      const hosts = this.watches.get(data.deviceId) ?? new Map();
-      if (hosts.get(data.environmentId)?.time > Number(data.time)) return 204;
-      hosts.set(data.environmentId, { time: Number(data.time), state: JSON.parse(data.body) });
-      this.watches.set(data.deviceId, hosts);
+      const time = Number(data.time);
+      const hosts = new Map(
+        this.storage.sql
+          .exec("SELECT host, time, state FROM watches WHERE device = ?", data.deviceId)
+          .toArray()
+          .map((row) => [row.host, { time: row.time, state: JSON.parse(row.state) }]),
+      );
+      if (hosts.get(data.environmentId)?.time > time) return 204;
+      const reported = JSON.stringify(JSON.parse(data.body), watchFields);
+      hosts.set(data.environmentId, { time, state: JSON.parse(reported) });
+      this.storage.sql.exec(
+        "INSERT OR REPLACE INTO watches(device,host,time,state) VALUES (?,?,?,?)",
+        data.deviceId,
+        data.environmentId,
+        time,
+        reported,
+      );
+      // Before the send, so a failed delivery cannot leave titles stored past their expiry.
+      await this.schedule(await this.storage.getAlarm());
       const state = watchState(hosts, now);
       if (
         data.mode === "start" &&
@@ -596,7 +620,7 @@ export class PushEvents {
       eventId,
       expires,
     );
-    if ((await this.storage.getAlarm()) === null) await this.storage.setAlarm(expires);
+    await this.schedule(await this.storage.getAlarm());
     return 204;
   }
 }
