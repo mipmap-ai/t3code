@@ -12,8 +12,9 @@ import { useContext } from "react";
 
 import { serverEnvironment } from "../state/server";
 
-// Mirrors the freshness window in chooseLoadBalancedEnvironment.
-const HOST_RESOURCES_FRESH_MS = 15_000;
+// Read again every 15 seconds, when a reading stops counting as fresh, and after a failure too.
+const hostLoadQuery = (environmentId: EnvironmentId) =>
+  serverEnvironment.liveHostResources({ environmentId, input: {} });
 
 // Keyed by content: callers derive the list every render.
 const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
@@ -22,7 +23,7 @@ const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
     const resources = (
       environmentIdsKey === "" ? [] : (environmentIdsKey.split("\n") as EnvironmentId[])
     ).map((environmentId) => {
-      const result = get(serverEnvironment.hostResources({ environmentId, input: {} }));
+      const result = get(hostLoadQuery(environmentId));
       if (result._tag === "Success") {
         rememberHostLoad(environmentId, result.value, result.timestamp);
       }
@@ -35,27 +36,6 @@ const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
         failed: result._tag === "Failure",
       };
     });
-    // Refresh expiring readings instead of only re-evaluating the stale cache into null.
-    const nextExpiry = Math.min(
-      ...resources
-        .map((resource) => resource.receivedAt + HOST_RESOURCES_FRESH_MS)
-        .filter((expiresAt) => expiresAt >= evaluatedAt),
-    );
-    if (Number.isFinite(nextExpiry)) {
-      const expiringIds = resources
-        .filter((resource) => resource.receivedAt + HOST_RESOURCES_FRESH_MS === nextExpiry)
-        .map((resource) => resource.environmentId);
-      const timer = setTimeout(
-        () => {
-          for (const environmentId of expiringIds) {
-            get.refresh(serverEnvironment.hostResources({ environmentId, input: {} }));
-          }
-          get.refreshSelf();
-        },
-        nextExpiry - evaluatedAt + 1,
-      );
-      get.addFinalizer(() => clearTimeout(timer));
-    }
     return { evaluatedAt, resources };
   }),
 );
@@ -65,7 +45,7 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
   const registry = useContext(RegistryContext);
   const refresh = (ids: readonly EnvironmentId[]) => {
     for (const environmentId of ids) {
-      registry.refresh(serverEnvironment.hostResources({ environmentId, input: {} }));
+      registry.refresh(hostLoadQuery(environmentId));
     }
   };
   /** `stayOn` keeps its machine while that can start work, so attachments there upload only once. */
@@ -75,11 +55,11 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
     const loads = await readHostLoads({
       environmentIds: ids,
       read: async (environmentId, signal) => {
-        const result = await executeAtomQuery(
-          registry,
-          serverEnvironment.hostResources({ environmentId, input: {} }),
-          { refresh: true, reportFailure: false, signal },
-        );
+        const result = await executeAtomQuery(registry, hostLoadQuery(environmentId), {
+          refresh: true,
+          reportFailure: false,
+          signal,
+        });
         return result._tag === "Success" ? result.value : null;
       },
       alwaysOn: (environmentId) =>
