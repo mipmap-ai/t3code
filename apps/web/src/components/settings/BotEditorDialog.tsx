@@ -100,7 +100,7 @@ import { useEnvironment } from "../../state/environments";
 import { projectEnvironment } from "../../state/projects";
 import { browserBotMutationStore } from "../../state/botMutationStore";
 import { useEnvironmentQuery } from "../../state/query";
-import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { useManagedPolicy } from "~/state/managedPolicy";
@@ -394,7 +394,7 @@ function BotEditorForm({
   const offersOnce = environment?.serverConfig?.environment.capabilities.oneTimeSchedules === true;
   const offersThreadModes =
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
-  const botBlocked = needsBotHostUpdate(environment?.serverConfig?.environment.databaseMigration);
+  const botBlocked = needsBotHostUpdate(environment?.serverConfig?.environment);
   const webhookDenial = managedCapabilityDenial(
     useManagedPolicy(environmentId),
     "webhookTasks",
@@ -412,8 +412,7 @@ function BotEditorForm({
     .toSorted((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
 
   const settings = useEnvironmentSettings(environmentId);
-  const providers =
-    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const canOperateBot = useAtomValue(serverEnvironment.botCommand.permissionAtom(environmentId));
   const canOperateTasks = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -1104,7 +1103,7 @@ function BotEditorForm({
               ? connectedEnvironments.flatMap((entry) => {
                   if (
                     !readEnvironmentScope(entry.environmentId, AuthOrchestrationOperateScope) ||
-                    needsBotHostUpdate(entry.serverConfig?.environment.databaseMigration)
+                    needsBotHostUpdate(entry.serverConfig?.environment)
                   ) {
                     return [];
                   }
@@ -1765,7 +1764,8 @@ function BotEditorForm({
                   }
                 />
               </CollapsibleTrigger>
-              <CollapsiblePanel>
+              {/* Unlike hidden, clip can't be scrolled by focus or scrollIntoView mid-expansion, which would carry an open menu off-screen. */}
+              <CollapsiblePanel className="overflow-clip">
                 <div className="space-y-4 border-t border-border/60 px-3.5 py-3.5">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <BotField label={gt`Project`} htmlFor="bot-editor-project">

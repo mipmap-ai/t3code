@@ -1,6 +1,6 @@
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { ULTRA_APPLICATION_ID } from "../../lib/mobileBranding";
 
 export function allowsAndroidApkUpdater(platform: string, applicationId: string | null): boolean {
@@ -143,7 +143,7 @@ export function isAndroidApkUpdateNewer(
   return manifest.versionCode > installedVersionCode;
 }
 
-export function formatDownloadProgress(progress: number | null): string {
+export function formatDownloadProgress(progress: number | null, m: MessageResolver): string {
   const base = m(msg("Downloading…"));
   if (progress === null || !Number.isFinite(progress) || progress < 0) {
     return base;

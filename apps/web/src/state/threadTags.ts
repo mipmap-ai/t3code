@@ -28,7 +28,7 @@ import {
 } from "../components/sidebar/threadTagSections.logic";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useServerConfigs, useThreadShells } from "./entities";
+import { useServerConfigs, useTagCatalogThreadShells } from "./entities";
 import { localEnvironmentIdAtom } from "./primaryEnvironment";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { threadEnvironment } from "./threads";
@@ -157,7 +157,7 @@ function requestTagSuggestions(
 
 /** Every tag on a thread in any connected environment, merged by name. */
 export function useThreadTagCatalog(enabled: boolean): ReadonlyArray<ThreadTagCatalogEntry> {
-  const shells = useThreadShells(enabled);
+  const shells = useTagCatalogThreadShells(enabled);
   const colorRegistries = useThreadTagColorRegistries();
   const exampleTitlesByKey = new Map<string, Array<string>>();
   for (const shell of shells) {

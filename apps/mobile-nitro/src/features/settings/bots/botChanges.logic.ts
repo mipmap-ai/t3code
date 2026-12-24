@@ -47,7 +47,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { mSource, msg, part, plural } from "gt-i18n";
 
 import type { MessageResolver } from "../../../i18n/messages.ts";
 import {
@@ -222,7 +222,7 @@ export function botWriteAccess(destination: BotMutationDestination | undefined):
 
 export function botWriteAccessText(
   access: Exclude<BotWriteAccess, "guarded" | "legacy">,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   return access === "denied"
     ? resolve(msg("You can’t change Bots on this environment"))
@@ -262,7 +262,7 @@ export interface BotChangeStepRow {
 export function botChangeStepTitle(
   planned: BotMutationPlannedStep,
   liveTriggerTitle: string | undefined,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   const { step } = planned;
   switch (step.type) {
@@ -283,7 +283,7 @@ export function botChangeStepTitle(
 
 export function botChangeStateText(
   state: BotMutationStepState,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): { readonly text: string; readonly tone: BotChangeTone } {
   switch (state.kind) {
     case "applied":
@@ -377,7 +377,7 @@ export function botChangeStepRows(
   host: BotMutationHostPlan,
   viewSteps: readonly BotMutationStepView[],
   liveTriggerTitles: ReadonlyMap<string, string>,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): readonly BotChangeStepRow[] {
   return host.steps.flatMap((planned, index) => {
     const view = viewSteps[index];
@@ -403,7 +403,7 @@ export function botChangeStepRows(
 /** One line for a change in a list: what is saved, what waits and what needs another look. */
 export function botChangeSummary(
   view: BotMutationView,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   const states = view.hosts.flatMap((host) => host.steps.map((step) => step.state.kind));
   const saved = states.filter((kind) => kind === "applied").length;
@@ -1357,7 +1357,7 @@ export function applyBotTriggerChangeResult<T extends GuardedDraft>(
   host: BotMutationHostPlan,
   view: readonly BotMutationStepView[],
   submissions: Readonly<Record<string, BotTriggerSubmission>>,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): { readonly draft: T; readonly refused: number; readonly unresolved: number } {
   const triggers = new Map((draft.botTriggers ?? []).map((trigger) => [trigger.id, trigger]));
   const baselines: Record<string, BotTriggerDraft> = { ...draft.botTriggerBaselines };
@@ -1444,7 +1444,7 @@ export function applyBotTriggerChangeResult<T extends GuardedDraft>(
 /** The first refusal among a plan's steps, in words, or null when nothing was refused. */
 export function botChangeRefusal(
   view: BotMutationView,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string | null {
   for (const host of view.hosts)
     for (const step of host.steps)

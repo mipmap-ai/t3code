@@ -37,6 +37,18 @@
   ],
   "0b40d4733b3be25a": "Offline · last-known values",
   "0b52a95ae252c8d3": ["Edytowano · nie zapisano (", ["count"], ")"],
+  "0b999d74e0365c79": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Użyto routingu modeli ", ["count"], " razy"],
+        "many": ["Użyto routingu modeli ", ["count"], " razy"],
+        "one": ["Użyto routingu modeli ", ["count"], " raz"],
+        "other": ["Użyto routingu modeli ", ["count"], " razy"]
+      }
+    ]
+  ],
   "0bd38e43e166ff96": ["Nie masz uprawnień do edytowania botów na ", ["label"], "."],
   "0be4aeb06526c830": "Saving trigger changes",
   "0c2c198e2b4e1b2e": ["Configure ", ["name"]],
@@ -169,6 +181,18 @@
   "27f32f1c36a59e73": "Edytuj bota",
   "280772b90a47182f": "Opis narzędzia",
   "288f459b50792626": "Paused",
+  "28c28eca78969a8b": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano obserwować ", ["count"], " wyniki"],
+        "many": ["Próbowano obserwować ", ["count"], " wyników"],
+        "one": ["Próbowano obserwować ", ["count"], " wynik"],
+        "other": ["Próbowano obserwować ", ["count"], " wyniku"]
+      }
+    ]
+  ],
   "292ebeeb987c6e26": "Check the values and links for each environment. Nothing is sent until you save.",
   "2a30fc2634766ea1": "Rozmowa",
   "2a4493703494d253": "Choose a name for the selection",
@@ -605,6 +629,18 @@
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "Czeka na Ciebie",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
+  "a1e0933881a96590": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano użyć routingu modeli ", ["count"], " razy"],
+        "many": ["Próbowano użyć routingu modeli ", ["count"], " razy"],
+        "one": ["Próbowano użyć routingu modeli ", ["count"], " raz"],
+        "other": ["Próbowano użyć routingu modeli ", ["count"], " razy"]
+      }
+    ]
+  ],
   "a2a1953ecb1e3207": "Nadaj botowi nazwę, aby go zapisać.",
   "a34486f976860812": "Loading run activity…",
   "a3c54649b6a3beaf": ["on ", ["hosts"]],
@@ -851,6 +887,18 @@
   "d79dd9e5434d0b35": "Bot not reachable right now",
   "d7b9408b1362c085": "Wysłano",
   "d827f555f279dd78": "Keep for Retry",
+  "d8784a3ad5f4d551": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Obserwuje ", ["count"], " wyniki"],
+        "many": ["Obserwuje ", ["count"], " wyników"],
+        "one": ["Obserwuje ", ["count"], " wynik"],
+        "other": ["Obserwuje ", ["count"], " wyniku"]
+      }
+    ]
+  ],
   "d88e1b361475893a": ["Running on ", ["hosts"]],
   "d9765f39db3f2b44": "Ten Bot prowadzi jedną rozmowę, więc wywołania od wielu agentów ją współdzielą i są wykonywane jedno po drugim.",
   "da4d539626933aee": "Choose a model…",

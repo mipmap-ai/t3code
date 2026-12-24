@@ -140,7 +140,7 @@ export function resolveBotDeepLink(input: {
       environmentLabel: input.targetEnvironment.label,
     };
   }
-  if (needsBotHostUpdate(input.targetEnvironment.serverConfig?.environment.databaseMigration)) {
+  if (needsBotHostUpdate(input.targetEnvironment.serverConfig?.environment)) {
     return {
       kind: "unavailable",
       key,

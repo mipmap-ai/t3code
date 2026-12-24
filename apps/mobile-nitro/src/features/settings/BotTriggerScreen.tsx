@@ -17,6 +17,7 @@ import {
   type BotTriggerDraft,
   type BotTriggerMode,
 } from "@t3tools/client-runtime/bot-trigger-draft";
+import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -82,13 +83,7 @@ import {
   type ScheduledTaskDraft,
   type ScheduledTaskEditorSession,
 } from "./scheduledTaskDraft.ts";
-import {
-  DAYS,
-  formatRunAtDate,
-  formatRunAtTime,
-  toggleWeekday,
-  weekdayLabel,
-} from "./scheduledTaskForm.ts";
+import { DAYS, formatRunAtDate, formatRunAtTime, toggleWeekday } from "./scheduledTaskForm.ts";
 
 function parseOnceDate(runAt: string, nowMs: number): Date {
   const parsed = runAt ? new Date(runAt) : new Date(nowMs);
@@ -839,7 +834,7 @@ export function BotTriggerForm(props: {
                     style={{ background: on ? theme.primary : theme.screen, cornerRadius: 16 }}
                   >
                     <Text fontSize={13} color={on ? theme.primaryForeground : theme.secondary}>
-                      {weekdayLabel(day, locale)}
+                      {weekdayShortLabel(day, locale)}
                     </Text>
                   </Pressable>
                 );

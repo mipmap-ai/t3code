@@ -33,6 +33,15 @@ describe("scheduled task schedule calculation", () => {
     expect(parts?.minute).toBe(0);
   });
 
+  it("does not lose a Saturday run when a clock change skips the starting wall hour", () => {
+    const next = nextScheduledRunAt(
+      { type: "fixed_time", timeOfDay: "09:00", weekdays: [6] },
+      // Friday at 23:30. The following Saturday has no 23:30 because the clock jumps to Sunday.
+      DateTime.makeZonedUnsafe("2026-03-28T01:30:00.000Z", { timeZone: "America/Nuuk" }),
+    );
+    expect(next ? DateTime.formatIso(next) : null).toBe("2026-03-28T11:00:00.000Z");
+  });
+
   it.each([
     { from: "2026-11-01T05:00:00.000Z", expected: "2026-11-01T05:30:00.000Z" },
     { from: "2026-11-01T05:31:00.000Z", expected: "2026-11-08T06:30:00.000Z" },
@@ -68,6 +77,21 @@ describe("scheduled task schedule calculation", () => {
     const current = currentFixedTimeSlot(schedule, newYork("2026-07-07T13:05:00.000Z"));
     expect(current ? DateTime.formatIso(current) : null).toBe("2026-07-07T13:00:00.000Z");
     expect(currentFixedTimeSlot(schedule, newYork("2026-07-07T13:11:00.000Z"))).toBeNull();
+  });
+
+  it("keeps an interval on the cadence of the slot that was due", () => {
+    const hourly = { type: "interval", everyMs: 3_600_000 } as const;
+    const dueAt = DateTime.makeUnsafe("2026-07-01T09:00:00.000Z");
+    const at = (iso: string) =>
+      DateTime.formatIso(
+        nextScheduledRunAt(hourly, DateTime.makeUnsafe(iso), dueAt) ?? DateTime.makeUnsafe(0),
+      );
+    // A run that started late still leads to the next whole slot.
+    expect(at("2026-07-01T09:00:02.000Z")).toBe("2026-07-01T10:00:00.000Z");
+    // After a long delay, slots that already passed are skipped, not run back to back.
+    expect(at("2026-07-01T11:30:00.000Z")).toBe("2026-07-01T12:00:00.000Z");
+    // A slot still ahead, such as one saved by an edit during the run, is kept.
+    expect(at("2026-07-01T08:59:00.000Z")).toBe("2026-07-01T09:00:00.000Z");
   });
 
   it("compares schedules structurally", () => {

@@ -48,8 +48,19 @@ import type {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import { uuidv4 as randomUUID } from "../../lib/uuid";
-import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
+import {
+  getMessages,
+  msg,
+  part,
+  plural,
+  T,
+  useGT,
+  useLocale,
+  useMessages,
+  Var,
+} from "gt-react-native";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { weekdayShortLabel } from "@t3tools/client-runtime/weekday-label";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -58,6 +69,7 @@ import {
   managedRuntimeModeDenial,
   normalizeBotMcpToolName,
   resolveProjectProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
 } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import type {
@@ -80,6 +92,7 @@ import type { MenuAction } from "@react-native-menu/menu";
 import { DateTimePicker } from "@expo/ui/community/datetime-picker";
 import {
   isAtomCommandInterrupted,
+  atomCommandFailureMessage,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
@@ -92,6 +105,7 @@ import {
   removeWebhookFilterDraft,
   WEBHOOK_FILTER_OPS,
   type WebhookFilterDraft,
+  cannotInheritWebhookSettings,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
@@ -125,6 +139,10 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
+import {
+  SCHEDULED_TASK_SEND_MODE_COPY,
+  SCHEDULED_TASK_SEND_MODES,
+} from "@t3tools/client-runtime/scheduled-task-send-mode";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
@@ -208,13 +226,6 @@ type ScheduledTaskRoutes = {
 };
 
 const DAYS = [1, 2, 3, 4, 5, 6, 0].map((index) => ({ index }));
-
-// 2024-01-07 was a Sunday, so day index 0 to 6 maps onto Sunday to Saturday.
-function weekdayLabel(index: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
-    Date.UTC(2024, 0, 7 + index),
-  );
-}
 
 const THREAD_MODE_LABELS: Record<ScheduledTaskThreadMode, string> = {
   new_thread: msg("New thread each run"),
@@ -305,7 +316,7 @@ function repeatLabel(
   if (isWeekdays(weekdays)) return resolve(msg("Weekdays"));
   return (
     DAYS.filter((day) => days.has(day.index))
-      .map((day) => weekdayLabel(day.index, locale))
+      .map((day) => weekdayShortLabel(day.index, locale))
       .join(", ") || resolve(msg("Choose days"))
   );
 }
@@ -992,6 +1003,20 @@ function SettingsScheduledTaskEditorScreen({ title: taskTitle }: { readonly titl
   );
 }
 
+function keepsExplicitModelIn(
+  draft: Draft,
+  config: ReturnType<typeof useEnvironmentServerConfig>,
+  projectId: ProjectId,
+): boolean {
+  if (!draft.modelSelectionIsExplicit) return false;
+  const instanceId = draft.modelSelection?.instanceId;
+  if (instanceId === undefined || !config?.settings) return true;
+  const provider = config.providers.find((candidate) => candidate.instanceId === instanceId);
+  return provider
+    ? resolveReportedProviderEnabled(config.settings, projectId, provider)
+    : resolveProjectProviderInstanceEnabled(config.settings, projectId, instanceId);
+}
+
 function TaskForm({
   environmentId,
   environmentLabel,
@@ -1119,7 +1144,9 @@ function TaskForm({
 
   const failure = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      Dialog.alert(title, String(squashAtomCommandFailure(result)));
+      void getMessages().then((resolveMessage) => {
+        Dialog.alert(title, atomCommandFailureMessage(result, resolveMessage));
+      });
     }
   };
 
@@ -1133,8 +1160,7 @@ function TaskForm({
   const command = useAtomCommand(serverEnvironment.botCommand, { label: "Bot" });
   const isBot = draft.bot !== undefined;
   const triggerBotId = draft.task?.botId ?? draft.triggerBotId;
-  const botBlocked =
-    (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment.databaseMigration);
+  const botBlocked = (isBot || !!triggerBotId) && needsBotHostUpdate(config?.environment);
   const owner = bots.find((bot) => bot.id === triggerBotId);
   const openScratch = useAtomCommand(projectEnvironment.openScratch);
   const chooseScratch = async () => {
@@ -1491,7 +1517,7 @@ function TaskForm({
             ok: false,
             error: isAtomCommandInterrupted(result)
               ? m(msg("Save was interrupted."))
-              : String(squashAtomCommandFailure(result)),
+              : atomCommandFailureMessage(result, m),
           };
         },
         triggers: preparedTriggers,
@@ -1511,7 +1537,7 @@ function TaskForm({
             ok: false,
             error: isAtomCommandInterrupted(result)
               ? m(msg("Save was interrupted."))
-              : String(squashAtomCommandFailure(result)),
+              : atomCommandFailureMessage(result, m),
           };
         },
         deleteTrigger: async (id) => {
@@ -1526,7 +1552,7 @@ function TaskForm({
             ok: false,
             error: isAtomCommandInterrupted(result)
               ? m(msg("Save was interrupted."))
-              : String(squashAtomCommandFailure(result)),
+              : atomCommandFailureMessage(result, m),
           };
         },
       });
@@ -1563,12 +1589,13 @@ function TaskForm({
       return;
     }
 
-    // Preserve signatures edited on other clients by sending the task's current value.
     const liveTask = tasks.data?.tasks.find((task) => task.id === draft.task?.id);
+    // Preserve signatures edited on other clients by sending the task's current value.
     const schedule = scheduleFromDraft(
       draft.schedule.mode === "webhook" && liveTask?.schedule.type === "webhook"
         ? { ...draft.schedule, signature: liveTask.schedule.signature }
         : draft.schedule,
+      cannotInheritWebhookSettings(draft.task?.schedule.type, liveTask?.schedule.type),
     );
     if (
       draft.schedule.mode === "webhook" &&
@@ -1633,6 +1660,7 @@ function TaskForm({
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      ...(draft.sendMode === (draft.task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
       workspaceStrategy:
         draft.workspace === "root"
           ? { type: "root" }
@@ -1996,7 +2024,7 @@ function TaskForm({
                   }).then((result) => {
                     if (result._tag === "Success")
                       setDraft((current) => ({ ...current, avatarDescription: "" }));
-                    else Dialog.alert(m(msg("Bots")), String(squashAtomCommandFailure(result)));
+                    else Dialog.alert(m(msg("Bots")), atomCommandFailureMessage(result, m));
                   });
                 }}
               />
@@ -2303,15 +2331,7 @@ function TaskForm({
                     const project = projects.find((item) => item.id === id);
                     if (!project) return;
                     setEnvironmentDraft((current) => {
-                      const keepsExplicitModel =
-                        current.modelSelectionIsExplicit &&
-                        (current.modelSelection === null ||
-                          !config?.settings ||
-                          resolveProjectProviderInstanceEnabled(
-                            config.settings,
-                            project.id,
-                            current.modelSelection.instanceId,
-                          ));
+                      const keepsExplicitModel = keepsExplicitModelIn(current, config, project.id);
                       return {
                         ...changeDraftProject(current, project.id),
                         modelSelection: keepsExplicitModel
@@ -2640,15 +2660,7 @@ function TaskForm({
                   const project = projects.find((item) => item.id === id);
                   if (!project) return;
                   setEnvironmentDraft((current) => {
-                    const keepsExplicitModel =
-                      current.modelSelectionIsExplicit &&
-                      (current.modelSelection === null ||
-                        !config?.settings ||
-                        resolveProjectProviderInstanceEnabled(
-                          config.settings,
-                          project.id,
-                          current.modelSelection.instanceId,
-                        ));
+                    const keepsExplicitModel = keepsExplicitModelIn(current, config, project.id);
                     return {
                       ...changeDraftProject(current, project.id),
                       modelSelection: keepsExplicitModel
@@ -2734,6 +2746,34 @@ function TaskForm({
                     }
                   />
                 ) : null}
+              </SettingsSection>
+            ) : null}
+
+            {!isBot &&
+            !triggerBotId &&
+            draft.threadMode === "continue" &&
+            config?.environment.capabilities.scheduledTaskSendMode === true ? (
+              <SettingsSection
+                title={gt`Thread`}
+                footer={m(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].description)}
+              >
+                <SelectRow
+                  label={gt({ context: "how a scheduled task sends its prompt" })`Delivery`}
+                  value={m(SCHEDULED_TASK_SEND_MODE_COPY[draft.sendMode].label)}
+                  actions={
+                    saving || dictationPending
+                      ? []
+                      : SCHEDULED_TASK_SEND_MODES.map((mode) => ({
+                          id: mode,
+                          title: m(SCHEDULED_TASK_SEND_MODE_COPY[mode].label),
+                          state: mode === draft.sendMode ? "on" : undefined,
+                        }))
+                  }
+                  onSelect={(id) => {
+                    const mode = SCHEDULED_TASK_SEND_MODES.find((candidate) => candidate === id);
+                    if (mode) setDraft((current) => ({ ...current, sendMode: mode }));
+                  }}
+                />
               </SettingsSection>
             ) : null}
           </>
@@ -2913,7 +2953,7 @@ function TaskForm({
                       },
                       ...DAYS.map((day) => ({
                         id: String(day.index),
-                        title: weekdayLabel(day.index, locale),
+                        title: weekdayShortLabel(day.index, locale),
                         attributes: { keepsMenuPresented: true },
                         state: draft.schedule.weekdays.includes(day.index)
                           ? ("on" as const)
@@ -3250,12 +3290,12 @@ function WebhookScheduleDetails({
                   style: "destructive",
                   onPress: () => {
                     setRotating(true);
-                    void rotate({ environmentId, input: { id: task.id } }).then((result) => {
+                    void rotate({ environmentId, input: { id: task.id } }).then(async (result) => {
                       setRotating(false);
                       if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
                         Dialog.alert(
                           gt`Could not rotate URL`,
-                          String(squashAtomCommandFailure(result)),
+                          atomCommandFailureMessage(result, await getMessages()),
                         );
                       }
                     });
@@ -3303,7 +3343,7 @@ function MobileBot({
     setBusy(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result))
-        Dialog.alert(m(msg("Bots")), String(squashAtomCommandFailure(result)));
+        Dialog.alert(m(msg("Bots")), atomCommandFailureMessage(result, m));
       return;
     }
     if (input.type === "history")
@@ -3554,7 +3594,7 @@ function EnvironmentTasks({
   const m = useMessages();
   const locale = useLocale();
   const environmentId = environment.environmentId;
-  const outdated = needsBotHostUpdate(environment.serverConfig?.environment.databaseMigration);
+  const outdated = needsBotHostUpdate(environment.serverConfig?.environment);
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
@@ -3583,7 +3623,9 @@ function EnvironmentTasks({
   const selectDetail = useSelectWorkspaceDetail();
   const failure = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      Dialog.alert(title, String(squashAtomCommandFailure(result)));
+      void getMessages().then((resolveMessage) => {
+        Dialog.alert(title, atomCommandFailureMessage(result, resolveMessage));
+      });
     }
   };
 

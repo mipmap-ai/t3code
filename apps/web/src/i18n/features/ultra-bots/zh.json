@@ -37,6 +37,15 @@
   ],
   "0b40d4733b3be25a": "Offline · last-known values",
   "0b52a95ae252c8d3": ["已编辑 · 未保存 (", ["count"], ")"],
+  "0b999d74e0365c79": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已使用模型路由 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "0bd38e43e166ff96": ["你没有权限编辑 ", ["label"], " 上的机器人。"],
   "0be4aeb06526c830": "Saving trigger changes",
   "0c2c198e2b4e1b2e": ["Configure ", ["name"]],
@@ -166,6 +175,15 @@
   "27f32f1c36a59e73": "编辑机器人",
   "280772b90a47182f": "工具描述",
   "288f459b50792626": "Paused",
+  "28c28eca78969a8b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试关注 ", ["count"], " 个结果"]
+      }
+    ]
+  ],
   "292ebeeb987c6e26": "Check the values and links for each environment. Nothing is sent until you save.",
   "2a30fc2634766ea1": "对话",
   "2a4493703494d253": "Choose a name for the selection",
@@ -595,6 +613,15 @@
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "等待你的回复",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
+  "a1e0933881a96590": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试使用模型路由 ", ["count"], " 次"]
+      }
+    ]
+  ],
   "a2a1953ecb1e3207": "为机器人命名后才能保存。",
   "a34486f976860812": "Loading run activity…",
   "a3c54649b6a3beaf": ["on ", ["hosts"]],
@@ -838,6 +865,15 @@
   "d79dd9e5434d0b35": "Bot not reachable right now",
   "d7b9408b1362c085": "已发送",
   "d827f555f279dd78": "Keep for Retry",
+  "d8784a3ad5f4d551": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["正在关注 ", ["count"], " 个结果"]
+      }
+    ]
+  ],
   "d88e1b361475893a": ["Running on ", ["hosts"]],
   "d9765f39db3f2b44": "此 Bot 只保留一个对话，因此多个代理的调用会共享该对话并依次运行。",
   "da4d539626933aee": "Choose a model…",

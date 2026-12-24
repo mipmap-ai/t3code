@@ -3640,6 +3640,7 @@ it.effect(
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
+            undefined,
             { sessionId: originSession, clientCapabilities: capableClient },
           );
           const otherStream = yield* subscribeOrchestrationV2Thread(
@@ -3647,6 +3648,7 @@ it.effect(
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
+            undefined,
             { sessionId: otherSession, clientCapabilities: capableClient },
           );
           const unoptedStream = yield* subscribeOrchestrationV2Thread(
@@ -3654,6 +3656,7 @@ it.effect(
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
+            undefined,
             { sessionId: originSession, clientCapabilities: legacyClient },
           );
           const unauthenticatedStream = yield* subscribeOrchestrationV2Thread(
@@ -3661,6 +3664,7 @@ it.effect(
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
+            undefined,
             { clientCapabilities: capableClient },
           );
 
@@ -4101,6 +4105,7 @@ it.effect(
               threadId: USER_THREAD_ID,
               requestCompletionMarker: true,
             },
+            undefined,
             { sessionId: originSession, clientCapabilities: capableClient },
           );
           const lateFiber = yield* lateStream.pipe(

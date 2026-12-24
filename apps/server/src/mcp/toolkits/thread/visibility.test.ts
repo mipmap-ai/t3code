@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -15,9 +14,6 @@ import {
   type ServerProvider,
   ThreadId,
 } from "@t3tools/contracts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { threadLinkRefs } from "@t3tools/shared/threadLinks";
@@ -32,53 +28,18 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
-import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
-import * as ServerConfig from "../../../config.ts";
-import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import * as McpSessionRegistryTestkit from "../../McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { layerNoTaskFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
-import * as RuntimeLayer from "../../../orchestration-v2/runtimeLayer.ts";
-import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
-import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as HandoffTestkit from "../../../peer/handoff/ThreadHandoff.testkit.ts";
-import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
-import * as PeerLinks from "../../../peer/PeerLinks.ts";
-import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
-import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
-import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
-import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
-import * as ProjectEnrichmentService from "../../../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
-import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
-import * as ModelManifest from "../../../provider/ModelManifest.ts";
-import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
-import * as SecretRequests from "../../../secrets/SecretRequests.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
-import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
-import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
-import * as TextGeneration from "../../../textGeneration/TextGeneration.ts";
-import * as TerminalManager from "../../../terminal/Manager.ts";
-import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import * as VcsDriverRegistry from "../../../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../../../vcs/VcsProcess.ts";
-import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
-import * as WorktreeSetupTracker from "../../../project/WorktreeSetupTracker.ts";
-import * as ServerSecretStore from "../../../auth/ServerSecretStore.ts";
-import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
+import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -128,20 +89,20 @@ const externalScope: McpInvocationContext.McpInvocationScope = {
 };
 
 interface ActiveTurn {
-  readonly turn: ProviderAdapter.ProviderAdapterV2TurnInput;
-  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>;
+  readonly turn: ProviderAdapter.ProviderAdapterTurnInput;
+  readonly events: Queue.Queue<ProviderAdapter.ProviderAdapterEvent>;
 }
 
 function makeHarnessLayer(turns: Array<ActiveTurn>, workspaceRoot: string) {
   const orchestrationAdapter = {
     instanceId: modelSelection.instanceId,
     driver,
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-    openSession: (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+    openSession: (input: ProviderAdapter.ProviderAdapterOpenSessionInput) =>
       Effect.gen(function* () {
         const now = yield* DateTime.now;
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         return {
           instanceId: modelSelection.instanceId,
           driver,
@@ -153,7 +114,7 @@ function makeHarnessLayer(turns: Array<ActiveTurn>, workspaceRoot: string) {
             status: "ready" as const,
             cwd: input.runtimePolicy.cwd ?? workspaceRoot,
             model: input.modelSelection.model,
-            capabilities: CodexProviderCapabilitiesV2,
+            capabilities: CodexProviderCapabilities,
             extensionStatuses: [],
             createdAt: now,
             updatedAt: now,
@@ -180,7 +141,7 @@ function makeHarnessLayer(turns: Array<ActiveTurn>, workspaceRoot: string) {
             }),
           resumeThread: ({ providerThread }: { readonly providerThread: unknown }) =>
             Effect.succeed(providerThread),
-          startTurn: (turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          startTurn: (turn: ProviderAdapter.ProviderAdapterTurnInput) =>
             Effect.gen(function* () {
               const turnNow = yield* DateTime.now;
               turns.push({ turn, events });
@@ -205,161 +166,30 @@ function makeHarnessLayer(turns: Array<ActiveTurn>, workspaceRoot: string) {
           respondToRequest: () => Effect.void,
           rollbackThread: () => Effect.die("unused"),
           close: Effect.void,
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
       }),
-  } as ProviderAdapter.ProviderAdapterV2["Service"];
+  } as ProviderAdapter.ProviderAdapter["Service"];
 
-  const providerInstance = {
-    instanceId: modelSelection.instanceId,
-    driverKind: driver,
-    continuationIdentity: { driverKind: driver, continuationKey: "codex:visibility-test" },
-    displayName: "Codex test",
-    enabled: true,
-    snapshot: { getSnapshot: Effect.succeed({}) } as unknown as ProviderInstance["snapshot"],
-    orchestrationAdapter,
-    textGeneration: {} as ProviderInstance["textGeneration"],
-  } satisfies ProviderInstance;
-
-  const layerPlatform = Layer.mergeAll(
-    Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-      runForThread: () => Effect.succeed({ status: "no-script" }),
-    }),
-    NodeServices.layer,
-    NodeCrypto.layer,
-    FetchHttpClient.layer,
-    Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-      resolveLink: () => Effect.die("unused"),
-    }),
-  );
-  const layerServerConfig = ServerConfig.layerTest(workspaceRoot, {
+  const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     prefix: "t3-thread-visibility-test-",
+    name: "thread-visibility-test",
+    settings: { defaultModelSelection: modelSelection, defaultThreadEnvMode: "local" },
+    adapterRegistry: ProviderAdapterRegistry.layerSingle(orchestrationAdapter),
+    providerRegistry: Layer.effect(
+      ProviderRegistry.ProviderRegistry,
+      Effect.map(ProviderRegistry.ProviderRegistry, (real) => ({
+        ...real,
+        getProviders: Effect.succeed([advertisedProvider]),
+      })),
+    ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
   });
-  const layerVcs = VcsDriverRegistry.layer.pipe(
-    Layer.provide(VcsProcess.layer),
-    Layer.provide(layerServerConfig),
-    Layer.provide(layerPlatform),
-  );
-  const layerProviders = Layer.merge(
-    ModelManifest.layerTest,
-    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-      getInstance: (instanceId) =>
-        Effect.succeed(instanceId === providerInstance.instanceId ? providerInstance : undefined),
-      listInstances: Effect.succeed([providerInstance]),
-      listUnavailable: Effect.succeed([]),
-      streamChanges: Stream.empty,
-      subscribeChanges: Effect.never,
-    }),
-  );
-  const layerProviderRegistry = Layer.mock(ProviderRegistry.ProviderRegistry)({
-    getProviders: Effect.succeed([advertisedProvider]),
-  });
-  const layerSettings = ServerSettings.layerTest({
-    defaultModelSelection: modelSelection,
-    defaultThreadEnvMode: "local",
-  });
-  const layerGitWorkflow = Layer.mock(GitWorkflow.GitWorkflowService)({
-    pruneWorktrees: () => Effect.void,
-    createWorktree: () => Effect.succeed({} as never),
-    currentBranch: () => Effect.succeed(null),
-    repositoryRoot: () => Effect.succeed(null),
-  });
-  const layerProjectEnrichment = Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
-    peek: () =>
-      Effect.succeed({
-        repositoryIdentity: null,
-        faviconPath: null,
-        repositoryIdentityResolved: false,
-      }),
-    getAvailable: () =>
-      Effect.succeed({
-        repositoryIdentity: null,
-        faviconPath: null,
-        repositoryIdentityResolved: false,
-      }),
-    invalidate: () => Effect.void,
-  });
-  const layerWorkspacePaths = Layer.mock(WorkspacePaths.WorkspacePaths)({
-    normalizeWorkspaceRoot: (root) => Effect.succeed(root),
-  });
-  const layerBase = Layer.mergeAll(
-    layerServerConfig,
-    layerSettings,
-    layerProviders,
-    ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(Layer.provide(layerProviders)),
-    layerProviderRegistry,
-    layerGitWorkflow,
-    layerNoTaskFolders,
-    layerProjectEnrichment,
-    layerWorkspacePaths,
-    SqlitePersistence.layerMemory,
-    McpSessionRegistryTestkit.layer,
-    McpProviderSessions.layer,
-    CheckpointStore.layer.pipe(Layer.provide(layerVcs)),
-    GitVcsDriver.layer.pipe(
-      Layer.provide(VcsProcess.layer),
-      Layer.provide(layerServerConfig),
-      Layer.provide(layerPlatform),
-    ),
-    Layer.mock(DocumentText.DocumentText)({}),
-    Layer.mock(TextGeneration.TextGeneration)({}),
-    Layer.mock(TerminalManager.TerminalManager)({}),
-    WorktreeSetupTracker.layer,
-    Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({
-      get: () => Effect.succeed(null),
-      discard: () => Effect.void,
-    }),
-    Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
-    Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-      moveThreadTasks: () => Effect.void,
-      announceThreadMoves: Effect.void,
-    }),
-    Layer.mock(PeerForwarding.PeerForwarding)({}),
-    Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
-    Layer.mock(PeerLinks.PeerLinks)({}),
-    Layer.mock(RemoteDelegation.RemoteDelegation)({}),
-    Layer.mock(ThreadImportService.ThreadImportService)({}),
-    HandoffTestkit.layerUnused,
-    Layer.mock(SecretRequests.SecretRequests)({}),
-    Layer.mock(ServerSecretStore.ServerSecretStore)({}),
-  ).pipe(Layer.provideMerge(layerPlatform));
-
-  const layerRuntime = Layer.mergeAll(
-    RuntimeLayer.layer.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
-    RuntimeLayer.layerProjectService,
-    RuntimeLayer.layerEventInfrastructure,
-    CommandReceiptStore.layerFromApplicationReceipts.pipe(
-      Layer.provide(RuntimeLayer.layerEventInfrastructure),
-    ),
-    RuntimeLayer.layerEventSink,
-    IdAllocator.layer,
-    ProjectStore.layer,
-    ProjectionStore.layer,
-  ).pipe(Layer.provideMerge(layerBase));
-
-  const layerManagedFolders = ManagedProjectFolders.layer.pipe(Layer.provide(layerRuntime));
-  const layerLaunch = ThreadLaunchService.layer.pipe(
-    Layer.provide(layerManagedFolders),
-    Layer.provide(layerRuntime),
-  );
-  const layerSearch = ThreadSearch.layer.pipe(Layer.provide(layerRuntime));
-  const layerMetadata = ThreadMetadataMcpService.layer.pipe(Layer.provide(layerRuntime));
-
-  const layerMcpDeps = Layer.mergeAll(
-    layerRuntime,
-    layerManagedFolders,
-    layerLaunch,
-    layerSearch,
-    layerMetadata,
-  );
-
-  return Layer.mergeAll(
-    layerMcpDeps,
-    McpHttpServer.layerProjectRegistration.pipe(
-      Layer.provideMerge(McpHttpServer.layerOrchestratorToolkit),
-      Layer.provideMerge(McpHttpServer.layerThreadToolkit),
-      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provide(layerMcpDeps),
-    ),
+  return McpHttpServer.layerProjectRegistration.pipe(
+    Layer.provideMerge(McpHttpServer.layerOrchestratorToolkit),
+    Layer.provideMerge(McpHttpServer.layerThreadToolkit),
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(DocumentText.layer),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provideMerge(layerBase),
   );
 }
 

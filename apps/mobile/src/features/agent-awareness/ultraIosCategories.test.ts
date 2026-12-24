@@ -1,9 +1,10 @@
+import { mSource } from "gt-react-native";
 import { describe, expect, it } from "vite-plus/test";
 import { ultraIosCategories } from "./ultraIosCategories";
 
 describe("Ultra iOS notification actions", () => {
   it("requires unlock, never approves directly and only accepts text on a replyable question", () => {
-    const categories = ultraIosCategories();
+    const categories = ultraIosCategories(mSource);
     expect(
       categories.map(({ identifier, actions }) => [
         identifier,

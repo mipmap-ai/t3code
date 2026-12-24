@@ -54,6 +54,16 @@
   "62bc15a3e373c5f3": "Volver a Selecciones",
   "63da69bc22fb17ff": "Ctrl+↵",
   "66b327d89e9d53af": ["Las ", ["count"], " respondidas · reanuda \"", ["thread"], "\""],
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó pedir elecciones ", ["count"], " vez"],
+        "other": ["Intentó pedir elecciones ", ["count"], " veces"]
+      }
+    ]
+  ],
   "697ca3437d87b782": ["Markdown · ", ["count"], " opciones"],
   "6b9ff0ebf4b64e15": "No se guardó una respuesta. Elígela de nuevo.",
   "6ca7f482e8bb3173": [
@@ -123,6 +133,16 @@
   "d6cfe58bdbfe5f34": "Fotograma siguiente",
   "d8c0d83dc555f035": "Revisar y enviar",
   "d8c91b9d8fccf2d7": "Eliminar picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se pidieron elecciones ", ["count"], " vez"],
+        "other": ["Se pidieron elecciones ", ["count"], " veces"]
+      }
+    ]
+  ],
   "d9fdbe0440f16037": "No se pudieron cargar las opciones",
   "e5ba3680df276af0": "más grande que esta ventana",
   "edc270ee4d6c35a4": ["Selecciones, ", ["count"], " pendientes"],

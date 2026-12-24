@@ -691,7 +691,7 @@ function InstallationSection(props: {
   const { installation, host } = props;
   const { presentationById } = useEnvironments();
   const serverConfig = presentationById.get(host.environmentId)?.serverConfig ?? null;
-  const outdated = needsBotHostUpdate(serverConfig?.environment.databaseMigration);
+  const outdated = needsBotHostUpdate(serverConfig?.environment);
   const catalog = useEnvironmentQuery(
     props.connected
       ? serverEnvironment.scheduledTasksLive({ environmentId: host.environmentId, input: {} })

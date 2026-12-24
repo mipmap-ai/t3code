@@ -42,6 +42,16 @@
   "5ca962126723f752": ["See option ", ["n"], " before picking"],
   "5cc80ad86ba43036": "Saved automatically",
   "5df4ae7aee07f400": "Next question",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to ask for picks ", ["count"], " time"],
+        "other": ["Tried to ask for picks ", ["count"], " times"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Option ", ["n"], " ✓"],
   "72f0ca1328e02637": "Can't tell",
   "7a63bc795493d376": "Detail loupe · drag on plate to pan",
@@ -75,6 +85,16 @@
   "cf3dd1e409c31bf2": [["n"], "h ago"],
   "d0d083c92b415558": "Couldn't open picks batch",
   "d8c91b9d8fccf2d7": "Delete picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Asked for picks ", ["count"], " time"],
+        "other": ["Asked for picks ", ["count"], " times"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " answered"],
   "ea8298d746f96555": "Toggle Detail Loupe",
   "f9ecd0c81d50a0a1": "Toggle Blink compare",

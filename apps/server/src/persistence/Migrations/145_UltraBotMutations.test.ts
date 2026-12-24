@@ -34,6 +34,12 @@ it.layer(NodeSqliteClient.layer({ filename: ":memory:" }))("145_UltraBotMutation
       assert.deepStrictEqual(yield* revision, [{ revision: 1 }]);
       yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE task_id = 't'`;
       assert.deepStrictEqual(yield* revision, [{ revision: 2 }]);
+
+      yield* runMigrations();
+      yield* sql`UPDATE scheduled_tasks SET send_mode = 'auto' WHERE task_id = 't'`;
+      assert.deepStrictEqual(yield* revision, [{ revision: 3 }]);
+      yield* sql`UPDATE scheduled_tasks SET run_count = 2 WHERE task_id = 't'`;
+      assert.deepStrictEqual(yield* revision, [{ revision: 3 }]);
     }),
   );
 });

@@ -28,8 +28,8 @@ describe("Tags… in the thread menu", () => {
     const ids = (canEditTags: boolean) =>
       buildThreadActionMenuItems({ ...state, canEditTags }).map((item) => item.id);
     expect([ids(true), ids(false)]).toEqual([
-      ["rename", "tags", "copy", "project-settings", "archive", "delete"],
-      ["rename", "copy", "project-settings", "archive", "delete"],
+      ["rename", "tags", "copy-thread", "copy", "project-settings", "archive", "delete"],
+      ["rename", "copy-thread", "copy", "project-settings", "archive", "delete"],
     ]);
     expect(
       buildThreadActionMenuItems({ ...state, canEditTags: true }).find(

@@ -11,7 +11,7 @@ import { msg } from "gt-react";
 
 import { getClientSettings } from "../hooks/useSettings";
 import { readLocalStorageValue, writeLocalStorageValue } from "../hooks/useLocalStorage";
-import { m } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import {
   markStoredNotificationRead,
   type NotificationCenterItem,
@@ -71,7 +71,7 @@ export function usageResetNotices(
   return [...notices.values()];
 }
 
-function announce(router: AnyRouter, { item, subject }: UsageResetNotice) {
+function announce(router: AnyRouter, { item, subject }: UsageResetNotice, m: MessageResolver) {
   const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
   const title = m(msg("Usage limit reset early"));
   const openUsage = () => {
@@ -125,6 +125,7 @@ function announce(router: AnyRouter, { item, subject }: UsageResetNotice) {
 export function startUsageResetNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
+  m: MessageResolver,
 ): () => void {
   const watched = new Map<EnvironmentId, () => void>();
   const observe = (environmentId: EnvironmentId) => {
@@ -146,7 +147,7 @@ export function startUsageResetNotifications(
     );
     for (const notice of notices) {
       recordNotificationCenterItem(notice.item);
-      if (notice.announce) announce(router, notice);
+      if (notice.announce) announce(router, notice, m);
     }
   };
   const sync = () => {

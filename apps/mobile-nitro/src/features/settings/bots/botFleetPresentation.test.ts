@@ -9,7 +9,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 
 import {
   botChartAxisLabels,
@@ -228,10 +228,10 @@ describe("Nitro Bot Fleet presentation", () => {
     expect(rows[0]!.latest).toMatchObject({ environmentId: air, outcome: "completed" });
     // The older host stays visible with an explicit gap instead of a guessed health.
     expect(rows[1]!.state).toBe("unknown");
-    expect(botFleetHostGap(view.hosts[2]!, "Archduke", mFallback)).toBe(
+    expect(botFleetHostGap(view.hosts[2]!, "Archduke", mSource)).toBe(
       "Update Archduke to include its run activity.",
     );
-    expect(botFleetHostGap(view.hosts[0]!, "MacBook Air", mFallback)).toBeNull();
+    expect(botFleetHostGap(view.hosts[0]!, "MacBook Air", mSource)).toBeNull();
 
     // Real buckets, zero-filled across the whole window, summed across mirrors.
     const bars = botChartBars(view.timeline, view.totals.runs.buckets);
@@ -274,14 +274,14 @@ describe("Nitro Bot Fleet presentation", () => {
           name: "Disk Cleanup",
           label: "MacBook Air",
           connected: true,
-          databaseMigration: undefined,
+          outdated: false,
           canCommand: true,
           ...overrides,
         },
-        mFallback,
+        mSource,
       );
     expect(line({ connected: false })).toEqual({ editable: false, detail: "Not connected" });
-    expect(line({ databaseMigration: 1 }).editable).toBe(false);
+    expect(line({ outdated: true }).editable).toBe(false);
   });
 
   it("holds warnings for hosts still loading, but reports paused, failed, stale and denied Bots", () => {
@@ -330,7 +330,7 @@ describe("Nitro Bot Fleet presentation", () => {
       ["Nightly", "paused"],
     ]);
     expect(rows[1]!.issues[0]).toMatchObject({ cause: "run_failed", environmentId: air });
-    expect(botFleetHostGap(view.hosts[1]!, "Mac mini", mFallback)).toBeNull();
+    expect(botFleetHostGap(view.hosts[1]!, "Mac mini", mSource)).toBeNull();
     expect(botsNeedingAttention(rows, null).map((row) => row.name)).toEqual(["Audit", "Deploy"]);
     expect(botsNeedingAttention(rows, "paused").map((row) => row.name)).toEqual(["Nightly"]);
     expect(countBotRowStates(rows)).toMatchObject({ healthy: 1, degraded: 1, paused: 1 });
@@ -365,7 +365,7 @@ describe("Nitro Bot Fleet presentation", () => {
       query,
     );
     expect(buildBotFleetRows(stale, environments)[0]!.state).toBe("unknown");
-    expect(botFleetHostGap(stale.hosts[0]!, "MacBook Air", mFallback)).toBe(
+    expect(botFleetHostGap(stale.hosts[0]!, "MacBook Air", mSource)).toBe(
       "MacBook Air is not connected. Showing its last known Bots.",
     );
   });
@@ -524,7 +524,7 @@ describe("Nitro Bot Fleet presentation", () => {
   it("offers New Bot only where the live Bot command grant allows, and never on outdated hosts", () => {
     const target = (environmentId: EnvironmentId, databaseMigration?: number) => ({
       environmentId,
-      serverConfig: { environment: { databaseMigration } },
+      serverConfig: { environment: { databaseMigration, capabilities: { threadTags: true } } },
     });
     const grants = new Map([
       [air, Atom.make(false)],
@@ -593,11 +593,11 @@ describe("Nitro Bot Fleet presentation", () => {
     expect([...loading]).toEqual([mini, old]);
     const [scout] = buildBotFleetRows(mixed, environments);
     expect(scout!.state).toBe("loading");
-    expect(botReliabilityText(scout!.health.runs, loading, mFallback)).toEqual({
+    expect(botReliabilityText(scout!.health.runs, loading, mSource)).toEqual({
       summary: "Updating run activity…",
       coverage: null,
     });
-    expect(botManageEmptyText(0, loading, mFallback)).toBe("Loading Bots…");
+    expect(botManageEmptyText(0, loading, mSource)).toBe("Loading Bots…");
 
     const settled = buildBotFleet(
       [
@@ -612,12 +612,12 @@ describe("Nitro Bot Fleet presentation", () => {
     );
     const done = loadingBotFleetHosts(settled);
     const [idle] = buildBotFleetRows(settled, environments);
-    expect(botReliabilityText(idle!.health.runs, done, mFallback)).toEqual({
+    expect(botReliabilityText(idle!.health.runs, done, mSource)).toEqual({
       summary: "No finished runs in this window",
       coverage: null,
     });
-    expect(botManageEmptyText(0, done, mFallback)).toBe("No Bots yet.");
-    expect(botManageEmptyText(2, done, mFallback)).toBe("No matching Bots.");
+    expect(botManageEmptyText(0, done, mSource)).toBe("No Bots yet.");
+    expect(botManageEmptyText(2, done, mSource)).toBe("No matching Bots.");
 
     const ran = buildBotFleet(
       [
@@ -639,7 +639,7 @@ describe("Nitro Bot Fleet presentation", () => {
       query,
     );
     const [busy] = buildBotFleetRows(ran, environments);
-    expect(botReliabilityText(busy!.health.runs, loadingBotFleetHosts(ran), mFallback)).toEqual({
+    expect(botReliabilityText(busy!.health.runs, loadingBotFleetHosts(ran), mSource)).toEqual({
       summary: "2 of 3 runs completed",
       coverage: "Updating run activity…",
     });

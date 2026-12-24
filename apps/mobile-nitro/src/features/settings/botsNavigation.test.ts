@@ -7,7 +7,7 @@ import {
   type UltraBot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 
 import {
   AGENT_SETTINGS_ROWS,
@@ -26,7 +26,7 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
       AGENT_SETTINGS_ROWS.map((row) => ({
         id: row.id,
         icon: row.icon,
-        title: mFallback(row.title),
+        title: mSource(row.title),
         destination: row.destination,
       })),
     ).toEqual([
@@ -61,24 +61,22 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
         title: "Agents",
         rows: AGENT_SETTINGS_ROWS.map((row) => ({
           id: row.id,
-          title: mFallback(row.title),
+          title: mSource(row.title),
           terms: row.terms,
         })),
       },
     ];
     expect(
-      filterSettingsSections(sections, "bots", mFallback).flatMap((s) => s.rows.map((r) => r.id)),
+      filterSettingsSections(sections, "bots", mSource).flatMap((s) => s.rows.map((r) => r.id)),
     ).toEqual(["bots"]);
     expect(
-      filterSettingsSections(sections, "triggers", mFallback).flatMap((s) =>
-        s.rows.map((r) => r.id),
-      ),
+      filterSettingsSections(sections, "triggers", mSource).flatMap((s) => s.rows.map((r) => r.id)),
     ).toEqual(["bots"]);
     expect(
-      filterSettingsSections(sections, "cron", mFallback).flatMap((s) => s.rows.map((r) => r.id)),
+      filterSettingsSections(sections, "cron", mSource).flatMap((s) => s.rows.map((r) => r.id)),
     ).toEqual(["scheduled-tasks"]);
     expect(
-      filterSettingsSections(sections, "automations", mFallback).flatMap((s) =>
+      filterSettingsSections(sections, "automations", mSource).flatMap((s) =>
         s.rows.map((r) => r.id),
       ),
     ).toEqual(["bots", "scheduled-tasks"]);
@@ -369,6 +367,7 @@ describe("mobile-nitro Bots and Scheduled tasks navigation separation", () => {
       projectId: bot.projectId,
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: bot.modelSelection,
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,

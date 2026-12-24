@@ -1,59 +1,79 @@
-import * as Scheduler from "../scheduling/Scheduler.ts";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { assert, expect, it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import {
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
+  CommandId,
+  EventId,
   MessageId,
-  ThreadId,
-  UltraBot,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ScheduledTaskUpsertInput,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import * as SecretRequests from "../secrets/SecretRequests.ts";
-import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import {
+  type CapturedTurn,
+  makeCapturingCodexAdapter,
+} from "../../testkit/CapturingCodexAdapter.ts";
+import {
+  makeMessage,
+  makeProviderThread,
+  makeRun,
+  makeThread,
+} from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeScheduledTaskServiceLayer,
+  makeStubLaunchResult,
+} from "../../testkit/ScheduledTaskHarness.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
-const decodeBot = Schema.decodeEffect(UltraBot);
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
 it.effect("keeps one queued occurrence of a recurring task while its bound thread is busy", () =>
   Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
-    // The bound thread's own run never finishes, so every scheduled send lands
-    // in its queue and stays there.
-    const activeRun = {
-      id: RunId.make("run:busy"),
-      status: "running",
-      userMessageId: MessageId.make("message:busy"),
-    } as OrchestrationV2Run;
-    const thread = yield* Ref.make<{
-      readonly runs: ReadonlyArray<OrchestrationV2Run>;
-      readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-      readonly providerThreads: ReadonlyArray<never>;
-    }>({ runs: [activeRun], messages: [], providerThreads: [] });
+    const startIso = "2026-07-01T09:00:00.000Z";
+    const startAt = DateTime.makeUnsafe(startIso);
+    yield* TestClock.setTime(Date.parse(startIso));
+
+    const threadId = ThreadId.make("thread:busy");
+    const projectId = ProjectId.make("project-busy-thread");
+
     const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
-    const sql = yield* SqlClient.SqlClient;
     const outcomeDuringLookup = yield* Ref.make(false);
-    const layerDependencies = Layer.mergeAll(
-      NodeCrypto.layer,
-      ManagedPolicy.layerTest(),
+    const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const sentNow: Array<RunId> = [];
+    const sql = yield* SqlClient.SqlClient;
+    const modelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-5.4",
+    } as const;
+
+    const serviceLayer = makeScheduledTaskServiceLayer({
+      sql,
+      adapters: [
+        makeCapturingCodexAdapter(capturedTurns, {
+          response: "ok",
+          modelSelection,
+          holdTurn: Effect.never,
+        }),
+      ],
       // Capture the poll pass so the test drives each due interval directly.
-      Layer.mock(Scheduler.Scheduler)({
+      scheduler: {
         register: (name, work) =>
           name !== "scheduled-tasks"
             ? Effect.void
@@ -62,44 +82,22 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
                   Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
                 ),
               ),
+      },
+      decorateLaunch: (real) => ({
+        ...real,
+        isNonGitProject: () => Effect.succeed(false),
       }),
-      Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: "/projects",
-        isScratchProject: () => Effect.succeed(false),
-      }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({
-        sendToThread: (input) =>
-          Ref.modify(thread, (current) => {
-            const run = {
-              id: RunId.make(`run:${input.messageId}`),
-              status: "queued",
-              userMessageId: input.messageId,
-            } as OrchestrationV2Run;
-            const message = {
-              id: input.messageId,
-              threadId: input.threadId,
-              runId: run.id,
-              role: "user",
-              text: input.text,
-              ...(input.scheduledTaskId === undefined
-                ? {}
-                : { scheduledTaskId: input.scheduledTaskId }),
-            } as OrchestrationV2ConversationMessage;
-            return [
-              {
-                delivery: "queued",
-                run,
-                message,
-              } as ThreadManagementService.ThreadManagementSendResult,
-              {
-                ...current,
-                runs: [...current.runs, run],
-                messages: [...current.messages, message],
-              },
-            ];
-          }),
-        getThreadRecords: (_id, fields) =>
+      decorateThreadManagement: (real) => ({
+        ...real,
+        steerQueuedRun: (input) =>
+          real
+            .steerQueuedRun(input)
+            .pipe(
+              Effect.tap((steered) =>
+                steered ? Effect.sync(() => void sentNow.push(input.queuedRunId)) : Effect.void,
+              ),
+            ),
+        getThreadRecords: (id, fields, filter) =>
           Effect.gen(function* () {
             if (
               fields.some((field) => field === "messages") &&
@@ -109,42 +107,99 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
               yield* sql`UPDATE scheduled_tasks SET last_run_status = 'failed',
                 last_run_error = 'Provider failed' WHERE task_id = 'scheduled-task:busy-thread'`;
             }
-            return (yield* Ref.get(thread)) as never;
+            return yield* real.getThreadRecords(id, fields, filter);
           }).pipe(Effect.orDie),
-        getThreadShell: () =>
-          Effect.succeed({
-            projectId: "project-busy-thread",
-            deletedAt: null,
-            archivedAt: null,
-          } as never),
       }),
-      Layer.mock(SecretRequests.SecretRequests)({}),
-    );
+    });
+
     yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const effectWorker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const { task } = yield* service.upsert(
-        yield* decodeUpsertInput({
-          id: "scheduled-task:busy-thread",
-          title: "Check progress",
-          prompt: "Check progress",
-          enabled: true,
-          schedule: { type: "interval", everyMs: 60_000 },
-          projectId: "project-busy-thread",
-          threadId: "thread:busy",
-          workspaceStrategy: { type: "root" },
-          modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-        }),
-      );
+
+      // Seed the bound thread and start a real running turn held open by the fake adapter.
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:busy:thread"),
+            type: "thread.created",
+            threadId,
+            occurredAt: startAt,
+            payload: makeThread(threadId, startAt, { projectId }),
+          },
+        ],
+      });
+      yield* threadManagement.sendToThread({
+        commandId: CommandId.make("command:seed-busy-turn"),
+        projectId,
+        threadId,
+        messageId: MessageId.make("message:active"),
+        text: "Working on task",
+        attachments: [],
+        modelSelection,
+        createdBy: "user",
+        creationSource: "web",
+        mode: "auto",
+      });
+      yield* effectWorker.drain();
+      yield* threadManagement
+        .streamStoredEventsFrom({
+          threadId,
+          afterSequence: 0,
+          eventType: "provider-turn.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.runHead,
+        );
+
+      const input = yield* decodeUpsertInput({
+        id: "scheduled-task:busy-thread",
+        title: "Check progress",
+        prompt: "Check progress",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      const { task } = yield* service.upsert(input);
+
+      const runPoll = (taskId: ScheduledTaskId = task.id) =>
+        Effect.gen(function* () {
+          const before = (yield* service.list()).tasks.find((candidate) => candidate.id === taskId);
+          yield* Effect.flatten(Ref.get(runDueWork));
+          yield* service.subscribeList().pipe(
+            Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === taskId)),
+            Stream.filter(
+              (current) =>
+                current !== undefined &&
+                current.lastRunStatus !== "running" &&
+                (current.nextRunAt !== before?.nextRunAt ||
+                  current.updatedAt !== before?.updatedAt),
+            ),
+            Stream.runHead,
+          );
+        });
 
       for (let interval = 0; interval < 3; interval++) {
         yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* runPoll();
+        // Each late poll keeps the next occurrence on the task's minute cadence.
+        expect((yield* service.list()).tasks[0]?.nextRunAt).toBe(
+          `2026-07-01T09:0${interval + 2}:00.000Z`,
+        );
       }
 
       const queuedOccurrencesOf = (taskId: typeof task.id) =>
-        Ref.get(thread).pipe(
+        threadManagement.getThreadRecords(threadId, ["runs", "messages"]).pipe(
           Effect.map(
             ({ runs, messages }) =>
               runs
@@ -160,15 +215,50 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(Date.parse(listed?.nextRunAt ?? "")).toBeGreaterThan(
         Date.parse("2026-07-01T09:03:03.000Z"),
       );
+      // Accepted is not delivered: the agent has not read the waiting copy.
+      expect(listed?.lastRunQueued).toBe(true);
 
-      yield* Ref.update(thread, (current) => ({
-        ...current,
-        runs: current.runs.map((run) =>
-          run.status === "queued" ? { ...run, queueHeld: true } : run,
-        ),
-      }));
+      // A steering task sends the waiting copy now instead of skipping or adding a second one.
+      yield* service.upsert({ ...input, sendMode: "auto" });
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* runPoll();
+      expect(sentNow).toHaveLength(1);
+
+      // Promotion removed the queued run while the unread steer is still in flight; the next
+      // interval sees the unread steer and does not enqueue a second copy.
+      yield* TestClock.adjust("61 seconds");
+      yield* runPoll();
+      const recordsAfterSteer = yield* threadManagement.getThreadRecords(threadId, ["messages"]);
+      expect(
+        recordsAfterSteer.messages.filter((message) => message.scheduledTaskId === task.id),
+      ).toHaveLength(1);
+
+      // The provider declines the steer and its message returns to a held queue.
+      yield* effectWorker.drain();
+      const declinedMessage = recordsAfterSteer.messages.find(
+        (message) => message.scheduledTaskId === task.id,
+      )!;
+      const heldRunId = RunId.make("run:held-requeued");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("seed:busy:steer-requeued"),
+            type: "run.created",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: makeRun(threadId, heldRunId, yield* DateTime.now, {
+              ordinal: 3,
+              status: "queued",
+              queuePosition: 1,
+              queueHeld: true,
+              userMessageId: declinedMessage.id,
+            }),
+          },
+        ],
+      });
+      yield* service.upsert({ ...input, sendMode: "queue" });
+      yield* TestClock.adjust("61 seconds");
+      yield* runPoll();
       const [blocked] = (yield* service.list()).tasks;
       expect(blocked?.lastRunStatus).toBe("failed");
       expect(blocked?.lastRunError).toBe(
@@ -181,7 +271,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         WHERE task_id = ${task.id}`;
       yield* Ref.set(outcomeDuringLookup, true);
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* runPoll();
       const [raced] = (yield* service.list()).tasks;
       expect(raced?.lastRunStatus).toBe("failed");
       expect(raced?.lastRunError).toBe("Provider failed");
@@ -194,14 +284,20 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(yield* queuedOccurrences).toBe(2);
 
       // Once the queued copies start, the next interval sends again.
-      yield* Ref.update(thread, (current) => ({
-        ...current,
-        runs: current.runs.map((run) =>
-          run.status === "queued" ? ({ ...run, status: "running" } as OrchestrationV2Run) : run,
-        ),
-      }));
+      const beforeStart = yield* threadManagement.getThreadRecords(threadId, ["runs"]);
+      const queuedRuns = beforeStart.runs.filter((run) => run.status === "queued");
+      const nowRunning = yield* DateTime.now;
+      yield* eventSink.write({
+        events: queuedRuns.map((run, index) => ({
+          id: EventId.make(`seed:busy:start-queued:${index}`),
+          type: "run.updated" as const,
+          threadId,
+          occurredAt: nowRunning,
+          payload: { ...run, status: "running" as const, startedAt: nowRunning },
+        })),
+      });
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* runPoll();
       expect(yield* queuedOccurrences).toBe(1);
       const [resumed] = (yield* service.list()).tasks;
       expect(resumed?.lastRunStatus).toBe("succeeded");
@@ -214,9 +310,12 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
           title: "Check once",
           prompt: "Check once",
           enabled: true,
-          schedule: { type: "once", runAt: "2026-07-01T09:07:00.000Z" },
-          projectId: "project-busy-thread",
-          threadId: "thread:busy",
+          schedule: {
+            type: "once",
+            runAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 60 })),
+          },
+          projectId,
+          threadId,
           workspaceStrategy: { type: "root" },
           modelSelection: { instanceId: "codex", model: "gpt-5.4" },
           runtimeMode: "full-access",
@@ -225,9 +324,9 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       );
       yield* service.runNow({ id: once.id });
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* runPoll(once.id);
       expect(yield* queuedOccurrencesOf(once.id)).toBe(2);
-    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(serviceLayer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
@@ -237,23 +336,16 @@ it.effect(
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
       const launched = yield* Deferred.make<string>();
-      const layerDependencies = Layer.mergeAll(
-        NodeCrypto.layer,
-        Scheduler.layer,
-        ManagedPolicy.layerTest(),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+      const serviceLayer = makeScheduledTaskServiceLayer({
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
           launch: (input) =>
             Deferred.succeed(launched, input.title).pipe(
-              Effect.as({ threadId: "thread-idle-poll", resumed: false } as never),
+              Effect.as(makeStubLaunchResult(ThreadId.make("thread-idle-poll"), input)),
             ),
         }),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-          namedProjectsRoot: "/projects",
-          isScratchProject: () => Effect.succeed(false),
-        }),
-        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-      );
+      });
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
         // The first poll finds no tasks and remembers that nothing is due.
@@ -289,8 +381,8 @@ it.effect(
         yield* TestClock.adjust("6 seconds");
         yield* TestClock.adjust("60 seconds");
         expect(yield* Deferred.await(launched)).toBe(created.task.title);
-      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      }).pipe(Effect.provide(serviceLayer));
+    }),
 );
 
 it.effect("a fixed-time slot missed while the server was off shows on the task", () =>
@@ -302,26 +394,26 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
       );
     yield* TestClock.setTime(DateTime.toEpochMillis(at(8)));
     const launches = yield* Ref.make(0);
-    const layerDependencies = Layer.mergeAll(
-      NodeCrypto.layer,
-      Scheduler.layer,
-      ManagedPolicy.layerTest(),
-      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-        launch: () =>
-          Ref.update(launches, (count) => count + 1).pipe(
-            Effect.as({ threadId: "thread-missed-slot", resumed: false } as never),
-          ),
-      }),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: "/projects",
-        isScratchProject: () => Effect.succeed(false),
-      }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
-      Layer.mock(SecretRequests.SecretRequests)({}),
-    );
-    const withServer = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    const sql = yield* SqlClient.SqlClient;
+    const withServer = <A, E>(
+      effect: Effect.Effect<A, E, ScheduledTaskService.ScheduledTaskService>,
+    ) =>
       effect.pipe(
-        Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))),
+        Effect.provide(
+          Layer.fresh(
+            makeScheduledTaskServiceLayer({
+              sql,
+              decorateLaunch: (real) => ({
+                ...real,
+                isNonGitProject: () => Effect.succeed(false),
+                launch: (input) =>
+                  Ref.update(launches, (count) => count + 1).pipe(
+                    Effect.as(makeStubLaunchResult(ThreadId.make("thread-missed-slot"), input)),
+                  ),
+              }),
+            }),
+          ),
+        ),
       );
 
     const taskId = yield* withServer(
@@ -379,7 +471,6 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
 
     // It stops during that run and stays off across the next slot. Five minutes into the one
     // after, that one runs too.
-    const sql = yield* SqlClient.SqlClient;
     yield* sql`UPDATE scheduled_tasks SET last_run_status = 'running'`;
     yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 5, 5)));
     const [recovered] = yield* withServer(
@@ -399,43 +490,21 @@ it.effect(
   "holds a fresh-session occurrence while the previous one awaits its background work",
   () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
-      const taskId = "scheduled-task:awaiting";
-      // The previous occurrence ended its turn after registering a wait on a running command.
-      const previousRun = {
-        id: RunId.make("run:previous"),
-        status: "completed",
-        userMessageId: MessageId.make("message:previous"),
-      } as OrchestrationV2Run;
-      const records = {
-        thread: { activeProviderThreadId: "provider-thread:previous" },
-        runs: [previousRun],
-        messages: [
-          {
-            id: previousRun.userMessageId,
-            runId: previousRun.id,
-            role: "user",
-            text: "Run the check",
-            scheduledTaskId: taskId,
-          },
-        ],
-        providerThreads: [
-          {
-            id: "provider-thread:previous",
-            status: "idle",
-            pendingBackgroundTasks: [
-              { kind: "command", taskId: "bg-1", runId: previousRun.id, awaited: true },
-            ],
-          },
-        ],
-        turnItems: [],
-      };
+      const startIso = "2026-07-01T09:00:00.000Z";
+      const startAt = DateTime.makeUnsafe(startIso);
+      yield* TestClock.setTime(Date.parse(startIso));
+
+      const taskId = ScheduledTaskId.make("scheduled-task:awaiting");
+      const projectId = ProjectId.make("project-awaiting");
+      const threadId = ThreadId.make("thread:awaiting");
+      const previousRunId = RunId.make("run:previous");
+      const previousMessageId = MessageId.make("message:previous");
+      const providerThreadId = ProviderThreadId.make("provider-thread:previous");
+
       const sends = yield* Ref.make(0);
       const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
-      const layerDependencies = Layer.mergeAll(
-        NodeCrypto.layer,
-        ManagedPolicy.layerTest(),
-        Layer.mock(Scheduler.Scheduler)({
+      const serviceLayer = makeScheduledTaskServiceLayer({
+        scheduler: {
           register: (name, work) =>
             name !== "scheduled-tasks"
               ? Effect.void
@@ -444,33 +513,86 @@ it.effect(
                     Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
                   ),
                 ),
+        },
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: () => Effect.succeed(false),
         }),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-          namedProjectsRoot: "/projects",
-          isScratchProject: () => Effect.succeed(false),
-        }),
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
+        decorateThreadManagement: (real) => ({
+          ...real,
           sendToThread: (input) =>
-            Ref.update(sends, (count) => count + 1).pipe(
-              Effect.as({
-                delivery: "started",
-                run: { id: RunId.make(`run:${input.messageId}`), status: "running" },
-              } as ThreadManagementService.ThreadManagementSendResult),
-            ),
-          getThreadRecords: () => Effect.succeed(records as never),
-          getThreadProjection: () => Effect.succeed(records as never),
-          getThreadShell: () =>
-            Effect.succeed({
-              projectId: "project-awaiting",
-              deletedAt: null,
-              archivedAt: null,
-            } as never),
+            Ref.update(sends, (count) => count + 1).pipe(Effect.andThen(real.sendToThread(input))),
         }),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-      );
+      });
+
       yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
         const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+        // Seed the previous occurrence that ended its turn while awaiting a running background command.
+        const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+        const claudeModel = { instanceId: claudeInstanceId, model: "claude-haiku-4-5" };
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("seed:awaiting:thread"),
+              type: "thread.created",
+              threadId,
+              occurredAt: startAt,
+              payload: makeThread(threadId, startAt, {
+                projectId,
+                providerInstanceId: claudeInstanceId,
+                modelSelection: claudeModel,
+                activeProviderThreadId: providerThreadId,
+              }),
+            },
+            {
+              id: EventId.make("seed:awaiting:provider-thread"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: startAt,
+              payload: makeProviderThread(threadId, providerThreadId, startAt, {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                providerInstanceId: claudeInstanceId,
+                status: "idle",
+                pendingBackgroundTasks: [
+                  {
+                    kind: "command",
+                    taskId: "bg-1",
+                    runId: previousRunId,
+                    awaited: true,
+                  },
+                ],
+              }),
+            },
+            {
+              id: EventId.make("seed:awaiting:run"),
+              type: "run.created",
+              threadId,
+              occurredAt: startAt,
+              payload: makeRun(threadId, previousRunId, startAt, {
+                status: "completed",
+                providerInstanceId: claudeInstanceId,
+                modelSelection: claudeModel,
+                providerThreadId,
+                userMessageId: previousMessageId,
+              }),
+            },
+            {
+              id: EventId.make("seed:awaiting:message"),
+              type: "message.updated",
+              threadId,
+              occurredAt: startAt,
+              payload: makeMessage(threadId, previousMessageId, startAt, {
+                runId: previousRunId,
+                role: "user",
+                text: "Run the check",
+                scheduledTaskId: taskId,
+              }),
+            },
+          ],
+        });
+
         yield* service.upsert(
           yield* decodeUpsertInput({
             id: taskId,
@@ -478,8 +600,8 @@ it.effect(
             prompt: "Run the check",
             enabled: true,
             schedule: { type: "interval", everyMs: 60_000 },
-            projectId: "project-awaiting",
-            threadId: "thread:awaiting",
+            projectId,
+            threadId,
             threadMode: "fresh_session",
             workspaceStrategy: { type: "root" },
             modelSelection: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
@@ -492,36 +614,30 @@ it.effect(
         yield* Effect.flatten(Ref.get(runDueWork));
 
         expect(yield* Ref.get(sends)).toBe(0);
-      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+      }).pipe(Effect.provide(serviceLayer));
+    }),
 );
 
 it.effect("a dispatch that never returns does not stop other due tasks", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
     const launched = yield* Ref.make<ReadonlyArray<string>>([]);
-    const layerDependencies = Layer.mergeAll(
-      NodeCrypto.layer,
-      Scheduler.layer,
-      ManagedPolicy.layerTest(),
-      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+    const serviceLayer = makeScheduledTaskServiceLayer({
+      decorateLaunch: (real) => ({
+        ...real,
         launch: (input) =>
           Ref.update(launched, (titles) => [...titles, input.title]).pipe(
             Effect.andThen(
               input.title === "Hangs"
                 ? Effect.never
-                : Effect.succeed({ threadId: `thread-${input.title}`, resumed: false } as never),
+                : Effect.succeed(
+                    makeStubLaunchResult(ThreadId.make(`thread-${input.title}`), input),
+                  ),
             ),
           ),
         isNonGitProject: () => Effect.succeed(false),
       }),
-      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-        namedProjectsRoot: "/projects",
-        isScratchProject: () => Effect.succeed(false),
-      }),
-      Layer.mock(ThreadManagementService.ThreadManagementService)({}),
-      Layer.mock(SecretRequests.SecretRequests)({}),
-    );
+    });
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const upsert = (title: string) =>
@@ -542,225 +658,6 @@ it.effect("a dispatch that never returns does not stop other due tasks", () =>
       // Both are due within one tick; the first one's launch never returns.
       for (let minute = 0; minute < 5; minute++) yield* TestClock.adjust("61 seconds");
       expect(yield* Ref.get(launched)).toContain("Healthy");
-    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-);
-
-it.effect(
-  "shares Bot bindings across manual and timed wakes, preserves ownership and refuses paused triggers",
-  () =>
-    Effect.gen(function* () {
-      const launching = yield* Deferred.make<ThreadId>();
-      const release = yield* Deferred.make<void>();
-      const child = ThreadId.make("thread:child");
-      const sql = yield* SqlClient.SqlClient;
-      const expire = yield* Ref.make<Effect.Effect<void>>(Effect.void);
-      const interruptions = yield* Ref.make<
-        readonly ThreadManagementService.ThreadManagementInterruptInput[]
-      >([]);
-      const startedAt = yield* DateTime.now;
-      const sends = yield* Ref.make<readonly ThreadManagementService.ThreadManagementSendInput[]>(
-        [],
-      );
-      const launches = yield* Ref.make<readonly ThreadLaunchService.ThreadLaunchInput[]>([]);
-      const deps = Layer.mergeAll(
-        NodeCrypto.layer,
-        ManagedPolicy.layerTest(),
-        Layer.mock(Scheduler.Scheduler)({
-          register: (name, work) =>
-            name === "bot-timeouts"
-              ? Effect.context<Effect.Services<typeof work>>().pipe(
-                  Effect.flatMap((context) =>
-                    Ref.set(expire, work.pipe(Effect.provideContext(context), Effect.orDie)),
-                  ),
-                )
-              : Effect.void,
-        }),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-          launch: (input) =>
-            Ref.update(launches, (previous) => [...previous, input]).pipe(
-              Effect.andThen(Deferred.succeed(launching, input.threadId!)),
-              Effect.andThen(Deferred.await(release)),
-              Effect.as({
-                threadId: input.threadId,
-                projection: {
-                  runs: [
-                    { id: RunId.make("run:first"), userMessageId: input.initialMessage?.messageId },
-                  ],
-                },
-              } as never),
-            ),
-        }),
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: (id) =>
-            Effect.gen(function* () {
-              const parent = yield* Deferred.await(launching);
-              return {
-                lineage:
-                  id === child
-                    ? { relationshipToParent: "subagent", parentThreadId: parent }
-                    : { relationshipToParent: null },
-                projectId: "project:bot",
-                runtimeMode: "approval-required",
-                interactionMode: "default",
-              } as never;
-            }),
-          getThreadRecords: () =>
-            Effect.succeed({ runs: [{ id: "run:first", startedAt }] } as never),
-          interruptThread: (input) =>
-            Ref.update(interruptions, (previous) => [...previous, input]).pipe(
-              Effect.as({ type: "interrupt_requested" } as never),
-            ),
-          sendToThread: (input) =>
-            Ref.update(sends, (previous) => [...previous, input]).pipe(
-              Effect.as({ run: { id: RunId.make("run:next") } } as never),
-            ),
-          getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
-        }),
-        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-          namedProjectsRoot: "/projects",
-          isScratchProject: () => Effect.succeed(false),
-        }),
-        Layer.mock(SecretRequests.SecretRequests)({}),
-      );
-      yield* Effect.gen(function* () {
-        const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const bot = yield* decodeBot({
-          id: "bot:fixture",
-          name: "Fixture",
-          description: "",
-          instructions: "Review the fixture.",
-          enabled: true,
-          projectId: "project:bot",
-          modelSelection: { instanceId: "codex", model: "initial" },
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          threadMode: "continue",
-          scheduling: "disabled",
-          limitMinutes: 1,
-        });
-        yield* service.botCommand({ type: "save", bot, create: true });
-        expect((yield* service.list()).bots).toEqual([bot]);
-        const wake = service.botCommand({ type: "run", id: bot.id, assignment: "First" });
-        yield* sql`CREATE TRIGGER reject_wake BEFORE INSERT ON ultra_bot_runs BEGIN SELECT RAISE(ABORT,'blocked'); END`;
-        yield* Effect.flip(wake);
-        expect(yield* Ref.get(launches)).toHaveLength(0);
-        yield* sql`DROP TRIGGER reject_wake`;
-        const pending = yield* Effect.forkChild(wake);
-        const threadId = yield* Deferred.await(launching);
-        yield* Effect.flip(service.botAuthority(threadId));
-        yield* Effect.flip(service.botAuthority(child));
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(pending);
-        yield* Effect.flatten(Ref.get(expire));
-        const privateContext = (messageId: MessageId) =>
-          sql<{ private_context: string }>`
-            SELECT private_context FROM ultra_bot_runs
-            WHERE thread_id = ${threadId} AND message_id = ${messageId} AND bot_id = ${bot.id}
-          `;
-        const first = (yield* Ref.get(launches))[0]?.initialMessage;
-        assert.isDefined(first);
-        assert.isDefined(first.messageId);
-        expect(first.text).toBe("First");
-        expect(yield* privateContext(first.messageId)).toEqual([
-          { private_context: "Review the fixture." },
-        ]);
-        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
-         VALUES('run:first',${threadId},1,'fixture','running',${DateTime.formatIso(startedAt)},'{}')`;
-        yield* Effect.flatten(Ref.get(expire));
-        expect(yield* Ref.get(interruptions)).toHaveLength(0);
-        yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(expire));
-        yield* Effect.flatten(Ref.get(expire));
-        expect(yield* Ref.get(interruptions)).toMatchObject([
-          { threadId, runId: "run:first", reason: "Bot maximum run time exceeded." },
-        ]);
-        yield* Effect.flip(service.botAuthority(threadId));
-        const trigger = yield* decodeUpsertInput({
-          ...bot,
-          botId: bot.id,
-          id: "task:fixture",
-          title: "Timer",
-          prompt: "Next",
-          schedule: { type: "interval", everyMs: 60000 },
-          workspaceStrategy: { type: "root" },
-        });
-        const { task } = yield* service.upsert(trigger);
-        const edited = {
-          ...bot,
-          threadMode: "fresh_session" as const,
-          scheduling: "self" as const,
-          modelSelection: { ...bot.modelSelection, model: "updated" },
-        };
-        yield* service.botCommand({ type: "save", bot: edited, create: false });
-        yield* Effect.flip(service.botAuthority(threadId, task));
-        yield* service.botCommand({
-          type: "save",
-          bot: { ...edited, scheduling: "all" },
-          create: false,
-        });
-        expect((yield* service.botAuthority(threadId, task))?.scheduling).toBe("all");
-        const replay = yield* service.upsert(
-          { ...trigger, createdBy: "agent", creationSource: "mcp" },
-          bot.id,
-        );
-        expect(replay.task.creatorBotId).toBeUndefined();
-        expect(replay.task.createdBy).toBe("user");
-        expect(replay.task.creationSource).toBe("web");
-        yield* service.botCommand({ type: "save", bot: edited, create: false });
-        yield* Effect.flip(service.botAuthority(child, replay.task));
-        const own = yield* service.upsert(
-          { ...trigger, id: undefined, createdBy: "agent" },
-          bot.id,
-        );
-        expect((yield* service.botAuthority(child, own.task))?.id).toBe(bot.id);
-        yield* service.runNow({ id: task.id });
-        const timed = yield* Ref.get(sends);
-        expect(timed).toMatchObject([
-          {
-            threadId,
-            freshContext: true,
-            modelSelection: edited.modelSelection,
-            text: "Next",
-          },
-        ]);
-        expect(yield* privateContext(timed[0]!.messageId)).toEqual([
-          { private_context: "Review the fixture." },
-        ]);
-        const history = yield* service.botCommand({ type: "history", id: bot.id, offset: 0 });
-        expect(history.runs).toMatchObject([
-          { threadId, runId: "run:next", triggerName: "Timer", status: null },
-          { threadId, runId: "run:first", assignment: "First", timedOut: true },
-        ]);
-        yield* service.botCommand({
-          type: "save",
-          bot: { ...edited, enabled: false },
-          create: false,
-        });
-        yield* Effect.flip(service.runNow({ id: task.id }));
-        expect(yield* Ref.get(sends)).toHaveLength(1);
-        yield* TestClock.adjust("2 minutes");
-        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: true });
-        const next = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 }));
-        expect((yield* service.find(task.id))?.nextRunAt).toBe(next);
-        yield* service.botCommand({ type: "setEnabled", id: bot.id, enabled: false });
-        const once = yield* service.upsert({
-          ...trigger,
-          id: undefined,
-          schedule: { type: "once", runAt: next },
-        });
-        yield* TestClock.adjust("2 minutes");
-        yield* Effect.flip(service.botCommand({ type: "save", bot: edited, create: false }));
-        expect((yield* service.list()).bots?.[0]?.enabled).toBe(false);
-        yield* service.setEnabled({ id: once.task.id, enabled: false });
-        yield* service.botCommand({ type: "save", bot: edited, create: false });
-        expect((yield* service.find(task.id))?.nextRunAt).toBe(
-          DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 1 })),
-        );
-        expect((yield* service.find(once.task.id))?.enabled).toBe(false);
-        yield* service.botCommand({ type: "delete", id: bot.id });
-        expect((yield* service.list()).tasks).toHaveLength(0);
-        yield* Effect.flip(service.botAuthority(threadId));
-      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+    }).pipe(Effect.provide(serviceLayer));
+  }),
 );

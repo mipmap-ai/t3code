@@ -1,4 +1,3 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -16,13 +15,10 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { McpSchema, McpServer } from "effect/ai";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -30,38 +26,17 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import * as CheckpointStore from "../../../checkpointing/CheckpointStore.ts";
-import * as ServerConfig from "../../../config.ts";
-import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import * as McpSessionRegistryTestkit from "../../McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "../../../orchestration-v2/ProviderSessionManager.ts";
-import { layerNoTaskFolders } from "../../../orchestration-v2/ProviderTurnStartService.testkit.ts";
-import * as RuntimeLayer from "../../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
-import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
-import * as PeerLinks from "../../../peer/PeerLinks.ts";
-import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
-import * as ProjectEnrichmentService from "../../../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
-import * as ProjectSetupScriptRunner from "../../../project/ProjectSetupScriptRunner.ts";
-import * as ModelManifest from "../../../provider/ModelManifest.ts";
-import * as ProviderInstanceRegistry from "../../../provider/ProviderInstanceRegistry.ts";
-import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
-import * as ServerSettings from "../../../serverSettings.ts";
-import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
-import * as VcsDriverRegistry from "../../../vcs/VcsDriverRegistry.ts";
-import * as VcsProcess from "../../../vcs/VcsProcess.ts";
-import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
+import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -72,9 +47,9 @@ const driver = ProviderDriverKind.make("codex");
 const orchestrationAdapter = {
   instanceId: modelSelection.instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) =>
+  openSession: (input: ProviderAdapter.ProviderAdapterOpenSessionInput) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const providerSession = {
@@ -84,7 +59,7 @@ const orchestrationAdapter = {
         status: "running" as const,
         cwd: input.runtimePolicy.cwd ?? "/workspaces/alpha",
         model: input.modelSelection.model,
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         extensionStatuses: [],
         createdAt: now,
         updatedAt: now,
@@ -102,20 +77,9 @@ const orchestrationAdapter = {
         respondToRequest: () => Effect.die("unused"),
         rollbackThread: () => Effect.die("unused"),
         close: Effect.void,
-      } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+      } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
     }),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
-
-const providerInstance = {
-  instanceId: modelSelection.instanceId,
-  driverKind: driver,
-  continuationIdentity: { driverKind: driver, continuationKey: "codex:move-test" },
-  displayName: "Codex test",
-  enabled: true,
-  snapshot: { getSnapshot: Effect.succeed({}) } as unknown as ProviderInstance["snapshot"],
-  orchestrationAdapter,
-  textGeneration: {} as ProviderInstance["textGeneration"],
-} satisfies ProviderInstance;
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const client = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -145,106 +109,35 @@ const clientScope: McpInvocationContext.McpInvocationScope = {
 };
 
 function makeHarnessLayer(taskAnnouncements: { count: number }) {
-  const layerPlatform = Layer.mergeAll(
-    Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-      runForThread: () => Effect.succeed({ status: "no-script" }),
-    }),
-    NodeServices.layer,
-    NodeCrypto.layer,
-    FetchHttpClient.layer,
-    Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-      resolveLink: () => Effect.die("unused"),
-    }),
-  );
-  const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+  const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     prefix: "t3-thread-move-test-",
+    name: "thread-move-test",
+    adapterRegistry: ProviderAdapterRegistry.layerSingle(orchestrationAdapter),
   });
-  const layerVcs = VcsDriverRegistry.layer.pipe(
-    Layer.provide(VcsProcess.layer),
-    Layer.provide(layerServerConfig),
-    Layer.provide(layerPlatform),
-  );
-  const layerProviders = Layer.merge(
-    ModelManifest.layerTest,
-    Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-      getInstance: (instanceId) =>
-        Effect.succeed(instanceId === providerInstance.instanceId ? providerInstance : undefined),
-      listInstances: Effect.succeed([providerInstance]),
-      listUnavailable: Effect.succeed([]),
-      streamChanges: Stream.empty,
-      subscribeChanges: Effect.never,
-    }),
-  );
-  const layerScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
-    announceThreadMoves: Effect.sync(() => {
-      taskAnnouncements.count += 1;
-    }),
-  });
-  const layerRuntime = Layer.mergeAll(
-    RuntimeLayer.layer.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
-    RuntimeLayer.layerProjectService,
-    RuntimeLayer.layerEventSink,
-    ProjectStore.layer,
-    ProjectionStore.layer,
-  ).pipe(
-    Layer.provide(McpSessionRegistryTestkit.layer),
-    Layer.provide(McpProviderSessions.layer),
-    Layer.provideMerge(SqlitePersistence.layerMemory),
-    Layer.provide(CheckpointStore.layer.pipe(Layer.provide(layerVcs))),
-    Layer.provide(layerServerConfig),
-    Layer.provide(ServerSettings.layerTest()),
-    Layer.provide(layerProviders),
-    Layer.provide(
-      Layer.merge(
-        Layer.mock(GitWorkflow.GitWorkflowService)({
-          pruneWorktrees: () => Effect.void,
-          createWorktree: () => Effect.succeed({} as never),
-        }),
-        layerNoTaskFolders,
-      ),
-    ),
-    Layer.provide(
-      Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
-        peek: () =>
-          Effect.succeed({
-            repositoryIdentity: null,
-            faviconPath: null,
-            repositoryIdentityResolved: false,
-          }),
-        getAvailable: () =>
-          Effect.succeed({
-            repositoryIdentity: null,
-            faviconPath: null,
-            repositoryIdentityResolved: false,
-          }),
-        invalidate: () => Effect.void,
+  const layerCountedTasks = Layer.effect(
+    ScheduledTaskService.ScheduledTaskService,
+    Effect.map(ScheduledTaskService.ScheduledTaskService, (real) => ({
+      ...real,
+      announceThreadMoves: Effect.suspend(() => {
+        taskAnnouncements.count += 1;
+        return real.announceThreadMoves;
       }),
-    ),
-    Layer.provide(
-      Layer.mock(WorkspacePaths.WorkspacePaths)({
-        normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
-      }),
-    ),
-    Layer.provide(layerPlatform),
-  );
-
-  return Layer.mergeAll(
-    layerRuntime,
-    McpHttpServer.layerThreadToolkit.pipe(
-      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-      Layer.provide(layerRuntime),
-      Layer.provide(layerScheduledTasks),
-      Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
-      Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-      Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-      Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-      Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-      ),
-      Layer.provide(NodeCrypto.layer),
-    ),
+    })),
+  ).pipe(Layer.provide(layerBase));
+  return McpHttpServer.layerThreadToolkit.pipe(
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    // Tool handlers read the task service from their caller, so the test's own context needs it too.
+    Layer.provideMerge(layerCountedTasks),
+    Layer.provideMerge(layerBase),
   );
 }
+
+const makeWorkspaces = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-move-" }));
+  for (const name of ["alpha", "beta", "gamma"]) yield* fs.makeDirectory(`${root}/${name}`);
+  return root;
+});
 
 const seedThread = Effect.fn("seedThread")(function* (input: {
   readonly threadId: ThreadId;
@@ -353,6 +246,7 @@ const readThreadState = Effect.fn("readThreadState")(function* (threadId: Thread
 it.effect("t3_thread_move enforces move, preservation, workspace, noop, and error rules", () => {
   const taskAnnouncements = { count: 0 };
   return Effect.gen(function* () {
+    const workspaces = yield* makeWorkspaces;
     const projects = yield* ProjectService.ProjectService;
     const mcp = yield* McpServer.McpServer;
 
@@ -362,13 +256,13 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       commandId: CommandId.make("seed:proj-alpha"),
       projectId: projAlpha,
       title: "Alpha",
-      workspaceRoot: "/workspaces/alpha",
+      workspaceRoot: `${workspaces}/alpha`,
     });
     yield* projects.create({
       commandId: CommandId.make("seed:proj-beta"),
       projectId: projBeta,
       title: "Beta",
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
 
     const thread1 = ThreadId.make("thread-1");
@@ -379,7 +273,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       title: "Investigate bug",
       messages: ["Initial prompt", "Agent reply"],
       branch: "feat/old-branch",
-      worktreePath: "/workspaces/alpha/.worktrees/old",
+      worktreePath: `${workspaces}/alpha/.worktrees/old`,
     });
     yield* seedThread({
       threadId: thread2,
@@ -404,7 +298,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       threadId: thread1,
       projectId: projBeta,
       previousProjectId: projAlpha,
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
       sequence: expect.any(Number),
       link: expect.any(String),
     });
@@ -413,14 +307,14 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       projectId: projBeta,
       title: "Investigate bug",
       messages: ["Initial prompt", "Agent reply"],
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
     expect(yield* readThreadState(thread2)).toEqual({
       threadId: thread2,
       projectId: projAlpha,
       title: "Stays behind",
       messages: ["Hello"],
-      workspaceRoot: "/workspaces/alpha",
+      workspaceRoot: `${workspaces}/alpha`,
     });
     expect(yield* readTaskProjects()).toEqual([
       { task_id: "task-1", project_id: projBeta },
@@ -440,7 +334,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       projectId: projBeta,
       title: "Investigate bug",
       messages: ["Initial prompt", "Agent reply"],
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
 
     const missingThread = yield* callMove({ threadId: "thread-missing", projectId: projBeta });
@@ -521,7 +415,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
         projectId: projAlpha,
         title: "Preparing launch",
         messages: ["Set up a worktree"],
-        workspaceRoot: "/workspaces/alpha",
+        workspaceRoot: `${workspaces}/alpha`,
       });
     }
     // Retryable run-state rejections do not burn clientRequestId; retrying once finished moves the thread.
@@ -537,7 +431,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       projectId: projBeta,
       title: "Preparing launch",
       messages: ["Set up a worktree"],
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
 
     // Preparation that finishes after a move cannot bind the old project's worktree.
@@ -548,7 +442,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
         commandId: CommandId.make("launch:late:workspace"),
         threadId: thread1,
         branch: "t3code/late-setup",
-        worktreePath: "/workspaces/alpha/.worktrees/late-setup",
+        worktreePath: `${workspaces}/alpha/.worktrees/late-setup`,
         expectedProjectId: projAlpha,
       })
       .pipe(Effect.flip);
@@ -566,14 +460,14 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       projectId: projBeta,
       title: "Investigate bug",
       messages: ["Initial prompt", "Agent reply"],
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
     expect(yield* readThreadState(thread2)).toEqual({
       threadId: thread2,
       projectId: projAlpha,
       title: "Stays behind",
       messages: ["Hello"],
-      workspaceRoot: "/workspaces/alpha",
+      workspaceRoot: `${workspaces}/alpha`,
     });
   }).pipe(Effect.provide(makeHarnessLayer(taskAnnouncements)));
 });
@@ -581,6 +475,7 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
 it.effect("t3_thread_move restores the worktree a thread still has in its destination", () => {
   const taskAnnouncements = { count: 0 };
   return Effect.gen(function* () {
+    const workspaces = yield* makeWorkspaces;
     const projects = yield* ProjectService.ProjectService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const mcp = yield* McpServer.McpServer;
@@ -639,7 +534,7 @@ it.effect("t3_thread_move restores the worktree a thread still has in its destin
       commandId: CommandId.make("seed:proj-beta-restore"),
       projectId: projBeta,
       title: "Beta",
-      workspaceRoot: "/workspaces/beta",
+      workspaceRoot: `${workspaces}/beta`,
     });
     const roundTrip = ThreadId.make("thread-round-trip");
     const foreign = ThreadId.make("thread-foreign");
@@ -816,6 +711,7 @@ it.effect(
   () => {
     const taskAnnouncements = { count: 0 };
     return Effect.gen(function* () {
+      const workspaces = yield* makeWorkspaces;
       const projects = yield* ProjectService.ProjectService;
       const eventSink = yield* EventSink.EventSinkV2;
       const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -828,19 +724,19 @@ it.effect(
         commandId: CommandId.make("seed:proj-alpha-2"),
         projectId: projAlpha,
         title: "Alpha",
-        workspaceRoot: "/workspaces/alpha",
+        workspaceRoot: `${workspaces}/alpha`,
       });
       yield* projects.create({
         commandId: CommandId.make("seed:proj-beta-2"),
         projectId: projBeta,
         title: "Beta",
-        workspaceRoot: "/workspaces/beta",
+        workspaceRoot: `${workspaces}/beta`,
       });
       yield* projects.create({
         commandId: CommandId.make("seed:proj-gamma-2"),
         projectId: projGamma,
         title: "Gamma",
-        workspaceRoot: "/workspaces/gamma",
+        workspaceRoot: `${workspaces}/gamma`,
       });
 
       const threadId = ThreadId.make("thread-session");
@@ -873,9 +769,9 @@ it.effect(
               driver,
               providerInstanceId: modelSelection.instanceId,
               status: "ready",
-              cwd: "/workspaces/alpha",
+              cwd: `${workspaces}/alpha`,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,
@@ -985,9 +881,9 @@ it.effect(
               driver,
               providerInstanceId: modelSelection.instanceId,
               status: "running",
-              cwd: "/workspaces/alpha",
+              cwd: `${workspaces}/alpha`,
               model: modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,

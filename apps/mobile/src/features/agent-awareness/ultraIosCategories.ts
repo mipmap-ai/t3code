@@ -1,8 +1,8 @@
 import type { NotificationCategory } from "expo-notifications";
 import { msg } from "gt-react-native";
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
-export function ultraIosCategories(): NotificationCategory[] {
+export function ultraIosCategories(m: MessageResolver): NotificationCategory[] {
   // Foreground delivery lets Expo restore the response even when iOS has evicted the app.
   const options = { isAuthenticationRequired: true, opensAppToForeground: true };
   const open = { identifier: "ultra.open", buttonTitle: m(msg("Open thread")), options };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { mFallback } from "gt-i18n";
+import { mSource } from "gt-i18n";
 
 import {
   DEFAULT_SCHEDULE,
@@ -15,14 +15,18 @@ describe("scheduleDraftForTask", () => {
     expect(scheduleFromDraft(draft)).toEqual({ type: "interval", everyMs: 60_000 });
   });
 
-  it("round-trips dedupe settings and rejects invalid windows", () => {
+  it("sends dedupe settings only when edited and rejects invalid windows", () => {
     const dedupe = {
       replayKey: "{{headers.delivery-id}}",
       coalesceKey: "{{body.id}}",
       coalesceWindowSeconds: 3600,
     };
     const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, dedupe } });
-    expect(scheduleFromDraft(draft)).toMatchObject({ dedupe });
+    expect(scheduleFromDraft(draft)).toStrictEqual({
+      type: "webhook",
+      signature: null,
+      maxDeliveryAgeMinutes: null,
+    });
     expect(
       scheduleFromDraft({
         ...draft,
@@ -30,14 +34,15 @@ describe("scheduleDraftForTask", () => {
         coalesceKey: " \t ",
         coalesceWindowSeconds: "",
       }),
-    ).toMatchObject({ dedupe: {} });
+    ).toStrictEqual({ type: "webhook", signature: null, maxDeliveryAgeMinutes: null, dedupe: {} });
     expect(
       scheduleFromDraft({
         ...draft,
         replayKey: `  ${dedupe.replayKey}  `,
         coalesceKey: `\t${dedupe.coalesceKey}\n`,
+        coalesceWindowSeconds: "240",
       }),
-    ).toMatchObject({ dedupe });
+    ).toMatchObject({ dedupe: { ...dedupe, coalesceWindowSeconds: 240 } });
     expect(
       scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
     ).toMatchObject({ dedupe: {} });
@@ -55,7 +60,7 @@ describe("scheduleDraftForTask", () => {
     const saved = scheduleFromDraft(
       scheduleDraftForTask({ schedule: { type: "webhook", signature } }),
     );
-    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null, dedupe: {} });
+    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null });
     expect(saved?.type === "webhook" && saved.signature && "secret" in saved.signature).toBe(false);
   });
 
@@ -124,17 +129,17 @@ describe("taskSummary", () => {
       nextRunAt,
     };
 
-    expect(taskSummary(enabledTrigger, undefined, now, mFallback, "en-US", true)).toBe(
+    expect(taskSummary(enabledTrigger, undefined, now, mSource, "en-US", true)).toBe(
       "Every 6 hours",
     );
     expect(
-      taskSummary({ ...enabledTrigger, enabled: false }, undefined, now, mFallback, "en-US", true),
+      taskSummary({ ...enabledTrigger, enabled: false }, undefined, now, mSource, "en-US", true),
     ).toBe("Every 6 hours · Paused");
-    expect(taskSummary(enabledTrigger, undefined, now, mFallback, "en-US", false)).toContain(
+    expect(taskSummary(enabledTrigger, undefined, now, mSource, "en-US", false)).toContain(
       "Every 6 hours · Next run",
     );
     expect(
-      taskSummary({ ...enabledTrigger, botId: undefined }, undefined, now, mFallback, "en-US"),
+      taskSummary({ ...enabledTrigger, botId: undefined }, undefined, now, mSource, "en-US"),
     ).toContain("Every 6 hours · Next run");
   });
 });

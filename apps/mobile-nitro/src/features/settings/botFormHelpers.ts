@@ -31,7 +31,7 @@ import {
   type ServerProviderSkill,
   type UltraBot,
 } from "@t3tools/contracts";
-import { mFallback, msg, part, plural } from "gt-i18n";
+import { mSource, msg, part, plural } from "gt-i18n";
 
 import type { MessageResolver } from "../../i18n/messages.ts";
 
@@ -111,7 +111,7 @@ export function formatBotForecastSlot(
   nowMs: number,
   locale: string,
   timeZone?: string,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
   showSeconds = false,
 ): { readonly time: string; readonly day: string } {
   return formatBotTriggerForecastSlot(date, {
@@ -132,7 +132,7 @@ export function formatBotTriggerDetail(params: {
   readonly timeZone?: string | undefined;
   readonly resolve?: MessageResolver;
 }): string {
-  const resolve = params.resolve ?? mFallback;
+  const resolve = params.resolve ?? mSource;
   const active = params.botEnabled && params.trigger.enabled;
   if (params.forecast.error) return params.forecast.error;
   if (params.trigger.mode === "webhook") {
@@ -290,7 +290,7 @@ export function liveBotTriggerConflict(
 
 export function botTriggerConflictMessage(
   conflict: BotTriggerEditConflict,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   return conflict === "removed"
     ? resolve(
@@ -325,7 +325,7 @@ export function applyBotSaveResult<
   draft: T,
   savedBot: UltraBotWithFeatures,
   result: BotSaveExecutionResult,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
   savedTriggerMeta?: Readonly<Record<string, SavedBotTriggerMeta>>,
 ): T {
   const savedSet = new Set(result.savedTriggerIds);
@@ -376,7 +376,7 @@ export function applyBotSaveResult<
 
 export function formatBotPartialSaveError(
   result: BotSaveExecutionResult,
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   if (result.botError !== null) return result.botError;
   const count = result.failures.length;
@@ -448,7 +448,7 @@ export function botRecapText(
     readonly triggerCount: number;
     readonly hasPartialFailure: boolean;
   },
-  resolve: MessageResolver = mFallback,
+  resolve: MessageResolver = mSource,
 ): string {
   if (params.environmentUnavailable) return resolve(msg("Reconnect environment to save"));
   if (params.botBlocked) return resolve(msg("Choose a compatible host"));

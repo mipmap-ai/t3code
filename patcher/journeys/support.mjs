@@ -10,9 +10,9 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
-const { chromium } = NodeModule.createRequire(NodePath.join(repoRoot, "apps/desktop/package.json"))(
-  "playwright-core",
-);
+const desktopDir = NodePath.join(repoRoot, "apps/desktop");
+const desktopRequire = NodeModule.createRequire(NodePath.join(desktopDir, "package.json"));
+const { chromium } = desktopRequire("playwright-core");
 
 // The release launch check's fixture: one project and two threads, from an older build.
 export const FIXTURE_DB = NodePath.join(repoRoot, "scripts/fixtures/desktop-launch/statev2.sqlite");
@@ -304,7 +304,12 @@ export function freePort() {
  * `seed: true` copies the release launch fixture into the T3 home.
  */
 export async function launchApp({ seed = true, env = {} } = {}) {
-  const appPath = NodePath.resolve(requireEnv("T3_PATCHER_APP"));
+  const unpackaged = process.argv.includes("--unpackaged");
+  if (unpackaged && process.env.T3_PATCHER_APP) {
+    throw new Error("Cannot use --unpackaged with a release app");
+  }
+  const appPath = unpackaged ? undefined : NodePath.resolve(requireEnv("T3_PATCHER_APP"));
+  const executable = appPath ? appExecutable(appPath) : desktopRequire("electron");
   const evidence = evidenceDir();
   const parent = process.env.T3_PATCHER_TMP || process.env.TMPDIR || NodeOS.tmpdir();
   NodeFS.mkdirSync(parent, { recursive: true });
@@ -342,8 +347,9 @@ export async function launchApp({ seed = true, env = {} } = {}) {
   // over `--inspect=0`. `--background` installs Dock/window suppression in boot.cjs before ready,
   // and Playwright drives the renderer over Chromium's DevTools port.
   const child = NodeChildProcess.spawn(
-    appExecutable(appPath),
+    executable,
     [
+      ...(unpackaged ? [desktopDir] : []),
       "--background",
       "--use-mock-keychain",
       "--remote-debugging-port=0",
@@ -407,12 +413,14 @@ export async function launchApp({ seed = true, env = {} } = {}) {
         }
         child.unref?.();
         // Launching registers the build under the installed app's bundle id and URL schemes.
-        try {
-          NodeChildProcess.execFileSync(LSREGISTER, ["-u", appPath], {
-            stdio: "ignore",
-            timeout: 5_000,
-          });
-        } catch {}
+        if (appPath) {
+          try {
+            NodeChildProcess.execFileSync(LSREGISTER, ["-u", appPath], {
+              stdio: "ignore",
+              timeout: 5_000,
+            });
+          } catch {}
+        }
       } finally {
         cleanup();
       }

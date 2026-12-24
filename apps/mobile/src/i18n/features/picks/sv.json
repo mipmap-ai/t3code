@@ -42,6 +42,16 @@
   "5ca962126723f752": ["Se alternativ ", ["n"], " innan du väljer"],
   "5cc80ad86ba43036": "Sparas automatiskt",
   "5df4ae7aee07f400": "Nästa fråga",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte be om val ", ["count"], " gång"],
+        "other": ["Försökte be om val ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Alternativ ", ["n"], " ✓"],
   "72f0ca1328e02637": "Kan inte avgöra",
   "7a63bc795493d376": "Detaljlupp · dra på bilden för att panorera",
@@ -75,6 +85,16 @@
   "cf3dd1e409c31bf2": [["n"], " t sedan"],
   "d0d083c92b415558": "Kunde inte öppna valomgången",
   "d8c91b9d8fccf2d7": "Ta bort picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Bad om val ", ["count"], " gång"],
+        "other": ["Bad om val ", ["count"], " gånger"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " besvarade"],
   "ea8298d746f96555": "Växla detaljlupp",
   "f9ecd0c81d50a0a1": "Växla blinkjämförelse",

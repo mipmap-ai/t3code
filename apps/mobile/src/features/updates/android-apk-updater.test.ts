@@ -1,3 +1,4 @@
+import { mSource } from "gt-react-native";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -72,10 +73,10 @@ describe("android-apk-updater parsing and version comparison", () => {
   });
 
   it("formats download progress cleanly", () => {
-    expect(formatDownloadProgress(null)).toBe("Downloading…");
-    expect(formatDownloadProgress(0)).toBe("Downloading… 0%");
-    expect(formatDownloadProgress(0.424)).toBe("Downloading… 42%");
-    expect(formatDownloadProgress(1)).toBe("Downloading… 100%");
+    expect(formatDownloadProgress(null, mSource)).toBe("Downloading…");
+    expect(formatDownloadProgress(0, mSource)).toBe("Downloading… 0%");
+    expect(formatDownloadProgress(0.424, mSource)).toBe("Downloading… 42%");
+    expect(formatDownloadProgress(1, mSource)).toBe("Downloading… 100%");
   });
 });
 

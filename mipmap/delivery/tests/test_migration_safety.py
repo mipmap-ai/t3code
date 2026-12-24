@@ -94,16 +94,21 @@ class ManifestTests(unittest.TestCase):
         (self.root / ms.MIGRATIONS_INDEX.parent / "Migrations").mkdir(parents=True)
 
     def write(self, migrations: dict[int, str]):
-        imports, entries = [], []
+        entries = []
         for number, source in migrations.items():
             name = f"M{number}"
             (self.root / ms.MIGRATIONS_INDEX.parent / f"Migrations/{number:03d}_{name}.ts").write_text(
                 source
             )
-            imports.append(f'import Migration{number:04d} from "./Migrations/{number:03d}_{name}.ts";')
-            entries.append(f'  [{number}, "{name}", Migration{number:04d}],')
+            load = f'() => import("./Migrations/{number:03d}_{name}.ts")'
+            # The formatter wraps entries over 100 columns, so the index holds both shapes.
+            entries.append(
+                f'  [{number}, "{name}", {load}],'
+                if number % 2
+                else f'  [\n    {number},\n    "{name}",\n    {load},\n  ],'
+            )
         (self.root / ms.MIGRATIONS_INDEX).write_text(
-            "\n".join(imports) + "\n\nconst migrationEntries = [\n" + "\n".join(entries) + "\n] as const;\n"
+            "const migrationEntries = [\n" + "\n".join(entries) + "\n] as const;\n"
         )
 
     def test_additive_head_after_breaking_history(self):
@@ -137,6 +142,12 @@ class ManifestTests(unittest.TestCase):
         metadata = ms.release_metadata(self.root)
         self.assertEqual(metadata["migrationSafety"], "breaking")
         self.assertIn("migrationSafetyError", metadata)
+
+    def test_unreadable_entries_fail_closed(self):
+        self.write({1: migration("CREATE TABLE a (id TEXT)")})
+        index = self.root / ms.MIGRATIONS_INDEX
+        index.write_text(index.read_text().replace("] as const", '  [2, "M2", Migration0002],\n] as const'))
+        self.assertEqual(ms.release_metadata(self.root)["migrationSafety"], "breaking")
 
     def test_missing_index_fails_closed(self):
         self.assertEqual(ms.release_metadata(self.root)["migrationSafety"], "breaking")

@@ -41,13 +41,14 @@ describe("direct Ultra notifications", () => {
   } as const;
   const paired = { ...target, httpAuthorization: directAuth };
   function harness(send: typeof fetch) {
-    const renew = vi.fn<RemoteEnvironmentAuthorization["Service"]["authorizeDirectDpopHttp"]>(
-      (connection, rejected) =>
-        Effect.succeed({
-          ...directAuth,
-          directConnection: connection,
-          accessToken: rejected ? "renewed" : "current",
-        }),
+    const renew = vi.fn<
+      RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDirectDpopHttp"]
+    >((connection, rejected) =>
+      Effect.succeed({
+        ...directAuth,
+        directConnection: connection,
+        accessToken: rejected ? "renewed" : "current",
+      }),
     );
     const proof = vi.fn<ManagedRelay.ManagedRelayDpopSigner["Service"]["createProof"]>((input) =>
       Effect.succeed("proof-" + input.accessToken),
@@ -61,15 +62,9 @@ describe("direct Ultra notifications", () => {
           thumbprint: Effect.succeed("thumbprint"),
           createProof: proof,
         }),
-        Effect.provideService(RemoteEnvironmentAuthorization, {
-          authorizeBearer: () => Effect.die("unexpected"),
-          authorizeDpop: () => Effect.die("unexpected"),
-          authorizeDirectDpop: () => Effect.die("unexpected"),
-          authorizeDpopHttp: () => Effect.die("unexpected relay"),
+        Effect.provideService(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization, {
           authorizeDirectDpopHttp: renew,
-          rememberCheckedDescriptor: () => Effect.void,
-          renewDpopBeforeExpiry: () => Effect.die("unexpected"),
-        }),
+        } as unknown as RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]),
         Effect.orElseSucceed(() => false),
         Effect.runPromise,
       );

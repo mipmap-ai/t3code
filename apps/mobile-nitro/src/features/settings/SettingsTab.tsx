@@ -50,6 +50,7 @@ import { BotChangeScreen } from "./bots/BotChangeScreen.tsx";
 import { BotNewReviewScreen } from "./bots/BotNewReviewScreen.tsx";
 import { BotNewScreen, BotNewTriggerScreen } from "./bots/BotNewScreen.tsx";
 import { ScheduledTaskScreen, ScheduledTasksScreen } from "./ScheduledTasksScreen.tsx";
+import { HomeWidgetsScreen } from "./HomeWidgetsScreen.tsx";
 import { SERVER_SETTINGS_TITLES, ServerSettingsScreen } from "./ServerSettingsScreen.tsx";
 import { SettingsScreen } from "./SettingsScreen.tsx";
 import { IssueTrackerScreen, SourceControlProviderScreen } from "./SourceControlScreens.tsx";
@@ -104,6 +105,7 @@ const StandardBotNewTriggerScreen = standardSettings(BotNewTriggerScreen);
 const StandardBotNewReviewScreen = standardSettings(BotNewReviewScreen);
 const StandardBotChangeScreen = standardSettings(BotChangeScreen);
 const StandardScheduledTasksScreen = standardSettings(ScheduledTasksScreen);
+const StandardHomeWidgetsScreen = standardSettings(HomeWidgetsScreen);
 const StandardScheduledTaskScreen = standardSettings(ScheduledTaskScreen);
 const StandardScheduledTaskTriggerScreen = standardSettings(ScheduledTaskTriggerScreen);
 const StandardProjectsScreen = standardSettings(ProjectsScreen);
@@ -324,6 +326,12 @@ export function SettingsTab() {
         component={StandardScheduledTasksScreen}
         getId={() => "ScheduledTasks"}
         options={{ title: m(msg("Scheduled tasks")) }}
+      />
+      <SettingsStack.Screen
+        name="HomeWidgets"
+        component={StandardHomeWidgetsScreen}
+        getId={() => "HomeWidgets"}
+        options={{ title: m(msg("Home Screen widgets")) }}
       />
       <SettingsStack.Screen
         name="ScheduledTask"

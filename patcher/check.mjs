@@ -13,6 +13,9 @@ import {
 } from "../scripts/check-changed-command.ts";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
+const movedTests = JSON.parse(
+  NodeFS.readFileSync(NodePath.join(repoRoot, "mipmap/moved-tests.json"), "utf8"),
+);
 const cacheDir = NodePath.join(repoRoot, "node_modules/.cache");
 const checkChangedReceiptPath = NodePath.join(cacheDir, "patcher-check-changed.json");
 const i18nReceiptPath = NodePath.join(cacheDir, "patcher-i18n.json");
@@ -65,9 +68,10 @@ if (import.meta.main) {
   if (subcommand === "vitest") {
     const requested = [
       ...new Set(
-        rest.map((file) =>
-          normalizeRepoRelativePath(repoRoot, NodePath.resolve(process.cwd(), file)),
-        ),
+        rest.flatMap((file) => {
+          const target = normalizeRepoRelativePath(repoRoot, NodePath.resolve(process.cwd(), file));
+          return movedTests[target] ?? [target];
+        }),
       ),
     ];
     if (requested.length === 0) {

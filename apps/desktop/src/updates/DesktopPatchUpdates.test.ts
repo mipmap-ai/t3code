@@ -170,21 +170,11 @@ const setup = Effect.fn("setup")(function* (options: {
     ),
     Layer.provide(
       Layer.succeed(ElectronWindow.ElectronWindow, {
-        create: () => Effect.die("unexpected window creation"),
-        main: Effect.die("unexpected main window read"),
-        currentMainOrFirst: Effect.die("unexpected current window read"),
-        focusedMainOrFirst: Effect.die("unexpected focused window read"),
-        setMain: () => Effect.void,
-        clearMain: () => Effect.void,
-        prepareReveal: () => Effect.succeed(false),
-        reveal: () => Effect.void,
-        sendAll: (_channel, state) =>
+        sendAll: (_channel: string, state: unknown) =>
           Effect.sync(() => {
             sent.push(state as DesktopPatchUpdateState);
           }),
-        destroyAll: Effect.void,
-        syncAllAppearance: () => Effect.void,
-      }),
+      } as unknown as ElectronWindow.ElectronWindow["Service"]),
     ),
     Layer.provide(
       DesktopEnvironment.layer({

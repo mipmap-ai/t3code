@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { isReservedThemeId } from "@t3tools/shared/themeFile";
 import {
   getThemeDefinition,
   invalidateCustomThemes,
-  isReservedThemeId,
   SUPERNOVA_THEME,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
 } from "../themePalette";

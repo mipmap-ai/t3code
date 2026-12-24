@@ -37,6 +37,16 @@
   ],
   "0b40d4733b3be25a": "Offline · last-known values",
   "0b52a95ae252c8d3": ["Edited · not saved (", ["count"], ")"],
+  "0b999d74e0365c79": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Used model routing ", ["count"], " time"],
+        "other": ["Used model routing ", ["count"], " times"]
+      }
+    ]
+  ],
   "0bd38e43e166ff96": ["You do not have permission to edit Bots on ", ["label"], "."],
   "0be4aeb06526c830": "Saving trigger changes",
   "0c2c198e2b4e1b2e": ["Configure ", ["name"]],
@@ -169,6 +179,16 @@
   "27f32f1c36a59e73": "Edit Bot",
   "280772b90a47182f": "Tool description",
   "288f459b50792626": "Paused",
+  "28c28eca78969a8b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to watch ", ["count"], " outcome"],
+        "other": ["Tried to watch ", ["count"], " outcomes"]
+      }
+    ]
+  ],
   "292ebeeb987c6e26": "Check the values and links for each environment. Nothing is sent until you save.",
   "2a30fc2634766ea1": "Conversation",
   "2a4493703494d253": "Choose a name for the selection",
@@ -602,6 +622,16 @@
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "Waiting for you",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
+  "a1e0933881a96590": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to use model routing ", ["count"], " time"],
+        "other": ["Tried to use model routing ", ["count"], " times"]
+      }
+    ]
+  ],
   "a2a1953ecb1e3207": "Give the Bot a name to save.",
   "a34486f976860812": "Loading run activity…",
   "a3c54649b6a3beaf": ["on ", ["hosts"]],
@@ -846,6 +876,16 @@
   "d79dd9e5434d0b35": "Bot not reachable right now",
   "d7b9408b1362c085": "Dispatched",
   "d827f555f279dd78": "Keep for Retry",
+  "d8784a3ad5f4d551": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Watching ", ["count"], " outcome"],
+        "other": ["Watching ", ["count"], " outcomes"]
+      }
+    ]
+  ],
   "d88e1b361475893a": ["Running on ", ["hosts"]],
   "d9765f39db3f2b44": "This Bot keeps one conversation, so calls from several agents share it and run one after another.",
   "da4d539626933aee": "Choose a model…",

@@ -1,4 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import {
   BOT_AVATAR_CLIPS,
@@ -390,7 +390,7 @@ export async function runAvatarUndo(
 }
 
 // Renderer stderr can contain private paths and provider configuration.
-export function avatarFailure(error: unknown, resolve: M = mFallback) {
+export function avatarFailure(error: unknown, resolve: M = mSource) {
   if (isHostOutdated(error)) {
     const host = error.host;
     return {

@@ -13,11 +13,10 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { Atom, AsyncResult } from "effect/reactivity";
-import { msg } from "gt-react-native";
+import { getMessages, msg, useMessages } from "gt-react-native";
 
 import * as Dialog from "../components/ui/Dialog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { m } from "../i18n/messages";
 import { useAssetUrlState } from "./assets";
 import { appAtomRegistry } from "./atom-registry";
 import { useEnvironments } from "./environments";
@@ -127,7 +126,7 @@ export function usePickBatchActions(
     });
     if (result._tag === "Success") return null;
     const failure = squashAtomCommandFailure(result);
-    return formatPickCommandError(failure, m(msg("Could not save pick.")));
+    return formatPickCommandError(failure, (await getMessages())(msg("Could not save pick.")));
   };
 
   const completeBatch = async (): Promise<string | null> => {
@@ -137,7 +136,7 @@ export function usePickBatchActions(
     });
     if (result._tag === "Success") return null;
     const failure = squashAtomCommandFailure(result);
-    return formatPickCommandError(failure, m(msg("Could not send picks.")));
+    return formatPickCommandError(failure, (await getMessages())(msg("Could not send picks.")));
   };
 
   return { saveAnswer, completeBatch };
@@ -148,6 +147,7 @@ export function usePickBatchActions(
  * continues without the picks, or asks what next when it marked them required.
  */
 export function useDeletePickBatch(): (batch: OpenPickBatch) => void {
+  const m = useMessages();
   const runDelete = useAtomCommand(picksEnvironment.delete, { label: "delete picks" });
   return (batch) =>
     Dialog.confirm({

@@ -21,7 +21,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { nextScheduledRunAt, parseTimeOfDay } from "@t3tools/shared/scheduledTaskSchedule";
-import { mFallback, msg, part, plural, type M } from "gt-i18n";
+import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { nextLocalHour, scheduleTimeZoneLabel } from "./scheduledTaskTimeZone.ts";
 import {
@@ -242,7 +242,7 @@ function eventDelaySecondsFromDraft(
   return totalSeconds;
 }
 
-export function formatBotEventDelay(delaySeconds: number, resolve: M = mFallback): string {
+export function formatBotEventDelay(delaySeconds: number, resolve: M = mSource): string {
   if (delaySeconds > 0 && delaySeconds % 3600 === 0) {
     return formatBotIntervalAmount(delaySeconds / 3600, "hours", resolve);
   }
@@ -485,7 +485,7 @@ export function validateBotTriggerDraft(
     readonly resolve?: M | undefined;
   },
 ): string | null {
-  const resolve = options?.resolve ?? mFallback;
+  const resolve = options?.resolve ?? mSource;
   if (draft.mode === "interval") {
     if (effectiveIntervalMsFromDraft(draft) === null) {
       return resolve(msg("Choose a whole interval between 1 minute and 3,650 days."));
@@ -808,7 +808,7 @@ function shortWeekday(day: number, locale: string): string {
 function formatBotIntervalAmount(
   amount: number,
   unit: BotIntervalUnit,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   if (unit === "minutes") {
     return resolve(
@@ -825,7 +825,7 @@ function formatBotIntervalAmount(
   );
 }
 
-function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): string {
+function formatBotIntervalMs(everyMs: number, resolve: M = mSource): string {
   if (everyMs > 0 && everyMs % 86_400_000 === 0) {
     return formatBotIntervalAmount(everyMs / 86_400_000, "days", resolve);
   }
@@ -841,7 +841,7 @@ function formatBotIntervalMs(everyMs: number, resolve: M = mFallback): string {
   );
 }
 
-export function formatBotIntervalSummary(everyMs: number, resolve: M = mFallback): string {
+export function formatBotIntervalSummary(everyMs: number, resolve: M = mSource): string {
   const every = formatBotIntervalMs(Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS), resolve);
   return resolve(msg`Every ${{ every }}`);
 }
@@ -867,7 +867,7 @@ export function computeBotTriggerForecast(
     readonly resolve?: M | undefined;
   },
 ): BotTriggerForecast {
-  const resolve = options.resolve ?? mFallback;
+  const resolve = options.resolve ?? mSource;
   const locale = options.locale ?? "en-US";
   const timestampFormat = options.timestampFormat ?? "locale";
   const count = options.count ?? 3;
@@ -1046,7 +1046,7 @@ export function formatBotTriggerForecastSlot(
     readonly resolve?: M | undefined;
   },
 ): { readonly time: string; readonly day: string } {
-  const resolve = options.resolve ?? mFallback;
+  const resolve = options.resolve ?? mSource;
   const locale = options.locale ?? "en-US";
   const timestampFormat = options.timestampFormat ?? "locale";
   const timeZone = options.timeZone;
@@ -1126,7 +1126,7 @@ export function computeBotTriggerActivePreview(
     readonly resolve?: M | undefined;
   },
 ): BotTriggerActivePreview {
-  const resolve = options.resolve ?? mFallback;
+  const resolve = options.resolve ?? mSource;
   const forecast = computeBotTriggerForecast(draft, {
     nowMs: options.nowMs,
     timeZone: options.timeZone,

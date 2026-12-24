@@ -1,6 +1,6 @@
 # Maintaining the Mipmap fork
 
-This repository tracks `pingdotgg/t3code`. Its `main` branch is the maintained Mipmap version, including upstream history and our customizations. Use short-lived feature branches and PRs into this fork's `main`; no extra permanent customization branch is needed.
+This repository tracks `pingdotgg/t3code`. Use short-lived branches and pull requests into `ultra` for Ultra releases. The separate `main` branch tracks upstream development.
 
 ## Rules for agents
 
@@ -11,11 +11,19 @@ This repository tracks `pingdotgg/t3code`. Its `main` branch is the maintained M
 - Follow existing boundaries for server services, contracts, and clients. Access skills on the destination environment's server through authorized service methods; do not assume the browser or desktop is on the same machine as the files.
 - Keep reusable skill parsing/storage independent of provider-specific discovery paths and UI. Use small provider adapters where needed. Review support for web, desktop, mobile, remote environments, and each relevant provider.
 - Test meaningful feature behavior and affected integration points. Include applicable checks and remaining limitations in the PR. Do not claim that a clean Git merge establishes behavioral compatibility.
-- Preserve upstream history with merge commits. Never rebase or force-push shared `main`, automatically choose `ours`/`theirs`, or discard upstream fixes to make a conflict disappear.
+- Preserve upstream history with merge commits. Never rebase or force-push shared `main` or `ultra`, automatically choose `ours`/`theirs`, or discard upstream fixes to make a conflict disappear.
 - Resolve conflicts deliberately, preserving upstream fixes and the fork's intended behavior, then run affected checks. Keep unresolved updates as drafts.
 - Keep upstream-facing improvements separable when practical. Publishing contributions to upstream still requires the maintainer's authorization.
 
-## Updating upstream
+## Updating Ultra to a stable release
+
+1. Run `./ultra updates` to compare the published `origin/ultra` base with stable T3 tags. Check for an existing update PR first. The hourly checker can run from an older checkout.
+2. From a clean branch off the latest `origin/ultra`, run `./ultra updates --prepare BRANCH` with the checked-out branch name. Add `--version X.Y.Z` to pick a specific release. Git keeps both parents and the command stages the release in `mipmap/upstream.json`. Leave the original import in `mipmap/features.json` untouched.
+3. If Git stops, use `./ultra updates --review` to divide conflicts and automatic merges by area and Ultra feature. For example, `./ultra updates --review apps/mobile` lists individual files and comparison commands. Resolve and stage each file, then repeat the prepare command. It resumes the same release. Review automatic merges even when no conflicts occurred. Neither command pushes.
+4. Install the frozen dependencies. On a Mac with access to the [Android release repository](../../mipmap/play/README.md), run `./ultra updates --verify` on the committed candidate. It checks both stores' dependency pins, release helpers, mobile tests, iOS and Android JS bundles, the desktop bundle and six Electron flows in temporary profiles. It prints the log and screenshot directory. Run `vp run check:changed origin/ultra` and verify the affected flows on devices.
+5. Push the branch and use a PR into `ultra`. Require Ultra Verification on the current head and use a merge commit to preserve the release ancestry. Check the merged tree against the candidate, then verify [Apple](../../mipmap/testflight/README.md) and [Android](../../mipmap/play/README.md) on the merged revision. Hosted builds own packaged checks, signing and distribution.
+
+## Updating the development branch
 
 `.github/workflows/mipmap-upstream-sync.yml` runs on pushes to this fork's `main`, including feature PR merges, and on manual dispatch. There is no schedule and no trigger for upstream-only changes. If nobody changes the fork, it stays at its current upstream version until a manual run.
 
@@ -30,3 +38,18 @@ No extra token is required for automatic PR creation. To also trigger CI automat
 GitHub does not trigger push or PR CI for PRs created with `GITHUB_TOKEN`. A maintainer can close and reopen the draft PR to trigger PR CI, or explicitly run appropriate checks. Upstream workflows use custom Blacksmith runners and deployment credentials that this fork may not have; an absent, queued, or skipped check is not a pass. Configure fork-compatible runners and required checks before making updates eligible for automatic merging.
 
 Run manually with `gh workflow run mipmap-upstream-sync.yml --repo mipmap-ai/t3code --ref main`.
+
+## Upgrading an Ultra database to 0.1.17
+
+Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. The script therefore upgrades a copy, checks it, and then replaces the database with it in one rename. Run it on macOS or Linux, with the server stopped, before starting the new build:
+
+1. Stop the T3 server and close every Ultra app that uses the T3 home. The script stops nothing itself and refuses while either has the database open.
+2. In the new build's checkout, run `node apps/server/scripts/migrate-ultra-db.ts --base-dir <T3 home>`. This upgrades a copy, checks every original row and changes nothing.
+3. Run it again with `--apply`. It keeps a verified backup under `<T3 home>/ultra-upgrades` and puts the upgraded copy in place. If it fails or the computer stops, the database is still the old one or already the new one; run the same command again.
+4. Start the new build. Delete the backup once you no longer need to go back.
+
+The disk needs room for about three more copies of the database while this runs.
+
+Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `145-to-175-*` folder without `upgrade.json`, the database was not replaced from it.
+
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.

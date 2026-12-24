@@ -19,9 +19,9 @@ import type {
   EnvironmentMachineKind,
   ScheduledTask,
 } from "@t3tools/contracts";
-import { msg, type Msg } from "gt-react";
+import { mSource, msg, type Msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 
 /** The Bots page: the Fleet, the Manage list, one logical Bot's Overview, or its Configure page. */
 export type BotsView =
@@ -204,7 +204,7 @@ const RUN_OUTCOME_LABELS: Record<BotFleetRunOutcome, string | Msg> = {
   never_started: msg({ context: "Bot run outcome" })`Never started`,
 };
 
-export function runOutcomeLabel(outcome: string, resolve: MessageResolver = m): string {
+export function runOutcomeLabel(outcome: string, resolve: MessageResolver = mSource): string {
   const label = RUN_OUTCOME_LABELS[outcome as BotFleetRunOutcome];
   return label === undefined ? outcome : resolve(label);
 }
@@ -234,7 +234,7 @@ function gapReason(gap: string | null, host: string, resolve: MessageResolver): 
 export function issueSummary(
   issue: BotHealthIssue,
   host: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (issue.cause) {
     case "policy_blocked":

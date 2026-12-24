@@ -1,5 +1,3 @@
-import * as Electron from "electron";
-
 export interface BackgroundElectronTarget {
   readonly app: {
     readonly dock?: { readonly hide: () => void } | undefined;
@@ -142,6 +140,7 @@ export function installPatcherBackgroundMode(): void {
   if (process.env.ELECTRON_RUN_AS_NODE === "1" || !process.argv.includes("--background")) {
     return;
   }
+  const Electron: typeof import("electron") = require("electron");
   const target: BackgroundElectronTarget = {
     app: Electron.app,
     BrowserWindow: Electron.BrowserWindow,

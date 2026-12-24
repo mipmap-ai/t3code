@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 from mipmap.delivery.env import build_isolated_environment
 from mipmap.delivery.errors import CommandExecutionError
@@ -12,6 +12,7 @@ from mipmap.delivery.features_adapter import CommandSpec, load_feature_catalog
 from mipmap.delivery.identity import validate_source_tree
 from mipmap.delivery.pipeline import _run_shell_command, default_repo_check_commands
 from mipmap.testflight.desktop.host import install_chromium, report_failed_command, verify_base
+from mipmap.testflight.mobile.prepare import check_clerk_pin
 
 
 def verification_checks(version: str) -> tuple[CommandSpec, ...]:
@@ -54,6 +55,7 @@ def check(work: Path) -> None:
     head = validate_source_tree(repo).head_commit
     parents = expected_parents(os.environ, head)
     version = verify_base(repo, head, parents=parents)
+    check_clerk_pin(repo)
     print(f"Verifying {head} against v{version} with parents {parents}", flush=True)
     shadow = work / "checks"
     isolated = build_isolated_environment(

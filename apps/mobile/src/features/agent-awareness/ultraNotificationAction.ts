@@ -11,10 +11,10 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Notifications from "expo-notifications";
-import { msg } from "gt-react-native";
+import { getMessages, msg } from "gt-react-native";
+import type { MessageResolver } from "../../i18n/messages";
 import * as Dialog from "../../components/ui/Dialog";
 import { environmentCatalog } from "../../connection/catalog";
-import { m } from "../../i18n/messages";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { savedPushPreferencesAtom } from "../../state/preferences";
 import {
@@ -111,8 +111,12 @@ function readinessAtom(action: UltraNotificationAction) {
   });
 }
 
+function alertMessage(message: Parameters<MessageResolver>[0]) {
+  void getMessages().then((m) => Dialog.alert(m(message)));
+}
+
 function replyWarning() {
-  Dialog.alert(m(msg("Could not confirm your reply. Check the thread before trying again.")));
+  alertMessage(msg("Could not confirm your reply. Check the thread before trying again."));
 }
 
 // A cold start can restore a cached question before the paired environment reconnects.
@@ -142,7 +146,7 @@ export function handleUltraNotificationAction(
     if (result === "waiting") return;
     stop();
     if (result === "stale") {
-      Dialog.alert(m(msg("This request is no longer pending.")));
+      alertMessage(msg("This request is no longer pending."));
       return;
     }
     if (result === "blocked") {
@@ -183,7 +187,7 @@ export function handleOutcomeRecheck(input: OutcomeRecheck, signal: AbortSignal)
   });
   const warn = () => {
     if (!signal.aborted)
-      Dialog.alert(m(msg("Could not start the check. Open the thread to review it.")));
+      alertMessage(msg("Could not start the check. Open the thread to review it."));
   };
   let finished = false;
   const stop = () => {
@@ -226,7 +230,7 @@ export function handleBotPushAction(input: BotPushActionIntent, signal: AbortSig
   });
   const warn = () => {
     if (!signal.aborted)
-      Dialog.alert(m(msg("Could not run that bot action. Open the thread to review it.")));
+      alertMessage(msg("Could not run that bot action. Open the thread to review it."));
   };
   let finished = false;
   const stop = () => {

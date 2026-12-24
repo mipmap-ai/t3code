@@ -1507,6 +1507,7 @@ it("retains unanswered draft rationales across reopening a batch, increments ret
           />
         </I18nProvider>
       </div>,
+      { locale: false },
     );
     await expect
       .element(firstMount.getByTestId("picker-media-error"))
@@ -1548,6 +1549,7 @@ it("retains unanswered draft rationales across reopening a batch, increments ret
           />
         </I18nProvider>
       </div>,
+      { locale: false },
     );
     await stageReady(reopened);
     await expect

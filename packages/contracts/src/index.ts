@@ -75,6 +75,7 @@ export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./botFleet.ts";
 export * from "./botThreadTitle.ts";
+export * from "./homeWidget.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./worktreeMcp.ts";

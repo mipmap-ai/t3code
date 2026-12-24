@@ -6,9 +6,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .constants import COMMIT_SHA_RE, DEFAULT_FEATURES_REL_PATH, PATCH_ID_RE
+from .constants import (
+    COMMIT_SHA_RE,
+    DEFAULT_FEATURES_REL_PATH,
+    PATCH_ID_RE,
+)
 from .errors import ManifestError
 from .paths import assert_safe_relative_path, resolve_contained_path
+from .upstream_base import UPSTREAM_RECORD_PATH, read_upstream_base
 
 
 @dataclass(frozen=True)
@@ -56,7 +61,9 @@ class FeatureCatalog:
     source_path: Path
     digest_sha256: str
     features: tuple[FeatureSpec, ...]
-    upstream_base_version: str = "0.1.16"
+    upstream_base_version: str
+    """The recorded upstream commit, or none in a tree that records no upstream pair."""
+    upstream_base_commit: str | None
 
     def to_patcher_payload(self) -> list[dict[str, object]]:
         return [feature.to_patcher_payload() for feature in self.features]
@@ -242,14 +249,12 @@ def load_feature_catalog(
                 features[idx] = replace(spec, journeys=(*spec.journeys, controls))
                 break
 
-    upstream_base_version = features[0].base.version
-    bases = parsed.get("bases")
-    if isinstance(bases, dict):
-        upstream = bases.get("upstream")
-        if isinstance(upstream, dict):
-            raw_upstream_ver = upstream.get("version")
-            if isinstance(raw_upstream_ver, str) and raw_upstream_ver.strip():
-                upstream_base_version = raw_upstream_ver.strip()
+    has_bases = isinstance(parsed.get("bases"), dict) and "upstream" in parsed["bases"]
+    upstream_base = (
+        read_upstream_base(repo_root, str(rel_path))
+        if has_bases or (repo_root / UPSTREAM_RECORD_PATH).exists()
+        else None
+    )
 
     if expected_feature_count is not None and len(features) != expected_feature_count:
         raise ManifestError(
@@ -271,5 +276,6 @@ def load_feature_catalog(
         source_path=resolved_path,
         digest_sha256=digest_sha256,
         features=tuple(features),
-        upstream_base_version=upstream_base_version,
+        upstream_base_version=upstream_base.version if upstream_base else features[0].base.version,
+        upstream_base_commit=upstream_base.commit if upstream_base else None,
     )

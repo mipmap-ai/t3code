@@ -42,6 +42,16 @@
   "5ca962126723f752": ["Ver opção ", ["n"], " antes de escolher"],
   "5cc80ad86ba43036": "Salvo automaticamente",
   "5df4ae7aee07f400": "Próxima pergunta",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou pedir escolhas ", ["count"], " vez"],
+        "other": ["Tentou pedir escolhas ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Opção ", ["n"], " ✓"],
   "72f0ca1328e02637": "Não sei dizer",
   "7a63bc795493d376": "Lupa de detalhe · arraste sobre a imagem para mover",
@@ -75,6 +85,16 @@
   "cf3dd1e409c31bf2": ["há ", ["n"], " h"],
   "d0d083c92b415558": "Não foi possível abrir o lote de escolhas",
   "d8c91b9d8fccf2d7": "Excluir picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pediu escolhas ", ["count"], " vez"],
+        "other": ["Pediu escolhas ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " respondidas"],
   "ea8298d746f96555": "Alternar lupa de detalhe",
   "f9ecd0c81d50a0a1": "Alternar comparação alternada",

@@ -18,14 +18,9 @@ const APP_BUNDLE_ID = isDevelopment
   ? `ai.mipmap.desktop.dev.${devBundleIdSuffix || "local"}`
   : "ai.mipmap.desktop";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["mipmap-desktop-dev"] : ["mipmap-desktop"];
-const LAUNCHER_VERSION = 20;
-const developmentMacIconPngPath = NodePath.join(
-  repoRoot,
-  "assets",
-  "dev",
-  "blueprint-macos-1024.png",
-);
-const productionMacIconPngPath = NodePath.join(repoRoot, "assets", "prod", "black-macos-1024.png");
+const LAUNCHER_VERSION = 22;
+// The icon packaged builds use (`BRAND_ASSET_PATHS.productionMacIconPng`).
+const macIconPngPath = NodePath.join(repoRoot, "assets", "mipmap", "mipmap-macos-1024.png");
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
 
@@ -200,19 +195,10 @@ function registerMacLauncherBundle(appBundlePath) {
   }
 }
 
-// Bundle-internal paths are macOS paths whatever host builds them.
-function resolveMacLauncherIconPaths(runtimeDir, development = isDevelopment) {
-  return {
-    sourceIconPath: development ? developmentMacIconPngPath : productionMacIconPngPath,
-    generatedIconPath: NodePath.posix.join(
-      runtimeDir,
-      development ? "icon-dev.icns" : "icon-prod.icns",
-    ),
-  };
-}
-
 function ensureMacIconIcns(runtimeDir) {
-  const { sourceIconPath, generatedIconPath } = resolveMacLauncherIconPaths(runtimeDir);
+  const sourceIconPath = macIconPngPath;
+  // Named after its source, so an icon cached from another picture is never reused.
+  const generatedIconPath = NodePath.join(runtimeDir, "mipmap-macos-1024.icns");
   NodeFS.mkdirSync(runtimeDir, { recursive: true });
 
   if (!NodeFS.existsSync(sourceIconPath)) {
@@ -331,6 +317,7 @@ function readJson(path) {
   }
 }
 
+// Bundle-internal paths are macOS paths whatever host builds them.
 function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY_NAME) {
   const executableDir = NodePath.posix.join(appBundlePath, "Contents", "MacOS");
   const launcherExecutableName = `${displayName} Launcher`;

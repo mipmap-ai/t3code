@@ -533,6 +533,7 @@ function triggerDraftFromStep(step: UpsertTriggerStep): BotTriggerDraft {
     projectId: ProjectId.make("recovered"),
     threadId: null,
     workspaceStrategy: { type: "root" },
+    sendMode: "queue",
     modelSelection: { instanceId: ProviderInstanceId.make("recovered"), model: "recovered" },
     runtimeMode: "approval-required",
     interactionMode: "default",

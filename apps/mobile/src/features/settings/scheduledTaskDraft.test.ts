@@ -45,8 +45,28 @@ describe("scheduleDraftForTask", () => {
     const saved = scheduleFromDraft(
       scheduleDraftForTask({ schedule: { type: "webhook", signature } }),
     );
-    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null, dedupe: {} });
+    expect(saved).toEqual({ type: "webhook", signature, maxDeliveryAgeMinutes: null });
     expect(saved?.type === "webhook" && saved.signature && "secret" in saved.signature).toBe(false);
+  });
+
+  it("sends dedupe settings only when the form changes them", () => {
+    const dedupe = {
+      replayKey: "{{headers.delivery-id}}",
+      coalesceKey: "{{body.id}}",
+      coalesceWindowSeconds: 120,
+    };
+    const draft = scheduleDraftForTask({ schedule: { type: "webhook", signature: null, dedupe } });
+    expect(scheduleFromDraft(draft)).toStrictEqual({
+      type: "webhook",
+      signature: null,
+      maxDeliveryAgeMinutes: null,
+    });
+    expect(scheduleFromDraft({ ...draft, replayKey: "{{body.delivery_id}}" })).toMatchObject({
+      dedupe: { ...dedupe, replayKey: "{{body.delivery_id}}" },
+    });
+    expect(
+      scheduleFromDraft({ ...draft, replayKey: "", coalesceKey: "", coalesceWindowSeconds: "" }),
+    ).toStrictEqual({ type: "webhook", signature: null, maxDeliveryAgeMinutes: null, dedupe: {} });
   });
 
   it("round-trips webhook filters and refuses an invalid one", () => {
@@ -155,6 +175,7 @@ describe("scheduled task worktree base", () => {
     schedule: { type: "interval", everyMs: 60_000 },
     projectId: ProjectId.make("project"),
     threadId: null,
+    sendMode: "queue",
     workspaceStrategy: { type: "root" },
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     runtimeMode: "full-access",
@@ -175,6 +196,7 @@ describe("scheduled task worktree base", () => {
     const worktree = editDraft({
       ...rootTask,
       workspaceStrategy: { type: "worktree", baseRef: "release", startFromOrigin: false },
+      sendMode: "queue",
     });
     expect(changeDraftProject(worktree, rootTask.projectId)).toBe(worktree);
     expect(changeDraftProject(worktree, other)).toMatchObject({
@@ -186,6 +208,7 @@ describe("scheduled task worktree base", () => {
     const checkout = editDraft({
       ...rootTask,
       workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project-a" },
+      sendMode: "queue",
     });
     const movedCheckout = changeDraftProject(checkout, other);
     expect(movedCheckout).toMatchObject({ workspace: "existing_worktree", checkoutPath: "" });
@@ -219,6 +242,7 @@ describe("bot editor trigger & skill helpers", () => {
       projectId: ProjectId.make("project"),
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",
@@ -337,6 +361,7 @@ describe("bot editor trigger & skill helpers", () => {
       projectId: ProjectId.make("project"),
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",
@@ -502,6 +527,7 @@ describe("bot editor trigger & skill helpers", () => {
       projectId: ProjectId.make("project"),
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       runtimeMode: "approval-required",
       interactionMode: "default",

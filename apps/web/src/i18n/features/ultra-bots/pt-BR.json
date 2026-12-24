@@ -37,6 +37,16 @@
   ],
   "0b40d4733b3be25a": "Offline · last-known values",
   "0b52a95ae252c8d3": ["Editado · não salvo (", ["count"], ")"],
+  "0b999d74e0365c79": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usou o roteamento de modelos ", ["count"], " vez"],
+        "other": ["Usou o roteamento de modelos ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "0bd38e43e166ff96": ["Você não tem permissão para editar Bots em ", ["label"], "."],
   "0be4aeb06526c830": "Saving trigger changes",
   "0c2c198e2b4e1b2e": ["Configure ", ["name"]],
@@ -169,6 +179,16 @@
   "27f32f1c36a59e73": "Editar bot",
   "280772b90a47182f": "Descrição da ferramenta",
   "288f459b50792626": "Paused",
+  "28c28eca78969a8b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou acompanhar ", ["count"], " resultado"],
+        "other": ["Tentou acompanhar ", ["count"], " resultados"]
+      }
+    ]
+  ],
   "292ebeeb987c6e26": "Check the values and links for each environment. Nothing is sent until you save.",
   "2a30fc2634766ea1": "Conversa",
   "2a4493703494d253": "Choose a name for the selection",
@@ -602,6 +622,16 @@
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "Aguardando você",
   "a0bf84d0c1ab8754": "Explicitly ask this Bot to use these skills on every run. Does not change tool permissions.",
+  "a1e0933881a96590": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou usar o roteamento de modelos ", ["count"], " vez"],
+        "other": ["Tentou usar o roteamento de modelos ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "a2a1953ecb1e3207": "Dê um nome ao bot para salvar.",
   "a34486f976860812": "Loading run activity…",
   "a3c54649b6a3beaf": ["on ", ["hosts"]],
@@ -846,6 +876,16 @@
   "d79dd9e5434d0b35": "Bot not reachable right now",
   "d7b9408b1362c085": "Enviado",
   "d827f555f279dd78": "Keep for Retry",
+  "d8784a3ad5f4d551": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Acompanhando ", ["count"], " resultado"],
+        "other": ["Acompanhando ", ["count"], " resultados"]
+      }
+    ]
+  ],
   "d88e1b361475893a": ["Running on ", ["hosts"]],
   "d9765f39db3f2b44": "Este Bot mantém uma única conversa, então chamadas de vários agentes a compartilham e são executadas uma após a outra.",
   "da4d539626933aee": "Choose a model…",

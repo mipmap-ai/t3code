@@ -8,6 +8,6 @@ Confirm the version code and full revision in the release summary and in Google 
 
 ## Changing the publisher
 
-The release runner uses a reviewed subset of this repository's Python modules. Changes to [the Play helper](release.py) or its imports may require an update to the [reviewed file hashes](https://github.com/mipmap-ai/ultra-android-ci/blob/main/publisher.sha256). Review both changes together. A mismatch stops signing before any Google Play write.
+The release runner uses a reviewed subset of this repository's Python modules. Changes to [the Play helper](release.py) or its imports may require an update to the [reviewed file hashes](https://github.com/mipmap-ai/ultra-android-ci/blob/main/publisher.sha256). Review both changes together. A mismatch stops signing before any Google Play write. Run `./ultra updates --verify` before pushing. Leave the historical `DEFAULT_UPSTREAM_VERSION` in the reviewed constants file alone during syncs. The current release comes from [upstream.json](../upstream.json).
 
 Keep the legacy Google Play Bots and local timers disabled. The old local ledger does not track hosted releases. Opening a second Play edit can interfere with a release in progress. For an uncertain commit, check the internal track first. A fresh manual publish recognizes a completed release for the same revision and skips the upload.

@@ -42,6 +42,16 @@
   "5ca962126723f752": ["Voir l’option ", ["n"], " avant de choisir"],
   "5cc80ad86ba43036": "Enregistré automatiquement",
   "5df4ae7aee07f400": "Question suivante",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de demander des choix ", ["count"], " fois"],
+        "other": ["Tentative de demander des choix ", ["count"], " fois"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Option ", ["n"], " ✓"],
   "72f0ca1328e02637": "Impossible à dire",
   "7a63bc795493d376": "Loupe de détail · faites glisser pour déplacer",
@@ -75,6 +85,16 @@
   "cf3dd1e409c31bf2": ["il y a ", ["n"], " h"],
   "d0d083c92b415558": "Impossible d’ouvrir le lot de choix",
   "d8c91b9d8fccf2d7": "Supprimer les picks",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Choix demandés ", ["count"], " fois"],
+        "other": ["Choix demandés ", ["count"], " fois"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " répondues"],
   "ea8298d746f96555": "Activer/désactiver la loupe de détail",
   "f9ecd0c81d50a0a1": "Activer/désactiver la comparaison Blink",

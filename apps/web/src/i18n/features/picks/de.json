@@ -54,6 +54,16 @@
   "62bc15a3e373c5f3": "Zurück zu Picks",
   "63da69bc22fb17ff": "Strg+↵",
   "66b327d89e9d53af": ["Alle ", ["count"], " beantwortet · setzt „", ["thread"], "“ fort"],
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], "-mal um Auswahl zu bitten"],
+        "other": ["Versucht, ", ["count"], "-mal um Auswahl zu bitten"]
+      }
+    ]
+  ],
   "697ca3437d87b782": ["Markdown · ", ["count"], " Optionen"],
   "6b9ff0ebf4b64e15": "Eine Antwort wurde nicht gespeichert. Bitte erneut auswählen.",
   "6ca7f482e8bb3173": [
@@ -123,6 +133,16 @@
   "d6cfe58bdbfe5f34": "Nächster Frame",
   "d8c0d83dc555f035": "Prüfen und senden",
   "d8c91b9d8fccf2d7": "Picks löschen",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], "-mal um Auswahl gebeten"],
+        "other": [["count"], "-mal um Auswahl gebeten"]
+      }
+    ]
+  ],
   "d9fdbe0440f16037": "Optionen konnten nicht geladen werden",
   "e5ba3680df276af0": "größer als dieses Fenster",
   "edc270ee4d6c35a4": ["Picks, ", ["count"], " wartend"],

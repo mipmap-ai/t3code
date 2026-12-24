@@ -21,32 +21,13 @@ from mipmap.delivery.identity import validate_source_tree
 from mipmap.delivery.install import (
     AppRunningError, find_running_app_pids, install_status, install_release, rollback_install,
 )
+from mipmap.delivery.upstream_base import read_upstream_base
 
 ROOT = Path(__file__).resolve().parent
 CHANNEL = ROOT.parent / "local-channel"
 LOCAL = Path.home() / ".ultra-updater"
 APP = Path("/Applications/Ultra.app")
 LABEL = "ai.mipmap.ultra.local-update"
-
-
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, timeout=60, text=True).strip()
-
-
-def updates(version):
-    refs = git("ls-remote", "--tags", "--refs", "upstream", "refs/tags/v*")
-    versions = [tuple(map(int, v.split("."))) for v in re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", refs, re.M)]
-    current = tuple(map(int, version.split(".")))
-    if not versions:
-        raise SystemExit("No stable upstream tags were returned.")
-    latest = max(versions)
-    print(f"Ultra source {git('rev-parse', '--short', 'HEAD')}")
-    print(f"Upstream base {version}, latest stable {'.'.join(map(str, latest))}")
-    if latest > current:
-        print("A stable upgrade is available. Merge the upstream tag on a feature branch and verify it before release.")
-    remote = git("ls-remote", "origin", "refs/heads/ultra")
-    if remote:
-        print(f"Published Ultra branch {remote.split()[0][:10]}")
 
 
 def stage_local(release, channel):
@@ -256,6 +237,10 @@ def apply(action, pin, head, digest, reopen, immediate=False):
 
 
 def main():
+    if sys.argv[1:2] == ["updates"]:
+        # Before the private umask below, so merged source files keep ordinary permissions.
+        from mipmap.sync.prepare_update import main as updates
+        return updates(ROOT, sys.argv[2:])
     os.umask(0o077)
     os.chdir(ROOT)
     if len(sys.argv) == 6 and sys.argv[1] in ("_apply", "_restart") and sys.argv[2] in ("install", "rollback"):
@@ -274,9 +259,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["dogfood","updates","plan","build","verify","status","install","rollback"])
     action = parser.parse_args().action
-    version = json.loads((ROOT / "mipmap/features.json").read_text())["bases"]["upstream"]["version"]
-    if action == "updates":
-        return updates(version)
+    version = read_upstream_base(ROOT).version
     if action in ("install", "rollback"):
         return request(action)
     if action == "status":

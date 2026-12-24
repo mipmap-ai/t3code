@@ -1,3 +1,5 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 // Override inherited autocrlf, signing and init-branch settings through env so every git child gets stable fixtures.
 const entries: ReadonlyArray<readonly [key: string, value: string]> = [
   ["core.autocrlf", "false"],
@@ -14,3 +16,8 @@ entries.forEach(([key, value], index) => {
   process.env[`GIT_CONFIG_KEY_${existing + index}`] = key;
   process.env[`GIT_CONFIG_VALUE_${existing + index}`] = value;
 });
+
+// The developer's own settings (fsmonitor, untrackedCache, signing keys) change what Git writes and
+// start a daemon per repository. CI has none. Set as a file so a repository's own config still wins.
+process.env.GIT_CONFIG_GLOBAL =
+  HostProcess.Platform.defaultValue() === "win32" ? "NUL" : "/dev/null";

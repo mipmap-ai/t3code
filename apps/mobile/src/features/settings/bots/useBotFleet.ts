@@ -65,7 +65,7 @@ export function useBotFleet() {
   const hostConnected = (environmentId: EnvironmentId) =>
     byId.get(environmentId)?.connection.phase === "connected";
   const hostOutdated = (environmentId: EnvironmentId) =>
-    needsBotHostUpdate(byId.get(environmentId)?.serverConfig?.environment.databaseMigration);
+    needsBotHostUpdate(byId.get(environmentId)?.serverConfig?.environment);
   const creatableHosts = botCreatableEnvironmentIds(fleetEnvironments, commandable).flatMap(
     (environmentId) => {
       const environment = byId.get(environmentId);

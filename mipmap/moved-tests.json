@@ -1,0 +1,15 @@
+{
+  "packages/client-runtime/src/state/commandPermissions.test.ts": [
+    "packages/client-runtime/stories/CommandPermissions.story.ts",
+    "packages/client-runtime/stories/UltraCommandPermissions.story.ts"
+  ],
+  "packages/client-runtime/src/state/threadListV2.test.ts": [
+    "packages/client-runtime/src/state/threadListLayout.test.ts"
+  ],
+  "apps/mobile/src/features/threads/threadListV2.test.ts": [
+    "apps/mobile/src/features/threads/threadList.test.ts"
+  ],
+  "apps/mobile/src/features/threads/useThreadListV2.test.tsx": [
+    "apps/mobile/src/features/threads/useThreadList.test.tsx"
+  ]
+}

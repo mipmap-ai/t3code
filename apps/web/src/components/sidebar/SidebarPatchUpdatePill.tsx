@@ -4,10 +4,9 @@ import type {
   DesktopUpdateState,
 } from "@t3tools/contracts";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
-import { m } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -64,6 +63,7 @@ export function SidebarPatchUpdatePill({
   readonly app: DesktopUpdateState | null;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [isStarting, setIsStarting] = useState(false);
   const rows = patchUpdateRows(patch, app);
   const updating = patch.status === "updating";

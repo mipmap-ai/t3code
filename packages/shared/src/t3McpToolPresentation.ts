@@ -57,6 +57,9 @@ export type T3McpToolSummaryAction =
   | "environment-update"
   | "theme-read"
   | "theme-set"
+  | "widget-set"
+  | "widget-list"
+  | "widget-delete"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -92,7 +95,12 @@ export type T3McpToolSummaryAction =
   | "device"
   | "html-preview"
   | "html-render"
-  | "send-to-user";
+  | "send-to-user"
+  | "watch-outcome"
+  | "pick-request"
+  | "model-routing"
+  | "feedback"
+  | "tool-search";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -136,7 +144,7 @@ const BOT_OPEN_SETTINGS = tool(
   "schedule-list",
 );
 
-const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
+const T3_MCP_TOOL_DEFINITIONS = {
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
     "link-pr",
@@ -262,6 +270,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "background-wait",
   ),
   t3_thread_interrupt: tool(
+    ["Interrupt", "Interrupting", "Requested an interrupt of", "a T3 thread"],
+    "thread-interrupt",
+  ),
+  t3_thread_force_stop: tool(
     ["Interrupt", "Interrupting", "Requested an interrupt of", "a T3 thread"],
     "thread-interrupt",
   ),
@@ -418,6 +430,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_move: tool(["Move", "Moving", "Moved", "a thread"], "thread-update"),
+  t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
@@ -448,6 +461,12 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
+  t3_widget_set: tool(["Set", "Setting", "Set", "a Home Screen widget"], "widget-set"),
+  t3_widget_list: tool(["List", "Listing", "Listed", "Home Screen widgets"], "widget-list"),
+  t3_widget_delete: tool(
+    ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
+    "widget-delete",
+  ),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],
@@ -476,10 +495,60 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_bots_find: tool(["Find", "Finding", "Found", "Ultra Bots"], "schedule-list"),
   t3_bots_manage: tool(["Manage", "Managing", "Managed", "an Ultra Bot"], "schedule-update"),
   t3_bot_avatar: tool(["Design", "Designing", "Designed", "a Bot avatar"], "schedule-update"),
+  t3_bots_notify: tool(["Send", "Sending", "Sent", "a Bot alert"], "send-to-user"),
+  watch_outcome: tool(["Watch", "Watching", "Watching", "a verified outcome"], "watch-outcome"),
+  request_picks: tool(["Ask for", "Asking for", "Asked for", "picks"], "pick-request"),
+  t3_resolve_models: tool(["Pick", "Picking", "Picked", "model routes"], "model-routing"),
+  t3_validate_assignment: tool(
+    ["Check", "Checking", "Checked", "a model assignment"],
+    "model-routing",
+  ),
+  t3_report_route_health: tool(
+    ["Report", "Reporting", "Reported", "model route health"],
+    "model-routing",
+  ),
+  t3_model_routing_status: tool(
+    ["Read", "Reading", "Read", "model routing status"],
+    "model-routing",
+  ),
+  t3_model_routing_sync: tool(
+    ["Sync", "Syncing", "Synced", "model routing results"],
+    "model-routing",
+  ),
+  t3_model_routing_run_eval: tool(["Run", "Running", "Ran", "a model eval"], "model-routing"),
+  t3_model_routing_skip_eval: tool(["Skip", "Skipping", "Skipped", "model evals"], "model-routing"),
+  t3_model_routing_save_benchmark: tool(
+    ["Save", "Saving", "Saved", "a model benchmark"],
+    "model-routing",
+  ),
+  t3_model_routing_map_catalog: tool(
+    ["Map", "Mapping", "Mapped", "a model to the catalog"],
+    "model-routing",
+  ),
+  t3_model_routing_set_route_trust: tool(
+    ["Set", "Setting", "Set", "model route trust"],
+    "model-routing",
+  ),
+  t3_model_routing_set_ban: tool(["Set", "Setting", "Set", "a model ban"], "model-routing"),
+  t3_model_routing_clear_trip: tool(
+    ["Clear", "Clearing", "Cleared", "a model route failure"],
+    "model-routing",
+  ),
+  t3_model_routing_update_config: tool(
+    ["Update", "Updating", "Updated", "model routing settings"],
+    "model-routing",
+  ),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
-};
+  t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
+  tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
+} satisfies Record<string, T3McpToolDefinition>;
+
+/** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */
+export type T3McpToolId = keyof typeof T3_MCP_TOOL_DEFINITIONS;
+
+const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = T3_MCP_TOOL_DEFINITIONS;
 
 export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(T3_MCP_TOOLS));
 
@@ -534,6 +603,10 @@ function parseT3McpToolName(value: string): string | null {
     if (label.endsWith(`_${tool}`) && tool.length > (longest?.length ?? 0)) longest = tool;
   }
   return longest;
+}
+
+export function isT3McpServerName(server: string): boolean {
+  return T3_MCP_SERVER_ALIASES.has(server.toLowerCase());
 }
 
 export function resolveT3McpToolId(toolName: string | null | undefined): string | null {

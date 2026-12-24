@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { mFallback, type M } from "gt-i18n";
+import { mSource, type M } from "gt-i18n";
 
 import { formatModelSlugName } from "@t3tools/shared/model";
 
@@ -212,7 +212,7 @@ export function botInstallations(
 /** The chip's one-line summary parts: where it runs, the model, and how much it may do alone. */
 export function botChipSummary(
   choice: Pick<BotChoice, "bot" | "environment">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   return {
     host: choice.environment,

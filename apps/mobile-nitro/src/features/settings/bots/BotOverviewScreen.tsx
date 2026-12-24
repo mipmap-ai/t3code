@@ -211,7 +211,7 @@ export function BotOverviewScreen() {
         const environment = byId.get(installation.environmentId);
         const label = labelOf(installation.environmentId);
         const serverConfig = environment?.presentation.serverConfig ?? null;
-        const outdated = needsBotHostUpdate(serverConfig?.environment.databaseMigration);
+        const outdated = needsBotHostUpdate(serverConfig?.environment);
         const state = installationRowState(installation, loading);
         const status = botRowStateLabel(state, m);
         const statusColor = botStateColor(theme, state);

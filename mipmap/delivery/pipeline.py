@@ -9,7 +9,7 @@ import shlex
 import signal
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +18,12 @@ from .constants import (
     ALLOWED_BUILD_TARGETS,
     ALLOWED_MAC_ARCHES,
     ArtifactClass,
+    COMMIT_SHA_RE,
     DEFAULT_BUILD_TIMEOUT_SECONDS,
     DEFAULT_CHECK_TIMEOUT_SECONDS,
     DEFAULT_FEATURES_REL_PATH,
     DEFAULT_JOURNEY_TIMEOUT_SECONDS,
     DEFAULT_MAC_ARCH,
-    DEFAULT_UPSTREAM_VERSION,
     EVIDENCE_SCHEMA_VERSION,
 )
 from .env import (
@@ -46,7 +46,9 @@ from .identity import (
     verify_app_identity,
 )
 from .integrity import compute_bundle_manifest, sha256_file
+from .moved_tests import load_moved_tests, resolve_test_command
 from .paths import assert_isolated_shadow_root, resolve_contained_path
+from .upstream_base import UPSTREAM, verify_upstream_base
 
 _SAFE_LOG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -116,10 +118,9 @@ def default_build_commands(output_dir: Path, arch: str, build_version: str) -> t
     return (CommandSpec(name="build-mipmap-desktop-mac", run=cmd),)
 
 
-def default_repo_check_commands(
-    upstream_version: str = DEFAULT_UPSTREAM_VERSION,
-) -> tuple[CommandSpec, ...]:
-    ref = upstream_version if upstream_version.startswith("v") else f"v{upstream_version}"
+def default_repo_check_commands(upstream: str) -> tuple[CommandSpec, ...]:
+    """Checks what changed since `upstream`, a release version or a full commit."""
+    ref = upstream if upstream.startswith("v") or COMMIT_SHA_RE.fullmatch(upstream) else f"v{upstream}"
     return (
         CommandSpec(
             name="changed-files",
@@ -353,6 +354,21 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         features_rel_path=config.features_rel_path,
         expected_feature_count=config.expected_feature_count,
     )
+    moved_tests = load_moved_tests(tree.repo_root)
+    features = tuple(
+        replace(
+            feature,
+            checks=tuple(
+                replace(c, run=resolve_test_command(c.run, tree.repo_root, moved_tests))
+                for c in feature.checks
+            ),
+            journeys=tuple(
+                replace(j, run=resolve_test_command(j.run, tree.repo_root, moved_tests))
+                for j in feature.journeys
+            ),
+        )
+        for feature in catalog.features
+    )
     public_connect_env: dict[str, str] = (
         {}
         if config.public_connect == "disabled"
@@ -392,7 +408,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     repo_check_cmds = (
         config.repo_check_commands
         if config.repo_check_commands is not None
-        else default_repo_check_commands(catalog.upstream_base_version)
+        else default_repo_check_commands(
+            catalog.upstream_base_commit or catalog.upstream_base_version
+        )
     )
 
     plan_dict: dict[str, Any] = {
@@ -420,6 +438,9 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         "evidenceDir": str(evidence_dir),
         "buildCommands": [{"name": c.name, "run": c.run} for c in build_cmds],
         "repoChecks": [{"name": c.name, "run": c.run} for c in repo_check_cmds],
+        "featureChecks": [
+            {"featureId": f.id, "name": c.name, "run": c.run} for f in features for c in f.checks
+        ],
         "manifestCheckCount": sum(len(f.checks) for f in catalog.features),
         "manifestJourneyCount": sum(len(f.journeys) for f in catalog.features),
         "timeouts": {
@@ -448,6 +469,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             evidence_dir=evidence_dir,
             plan=plan_dict,
         )
+
+    # The default checks compare with the recorded release, so prove the record before building.
+    if config.repo_check_commands is None and catalog.upstream_base_commit is not None:
+        verify_upstream_base(tree.repo_root, UPSTREAM)
 
     build_env = dict(isolated.env)
     build_env["MIPMAP_BUILD_OUTPUT_DIR"] = str(build_output_dir)
@@ -521,7 +546,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         )
 
     feature_check_records: list[dict[str, Any]] = []
-    for feature in catalog.features:
+    for feature in features:
         for idx, check in enumerate(feature.checks):
             log_path = (
                 evidence_dir
@@ -564,7 +589,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     )
 
     journey_records: list[dict[str, Any]] = []
-    for feature in catalog.features:
+    for feature in features:
         for idx, journey in enumerate(feature.journeys):
             journey_ev_dir = evidence_dir / "journeys" / feature.id / _slug(journey.name)
             journey_ev_dir.mkdir(parents=True, exist_ok=True)

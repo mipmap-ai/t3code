@@ -551,6 +551,7 @@ describe("trigger row actions", () => {
       projectId: ProjectId.make("project-a"),
       threadId: null,
       workspaceStrategy: { type: "root" },
+      sendMode: "queue",
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "m" },
       runtimeMode: "approval-required",
       interactionMode: "default",

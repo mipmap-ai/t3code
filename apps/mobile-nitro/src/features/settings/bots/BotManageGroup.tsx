@@ -1,4 +1,5 @@
 import { isSameNameBotGroup, owningLogicalBotId } from "@t3tools/client-runtime/bot-manage-groups";
+import { needsBotHostUpdate } from "@t3tools/client-runtime/bot-editor";
 import type { BotFleetView } from "@t3tools/client-runtime/bot-fleet";
 import type { BotInstallationHealth } from "@t3tools/client-runtime/bot-fleet-health";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -57,7 +58,7 @@ export function BotManageGroup(props: {
           name: row.name,
           label: labelOf(installation.environmentId),
           connected: environment?.connected === true,
-          databaseMigration: environment?.presentation.serverConfig?.environment.databaseMigration,
+          outdated: needsBotHostUpdate(environment?.presentation.serverConfig?.environment),
           canCommand: props.commandable.has(installation.environmentId),
         },
         m,

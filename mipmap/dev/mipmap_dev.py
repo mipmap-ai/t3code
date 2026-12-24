@@ -298,7 +298,15 @@ def load_ownership_map(map_path: pathlib.Path) -> dict[str, Any]:
         raise ValueError(f"Unsupported ownership map schema in {map_path}")
     if not isinstance(data.get("features"), dict) or not isinstance(data.get("pathToOwners"), dict):
         raise ValueError(f"Malformed ownership map in {map_path}")
+    moved_path = map_path.parent.parent / "moved-tests.json"
+    data["movedTests"] = json.loads(moved_path.read_text("utf-8")) if moved_path.exists() else {}
     return data
+
+
+def _current_targets(target: str, moved: dict[str, list[str]], package_dir: str) -> list[str]:
+    """Maps a test an imported check names to where upstream keeps it now."""
+    successors = moved.get(package_dir + target)
+    return [t.removeprefix(package_dir) for t in successors] if successors else [target]
 
 
 def _normalize_rel_path(path: str) -> str:
@@ -351,6 +359,7 @@ def expand_transitive_dependents(
 def deduplicate_checks(
     features: dict[str, dict[str, Any]],
     selected_feature_ids: list[str],
+    moved_tests: dict[str, list[str]] | None = None,
 ) -> tuple[list[CanonicalCheck], dict[str, int]]:
     """Normalize and deduplicate equivalent checks across selected features."""
     by_id: dict[str, CanonicalCheck] = {}
@@ -363,7 +372,13 @@ def deduplicate_checks(
         for chk in fdata.get("checks", []):
             raw_check_count += 1
             kind = chk.get("kind", "raw")
-            targets = chk.get("targets", [])
+            targets = [
+                moved
+                for target in chk.get("targets", [])
+                for moved in _current_targets(
+                    target, moved_tests or {}, "apps/mobile/" if kind == "mobile-vitest" else ""
+                )
+            ]
             cmd = chk.get("command", chk.get("run", ""))
             chk_name = chk.get("name", kind)
 
@@ -557,7 +572,9 @@ def select_checks(
         selected_features = sorted(set(direct_list) | set(transitive_list))
         mode = "targeted"
 
-    checks, dedup_stats = deduplicate_checks(features, selected_features)
+    checks, dedup_stats = deduplicate_checks(
+        features, selected_features, ownership_map.get("movedTests")
+    )
     selection_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
     return {
@@ -867,6 +884,12 @@ def default_command_runner(
     run_env = dict(env)
     bin_dir = str(repo_root / "node_modules" / ".bin")
     run_env["PATH"] = f"{bin_dir}:{run_env.get('PATH', '')}" if run_env.get("PATH") else bin_dir
+
+    if check.get("kind") == "mobile-vitest":
+        # Vitest passes while any one of its paths matches.
+        missing = [t for t in check.get("targets", []) if not (repo_root / "apps/mobile" / t).exists()]
+        if missing:
+            return 1, "", f"Missing mobile tests: {', '.join(missing)}\n"
 
     cmd, needs_lock = _resolve_standalone_command(repo_root, check)
     patcher_env = run_env.get("T3_PATCHER_ENV", "").strip()

@@ -42,6 +42,18 @@
   "5ca962126723f752": ["Zobacz opcję ", ["n"], " przed wyborem"],
   "5cc80ad86ba43036": "Zapisano automatycznie",
   "5df4ae7aee07f400": "Następne pytanie",
+  "67538654bf8c0dce": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano poprosić o wybór ", ["count"], " razy"],
+        "many": ["Próbowano poprosić o wybór ", ["count"], " razy"],
+        "one": ["Próbowano poprosić o wybór ", ["count"], " raz"],
+        "other": ["Próbowano poprosić o wybór ", ["count"], " razy"]
+      }
+    ]
+  ],
   "6ea92f7c1e90fbf4": ["Opcja ", ["n"], " ✓"],
   "72f0ca1328e02637": "Trudno ocenić",
   "7a63bc795493d376": "Lupa szczegółów · przeciągnij po podglądzie, aby przesuwać",
@@ -75,6 +87,18 @@
   "cf3dd1e409c31bf2": [["n"], " godz. temu"],
   "d0d083c92b415558": "Nie udało się otworzyć zestawu wyborów",
   "d8c91b9d8fccf2d7": "Usuń wybory",
+  "d97c6bb25b6a08cb": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Poproszono o wybór ", ["count"], " razy"],
+        "many": ["Poproszono o wybór ", ["count"], " razy"],
+        "one": ["Poproszono o wybór ", ["count"], " raz"],
+        "other": ["Poproszono o wybór ", ["count"], " razy"]
+      }
+    ]
+  ],
   "ddd2090b62b569e0": [["thread"], " · ", ["answered"], "/", ["total"], " odpowiedzianych"],
   "ea8298d746f96555": "Przełącz lupę szczegółów",
   "f9ecd0c81d50a0a1": "Przełącz porównanie miganiem",
