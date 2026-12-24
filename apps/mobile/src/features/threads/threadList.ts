@@ -491,6 +491,22 @@ export function collectThreadListStickyHeaderIndices(
   return indices.length > 0 ? indices : undefined;
 }
 
+/**
+ * Splits a wide thread list in two: what's active on the left, and what's working, snoozed or
+ * settled on the right. Null when either side would be empty, so one list keeps the full width.
+ */
+export function splitThreadListColumns<ItemT extends { readonly type: string }>(
+  items: ReadonlyArray<ItemT>,
+): readonly [ReadonlyArray<ItemT>, ReadonlyArray<ItemT>] | null {
+  const start = items.findIndex(
+    ({ type }) =>
+      type === "list-working-shelf" ||
+      type === "list-snoozed-shelf" ||
+      type === "list-settled-shelf",
+  );
+  return start > 0 ? [items.slice(0, start), items.slice(start)] : null;
+}
+
 /** Compare rebuilt items by content so minute ticks and partition runs do not re-render every mounted row. */
 export function threadListRowsAreEqual(
   previous: ThreadListRowItem,

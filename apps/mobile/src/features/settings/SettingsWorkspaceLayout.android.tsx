@@ -5,6 +5,7 @@ import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { PaneContext } from "../../components/ui/Pane";
+import { MEDIUM_SETTINGS_LIST_WIDTH } from "../../lib/layout";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "../layout/workspace/AndroidWorkspaceTabsProvider";
 import { SettingsListScreen } from "./SettingsRouteScreen";
@@ -26,7 +27,14 @@ export function SettingsWorkspaceLayout(props: { readonly children: ReactNode })
     <View className="flex-1 flex-row">
       {visited ? (
         <Activity mode={split ? "visible" : "hidden"}>
-          <View style={{ width: layout.listPaneWidth ?? 0, marginRight: layout.listPaneGap ?? 0 }}>
+          <View
+            style={{
+              width: layout.listFillsWindow
+                ? MEDIUM_SETTINGS_LIST_WIDTH
+                : (layout.listPaneWidth ?? 0),
+              marginRight: layout.listPaneGap ?? 0,
+            }}
+          >
             <PaneContext value="sidebar">
               <NavigationRouteContext value={route}>
                 <SettingsListScreen sidebar selected={root?.settingsPage ?? null} />

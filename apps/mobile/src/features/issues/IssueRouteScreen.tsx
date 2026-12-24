@@ -636,7 +636,7 @@ function IssueRoute({ params }: { readonly params: IssueParams }) {
         <AppBar
           title={issue?.displayKey ?? params.issueKey}
           subtitle={connected ? params.scope : gt`${{ scope: params.scope }} · Offline`}
-          onBack={layout.usesSplitView ? undefined : returnToList}
+          onBack={layout.usesSplitView && !layout.listFillsWindow ? undefined : returnToList}
           menus={[
             {
               title: gt`Issue actions`,

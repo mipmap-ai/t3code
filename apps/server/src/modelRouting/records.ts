@@ -1,6 +1,7 @@
 import { ModelRoutingRecord, isPlainObject, type Sha256Hex } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import {
   canonicalJson,
   compareCodeUnits,
@@ -73,15 +74,35 @@ const REQUIRED_RECORD_KEYS: ReadonlySet<string> = new Set([
   "evaluatedOnMachine",
 ]);
 
+const USAGE_RECORD_KEYS = [
+  "meanInputTokens",
+  "meanOutputTokens",
+  "meanCachedInputTokens",
+  "meanCostUsd",
+] as const;
+
+const KNOWN_RECORD_KEYS: ReadonlySet<string> = new Set([
+  ...REQUIRED_RECORD_KEYS,
+  ...USAGE_RECORD_KEYS,
+]);
+
+/**
+ * Builds up to 0.1.17 reject every record in a ledger revision when one of them carries usage, so
+ * shared records leave it out until those builds are gone.
+ */
+export const omitRecordUsage = (record: ModelRoutingRecord): ModelRoutingRecord =>
+  Struct.omit(record, USAGE_RECORD_KEYS);
+
 export function validateRecordAtPath(
   recordPath: string,
   rawRecord: unknown,
 ): Option.Option<ModelRoutingRecord> {
   if (!isPlainObject(rawRecord)) return Option.none();
-  const keys = Object.keys(rawRecord);
-  if (keys.length !== REQUIRED_RECORD_KEYS.size) return Option.none();
-  for (const key of keys) {
-    if (!REQUIRED_RECORD_KEYS.has(key)) return Option.none();
+  for (const key of REQUIRED_RECORD_KEYS) {
+    if (!Object.hasOwn(rawRecord, key)) return Option.none();
+  }
+  for (const key of Object.keys(rawRecord)) {
+    if (!KNOWN_RECORD_KEYS.has(key)) return Option.none();
   }
   if (!isPlainObject(rawRecord.options)) return Option.none();
 

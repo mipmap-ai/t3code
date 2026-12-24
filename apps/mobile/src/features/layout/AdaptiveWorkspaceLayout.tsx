@@ -37,14 +37,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  BackHandler,
-  Keyboard,
-  Platform,
-  Pressable,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { BackHandler, Keyboard, Platform, useWindowDimensions, View } from "react-native";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
@@ -358,10 +351,8 @@ function AdaptiveWorkspaceLayoutContent(
     usesSplitView: baseLayout.usesSplitView,
   });
   const showPrimarySidebar = !workspacePage && (primarySidebarPinned || preferredSidebarVisible);
-  // Medium windows float the sidebar over a page; beside a list it keeps its room.
-  const sidebarFloats =
-    baseLayout.variant === "medium" &&
-    (nativeWorkspace || (!primarySidebarPinned && !workspacePage));
+  // Android's covers the page, which keeps its size underneath and shows as the list slides away.
+  const sidebarFloats = baseLayout.variant === "medium" && (nativeWorkspace || !workspacePage);
   const shouldRenderNavigationRail =
     Platform.OS === "android" && baseLayout.usesSplitView && !floatingTabsEnabled;
   const enabledTabs = useEnabledNavigationTabs();
@@ -376,6 +367,9 @@ function AdaptiveWorkspaceLayoutContent(
     setWindowHinge(nextWindow);
   };
   const layout = useMemo(() => {
+    if (baseLayout.listFillsWindow) {
+      return { ...baseLayout, listPaneWidth: viewportWidth - navigationRailWidth };
+    }
     const aligned = alignListPaneToHinge({
       layout: baseLayout,
       hinge,
@@ -880,16 +874,11 @@ function AdaptiveWorkspaceLayoutContent(
     left: sidebarFloats ? renderedRailWidth.value : 0,
   }));
   const floatingSidebarOpen = sidebarFloats && panes.primarySidebarVisible;
-  // Its own value, so a sidebar that was beside a list doesn't dim the page as it leaves.
-  const scrimOpacity = useSharedValue(0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- animates the Reanimated scrim with the floating sidebar
-  useEffect(() => {
-    scrimOpacity.set(withTiming(floatingSidebarOpen ? 0.32 : 0, WORKSPACE_PANE_TIMING));
-  }, [floatingSidebarOpen, scrimOpacity]);
-  const scrimAnimatedStyle = useAnimatedStyle(() => ({ opacity: scrimOpacity.value }));
+  // At the list itself there is no page to go back to, so Back leaves the app.
+  const backClosesSidebar = floatingSidebarOpen && !primarySidebarPinned && !nativeWorkspace;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Back closes a floating sidebar before it leaves the page
   useEffect(() => {
-    if (!floatingSidebarOpen || nativeWorkspace) return;
+    if (!backClosesSidebar) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
       // A sheet or modal over the workspace takes Back first.
       const state = rootStackState(navigation);
@@ -900,7 +889,7 @@ function AdaptiveWorkspaceLayoutContent(
       return true;
     });
     return () => subscription.remove();
-  }, [floatingSidebarOpen, nativeWorkspace, navigation, setPrimarySidebarVisible]);
+  }, [backClosesSidebar, navigation, setPrimarySidebarVisible]);
   // Showing or hiding the sidebar clips a fixed-width list. A hinge resize instead tracks the
   // animated edge, so the header actions slide with it rather than jumping or being covered.
   const listPaneGap = layout.listPaneGap ?? 0;
@@ -1073,9 +1062,7 @@ function AdaptiveWorkspaceLayoutContent(
           // content pane, laid out after it, covers it, in the same mount as the page.
           style={[
             workspacePage ? { position: "absolute", top: 0, bottom: 0, left: 0 } : null,
-            sidebarFloats
-              ? { position: "absolute", top: 0, bottom: 0, zIndex: 2, elevation: 8 }
-              : null,
+            sidebarFloats ? { position: "absolute", top: 0, bottom: 0, zIndex: 2 } : null,
             floatingSidebarAnimatedStyle,
             sidebarAnimatedStyle,
           ]}
@@ -1099,8 +1086,9 @@ function AdaptiveWorkspaceLayoutContent(
               // Flush panes have no card edges to part them. The ribbon runs on above the lines.
               <View
                 pointerEvents="none"
-                className="absolute inset-x-0 bottom-0 border-r border-drawer-border"
+                className="absolute inset-x-0 bottom-0 border-drawer-border"
                 style={{
+                  borderRightWidth: layout.listFillsWindow ? 0 : 1,
                   top: barInset + SUPERNOVA_RIBBON_HEIGHT,
                   borderLeftWidth: navigationRailWidth > 0 ? 1 : 0,
                 }}
@@ -1188,19 +1176,6 @@ function AdaptiveWorkspaceLayoutContent(
           </WorkspaceContentWidthContext>
         </Animated.View>
       </Animated.View>
-      {sidebarFloats ? (
-        <Animated.View
-          className="absolute inset-0 bg-black"
-          pointerEvents={floatingSidebarOpen ? "auto" : "none"}
-          style={[{ zIndex: 1 }, scrimAnimatedStyle]}
-        >
-          <Pressable
-            accessibilityLabel={gt`Hide sidebar`}
-            className="flex-1"
-            onPress={() => setPrimarySidebarVisible(false)}
-          />
-        </Animated.View>
-      ) : null}
       <PaneContext value="inspector">
         <WorkspaceInspectorPane
           renderedInspectorWidth={renderedInspectorWidth}
@@ -1223,7 +1198,7 @@ function AdaptiveWorkspaceLayoutContent(
             railOverlay
               ? { right: 0 }
               : { right: viewportWidth - navigationRailWidth, maxWidth: navigationRailWidth },
-            sidebarFloats ? { zIndex: 3, elevation: 8 } : null,
+            sidebarFloats ? { zIndex: 3 } : null,
           ]}
         >
           <AndroidWorkspaceNavigation

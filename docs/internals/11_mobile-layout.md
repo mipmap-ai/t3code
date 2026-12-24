@@ -19,7 +19,9 @@ screen never asks which platform or window width it is on.
 2. **Workspace shell.** [`features/layout`](../../apps/mobile/src/features/layout/) owns placement
    and widths, from the width class in [`layout.ts`](../../apps/mobile/src/lib/layout.ts):
    - _Expanded_: sidebar, content and inspector columns.
-   - _Medium_ (600–720pt wide): the sidebar sits beside a list and floats over a page.
+   - _Medium_ (600–720pt wide, such as a Fold opened in portrait): on Android the list has the
+     window to itself, in two columns, and a page covers it with Back. On an unfolded portrait
+     iPhone Duo the sidebar floats over the page.
    - _Compact_ (under 600pt either way): the sidebar is the root, and pages push.
    - Where the inspector column does not fit, the inspector is a sheet.
 
