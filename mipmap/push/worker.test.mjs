@@ -44,7 +44,11 @@ function fixture(t, config, responder) {
       alarmAt = deadline;
     },
   };
-  const receiver = new PushEvents({ storage }, config);
+  let receiver = new PushEvents({ storage }, config);
+  function evict() {
+    receiver = new PushEvents({ storage }, config);
+    return receiver;
+  }
   const env = {
     ULTRA_PUSH_SECRET: secret,
     PUSH_EVENTS: {
@@ -67,7 +71,7 @@ function fixture(t, config, responder) {
       env,
     );
   }
-  return { send, calls, receiver, storage, db, env };
+  return { send, calls, receiver, evict, storage, db, env };
 }
 
 function verify(token, key) {
@@ -579,7 +583,7 @@ function watchFixture(t, platform) {
 NodeTest.test(
   "tag watch combines hosts, drops ended work and never creates an Android question alert",
   async (t) => {
-    const { send, calls } = fixture(t, google, (url) =>
+    const { send, calls, evict } = fixture(t, google, (url) =>
       url === oauth ? Response.json({ access_token: "test", expires_in: 3600 }) : new Response(),
     );
     const event = watchFixture(t, "android");
@@ -604,6 +608,7 @@ NodeTest.test(
     NodeAssert.equal(message.data.activity_attention_count, "1");
     NodeAssert.equal(message.data.activity_path, "/threads/mini/t1");
     NodeAssert.equal(message.data.activity_line_1, "Working\tBuild\t#release");
+    evict();
     NodeAssert.equal(
       (
         await send({
@@ -614,7 +619,9 @@ NodeTest.test(
       ).status,
       204,
     );
-    NodeAssert.equal(JSON.parse(calls.at(-1).body).message.data.activity_active_count, "1");
+    const remaining = JSON.parse(calls.at(-1).body).message.data;
+    NodeAssert.equal(remaining.activity_active_count, "1");
+    NodeAssert.equal(remaining.activity_line_0, "Working\tBuild\t#release");
   },
 );
 NodeTest.test("ActivityKit starts once, updates silently and ends without an alert", async (t) => {
@@ -748,4 +755,49 @@ NodeTest.test("Android clears are data only", async (t) => {
   NodeAssert.equal(message.notification, undefined);
   NodeAssert.deepEqual(message.android, { priority: "normal", ttl: "86400s" });
   NodeAssert.deepEqual(message.data, { ...data, kind: "clear", rich: "1", at: "1798141774843" });
+});
+
+NodeTest.test("a Live Activity outlives eviction and ends once every host is idle", async (t) => {
+  let provider;
+  const { send, calls, evict } = fixture(t, apple, () => new Response(null, { status: provider }));
+  const event = watchFixture(t, "ios");
+  const other = { environmentId: "other" };
+  const idle = { body: JSON.stringify({ active: 0, attention: 0, done: 0, rows: [] }) };
+  const late = { time: String(Number(event.time) - 1) };
+  for (const [i, [patch, answer, status]] of [
+    [{}, 200, 204],
+    [{ ...other, ...idle }, 200, 204],
+    [{ ...other, ...late }, 200, 204],
+    [idle, 500, 503],
+    [idle, 200, 204],
+  ].entries()) {
+    provider = answer;
+    evict();
+    const response = await send({ ...event, ...patch, eventId: String(i).repeat(64) });
+    NodeAssert.equal(response.status, status);
+  }
+  NodeAssert.deepEqual(
+    calls.map((call) => JSON.parse(call.body).aps.event),
+    ["update", "update", "end", "end"],
+  );
+});
+
+NodeTest.test("watched titles leave storage five minutes after a host's last post", async (t) => {
+  const { send, evict, storage, db } = fixture(t, apple, () => new Response(null, { status: 410 }));
+  const event = watchFixture(t, "ios");
+  const start = Number(event.time);
+  for (const [i, time] of [start, start + 120000].entries()) {
+    Date.now.mock.mockImplementation(() => time);
+    const post = { ...event, time: String(time), eventId: String(i).repeat(64) };
+    NodeAssert.equal((await send(post)).status, 410);
+  }
+  for (const [deadline, remaining] of [
+    [start + 300000, 1],
+    [start + 420000, 0],
+  ]) {
+    NodeAssert.equal(await storage.getAlarm(), deadline);
+    Date.now.mock.mockImplementation(() => deadline);
+    await evict().alarm();
+    NodeAssert.equal(db.prepare("SELECT count(*) AS total FROM watches").get().total, remaining);
+  }
 });
