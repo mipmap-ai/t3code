@@ -57,11 +57,13 @@
   "28173df37ce13878": "Na fila se todos estiverem ocupados: CPU saturada",
   "2ad90d37365616fe": "Desativar",
   "2b284ad5c0e0817c": "Não foi possível acessar o serviço de recuperação do host.",
+  "2cb5bf4af76be995": "Na fila se todos estiverem ocupados: sem leitura de CPU",
   "2d259bf7066dddca": "Permite que este dispositivo reinicie o servidor e gerencie atualizações pelo serviço de recuperação do host, mesmo quando o servidor trava.",
   "2fd0bbfd41c2cc0c": ["Amostras a cada ", ["interval"]],
   "307f27b38c222a75": "O serviço de recuperação ainda está iniciando.",
   "30f321097a7fe5bf": "Falha",
   "32472d280bff73f9": "O serviço de recuperação do host reinicia este servidor. Esperar ficar ocioso protege os turnos ativos.",
+  "34538fc2e379b3e5": "Última opção: disco quase cheio",
   "35bb7134002fc27d": [
     "O host espera até que nenhum turno esteja em execução, depois instala ",
     ["revision"],

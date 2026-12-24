@@ -80,20 +80,28 @@ function placementScore({ resources, alwaysOn }: LoadBalancingCandidate): number
   return alwaysOn === false ? freeCapacity * OFTEN_OFFLINE_WEIGHT : freeCapacity;
 }
 
-/** Whether the machine can start work now instead of queueing it. */
-function isReady(candidate: LoadBalancingCandidate, now: number) {
+export type NotReadyReason =
+  | "no-reading"
+  | "stale"
+  | "disk-low"
+  | "critical"
+  | "memory-low"
+  | "cpu-unknown"
+  | "cpu-saturated";
+
+/** Why the machine cannot start work now, or null when it can. Dashboards show this reason. */
+export function notReadyReason(
+  candidate: LoadBalancingCandidate,
+  now: number,
+): NotReadyReason | null {
   const { resources } = candidate;
-  return (
-    resources !== null &&
-    isFresh(candidate, now) &&
-    !resources.autopilot?.critical &&
-    resources.cpuUtilization !== null &&
-    resources.cpuUtilization < 0.95 &&
-    resources.totalMemoryBytes > 0 &&
-    resources.cpuCount > 0 &&
-    resources.availableMemoryBytes / resources.totalMemoryBytes > 0.05 &&
-    !isDiskAlmostFull(resources)
-  );
+  if (resources === null || resources.totalMemoryBytes <= 0) return "no-reading";
+  if (!isFresh(candidate, now)) return "stale";
+  if (isDiskAlmostFull(resources)) return "disk-low";
+  if (resources.autopilot?.critical) return "critical";
+  if (resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05) return "memory-low";
+  if (resources.cpuUtilization === null || resources.cpuCount <= 0) return "cpu-unknown";
+  return resources.cpuUtilization >= 0.95 ? "cpu-saturated" : null;
 }
 
 /** Compares by the first entry that differs. */
@@ -115,7 +123,7 @@ export function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCand
     .map((candidate) => ({
       candidate,
       rank: [
-        isReady(candidate, now),
+        notReadyReason(candidate, now) === null,
         !isDiskAlmostFull(candidate.resources),
         isFresh(candidate, now),
         !candidate.resources?.autopilot?.critical,
@@ -133,7 +141,7 @@ export function chooseLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
   now: number,
 ): string | null {
-  const ready = candidates.filter((candidate) => isReady(candidate, now));
+  const ready = candidates.filter((candidate) => notReadyReason(candidate, now) === null);
   return rankLoadBalancedEnvironments(ready, now)[0]?.environmentId ?? null;
 }
 

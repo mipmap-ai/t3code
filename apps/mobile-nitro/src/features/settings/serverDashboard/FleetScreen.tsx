@@ -175,6 +175,8 @@ function routingText(m: MessageResolver, row: UltraFleetRow): string {
       return m(msg("Queues if all busy: reading delayed"));
     case "autopilot-off":
       return m(msg("Not routed: Autopilot is off"));
+    case "disk-low":
+      return m(msg("Picked last: disk almost full"));
     case "overloaded":
       return m(msg("Queues if all busy: under heavy load"));
     case "unsupported":

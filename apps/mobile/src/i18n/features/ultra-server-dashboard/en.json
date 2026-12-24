@@ -32,6 +32,7 @@
     ["time"],
     ", when the server started. Peak of each one-minute sample."
   ],
+  "34538fc2e379b3e5": "Picked last: disk almost full",
   "36d22ae18f6aab3e": "Uptime",
   "36e37f01c3b15507": "Not routed: Autopilot is off",
   "370509d182c99dc9": "Remote recovery",
