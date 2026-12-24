@@ -31,8 +31,11 @@ describe("Ultra result summaries", () => {
       "SUMMARY: Layouts are ready.\n\n➡️ NEXT:\n- **Your call:** pick layout 1 or 2.\n- Tests run.\n- Build runs.",
       "Your call: pick layout 1 or 2.",
     ],
-    ["The disk is full and I need your OK to delete old builds.", undefined],
-    ["Which one? Read on.\n\nIt was the first.\n\nI fixed it.\n\nAll merged.", "Which one?"],
+    [
+      "The disk is full and I need your OK to delete old builds.",
+      "The disk is full and I need your OK to delete old builds.",
+    ],
+    ["Which one? Read on.\n\nIt was the first.\n\nI fixed it.\n\nAll merged.", undefined],
     ["All merged. Let me know if you want anything else?", undefined],
     ["Stage 2 is running. Waiting for its completion notification.", undefined],
     [
@@ -70,8 +73,7 @@ describe("Ultra result summaries", () => {
     ],
     ["Fixed.\n\nWhy did it break? A stale cache.\n\nIt is deployed.\n\nTests pass.", undefined],
   ])("decides whether %j waits on the user", (text, ask) => {
-    const expected = text.includes("need your OK") ? text : ask;
-    assert.equal(summarizeResult(text).ask, expected);
+    assert.equal(summarizeResult(text).ask, ask);
   });
 
   it("reads only the ends of an oversized reply", () => {

@@ -690,12 +690,19 @@ NodeTest.test(
     NodeAssert.equal(bodies[0].aps.sound, undefined);
     NodeAssert.equal(bodies[0].body.threadTitle, undefined);
     NodeAssert.equal(bodies[0].body.at, at);
-    NodeAssert.equal(bodies[1].aps.alert.title, "Needs you · Garden plan");
+    NodeAssert.deepEqual(bodies[1].aps.alert, {
+      title: "Needs you · Garden plan",
+      body: "Please sign in.",
+    });
     NodeAssert.equal(bodies[1].aps.sound, "default");
     NodeAssert.equal(bodies[2].aps.alert.title, "Task completed");
     const slots = phone.calls.map((call) => call.headers["apns-collapse-id"]);
-    NodeAssert.equal(slots[0], slots[2]);
-    NodeAssert.notEqual(slots[0], slots[3]);
+    const slot = (threadId) =>
+      NodeCrypto.createHash("sha256")
+        .update(JSON.stringify([ios.environmentId, threadId]))
+        .digest("hex");
+    const first = slot(ios.threadId);
+    NodeAssert.deepEqual(slots, [first, first, first, slot("thread-2")]);
 
     const clear = {
       ...id(5),

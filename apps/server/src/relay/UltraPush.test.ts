@@ -447,10 +447,8 @@ describe("Ultra push", () => {
       assert.deepEqual(yield* run({ skip: Effect.fail("unreadable") }), [asks]);
       assert.deepEqual(yield* run({ covered: true }), []);
       const failed = { ...done, kind: "failed" } as const;
-      assert.deepEqual(
-        yield* run({ notice: failed, skip: Effect.succeed(true), thread: { lastVisitedAt } }),
-        [failed],
-      );
+      assert.deepEqual(yield* run({ notice: failed, thread: { lastVisitedAt } }), [failed]);
+      assert.deepEqual(yield* run({ notice: failed, skip: Effect.succeed(true) }), []);
     }),
   );
   it.effect("clears a read thread only on phones that show one alert per thread", () =>

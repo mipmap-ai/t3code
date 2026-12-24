@@ -163,12 +163,20 @@ describe("direct Ultra notifications", () => {
     const bodies = await Promise.all(
       send.mock.calls.map(([, init]) => new Response(init?.body).json()),
     );
-    expect(bodies[0]).toMatchObject({ tagWatch: true, startToken: "fixture-start", rich: true });
-    expect(bodies[0]).toHaveProperty("threadAlerts", true);
-    expect(bodies[1]).toMatchObject({ tagWatch: true, rich: true });
-    expect(bodies[1]).not.toHaveProperty("threadAlerts");
-    expect(bodies[2]).toMatchObject({ rich: true });
-    expect(bodies[2]).not.toHaveProperty("startToken");
+    const rich = {
+      ...device,
+      rich: true,
+      preferences: {
+        approval: true,
+        question: false,
+        completion: true,
+        failure: true,
+        previews: false,
+        progress: false,
+      },
+    };
+    const watching = { ...rich, tagWatch: true, startToken: "fixture-start" };
+    expect(bodies).toEqual([{ ...watching, threadAlerts: true }, watching, rich]);
   });
   it("asks for usage reset alerts without losing rich delivery on hosts that predate them", async () => {
     const send = vi
@@ -185,12 +193,26 @@ describe("direct Ultra notifications", () => {
     const bodies = await Promise.all(
       send.mock.calls.map(([, init]) => new Response(init?.body).json()),
     );
-    expect(bodies[0].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[1].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[2].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[4]).toMatchObject({ rich: true });
-    expect(bodies[4]).not.toHaveProperty("threadAlerts");
-    expect(bodies[4].preferences).not.toHaveProperty("usageReset");
+    const rich = {
+      ...device,
+      rich: true,
+      preferences: {
+        approval: true,
+        question: false,
+        completion: true,
+        failure: true,
+        previews: false,
+        progress: false,
+      },
+    };
+    const resets = { ...rich, preferences: { ...rich.preferences, usageReset: true } };
+    expect(bodies).toEqual([
+      { ...resets, threadAlerts: true },
+      { ...resets, threadAlerts: true },
+      resets,
+      { ...rich, threadAlerts: true },
+      rich,
+    ]);
   });
   it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
     const send = vi

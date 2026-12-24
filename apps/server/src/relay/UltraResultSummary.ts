@@ -86,9 +86,15 @@ export function summarizeResult(text: string): ResultSummary {
         (OFFER.test(line.text) && !line.aside) ||
         index >= (next === -1 ? Math.max(1, lines.length - 2) : next)),
   );
-  const ask = [...(summary ? [summary] : []), ...close]
-    .flatMap((line) => sentences(line.text).filter(asks))
-    .at(0);
+  // An opening question the rest of its own line moves past was not left for the user.
+  const opening = summary
+    ? sentences(summary.text).filter(
+        (sentence, index, all) =>
+          asks(sentence, index, all) &&
+          (index === all.length - 1 || REQUEST.test(sentence) || OFFER.test(sentence)),
+      )
+    : [];
+  const ask = [...opening, ...close.flatMap((line) => sentences(line.text).filter(asks))].at(0);
   const shown = (value: string) => value.replaceAll(MARK, "?");
   return {
     ...(summary?.text ? { line: shown(summary.text) } : {}),

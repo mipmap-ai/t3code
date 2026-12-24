@@ -570,7 +570,7 @@ export const deliverNotice = Effect.fnUntraced(function* <
   if (!devices.some((device) => device.preferences[preferences[item.kind]])) return true;
   const result = item.kind === "completed";
   if (
-    (result || item.kind === "progress") &&
+    (result || item.kind === "failed" || item.kind === "progress") &&
     (yield* deps.skip.pipe(Effect.orElseSucceed(() => false)))
   )
     return true;
