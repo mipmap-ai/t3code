@@ -73,7 +73,7 @@ vi.mock("@t3tools/client-runtime/load-balancing", async (importOriginal) => ({
   pickBalancedProject: mocks.pickBalancedProject,
 }));
 vi.mock("../../state/vcs", () => ({
-  vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
+  vcsEnvironment: { status: mocks.status, listRefs: mocks.refs, readRefs: {} },
 }));
 vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
@@ -539,7 +539,11 @@ const codexConfig = {
 const sharedRepository = {
   canonicalKey: "github.com/acme/repo",
   rootPath: "/b",
-  locator: { remoteUrl: "https://github.com/acme/repo.git" },
+  locator: {
+    source: "git-remote" as const,
+    remoteName: "origin",
+    remoteUrl: "https://github.com/acme/repo.git",
+  },
 };
 const autoMetadata = {
   commandId: "command-1",
@@ -616,6 +620,35 @@ it("leaves machines excluded from Auto out of it, the draft's own included", asy
   expect(mocks.pickBalancedProject.mock.lastCall?.[0].excluded).toEqual(new Set([one]));
 });
 
+it("sends an Auto worktree only from a base branch its machine confirmed", async () => {
+  using screen = setup();
+  const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
+  act(() =>
+    mocks.writeSettings(screen.current.draftKey, {
+      workspaceSelection: { mode: "worktree", branch: "feature", worktreePath: null },
+    }),
+  );
+  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
+  const resolve = () => act(() => screen.current.resolveAutoTarget());
+  const listing = (...names: ReadonlyArray<string>) =>
+    AsyncResult.success({
+      refs: names.map((name) => ({ name, current: name === "wip", isDefault: name === "main" })),
+      nextCursor: null,
+    });
+
+  mocks.runAtomCommand.mockResolvedValueOnce(AsyncResult.initial());
+  expect.soft(await resolve()).toEqual({ project: projects[2], unconfirmedBranch: "feature" });
+
+  mocks.runAtomCommand.mockResolvedValueOnce(listing("feature"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "feature" });
+
+  // It lacks the branch, so its default branch stands in, not whatever is checked out there.
+  mocks.runAtomCommand
+    .mockResolvedValueOnce(listing())
+    .mockResolvedValueOnce(listing("wip", "main"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "main" });
+});
+
 it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {
   using screen = setup();
   const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
@@ -627,10 +660,11 @@ it("starts a new draft on Auto and sends it to the machine Auto picks, staying o
     target = await screen.current.resolveAutoTarget();
   });
   // The other machine takes its own checkout, not this one's branch.
-  expect(target).toEqual({ project: projects[2], branch: null });
+  const autoTarget = { project: projects[2]!, branch: null };
+  expect(target).toEqual(autoTarget);
   const message = screen.current.buildPendingTaskMessage(autoMetadata, {
     currentCheckoutBranch: "main",
-    autoTarget: target!,
+    autoTarget,
   });
   expect(message?.environmentId).toBe("two");
   expect(message?.creation).toMatchObject({ projectId: "b", projectCwd: "/b", branch: null });

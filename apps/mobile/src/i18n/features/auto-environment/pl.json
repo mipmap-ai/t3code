@@ -5,6 +5,21 @@
   "4af72966c68d04ed": "Auto nigdy nie wybiera tego środowiska dla wątków rozpoczynanych na tym urządzeniu. Nadal możesz wybrać je samodzielnie.",
   "51415343a90d21d6": "Uruchamia się na najmniej obciążonej maszynie w chwili wysłania",
   "5681ca2c56f1ce6d": "Wybierz środowisko, Auto",
+  "59d417619d8c80f0": "Nie udało się sprawdzić gałęzi bazowej",
+  "9ba3ae2fc727da60": [
+    "Wątek może uruchomić się na maszynie ",
+    ["machine"],
+    " tylko wtedy, gdy jest na niej gałąź „",
+    ["branch"],
+    "”."
+  ],
   "c9d64f6d351683dc": "Auto",
-  "e40335ebee776c17": "Auto nie znalazło teraz żadnej połączonej maszyny, która może uruchomić ten wątek. Spróbuj ponownie lub wybierz maszynę."
+  "e40335ebee776c17": "Auto nie znalazło teraz żadnej połączonej maszyny, która może uruchomić ten wątek. Spróbuj ponownie lub wybierz maszynę.",
+  "eb4e9d6290a7faaf": [
+    "Auto wybrało maszynę ",
+    ["machine"],
+    ", ale nie udało się sprawdzić, czy jest na niej gałąź „",
+    ["branch"],
+    "”. Spróbuj ponownie lub wybierz maszynę."
+  ]
 }

@@ -349,6 +349,15 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
           ),
         );
       }
+      if (auto !== null && "unconfirmedBranch" in auto) {
+        setSubmitting(false);
+        const machine =
+          context.targets.find((item) => item.environmentId === auto.project.environmentId)
+            ?.label ?? m(msg("Environment"));
+        return m(
+          msg`Auto picked ${{ machine }}, but could not check whether it has the branch "${{ branch: auto.unconfirmedBranch }}". Try again, or choose a machine.`,
+        );
+      }
       const moved = auto !== null && auto.project.environmentId !== environmentId;
       const result = await startNewChat({
         draft: moved ? { ...effective, baseBranch: auto.baseBranch } : effective,

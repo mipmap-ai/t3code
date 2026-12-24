@@ -5,6 +5,21 @@
   "4af72966c68d04ed": "Auto never picks this environment for threads you start on this device. You can still choose it yourself.",
   "51415343a90d21d6": "Runs on the least busy machine when you send",
   "5681ca2c56f1ce6d": "Choose environment, Auto",
+  "59d417619d8c80f0": "Could not check base branch",
+  "9ba3ae2fc727da60": [
+    "The thread can only start on ",
+    ["machine"],
+    " if it has the branch \"",
+    ["branch"],
+    "\"."
+  ],
   "c9d64f6d351683dc": "Auto",
-  "e40335ebee776c17": "Auto found no connected machine that can run this thread right now. Try again, or choose a machine."
+  "e40335ebee776c17": "Auto found no connected machine that can run this thread right now. Try again, or choose a machine.",
+  "eb4e9d6290a7faaf": [
+    "Auto picked ",
+    ["machine"],
+    ", but could not check whether it has the branch \"",
+    ["branch"],
+    "\". Try again, or choose a machine."
+  ]
 }

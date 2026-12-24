@@ -540,3 +540,31 @@ export async function readRefExists<E>(
   } while (cursor !== undefined);
   return false;
 }
+
+/**
+ * The base branch a worktree draft starts from on another machine: its own when that machine has
+ * it, else the machine's default branch. Null when the machine did not say, so the caller can
+ * hold the draft instead of sending a name nobody confirmed.
+ */
+export async function readWorktreeBase<E>(
+  registry: AtomRegistry.AtomRegistry,
+  readRefs: AtomCommand<
+    { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput },
+    VcsListRefsResult,
+    E
+  >,
+  target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly name: string },
+): Promise<string | null> {
+  const exists = await readRefExists(registry, readRefs, target);
+  if (exists !== false) return exists ? target.name : null;
+  // The server lists the current checkout first and the default branch next.
+  const listing = await runAtomCommand(
+    registry,
+    readRefs,
+    { environmentId: target.environmentId, input: { cwd: target.cwd, limit: 2 } },
+    { signal: AbortSignal.timeout(5_000), reportFailure: false },
+  );
+  if (listing._tag !== "Success") return null;
+  const { refs } = listing.value;
+  return (refs.find((ref) => ref.isDefault) ?? refs.find((ref) => ref.current))?.name ?? null;
+}

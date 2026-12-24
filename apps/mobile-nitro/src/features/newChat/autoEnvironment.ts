@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/load-balancing";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { readRefExists } from "@t3tools/client-runtime/state/vcs";
+import { readWorktreeBase } from "@t3tools/client-runtime/state/vcs";
 import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
 import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 
@@ -68,17 +68,25 @@ export function setNewChatAutoEnvironment(auto: boolean): void {
   }
 }
 
-/** Where Auto sends a draft: the least-loaded machine with the project, the model to run there, and its base branch. */
+/**
+ * Where Auto sends a draft: the least-loaded machine with the project, the model to run there, and
+ * its base branch. A machine that did not say whether it has the draft's base branch comes back
+ * with that name as `unconfirmedBranch`, and the draft must not be sent.
+ */
 export async function resolveAutoEnvironmentTarget(
   source: AutoEnvironmentSource & {
     readonly workspaceMode: "local" | "worktree";
     readonly baseBranch: string | null;
   },
-): Promise<{
-  readonly project: EnvironmentProject;
-  readonly modelSelection: ModelSelection;
-  readonly baseBranch: string | null;
-} | null> {
+): Promise<
+  | {
+      readonly project: EnvironmentProject;
+      readonly modelSelection: ModelSelection;
+      readonly baseBranch: string | null;
+    }
+  | { readonly project: EnvironmentProject; readonly unconfirmedBranch: string }
+  | null
+> {
   const { environmentId, project } = source;
   if (environmentId === null || project === null) return null;
   const selection =
@@ -129,14 +137,12 @@ export async function resolveAutoEnvironmentTarget(
   // A local thread takes that machine's own checkout; a worktree base it lacks falls back to its default.
   if (source.workspaceMode === "local" || source.baseBranch === null || target.workspaceRoot === "")
     return { project: target, modelSelection, baseBranch: null };
-  const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+  const baseBranch = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
     environmentId: target.environmentId,
     cwd: target.workspaceRoot,
     name: source.baseBranch,
   });
-  return {
-    project: target,
-    modelSelection,
-    baseBranch: exists === false ? null : source.baseBranch,
-  };
+  return baseBranch === null
+    ? { project: target, unconfirmedBranch: source.baseBranch }
+    : { project: target, modelSelection, baseBranch };
 }

@@ -93,7 +93,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { readRefExists, type VcsRef } from "@t3tools/client-runtime/state/vcs";
+import { readRefExists, readWorktreeBase, type VcsRef } from "@t3tools/client-runtime/state/vcs";
 import {
   buildHomeProjectScopes,
   sortHomeProjectScopes,
@@ -161,6 +161,12 @@ export interface AutoEnvironmentTarget {
   readonly project: EnvironmentProject;
   /** The branch the thread starts from on that machine. */
   readonly branch: string | null;
+}
+
+/** Auto's machine did not say whether it has the draft's base branch, so the draft must not be sent. */
+interface UnconfirmedAutoTarget {
+  readonly project: EnvironmentProject;
+  readonly unconfirmedBranch: string;
 }
 
 type NewTaskFlowContextValue = {
@@ -234,7 +240,7 @@ type NewTaskFlowContextValue = {
   /** Picks a machine by hand, which also turns Auto off for new threads. */
   readonly chooseEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   /** Picks Auto's machine for a send, with the base branch it has; null when none can take it. */
-  readonly resolveAutoTarget: () => Promise<AutoEnvironmentTarget | null>;
+  readonly resolveAutoTarget: () => Promise<AutoEnvironmentTarget | UnconfirmedAutoTarget | null>;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
   readonly setSelectedModelKey: (
@@ -689,13 +695,24 @@ export function NewTaskFlowProvider(
     }).then((exists) => {
       const { project, workspaceSelection } = getComposerDraftSnapshot(draftKey);
       if (
-        exists !== false ||
+        exists === true ||
         workspaceSelection === undefined ||
         project?.environmentId !== match.environmentId ||
         project.projectId !== match.id ||
         newWorktreeBase(workspaceSelection) !== base
       )
         return;
+      if (exists === null) {
+        const machine =
+          savedConnectionsById[environmentId]?.environmentLabel ?? messages(msg("Environment"));
+        Dialog.alert(
+          messages(msg("Could not check base branch")),
+          messages(
+            msg`The thread can only start on ${{ machine }} if it has the branch "${{ branch: base }}".`,
+          ),
+        );
+        return;
+      }
       updateComposerDraftSettings(draftKey, {
         workspaceSelection: { ...workspaceSelection, branch: null },
       });
@@ -1095,7 +1112,7 @@ export function NewTaskFlowProvider(
       newThreadAutoEnvironment: value,
     });
   };
-  const resolveAutoTarget = async (): Promise<AutoEnvironmentTarget | null> => {
+  const resolveAutoTarget: NewTaskFlowContextValue["resolveAutoTarget"] = async () => {
     const source = selectedProject;
     if (pickAutoEnvironment === null || source === null || selectedProjectDraftKey === null)
       return null;
@@ -1111,12 +1128,12 @@ export function NewTaskFlowProvider(
     if (selection.mode === "local" || selection.branch === null || project.workspaceRoot === "") {
       return { project, branch: null };
     }
-    const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+    const branch = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
       environmentId: project.environmentId,
       cwd: project.workspaceRoot,
       name: selection.branch,
     });
-    return { project, branch: exists === false ? null : selection.branch };
+    return branch === null ? { project, unconfirmedBranch: selection.branch } : { project, branch };
   };
 
   const value = {

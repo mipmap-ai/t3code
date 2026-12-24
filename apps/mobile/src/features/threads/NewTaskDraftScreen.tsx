@@ -712,6 +712,18 @@ export function NewTaskDraftScreen(props: {
         );
         return null;
       }
+      if ("unconfirmedBranch" in target) {
+        flow.setSubmitting(false);
+        const machine =
+          flow.environments.find(
+            (environment) => environment.environmentId === target.project.environmentId,
+          )?.environmentLabel ?? gt`Environment`;
+        Dialog.alert(
+          gt`Could not check base branch`,
+          gt`Auto picked ${{ machine }}, but could not check whether it has the branch "${{ branch: target.unconfirmedBranch }}". Try again, or choose a machine.`,
+        );
+        return null;
+      }
       if (!readEnvironmentScope(target.project.environmentId, AuthOrchestrationOperateScope)) {
         flow.setSubmitting(false);
         return null;
