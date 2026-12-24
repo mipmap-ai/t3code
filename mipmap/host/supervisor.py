@@ -59,6 +59,13 @@ def revision(release):
 class Config:
     tick = 15.0
     probe_failures = 3
+    # Restarting a hung backend ends its live agent turns, so the hang must outlast any busy
+    # spell or wake-up: this many awake seconds without one good check. The minimum number of
+    # failed checks stops a few very slow ticks from adding up to that.
+    hang_after = 600.0
+    hang_probes = 20
+    hang_restarts = 2
+    hang_window = 3600.0
     stop_grace = 100.0
     kill_grace = 10.0
     crash_window = 600.0
@@ -108,11 +115,13 @@ def _ms(seconds):
 
 
 class Supervisor:
-    def __init__(self, root, runtime, config=None, clock=time.time):
+    def __init__(self, root, runtime, config=None, clock=time.time, monotonic=time.monotonic):
         self.root = Path(root)
         self.runtime = runtime
         self.cfg = config or Config()
         self.clock = clock
+        # Stands still while a Mac sleeps and ignores clock changes, unlike clock.
+        self.monotonic = monotonic
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self.stopping = threading.Event()
@@ -123,6 +132,8 @@ class Supervisor:
         self.last_probe = None
         self.probe_latency = None
         self.failures = 0
+        self.failing_since = None
+        self.hangs = deque()
         self.crashes = deque()
         self.crash_loop = False
         self.next_start = 0.0
@@ -212,7 +223,7 @@ class Supervisor:
 
     # Child lifecycle. The supervisor only ever signals the Popen it started.
     def stop_child(self, reason, force=False):
-        """SIGTERM the owned child. Only force (restart now, supervisor exit) escalates to SIGKILL.
+        """SIGTERM the owned child. Only force (restart now, a hang, supervisor exit) escalates to SIGKILL.
 
         Returns False when an unforced stop timed out and the child is still running.
         """
@@ -233,19 +244,26 @@ class Supervisor:
         with self.lock:
             self.child = None
             self.child_started = None
-            self.failures = 0
         return True
+
+    def outage(self):
+        """Awake seconds since the checks began failing, or None if that wasn't reported yet."""
+        if self.failures >= self.cfg.probe_failures:
+            return int(self.monotonic() - self.failing_since)
 
     def start_child(self, release):
         child = self.runtime.start(release)
         now = self.clock()
         with self.lock:
+            outage = self.outage()
             self.child = child
             self.child_started = now
             self.last_ready = now
             self.last_probe = now
             self.failures = 0
         self.record("ready", f"backend {release.get('serverVersion')} ready at {release['revision']}")
+        if outage is not None:
+            self.record("recovered", f"backend restarted after {outage}s unresponsive")
         return child
 
     def replace(self, current, target, reason, force=False, when_idle=False):
@@ -391,6 +409,7 @@ class Supervisor:
             with self.lock:
                 self.crash_loop = False
                 self.crashes.clear()
+                self.hangs.clear()
                 self.restart_request = None
             self.replace(current, current, "restart now", force=True)
             return
@@ -398,21 +417,28 @@ class Supervisor:
             if not self.crash_loop and now >= self.next_start:
                 self.replace(current, current, "restart after exit")
             return
-        started = time.monotonic()
+        started = self.monotonic()
         healthy = self.runtime.probe(self.child, current)
         with self.lock:
+            outage = self.outage()
             self.last_probe = self.clock()
             if healthy:
-                self.probe_latency = int((time.monotonic() - started) * 1000)
+                self.probe_latency = int((self.monotonic() - started) * 1000)
                 self.last_ready = self.last_probe
                 self.failures = 0
             else:
                 self.probe_latency = None
+                if self.failures == 0:
+                    self.failing_since = started
                 self.failures += 1
+        if healthy and outage is not None:
+            self.record("recovered", f"backend answered again after {outage}s unresponsive")
         if self.failures == self.cfg.probe_failures:
             self.record("unresponsive", f"backend failed {self.failures} health checks in a row")
         # Idle can't be trusted while the backend is unresponsive, so deferred work waits.
         if not healthy:
+            if self.failures >= self.cfg.hang_probes and self.outage() >= self.cfg.hang_after:
+                self.restart_hung(current)
             return
         updating = self.exists("pending") and not self.exists("hold")
         if not (self.rollback_request or self.restart_request or updating) or not self.runtime.idle():
@@ -428,6 +454,24 @@ class Supervisor:
                     self.restart_request = self.restart_request or request
             return
         self.activate_pending(current)
+
+    def restart_hung(self, current):
+        now = self.monotonic()
+        while self.hangs and self.hangs[0] <= now - self.cfg.hang_window:
+            self.hangs.popleft()
+        if len(self.hangs) >= self.cfg.hang_restarts:
+            self.report_once(
+                ("hang", self.failing_since),
+                "unresponsive",
+                f"backend hung again after {len(self.hangs)} restarts in {int(self.cfg.hang_window)}s, leaving it running for now",
+            )
+            return
+        self.hangs.append(now)
+        self.record("restart", f"backend unresponsive for {self.outage()}s, restarting it")
+        if self.replace(current, current, "restart after hang", force=True):
+            # The new process is also what a restart waiting for idle asked for.
+            with self.lock:
+                self.restart_request = None
 
     def activate_pending(self, current):
         nxt = self.optional("pending")

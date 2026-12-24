@@ -25,6 +25,8 @@ def make_supervisor(case):
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
         self.root, self.rt, self.s = make_supervisor(self)
+        self.awake = 0
+        self.s.monotonic = lambda: self.awake
         self.assertTrue(self.s.handoff())
 
     def cmd(self, route, **body):
@@ -43,6 +45,16 @@ class SupervisorTests(unittest.TestCase):
 
     def wedge(self):
         os.kill(self.s.child.pid, signal.SIGUSR1)
+
+    def hang(self, checks, seconds=15):
+        """Hang the running child for some checks, with this much awake time before each."""
+        self.rt.hung = self.s.child
+        for _ in range(checks):
+            self.awake += seconds
+            self.s.step()
+
+    def summaries(self, kind):
+        return [e["summary"] for e in self.s.history(1000) if e["kind"] == kind]
 
     def test_status_matches_contract_shape(self):
         self.s.step()
@@ -227,6 +239,44 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.s.status()["restart"]["status"], "none")
         self.assertIsNone(bystander.poll())
         self.assertIn("killed", [e["kind"] for e in self.s.status()["recentEvents"]])
+
+    def test_sustained_hang_is_killed_and_restarted_before_deferred_work(self):
+        self.wedge()
+        self.assertFalse(self.rt.probe(self.s.child, release(1)))
+        hung = self.s.child
+        self.cmd("/restart", mode="when-idle")
+        self.s.write("pending", release(2))
+        self.hang(40)
+        self.assertIs(self.s.child, hung)
+        self.hang(1)
+        self.assertEqual(hung.returncode, -signal.SIGKILL)
+        self.assertEqual(self.s.status()["backend"]["state"], "running")
+        self.assertEqual(self.summaries("recovered"), ["backend restarted after 600s unresponsive"])
+        self.assertEqual(self.s.status()["restart"]["status"], "none")
+        self.assertEqual(self.s.read("current"), release(1))
+        self.s.step()
+        self.assertEqual(self.s.read("current"), release(2))
+
+    def test_stalls_and_lost_time_are_not_a_hang(self):
+        child = self.s.child
+        self.hang(19, seconds=3600)
+        self.rt.hung = None
+        self.s.step()
+        self.hang(100, seconds=1)
+        self.assertIs(self.s.child, child)
+        self.assertEqual(self.summaries("recovered"), ["backend answered again after 64800s unresponsive"])
+
+    def test_repeated_hangs_back_off(self):
+        for _ in range(2):
+            hung = self.s.child
+            self.hang(41)
+            self.assertIsNot(self.s.child, hung)
+        hung = self.s.child
+        self.hang(100)
+        self.assertIs(self.s.child, hung)
+        self.assertEqual(self.s.status()["backend"]["state"], "unresponsive")
+        self.hang(4, seconds=600)
+        self.assertIsNot(self.s.child, hung)
 
     def test_crash_restarts_then_waits_for_manual_restart_in_crash_loop(self):
         for _ in range(2):
