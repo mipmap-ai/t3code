@@ -65,13 +65,16 @@ describe("native workspace sizing", () => {
 
 describe("width classes", () => {
   it.each([
-    { width: 599, height: 900, variant: "compact" },
-    { width: 600, height: 900, variant: "medium" },
-    { width: 720, height: 900, variant: "expanded" },
-    { width: 900, height: 599, variant: "compact" },
-  ] as const)("classes a window without native columns by size: %j", ({ variant, ...size }) => {
-    expect(deriveLayout(size).variant).toBe(variant);
-  });
+    { width: 599, height: 900, variant: "compact", listFillsWindow: false },
+    { width: 600, height: 900, variant: "medium", listFillsWindow: true },
+    { width: 720, height: 900, variant: "expanded", listFillsWindow: false },
+    { width: 900, height: 599, variant: "compact", listFillsWindow: false },
+  ] as const)(
+    "classes a window without native columns by size: %j",
+    ({ width, height, ...expected }) => {
+      expect(deriveLayout({ width, height })).toMatchObject(expected);
+    },
+  );
 });
 
 describe("deriveWorkspacePaneLayout", () => {

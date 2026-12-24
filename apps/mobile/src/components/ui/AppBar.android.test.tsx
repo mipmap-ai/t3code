@@ -48,7 +48,7 @@ vi.mock("./ScreenHeaderButton.android", () => ({
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("./Button", () => ({ Button: () => null }));
-const useLayoutMock = vi.fn(() => ({ variant: "compact", usesSplitView: false }));
+const useLayoutMock = vi.fn(() => ({ usesSplitView: false, listFillsWindow: false }));
 vi.mock("../../features/layout/adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ layout: useLayoutMock() }),
 }));
@@ -113,23 +113,20 @@ const buttonLabels = (container: HTMLElement) =>
   [...container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
 
 it.each([
-  { variant: "medium", thread: true, buttons: ["Navigate up"] },
-  { variant: "medium", thread: false, buttons: ["Show sidebar"] },
-  { variant: "expanded", thread: true, buttons: ["Show sidebar"] },
+  { listFillsWindow: true, buttons: ["Navigate up"] },
+  { listFillsWindow: false, buttons: ["Show sidebar"] },
 ])(
-  "leads a page's bar with $buttons (layout $variant, thread $thread)",
-  ({ variant, thread, buttons }) => {
-    useLayoutMock.mockReturnValue({ variant, usesSplitView: true });
-    const container = render(
-      <AppBar title="Page" onBackToList={() => {}} backInsteadOfFloatingSidebar={thread} />,
-    );
+  "leads a page's bar with $buttons (list fills the window: $listFillsWindow)",
+  ({ listFillsWindow, buttons }) => {
+    useLayoutMock.mockReturnValue({ usesSplitView: true, listFillsWindow });
+    const container = render(<AppBar title="Page" onBackToList={() => {}} />);
 
     expect(buttonLabels(container)).toEqual(buttons);
   },
 );
 
-it("returns a subagent to its chat rather than the list where the sidebar would float", () => {
-  useLayoutMock.mockReturnValue({ variant: "medium", usesSplitView: true });
+it("returns a subagent to its chat rather than the list where the list fills the window", () => {
+  useLayoutMock.mockReturnValue({ usesSplitView: true, listFillsWindow: true });
   const returnToChat = vi.fn();
   const backToList = vi.fn();
   const container = render(
@@ -141,7 +138,6 @@ it("returns a subagent to its chat rather than the list where the sidebar would 
         icon: "chevron.left",
         onPress: returnToChat,
       }}
-      backInsteadOfFloatingSidebar
     />,
   );
 
