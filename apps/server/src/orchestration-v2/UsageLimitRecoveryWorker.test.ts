@@ -45,6 +45,11 @@ import {
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  type AccountReading,
+  REFILL_POLL_MS,
+  UsageLimitRefill,
+} from "../usage/UsageLimitRefill.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
@@ -207,14 +212,41 @@ describe("limitRecoveryCommand arming", () => {
     assert.equal(arm?.type, "thread.metadata.update");
   });
 
+  it("resumes early out of its own snooze, never out of one the user chose", () => {
+    const thread = failedThread(HOUR_MS, -HOUR_MS);
+    const snoozed = (snooze: boolean, untilMs: number) =>
+      limitRecoveryCommand(
+        {
+          ...thread,
+          limitRecovery: {
+            runId: thread.latestRunId!,
+            resetAt: thread.usageLimitResetAt!,
+            autoResume: true,
+            snooze,
+          },
+          snoozedUntil: DateTime.makeUnsafe(untilMs),
+        },
+        true,
+        nowMs,
+        false,
+        true,
+      )?.type;
+    assert.equal(snoozed(true, nowMs + HOUR_MS), "message.dispatch");
+    assert.isUndefined(snoozed(false, nowMs + HOUR_MS));
+    assert.isUndefined(snoozed(true, nowMs + 2 * HOUR_MS));
+  });
+
   it.effect.each([
     { cancel: "after its limit", cancelStatus: "failed", resumed: false },
     { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
     { cancel: "never", cancelStatus: null, resumed: true },
+    { cancel: "never, with an early refill", cancelStatus: null, resumed: true },
   ] as const)(
-    "a delegated child whose task is cancelled $cancel resumes at the reset: $resumed",
+    "a delegated child whose task is cancelled $cancel resumes: $resumed",
     ({ cancel, cancelStatus, resumed }) =>
       Effect.gen(function* () {
+        const early = cancel === "never, with an early refill";
+        let state: AccountReading["state"] = "open";
         const driver = ProviderDriverKind.make("claudeAgent");
         const instanceId = ProviderInstanceId.make("claudeAgent");
         const modelSelection = { instanceId, model: "claude-test" };
@@ -244,6 +276,12 @@ describe("limitRecoveryCommand arming", () => {
         const layerTest = Layer.merge(
           OrchestratorMcpService.layer,
           UsageLimitRecoveryWorker.layer.pipe(
+            Layer.provide(
+              Layer.succeed(UsageLimitRefill, {
+                read: () => Effect.sync(() => [{ account: "one", state }]),
+                changes: Stream.empty,
+              }),
+            ),
             Layer.provide(
               Layer.succeed(Scheduler.Scheduler, {
                 register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
@@ -387,7 +425,7 @@ describe("limitRecoveryCommand arming", () => {
                   message: "Claude usage limit reached.",
                   code: null,
                   retryable: null,
-                  resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                  resetAt: DateTime.formatIso(DateTime.add(now, { minutes: early ? 60 : 1 })),
                 },
                 threadDisposition: "reusable",
               },
@@ -435,7 +473,16 @@ describe("limitRecoveryCommand arming", () => {
             assert.lengthOf(turns, 2);
           }
           assert.equal(cancelled, cancelStatus);
-          if (cancel !== "never") yield* TestClock.adjust("1 minute");
+          if (early) {
+            // Room that was never seen running out proves nothing; the refused turn saw it too.
+            for (const next of ["spent", "open"] as const) {
+              yield* TestClock.adjust(REFILL_POLL_MS);
+              yield* sweep;
+              assert.lengthOf(turns, 2);
+              state = next;
+            }
+            yield* TestClock.adjust(REFILL_POLL_MS);
+          } else if (cancel !== "never") yield* TestClock.adjust("1 minute");
           yield* sweep;
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.deepEqual(
