@@ -2050,13 +2050,19 @@ export function useComposerSend(input: ComposerSendInput) {
   };
 
   const onSendLatest = useStableCallback(onSend);
-  const reportDraftChangedBeforeSend = () => {
-    if (currentRouteThreadKeyRef.current !== routeThreadKey || !activeThread) return;
+  // Runs in the latest render: a send that moved its draft to another machine changed its route.
+  const reportDraftChangedBeforeSend = useStableCallback((sentDraftId: DraftId | null) => {
+    if (
+      draftId !== sentDraftId ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      !activeThread
+    )
+      return;
     setThreadError(
       activeThread.id,
       m(msg("Draft changed while preparing this message. Review it and send again.")),
     );
-  };
+  });
   const waitBeforeSend = async <T>(pending: Promise<T>) => {
     const finishWatching = watchComposerSendEdits(composerDraftTarget);
     const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
@@ -2077,7 +2083,7 @@ export function useComposerSend(input: ComposerSendInput) {
         ? "edited"
         : watchedStatus;
     const sameRoute = currentRouteThreadKeyRef.current === routeThreadKey;
-    if (draftStatus === "edited") reportDraftChangedBeforeSend();
+    if (draftStatus === "edited") reportDraftChangedBeforeSend(draftId);
     return { result, draftReady: draftStatus === "ready", sameRoute };
   };
   const sendWithEnvironmentRefresh = async (...args: Parameters<typeof onSend>) => {
@@ -2088,7 +2094,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (refresh === null) return onSend(...args);
     const { result, draftReady } = await waitBeforeSend(refresh);
     if (!draftReady) return;
-    if (result === "changed") return reportDraftChangedBeforeSend();
+    if (result === "changed") return reportDraftChangedBeforeSend(draftId);
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
@@ -2098,7 +2104,7 @@ export function useComposerSend(input: ComposerSendInput) {
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
     const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
-    if (result === "moved") reportDraftChangedBeforeSend();
+    if (result === "moved") reportDraftChangedBeforeSend(draftId);
     if (result === false || result === "moved" || !draftReady || !sameRoute) return;
     return sendWithEnvironmentRefreshLatest(...args);
   };

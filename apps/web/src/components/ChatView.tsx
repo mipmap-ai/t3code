@@ -1583,6 +1583,7 @@ export default function ChatView(props: ChatViewProps) {
   const logicalProjectEnvironments = useLogicalProjectEnvironments(
     activeProject,
     activeProjectIsScratch && draftId !== null,
+    draftId === null ? null : threadId,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments;
@@ -1721,7 +1722,6 @@ export default function ChatView(props: ChatViewProps) {
     clientSettingsHydrated &&
     canAutoBalanceDraft &&
     shouldBalanceDraft(startsOnAuto, draftThread?.environmentSelection, draftThread?.branch) &&
-    (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     !draftThread?.worktreePath,
   );
   const referencedThreadContexts = useComposerDraftStore(
@@ -1756,7 +1756,11 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
-  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
+  const {
+    selectedProviderEntry,
+    requestedDriverKind,
+    requestedInstanceId: requestedProviderInstanceId,
+  } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
       selectedProviderByThreadId,
@@ -2348,6 +2352,13 @@ export default function ChatView(props: ChatViewProps) {
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,
+    modelSources: {
+      providers: providerStatuses,
+      requestedInstanceId: requestedProviderInstanceId,
+      threadModelSelection: composerThreadModelSelection,
+      projectModelSelection: activeProjectDefaultModelSelection,
+      settings,
+    },
     composerHasAttachments,
     activeProjectKey,
     activeProjectIsScratch,

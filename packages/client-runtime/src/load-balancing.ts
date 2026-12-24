@@ -12,6 +12,7 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { readHostLoads } from "./hostLoads.ts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
 
@@ -23,7 +24,7 @@ const HISTORY_SHARE = 0.4;
 const OFTEN_OFFLINE_WEIGHT = 1 / 4;
 // The sender waits through every machine that fails to open its scratch folder.
 const MAX_SCRATCH_ATTEMPTS = 3;
-const SCRATCH_ATTEMPT_TIMEOUT_MS = 15_000;
+export const SCRATCH_ATTEMPT_TIMEOUT_MS = 15_000;
 
 export interface LoadBalancingCandidate {
   readonly environmentId: string;
@@ -160,9 +161,15 @@ function providerSupportsModel(provider: ServerProvider, model: string): boolean
   return provider.models.some((m) => m.slug === model || m.aliases?.includes(model));
 }
 
+/** Whether its first check still runs, which reads as not installed and without a model list. */
+const isFirstCheckPending = ({ installed, status, auth }: ServerProvider) =>
+  !installed && status === "warning" && auth.status === "unknown";
+
 /**
  * Finds an eligible provider on a candidate host: prefers the exact instance id, then falls back
  * to another enabled instance of the same driver (e.g. a proxy-backed instance on another host).
+ * One known to offer the model wins. Without `requireModelMatch`, one whose list cannot rule the
+ * model out yet also matches: still being checked, empty, or marked incomplete.
  */
 export function findMatchingBalancedProvider(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -173,13 +180,16 @@ export function findMatchingBalancedProvider(input: {
   readonly model?: string | null | undefined;
   readonly requireModelMatch?: boolean | undefined;
 }): ServerProvider | null {
+  const offersModel = (provider: ServerProvider) =>
+    !input.model || providerSupportsModel(provider, input.model);
   const eligible = input.providers.filter((provider) => {
     const enabled = input.settings
       ? resolveReportedProviderEnabled(input.settings, input.projectId, provider)
       : provider.enabled;
+    const checking = !input.requireModelMatch && isFirstCheckPending(provider);
     if (
       !enabled ||
-      !provider.installed ||
+      (!provider.installed && !checking) ||
       provider.status === "error" ||
       provider.auth.status === "unauthenticated" ||
       provider.availability === "unavailable"
@@ -187,17 +197,18 @@ export function findMatchingBalancedProvider(input: {
       return false;
     }
     if (input.driver !== null && provider.driver !== input.driver) return false;
-    if (input.model && (input.requireModelMatch || provider.models.length > 0)) {
-      return providerSupportsModel(provider, input.model);
-    }
-    return true;
+    if (offersModel(provider)) return true;
+    const listsEveryModel = provider.models.length > 0 && provider.modelsIncomplete !== true;
+    return !input.requireModelMatch && (checking || !listsEveryModel);
   });
-  if (eligible.length === 0) return null;
+  const offering = eligible.filter(offersModel);
+  const matches = offering.length > 0 ? offering : eligible;
+  if (matches.length === 0) return null;
   if (input.preferredInstanceId !== null) {
-    const exact = eligible.find((provider) => provider.instanceId === input.preferredInstanceId);
+    const exact = matches.find((provider) => provider.instanceId === input.preferredInstanceId);
     if (exact) return exact;
   }
-  return input.driver !== null || input.preferredInstanceId === null ? (eligible[0] ?? null) : null;
+  return input.driver !== null || input.preferredInstanceId === null ? (matches[0] ?? null) : null;
 }
 
 /** Remaps a draft's model selection when the chosen host uses a different instance id for the same driver. */
@@ -298,14 +309,13 @@ export async function pickBalancedProject(input: {
       consider(id, project);
     }
   }
-  const candidates = await Promise.all(
-    Array.from(eligible.keys(), async (environmentId) => ({
-      environmentId,
-      resources: await input.read(environmentId, AbortSignal.timeout(5000)).catch(() => null),
-      receivedAt: input.now(),
-      alwaysOn: input.config(environmentId)?.environment.alwaysOn,
-    })),
-  );
+  const candidates = await readHostLoads({
+    environmentIds: Array.from(eligible.keys()),
+    read: input.read,
+    alwaysOn: (id) => input.config(id)?.environment.alwaysOn,
+    canStart: (load) => notReadyReason(load, input.now()) === null,
+    now: input.now,
+  });
   let attemptsLeft = MAX_SCRATCH_ATTEMPTS;
   for (const { environmentId } of rankLoadBalancedEnvironments(candidates, input.now())) {
     const project =

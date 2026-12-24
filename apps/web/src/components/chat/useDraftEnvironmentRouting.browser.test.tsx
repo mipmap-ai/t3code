@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "../../state/environments";
-import type { ProjectReadFileResult, ServerProvider } from "@t3tools/contracts";
+import type { ProjectReadFileResult, ServerConfig, ServerProvider } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -25,13 +25,17 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { draftProjectCopiesAtom } from "../../hooks/useLogicalProjectEnvironments";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { toastManager } from "../ui/toast";
+import { watchComposerSendEdits } from "./preparingComposerImages";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
   openScratchProject: vi.fn<(id: EnvironmentId) => Promise<EnvironmentProject | null>>(),
+  reportScratchFailure: vi.fn<() => Promise<void>>(),
   refs: [] as VcsRef[],
   refsEnvironment: "machine-b",
   listRefs: vi.fn(),
@@ -81,7 +85,13 @@ vi.mock("../../state/entities", () => ({
     ) ?? null,
 }));
 vi.mock("../../hooks/useScratchProject", () => ({
-  useScratchProject: () => ({ openScratchProject: resources.openScratchProject }),
+  useScratchProject: () => ({
+    openScratchProject: resources.openScratchProject,
+    tryOpenScratchProject: async (id: EnvironmentId) => {
+      const project = await resources.openScratchProject(id);
+      return project ? { project } : { project, reportFailure: resources.reportScratchFailure };
+    },
+  }),
 }));
 
 vi.mock(import("../../state/vcs"), async (original) => {
@@ -160,6 +170,8 @@ function holdProjectFile() {
 function setup() {
   resources.refreshSelection.mockReset();
   resources.listRefs.mockReset();
+  resources.openScratchProject.mockReset();
+  resources.reportScratchFailure.mockReset();
   resources.getProjectFileQueryAtom.mockReset().mockReturnValue(projectFileAtom("{}"));
   resources.refs = [];
   resources.refsEnvironment = "machine-b";
@@ -236,6 +248,13 @@ function setup() {
     referencedThreadContexts: [],
     activeProviderInstanceId: provider.instanceId,
     selectedProvider: provider.driver,
+    modelSources: {
+      providers: [provider],
+      requestedInstanceId: provider.instanceId,
+      threadModelSelection: null,
+      projectModelSelection: null,
+      settings: DEFAULT_UNIFIED_SETTINGS,
+    },
     composerHasAttachments: false,
     activeProjectKey: "project",
     activeProjectIsScratch: false,
@@ -419,31 +438,31 @@ it("refreshes a stored automatic choice before sending an unsent draft", async (
   });
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
   expect(appAtomRegistry.get(destinationSelections)).toEqual(selections);
+  // Coming back must land in the clone the draft left, not in another one on that machine.
+  expect(appAtomRegistry.get(draftProjectCopiesAtom(threadId)).get(a)).toBe(
+    input.draftThread!.projectId,
+  );
 });
 
-it.each(["manual", "attachments", "promoted"] as const)(
-  "keeps the machine for %s drafts",
-  async (kind) => {
-    const { a, draftId, input, store } = setup();
-    if (kind === "manual") store.setDraftThreadContext(draftId, { environmentSelection: "manual" });
-    const guardedInput = {
-      ...input,
-      automaticEnvironment: kind !== "manual",
-      composerHasAttachments: kind === "attachments",
-      draftThread:
-        kind === "promoted"
-          ? {
-              ...input.draftThread!,
-              promotedTo: { environmentId: a, threadId: input.draftThread!.threadId },
-            }
-          : input.draftThread,
-    };
-    await using screen = await render(<Harness input={withOfflineMachine(guardedInput, a)} />);
-    await screen.getByRole("button", { name: "Send" }).click();
-    expect(resources.refreshSelection).not.toHaveBeenCalled();
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-  },
-);
+it.each(["manual", "promoted"] as const)("keeps the machine for %s drafts", async (kind) => {
+  const { a, draftId, input, store } = setup();
+  if (kind === "manual") store.setDraftThreadContext(draftId, { environmentSelection: "manual" });
+  const guardedInput = {
+    ...input,
+    automaticEnvironment: kind !== "manual",
+    draftThread:
+      kind === "promoted"
+        ? {
+            ...input.draftThread!,
+            promotedTo: { environmentId: a, threadId: input.draftThread!.threadId },
+          }
+        : input.draftThread,
+  };
+  await using screen = await render(<Harness input={withOfflineMachine(guardedInput, a)} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  expect(resources.refreshSelection).not.toHaveBeenCalled();
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
 
 it("routes to a machine that reads the other attached threads through a link", async () => {
   const { a, b, draftId, input, store } = setup();
@@ -792,6 +811,48 @@ it("opens only the chosen machine's first scratch folder at send time", async ()
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
 });
 
+it.each<{
+  readonly left: string;
+  readonly excluded: readonly string[];
+  readonly ready: boolean;
+  readonly told: number;
+}>([
+  { left: "the draft's own machine", excluded: [], ready: true, told: 0 },
+  { left: "no machine", excluded: ["machine-a"], ready: false, told: 1 },
+])("goes on when a scratch folder will not open, with $left left", async (row) => {
+  const { a, b, input, store, draftId } = fanoutSetup();
+  resources.openScratchProject.mockResolvedValue(null);
+  resources.refreshSelection.mockImplementation(
+    async (ids) => [b, a].find((id) => ids.includes(id)) ?? null,
+  );
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "explicit-auto",
+    loadBalancedEnvironmentId: null,
+    envMode: "local",
+    branch: null,
+  });
+  const onPrepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      onPrepared={onPrepared}
+      input={{
+        ...input,
+        activeProjectIsScratch: true,
+        draftThread: store.getDraftSession(draftId),
+        excludedEnvironmentIds: row.excluded.map((id) => EnvironmentId.make(id)),
+        logicalProjectEnvironments: input.logicalProjectEnvironments.map((option) =>
+          option.environmentId === a ? option : { ...option, projectId: null },
+        ),
+      }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(row.ready));
+  expect(resources.openScratchProject).toHaveBeenCalledExactlyOnceWith(b);
+  expect(resources.reportScratchFailure).toHaveBeenCalledTimes(row.told);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
+
 it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId was still null", async () => {
   const { a, b, draftId, input, store } = fanoutSetup();
   store.setDraftThreadContext(draftId, {
@@ -816,8 +877,230 @@ it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId 
   });
 });
 
+function balancedSetup() {
+  const routing = fanoutSetup();
+  const { a, draftId, input, store } = routing;
+  appAtomRegistry.set(routing.selectionsOn(a), null);
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "auto",
+    loadBalancedEnvironmentId: a,
+    workspaceExplicit: true,
+  });
+  return { ...routing, input: { ...input, draftThread: store.getDraftSession(draftId) } };
+}
+
+type RoutingInput = HarnessProps["input"];
+const B = EnvironmentId.make("machine-b");
+// As in ChatView, Auto balance needs a second machine.
+const withoutMachineB = (input: RoutingInput): RoutingInput => ({
+  ...input,
+  automaticEnvironment: false,
+  logicalProjectEnvironments: input.logicalProjectEnvironments.filter(
+    ({ environmentId }) => environmentId !== B,
+  ),
+});
+const neverAutoOnA = (input: RoutingInput): RoutingInput => ({
+  ...input,
+  excludedEnvironmentIds: [EnvironmentId.make("machine-a")],
+});
+
+it.each<{
+  readonly change: string;
+  readonly inputs: (input: RoutingInput) => readonly [before: RoutingInput, after: RoutingInput];
+  readonly reading: "load" | "base branch";
+  readonly prompt?: string;
+  readonly ready: boolean | "changed";
+  readonly machine: string;
+}>([
+  {
+    change: "machine-b connects",
+    inputs: (input) => [withOfflineMachine(input, B), input],
+    reading: "load",
+    ready: true,
+    machine: "machine-b",
+  },
+  {
+    change: "machine-b drops",
+    inputs: (input) => [input, withOfflineMachine(input, B)],
+    reading: "base branch",
+    ready: true,
+    machine: "machine-a",
+  },
+  {
+    change: "only machine-a is left",
+    inputs: (input) => [input, withoutMachineB(input)],
+    reading: "load",
+    ready: true,
+    machine: "machine-a",
+  },
+  {
+    change: "only machine-a is left, which is set to Never auto",
+    inputs: (input) => [neverAutoOnA(input), withoutMachineB(neverAutoOnA(input))],
+    reading: "load",
+    ready: false,
+    machine: "machine-a",
+  },
+  {
+    change: "machine-b connects and the prompt is edited",
+    inputs: (input) => [withOfflineMachine(input, B), input],
+    reading: "load",
+    prompt: "Another prompt",
+    ready: "changed",
+    machine: "machine-a",
+  },
+])("prepares a send as $ready when $change while the $reading is read", async (row) => {
+  const { draftId, input, store } = balancedSetup();
+  const [before, after] = row.inputs(input);
+  const read = Promise.withResolvers<void>();
+  const readingLoad = row.reading === "load";
+  resources.refreshSelection.mockImplementation(async (ids) => {
+    if (readingLoad) await read.promise;
+    return ids.includes(B) ? B : (ids[0] ?? null);
+  });
+  if (!readingLoad) resources.beforeRefs.mockReturnValue(read.promise);
+  using toast = vi.spyOn(toastManager, "add");
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={before} onPrepared={prepared} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  const held = readingLoad ? resources.refreshSelection : resources.beforeRefs;
+  await vi.waitFor(() => expect(held).toHaveBeenCalled());
+  await screen.rerender(<Harness input={after} onPrepared={prepared} />);
+  if (row.prompt) await act(async () => store.setPrompt(draftId, row.prompt!));
+  await act(async () => read.resolve());
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  // A send that ends here has said why.
+  expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+});
+
+it.each<{
+  readonly machineB: string;
+  readonly models: string[];
+  readonly selected?: readonly string[];
+  readonly machine: string;
+}>([
+  { machineB: "defaults to another model", models: ["luna", "sol"], machine: "machine-b" },
+  { machineB: "does not offer that model", models: ["luna"], machine: "machine-a" },
+  { machineB: "is still loading its models", models: [], machine: "machine-a" },
+  {
+    machineB: "lacks another selected model",
+    models: ["sol"],
+    selected: ["sol", "luna"],
+    machine: "machine-a",
+  },
+])("sends the model the composer shows when machine-b $machineB", async (row) => {
+  const { a, draftId, input, store, selectionsOn, models } = balancedSetup();
+  if (row.selected) appAtomRegistry.set(selectionsOn(a), models(...row.selected));
+  const [codex] = input.providersByEnvironment.get(a)!;
+  const offering = (slugs: string[]): ServerProvider[] => [
+    {
+      ...codex!,
+      models: slugs.map((slug) => ({ slug, name: slug, isCustom: false, capabilities: null })),
+    },
+  ];
+  // The draft saved no model, so the composer shows machine-a's default.
+  const providers = offering(["sol", "luna"]);
+  resources.refreshSelection.mockImplementation(async (ids) => (ids.includes(B) ? B : ids[0]!));
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{
+        ...input,
+        providersByEnvironment: new Map([
+          [a, providers],
+          [B, offering(row.models)],
+        ]),
+        modelSources: { ...input.modelSources, providers },
+      }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(true));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  expect(store.getComposerDraft(draftId)?.modelSelectionByProvider[codex!.instanceId]?.model).toBe(
+    row.machine === "machine-b" ? "sol" : undefined,
+  );
+});
+
+it.each([
+  { copy: "its local bytes", bytes: true, ready: true, machine: "machine-b" },
+  { copy: "only its upload", bytes: false, ready: false, machine: "machine-a" },
+])("sends a draft whose machine is offline when a file has $copy", async (row) => {
+  const { a, draftId, input, store } = balancedSetup();
+  const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+  store.addFiles(draftId, [
+    {
+      type: "file",
+      id: "notes",
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      file: row.bytes ? file : null,
+      uploadedAttachmentId: "stored-on-a",
+      uploadEnvironmentId: a,
+    },
+  ]);
+  const takesFiles = {
+    environment: { capabilities: { fileAttachments: { maxUploadBytes: file.size } } },
+  } as unknown as ServerConfig;
+  const offline = withOfflineMachine(input, a);
+  const read = Promise.withResolvers<void>();
+  resources.refreshSelection.mockImplementation(async (ids) => {
+    await read.promise;
+    return ids[0] ?? null;
+  });
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{
+        ...offline,
+        composerHasAttachments: true,
+        environmentById: new Map(
+          [...offline.environmentById].map(([id, machine]) => [
+            id,
+            { ...machine, serverConfig: takesFiles },
+          ]),
+        ),
+      }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  // An upload that finishes while loads are read is not an edit.
+  await act(async () => store.setFileUpload(draftId, "notes", a, "stored-again-on-a"));
+  await act(async () => read.resolve());
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
+  expect(store.getComposerDraft(draftId)?.files).toMatchObject([
+    row.bytes ? { file } : { uploadedAttachmentId: "stored-again-on-a" },
+  ]);
+});
+
+it.each([
+  { picked: "machine-a", ready: true },
+  { picked: "machine-b", ready: false },
+])("picks at most 3 times while machine-b keeps reconnecting: $picked", async (row) => {
+  const { a, draftId, input, store } = balancedSetup();
+  using toast = vi.spyOn(toastManager, "add");
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={input} onPrepared={prepared} />);
+  let online = true;
+  resources.refreshSelection.mockImplementation(async () => {
+    online = !online;
+    const next = online ? { ...input } : withOfflineMachine(input, B);
+    await screen.rerender(<Harness input={next} onPrepared={prepared} />);
+    return EnvironmentId.make(row.picked);
+  });
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
+  expect(resources.refreshSelection).toHaveBeenCalledTimes(3);
+  expect(toast).toHaveBeenCalledTimes(row.ready ? 0 : 1);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
+
 it("includes a host with a differently-named instance of the same driver and remaps modelSelection", async () => {
-  const { a, b, draftId, input, store } = fanoutSetup();
+  const { a, b, draftId, input, store, selectionsOn } = fanoutSetup();
   const directId = ProviderInstanceId.make("antigravity");
   const proxyId = ProviderInstanceId.make("antigravity_easyproxy");
   const driver = ProviderDriverKind.make("antigravity");
@@ -844,6 +1127,7 @@ it("includes a host with a differently-named instance of the same driver and rem
   store.setModelSelection(draftId, createModelSelection(directId, "gemini-4-neon"), {
     explicit: true,
   });
+  appAtomRegistry.set(selectionsOn(a), [createModelSelection(directId, "gemini-4-neon")]);
   const onPrepared = vi.fn();
   await using screen = await render(
     <Harness
@@ -852,6 +1136,7 @@ it("includes a host with a differently-named instance of the same driver and rem
         draftThread: store.getDraftSession(draftId),
         activeProviderInstanceId: directId,
         selectedProvider: driver,
+        modelSources: { ...input.modelSources, providers: [makeProvider(directId, true)] },
         providersByEnvironment: new Map([
           [a, [makeProvider(directId, true)]],
           [b, [makeProvider(directId, false), makeProvider(proxyId, true)]],
@@ -860,11 +1145,17 @@ it("includes a host with a differently-named instance of the same driver and rem
       onPrepared={onPrepared}
     />,
   );
+  const finishWatching = watchComposerSendEdits(draftId);
   await screen.getByRole("button", { name: "Send" }).click();
   await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
+  // The send drops a draft it sees edited, which its own remap must not count as.
+  expect(finishWatching()).toBe("ready");
   expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
   expect(store.getDraftSession(draftId)?.environmentId).toBe(b);
   const draft = store.getComposerDraft(draftId);
   expect(draft?.activeProvider).toBe(proxyId);
   expect(draft?.modelSelectionByProvider[proxyId]?.model).toBe("gemini-4-neon");
+  expect(appAtomRegistry.get(selectionsOn(b))).toEqual([
+    createModelSelection(proxyId, "gemini-4-neon"),
+  ]);
 });

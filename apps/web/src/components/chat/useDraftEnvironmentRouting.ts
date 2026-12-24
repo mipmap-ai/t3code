@@ -3,7 +3,10 @@ import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-reque
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
-import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
+import {
+  draftProjectCopiesAtom,
+  type useLogicalProjectEnvironments,
+} from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
@@ -12,8 +15,13 @@ import {
   ProviderInstanceId,
   type ScopedProjectRef,
   type ThreadContextRecord,
+  type ThreadId,
 } from "@t3tools/contracts";
-import { findMatchingBalancedProvider } from "@t3tools/client-runtime/load-balancing";
+import {
+  findMatchingBalancedProvider,
+  resolveBalancedModelSelection,
+  SCRATCH_ATTEMPT_TIMEOUT_MS,
+} from "@t3tools/client-runtime/load-balancing";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -27,12 +35,20 @@ import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triag
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { shallow } from "zustand/shallow";
+import { useAtomValue } from "@effect/atom-react";
+import * as Option from "effect/Option";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
+import {
+  deriveEffectiveComposerModelState,
+  DraftId,
+  useComposerDraftModelState,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
+import { createModelSelection } from "@t3tools/shared/model";
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { AUTO_ENVIRONMENT_PICK } from "./newThreadEnvironment.logic";
 import { type EnvironmentPresentation, useEnvironmentProviders } from "../../state/environments";
@@ -41,7 +57,7 @@ import { readProject, readProjects, subscribeProjects, useProjects } from "../..
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import type { DraftSessionState } from "../../composerDraftStore";
+import type { ComposerFileAttachment, DraftSessionState } from "../../composerDraftStore";
 import { environmentsReadingEveryThread, loadBalancingSendWarning } from "./composerSend.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { retargetDraftWorkspace } from "../../lib/retargetDraftWorkspace";
@@ -51,6 +67,16 @@ import { readInitialBranchRefs } from "../../state/queries";
 import { resolveDefaultWorktreeBaseBranch } from "../BranchToolbar.logic";
 import { seedDraftModelSelection } from "../../lib/seedDraftModelSelection";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { changeDraftDuringSend, watchComposerSendEdits } from "./preparingComposerImages";
+import { canSendFileFrom, environmentFileAttachmentBytes } from "./composerAttachmentFiles";
+import { preparedConnectionsAtom } from "../../state/session";
+import { environmentIdsKey } from "../../state/environmentAtomList";
+
+// Enough for a machine that drops and comes back while a send picks one, and for the next machines
+// when the best cannot open its scratch folder.
+const MACHINE_PICK_ATTEMPTS = 3;
+const NO_FILES: ReadonlyArray<ComposerFileAttachment> = [];
+const NO_DRAFT = DraftId.make("");
 
 interface DraftEnvironmentRoutingInput {
   readonly draftId: DraftId | null;
@@ -67,6 +93,15 @@ interface DraftEnvironmentRoutingInput {
   readonly referencedThreadContexts: ReadonlyArray<ThreadContextRecord>;
   readonly activeProviderInstanceId: ProviderInstanceId | null;
   readonly selectedProvider: ProviderDriverKind;
+  /** What the composer resolves its model from, next to the draft's own selection. */
+  readonly modelSources: Pick<
+    Parameters<typeof deriveEffectiveComposerModelState>[0],
+    | "providers"
+    | "requestedInstanceId"
+    | "threadModelSelection"
+    | "projectModelSelection"
+    | "settings"
+  >;
   readonly composerHasAttachments: boolean;
   readonly activeProjectKey: string | null;
   readonly activeProjectIsScratch: boolean;
@@ -74,17 +109,25 @@ interface DraftEnvironmentRoutingInput {
   readonly sendInFlightRef: { readonly current: boolean };
 }
 
-// Multiple-model selections are kept per route, so a draft moving machine takes them along.
-export function carryFanoutSelections(
-  draft: Pick<DraftSessionState, "environmentId" | "threadId">,
+const fanoutSelectionsOn = (environmentId: EnvironmentId, threadId: ThreadId) =>
+  draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(environmentId, threadId)));
+const NO_FANOUT_SELECTIONS = draftFanoutSelectionsAtom("");
+
+// Multiple-model selections are kept per route, so a draft moving machine takes them along. It
+// leaves behind which copy of the project it had there, to come back to the same clone.
+export function prepareDraftMove(
+  draft: Pick<DraftSessionState, "environmentId" | "projectId" | "threadId">,
   environmentId: EnvironmentId,
 ) {
   if (draft.environmentId === environmentId) return;
-  const selectionsOn = (id: EnvironmentId) =>
-    draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(id, draft.threadId)));
+  const copiesAtom = draftProjectCopiesAtom(draft.threadId);
   appAtomRegistry.set(
-    selectionsOn(environmentId),
-    appAtomRegistry.get(selectionsOn(draft.environmentId)),
+    copiesAtom,
+    new Map([...appAtomRegistry.get(copiesAtom), [draft.environmentId, draft.projectId]]),
+  );
+  appAtomRegistry.set(
+    fanoutSelectionsOn(environmentId, draft.threadId),
+    appAtomRegistry.get(fanoutSelectionsOn(draft.environmentId, draft.threadId)),
   );
 }
 
@@ -126,6 +169,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,
+    modelSources,
     composerHasAttachments,
     activeProjectKey,
     activeProjectIsScratch,
@@ -142,42 +186,96 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   );
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
-  const { openScratchProject } = useScratchProject();
-  const activeDraftModel =
+  const { openScratchProject, tryOpenScratchProject } = useScratchProject();
+  const draftModels = useComposerDraftModelState(draftId ?? NO_DRAFT);
+  // The model the composer shows and a send uses, also when the draft saved none of its own.
+  const shownModel =
     draftId && activeProviderInstanceId !== null
-      ? (getComposerDraft(draftId)?.modelSelectionByProvider[activeProviderInstanceId]?.model ??
-        null)
+      ? deriveEffectiveComposerModelState({
+          ...modelSources,
+          draft: draftModels,
+          threadStarted: false,
+          selectedProvider,
+          selectedInstanceId: activeProviderInstanceId,
+        })
       : null;
+  const shownRun = {
+    preferredInstanceId: activeProviderInstanceId,
+    driver: selectedProvider,
+    model: shownModel?.selectedModel,
+  };
+  const fanoutSelections = useAtomValue(
+    draftThread
+      ? fanoutSelectionsOn(draftThread.environmentId, draftThread.threadId)
+      : NO_FANOUT_SELECTIONS,
+  );
+  // Every model of a multiple-model send runs on the one machine picked.
+  const runs = fanoutSelections?.length
+    ? fanoutSelections.map(({ instanceId, model }) => ({
+        preferredInstanceId: instanceId,
+        driver:
+          modelSources.providers.find((provider) => provider.instanceId === instanceId)?.driver ??
+          null,
+        model,
+      }))
+    : [shownRun];
   const findProviderForCandidate = (
     environmentId: EnvironmentId,
     projectId: ScopedProjectRef["projectId"] | null,
+    requireModelMatch = false,
+    run: (typeof runs)[number] = shownRun,
   ) =>
     findMatchingBalancedProvider({
       providers: providersByEnvironment.get(environmentId) ?? [],
       settings: environmentById.get(environmentId)?.serverConfig?.settings,
       projectId,
-      preferredInstanceId: activeProviderInstanceId,
-      driver: selectedProvider,
-      model: activeDraftModel,
+      ...run,
+      requireModelMatch,
     });
   const remapBalancedModelSelection = (
     targetDraftId: DraftId,
     environmentId: EnvironmentId,
     projectId: ScopedProjectRef["projectId"] | null,
   ) => {
+    if (draftThread && draftThread.environmentId !== environmentId) {
+      appAtomRegistry.update(
+        fanoutSelectionsOn(environmentId, draftThread.threadId),
+        (selections) =>
+          selections?.map((selection) =>
+            resolveBalancedModelSelection({
+              selection,
+              sourceProviders: modelSources.providers,
+              targetProviders: providersByEnvironment.get(environmentId) ?? [],
+              targetSettings: environmentById.get(environmentId)?.serverConfig?.settings,
+              targetProjectId: projectId,
+            }),
+          ) ?? null,
+      );
+    }
     const matched = findProviderForCandidate(environmentId, projectId);
     if (!matched) return;
     const composerDraft = getComposerDraft(targetDraftId);
     const currentInstanceId = composerDraft?.activeProvider ?? activeProviderInstanceId;
-    if (!currentInstanceId || matched.instanceId === currentInstanceId) return;
-    const currentSelection = composerDraft?.modelSelectionByProvider[currentInstanceId];
+    if (!currentInstanceId) return;
+    const saved = composerDraft?.modelSelectionByProvider[currentInstanceId];
+    if (saved && matched.instanceId === currentInstanceId) return;
+    // With none saved, the machine it moves to would show and send its own default instead.
+    const shown =
+      shownModel?.selectedModel && draftThread?.environmentId !== environmentId
+        ? createModelSelection(
+            currentInstanceId,
+            shownModel.selectedModel,
+            shownModel.modelOptions?.[currentInstanceId],
+          )
+        : undefined;
+    const currentSelection = saved ?? shown;
     if (!currentSelection) return;
     useComposerDraftStore
       .getState()
       .setModelSelection(
         targetDraftId,
         { ...currentSelection, instanceId: matched.instanceId },
-        { explicit: composerDraft.modelSelectionExplicit === true },
+        { explicit: composerDraft?.modelSelectionExplicit === true },
       );
   };
   const remapBalancedModelSelectionStable = useStableCallback(remapBalancedModelSelection);
@@ -187,25 +285,57 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     automaticEnvironment &&
     !activeProjectIsScratch &&
     (!balancedId ||
+      // Moving uploads attachments again, so that waits for the send: the machine may come back.
       (!composerHasAttachments &&
         !draftThread?.promotedTo &&
         environmentById.get(balancedId)?.connection.phase !== "connected"));
-  const eligibleEnvironmentIds = automaticEnvironment
+  const composerFiles = useComposerDraftStore(
+    (store) => (draftId && store.getComposerDraft(draftId)?.files) || NO_FILES,
+  );
+  const fileHostIds =
+    composerFiles.length === 0
+      ? []
+      : logicalProjectEnvironments.map(({ environmentId }) => environmentId);
+  const fileHostConnections = useAtomValue(preparedConnectionsAtom(environmentIdsKey(fileHostIds)));
+  const canSendFilesFrom = (environment: EnvironmentPresentation) => {
+    const connection = fileHostConnections[fileHostIds.indexOf(environment.environmentId)];
+    const maxBytes = environmentFileAttachmentBytes(
+      environment.serverConfig,
+      connection ? Option.getOrNull(connection) : null,
+    );
+    return composerFiles.every((file) =>
+      canSendFileFrom(file, maxBytes, environment.environmentId),
+    );
+  };
+  // Not only while Auto balance is on: a send that started on it can be left with one machine.
+  const usableEnvironments = draftId
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
           return (
             environment?.connection.phase === "connected" &&
             !excludedEnvironmentIds.includes(candidate.environmentId) &&
-            findProviderForCandidate(candidate.environmentId, candidate.projectId) !== null
+            canSendFilesFrom(environment)
           );
         })
         .toSorted((a, b) => {
           if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
           return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
         })
-        .map((candidate) => candidate.environmentId)
     : [];
+  const environmentsWithProvider = (requireModelMatch: boolean) =>
+    usableEnvironments
+      .filter(({ environmentId, projectId }) =>
+        runs.every(
+          (run) =>
+            findProviderForCandidate(environmentId, projectId, requireModelMatch, run) !== null,
+        ),
+      )
+      .map(({ environmentId }) => environmentId);
+  // A model list that is still loading rules no machine out, but one known to have the model wins.
+  const environmentsWithModel = environmentsWithProvider(true);
+  const eligibleEnvironmentIds =
+    environmentsWithModel.length > 0 ? environmentsWithModel : environmentsWithProvider(false);
   const draftEnvironmentId = automaticEnvironment ? (draftThread?.environmentId ?? null) : null;
   const linkedEnvironments = useLinkedEnvironments(draftEnvironmentId);
   const loadBalancingCandidates = environmentsReadingEveryThread({
@@ -257,14 +387,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
   };
   const readWorktreeBaseStable = useStableCallback(readWorktreeBase);
+  /** True sends, "changed" leaves telling the user to the caller, and false has told them why. */
   const refreshBeforeSend = (isGitRepo = true) => {
     if (!draftId || !draftThread || draftThread.promotedTo) return null;
     const originalDraft = getDraftSession(draftId);
     const scope = mountedRoutingScope.current;
     if (!originalDraft || originalDraft.promotedTo || !scope) return null;
-    const shouldBalance = automaticEnvironment && !composerHasAttachments;
     if (
-      !shouldBalance &&
+      !automaticEnvironment &&
       (!isGitRepo ||
         activeProjectIsScratch ||
         originalDraft.envMode !== "worktree" ||
@@ -273,6 +403,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     )
       return null;
     const composerDraft = useComposerDraftStore.getState().getComposerDraft(draftId);
+    // Uploads and finished images rewrite the draft too, so only this can tell an edit.
+    const readEdits = automaticEnvironment ? watchComposerSendEdits(draftId) : null;
     const readCurrentRouting = () => {
       const current = readRouting();
       const latestDraft = getDraftSession(draftId);
@@ -287,7 +419,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             ...originalDraft,
             branch: latestDraft.branch,
             environmentSelection:
-              !shouldBalance && latestDraft.environmentSelection === "manual"
+              !automaticEnvironment && latestDraft.environmentSelection === "manual"
                 ? "manual"
                 : (originalDraft.environmentSelection ?? "auto"),
           }));
@@ -297,17 +429,16 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         current.input.selectedProvider === selectedProvider &&
         current.input.activeProviderInstanceId === activeProviderInstanceId &&
         draftMatches &&
-        (!shouldBalance ||
-          (current.input.automaticEnvironment &&
-            !current.input.composerHasAttachments &&
-            current.input.excludedEnvironmentIds.join("\n") === excludedEnvironmentIds.join("\n") &&
-            current.loadBalancingCandidates.join("\n") === loadBalancingCandidates.join("\n") &&
-            useComposerDraftStore.getState().getComposerDraft(draftId) === composerDraft))
+        (readEdits === null ||
+          // Auto balance also turns off when one machine is left, which this send may still use.
+          ((current.input.automaticEnvironment ||
+            current.input.logicalProjectEnvironments.length === 1) &&
+            readEdits({ keepWatching: true }) === "ready"))
         ? current
         : null;
     };
     // A first send can beat the branch picker even when the machine is already chosen.
-    if (!shouldBalance) {
+    if (readEdits === null) {
       const { environmentId, projectId } = originalDraft;
       const cwd = readProject(scopeProjectRef(environmentId, projectId))?.workspaceRoot;
       if (!cwd) return null;
@@ -329,27 +460,58 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return true;
       });
     }
-    const candidates =
-      activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
-        ? loadBalancingCandidates.filter((id) => id === originalDraft.environmentId)
-        : loadBalancingCandidates;
-    return loadBalancing.refreshSelection(candidates).then(async (environmentId) => {
-      const current = readCurrentRouting();
-      if (!current) return false;
-      const target = current.input.logicalProjectEnvironments.find(
-        (candidate) => candidate.environmentId === environmentId,
+    const findEligible = (routing: ReturnType<typeof readRouting>, id: EnvironmentId | null) =>
+      routing.input.logicalProjectEnvironments.find(
+        ({ environmentId }) =>
+          environmentId === id && routing.loadBalancingCandidates.includes(environmentId),
       );
+    const moveDraft = (move: () => void) => changeDraftDuringSend(() => flushSync(move));
+    // Machines that could not open their scratch folder, and why: told only if no machine is left.
+    const unopened = new Map<EnvironmentId, () => Promise<void>>();
+    const pickMachine = async (attemptsLeft: number): Promise<boolean | "changed"> => {
+      const candidates = readRouting().loadBalancingCandidates;
+      const allowed = (
+        activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
+          ? candidates.filter((id) => id === originalDraft.environmentId)
+          : candidates
+      ).filter((id) => !unopened.has(id));
+      const environmentId =
+        attemptsLeft === 0
+          ? null
+          : composerHasAttachments
+            ? await loadBalancing.refreshSelection(allowed, originalDraft.environmentId)
+            : await loadBalancing.refreshSelection(allowed);
+      const current = readCurrentRouting();
+      if (!current) return "changed";
+      // Machines came or went, so pick again. The last pick stands while its machine is eligible:
+      // one that keeps reconnecting must not hold up the send.
+      if (attemptsLeft > 1 && current.loadBalancingCandidates.join("\n") !== candidates.join("\n"))
+        return pickMachine(attemptsLeft - 1);
+      const target = findEligible(current, environmentId);
       if (target && activeProjectIsScratch) {
         if (target.environmentId === originalDraft.environmentId) return true;
-        const project =
+        const opened =
           target.projectId === null
-            ? await openScratchProject(target.environmentId)
-            : readProject(scopeProjectRef(target.environmentId, target.projectId));
-        if (!project || !readCurrentRouting() || project.environmentId !== target.environmentId)
-          return false;
+            ? await tryOpenScratchProject(
+                target.environmentId,
+                AbortSignal.timeout(SCRATCH_ATTEMPT_TIMEOUT_MS),
+              )
+            : { project: readProject(scopeProjectRef(target.environmentId, target.projectId)) };
+        if ("reportFailure" in opened) {
+          unopened.set(target.environmentId, opened.reportFailure);
+          return pickMachine(attemptsLeft - 1);
+        }
+        const { project } = opened;
+        const latest = readCurrentRouting();
+        if (!latest) return "changed";
+        if (
+          project?.environmentId !== target.environmentId ||
+          !findEligible(latest, target.environmentId)
+        )
+          return pickMachine(attemptsLeft - 1);
         const projectRef = scopeProjectRef(target.environmentId, project.id);
-        carryFanoutSelections(originalDraft, target.environmentId);
-        flushSync(() => {
+        prepareDraftMove(originalDraft, target.environmentId);
+        moveDraft(() => {
           setLogicalProjectDraftThreadId(
             deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
             projectRef,
@@ -362,18 +524,24 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               worktreePath: null,
             },
           );
-          remapBalancedModelSelection(draftId, target.environmentId, project.id);
+          // Stable, because this render may predate a machine that connected since.
+          remapBalancedModelSelectionStable(draftId, target.environmentId, project.id);
         });
         return true;
       }
       if (!target?.projectId) {
+        const [reportUnopened] = unopened.values();
+        if (reportUnopened) {
+          await reportUnopened();
+          return false;
+        }
         toastManager.add({
           type: "warning",
           ...loadBalancingSendWarning(
             {
               pending: false,
               threadContexts: referencedThreadContexts,
-              candidateEnvironmentIds: loadBalancingCandidates,
+              candidateEnvironmentIds: current.loadBalancingCandidates,
               draftEnvironmentId,
               linkedEnvironments,
             },
@@ -392,17 +560,14 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           : moved
             ? null
             : originalDraft.branch;
-      if (
-        !readCurrentRouting()?.input.logicalProjectEnvironments.some(
-          (candidate) =>
-            candidate.environmentId === environmentId && candidate.projectId === target.projectId,
-        )
-      )
-        return false;
+      const latest = readCurrentRouting();
+      if (!latest) return "changed";
+      if (findEligible(latest, target.environmentId)?.projectId !== target.projectId)
+        return pickMachine(attemptsLeft - 1);
 
-      carryFanoutSelections(originalDraft, target.environmentId);
+      prepareDraftMove(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
-      flushSync(() => {
+      moveDraft(() => {
         setDraftThreadContext(draftId, {
           projectRef,
           environmentSelection: originalDraft.environmentSelection ?? "auto",
@@ -410,10 +575,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           ...workspace,
           branch,
         });
-        remapBalancedModelSelection(draftId, target.environmentId, target.projectId);
+        remapBalancedModelSelectionStable(draftId, target.environmentId, target.projectId);
       });
       return true;
-    });
+    };
+    return pickMachine(MACHINE_PICK_ATTEMPTS).finally(() => readEdits());
   };
   const environmentChangeScope = `${draftId ?? ""}:${activeProjectKey ?? ""}`;
   // The busy state belongs to the request that set it, so an older request settling late
@@ -442,7 +608,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     if (!draft) return;
     const projectRef = scopeProjectRef(target.environmentId, target.projectId);
     const base = worktreeBase(draft);
-    carryFanoutSelections(draft, target.environmentId);
+    prepareDraftMove(draft, target.environmentId);
     setDraftThreadContext(draftId, {
       projectRef,
       environmentSelection: draft.environmentSelection ?? "auto",
@@ -530,7 +696,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   };
   const onAutoEnvironment = () => {
     if (envLocked || !draftId || sendInFlightRef.current) return;
-    if (composerHasAttachments) {
+    if (composerFiles.some((file) => !file.file && file.uploadedAttachmentId !== undefined)) {
       toastManager.add({
         type: "warning",
         id: "load-balancing-attachments",
@@ -673,7 +839,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         worktreeBase(currentDraft) === base
           ? { branch: resolvedBase }
           : {};
-      carryFanoutSelections(currentDraft, target.environmentId);
+      prepareDraftMove(currentDraft, target.environmentId);
       if (activeProjectIsScratch) {
         setLogicalProjectDraftThreadId(
           deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings),
