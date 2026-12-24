@@ -71,6 +71,9 @@ class Config:
     crash_window = 600.0
     crash_limit = 5
     restart_backoff = 30.0
+    # Updates activate while the host is idle, often overnight, so the first real use of a new
+    # release can come hours later. Beyond this its failures aren't blamed on the update.
+    rollback_window = 12 * 3600.0
 
 
 class HostRuntime:
@@ -136,6 +139,7 @@ class Supervisor:
         self.hangs = deque()
         self.crashes = deque()
         self.crash_loop = False
+        self.failed_starts = 0
         self.next_start = 0.0
         self.busy = None
         self.immediate = None
@@ -261,6 +265,7 @@ class Supervisor:
             self.last_ready = now
             self.last_probe = now
             self.failures = 0
+            self.failed_starts = 0
         self.record("ready", f"backend {release.get('serverVersion')} ready at {release['revision']}")
         if outage is not None:
             self.record("recovered", f"backend restarted after {outage}s unresponsive")
@@ -294,7 +299,9 @@ class Supervisor:
                 self.start_child(current)
                 return True
             try:
-                self.runtime.snapshot()
+                # Undoing an update keeps the snapshot from before it, which the bad release never touched.
+                if when_idle:
+                    self.runtime.snapshot()
                 if when_idle and not self.runtime.idle():
                     self.record("update", f"work started during {reason}, returning to current")
                     self.start_child(current)
@@ -317,9 +324,15 @@ class Supervisor:
     def commit(self, previous, release, quarantine=None):
         self.write("previous", previous)
         self.write("current", release)
-        self.write("activated", release)
+        # Only an update sets updatedAt, so a release that a rollback returned to is never undone itself.
+        self.write("activated", release if quarantine else dict(release, updatedAt=_ms(self.clock())))
         if quarantine is not None:
             self.write("failed", quarantine)
+        with self.lock:
+            # The failures so far were the replaced release's.
+            self.crash_loop = False
+            self.crashes.clear()
+            self.hangs.clear()
         try:
             self.runtime.prune({release["revision"], previous["revision"]})
         except OSError as error:
@@ -346,7 +359,9 @@ class Supervisor:
                 self.record("error", "initial start failed, restoring desktop")
                 self.runtime.restore_desktop()
             raise
-        self.write("activated", current)
+        # Rewriting the record would lose when an update activated this release.
+        if revision(self.optional("activated")) != current["revision"]:
+            self.write("activated", current)
         self.handed_off = True
         return True
 
@@ -401,7 +416,11 @@ class Supervisor:
                 self.crash_loop = len(self.crashes) >= self.cfg.crash_limit
             self.record("crash", f"backend exited unexpectedly with code {child.returncode}")
             if self.crash_loop:
-                self.record("crash", f"{len(self.crashes)} crashes in {int(self.cfg.crash_window)}s, waiting for a manual restart")
+                why = f"{len(self.crashes)} crashes in {int(self.cfg.crash_window)}s"
+                self.undo_update(current, why)
+                if self.child is not None:
+                    return
+                self.record("crash", f"{why}, waiting for a manual restart")
         with self.lock:
             immediate, self.immediate = self.immediate, None
         if immediate is not None:
@@ -414,8 +433,13 @@ class Supervisor:
             self.replace(current, current, "restart now", force=True)
             return
         if self.child is None:
-            if not self.crash_loop and now >= self.next_start:
-                self.replace(current, current, "restart after exit")
+            if self.crash_loop or now < self.next_start:
+                return
+            if not self.replace(current, current, "restart after exit"):
+                # These retries never end, so a new release that crashes while starting is undone here.
+                self.failed_starts += 1
+                if self.failed_starts >= self.cfg.crash_limit:
+                    self.undo_update(current, f"{self.failed_starts} failed restarts in a row")
             return
         started = self.monotonic()
         healthy = self.runtime.probe(self.child, current)
@@ -460,11 +484,9 @@ class Supervisor:
         while self.hangs and self.hangs[0] <= now - self.cfg.hang_window:
             self.hangs.popleft()
         if len(self.hangs) >= self.cfg.hang_restarts:
-            self.report_once(
-                ("hang", self.failing_since),
-                "unresponsive",
-                f"backend hung again after {len(self.hangs)} restarts in {int(self.cfg.hang_window)}s, leaving it running for now",
-            )
+            why = f"backend hung again after {len(self.hangs)} restarts in {int(self.cfg.hang_window)}s"
+            if not self.undo_update(current, why):
+                self.report_once(("hang", self.failing_since), "unresponsive", f"{why}, leaving it running for now")
             return
         self.hangs.append(now)
         self.record("restart", f"backend unresponsive for {self.outage()}s, restarting it")
@@ -528,12 +550,37 @@ class Supervisor:
                 self.rollback_request = self.rollback_request or request
             return
         if outcome and self.child is not None:
-            # Quarantine the newer build so the update check does not reinstall it.
-            self.commit(current, target, quarantine=dict(current, reason="rolled-back"))
-            (self.root / "pending").unlink(missing_ok=True)
-            with self.lock:
-                self.restart_request = None
-            self.record("rollback", f"rolled back to {target['revision']}")
+            self.finish_rollback(current, target)
+
+    def finish_rollback(self, current, target):
+        # Quarantine the newer build so the update check does not reinstall it.
+        self.commit(current, target, quarantine=dict(current, reason="rolled-back"))
+        (self.root / "pending").unlink(missing_ok=True)
+        with self.lock:
+            self.restart_request = self.rollback_request = None
+        self.record("rollback", f"rolled back to {target['revision']}")
+
+    def undo_update(self, current, why):
+        """Return to previous, once, if a recent update activated the release that keeps failing.
+
+        Returns False when there was nothing to try.
+        """
+        activated = self.optional("activated")
+        updated = activated.get("updatedAt") if revision(activated) == current["revision"] else None
+        age = self.clock() - updated / 1000 if isinstance(updated, int) else None
+        if age is None or not 0 <= age <= self.cfg.rollback_window:
+            return False
+        why = f"{why}, {int(age // 60)} min after updating to {current['revision']}"
+        target, refusal = self.rollback_target(current)
+        if target is None:
+            self.report_once(("undo", current["revision"]), "rollback", f"{why}, which can't be rolled back ({refusal})")
+            return False
+        # Dropping updatedAt before trying keeps this to one attempt, even if the supervisor restarts.
+        self.write("activated", current)
+        self.record("rollback", f"{why}, returning to {target['revision']}")
+        if self.replace(current, target, "automatic rollback", force=True):
+            self.finish_rollback(current, target)
+        return True
 
     def publish(self):
         directory = getattr(self.runtime, "management_dir", None)

@@ -53,6 +53,23 @@ class SupervisorTests(unittest.TestCase):
             self.awake += seconds
             self.s.step()
 
+    def crash(self, times):
+        for _ in range(times):
+            self.s.child.kill()
+            self.s.child.wait()
+            self.s.step()
+
+    def update(self):
+        self.s.write("pending", release(2))
+        self.s.step()
+        self.assertEqual(self.s.read("current"), release(2))
+
+    def restart_supervisor(self):
+        self.s.stop_child("supervisor restart", force=True)
+        self.s = sup.Supervisor(self.root, self.rt, FastConfig(), monotonic=lambda: self.awake)
+        self.addCleanup(self.s.stop_child, "test cleanup", force=True)
+        self.assertTrue(self.s.handoff())
+
     def summaries(self, kind):
         return [e["summary"] for e in self.s.history(1000) if e["kind"] == kind]
 
@@ -296,6 +313,69 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.s.status()["backend"]["state"], "running")
         kinds = [e["kind"] for e in self.s.status()["recentEvents"]]
         self.assertGreaterEqual(kinds.count("crash"), 4)
+
+    def test_crash_loop_after_an_update_rolls_back_once(self):
+        self.update()
+        self.restart_supervisor()
+        self.rt.busy = True
+        self.cmd("/rollback", targetRevision=release(1)["revision"], confirmation="rollback")
+        self.crash(3)
+        self.assertIsNone(self.s.rollback_request)
+        self.assertEqual((self.s.read("current"), self.s.read("previous")), (release(1), release(2)))
+        self.assertEqual(self.s.read("failed")["revision"], release(2)["revision"])
+        self.assertTrue(self.rt.probe(self.s.child, release(1)))
+        self.assertEqual(self.summaries("rollback")[-1], f"rolled back to {release(1)['revision']}")
+        self.assertEqual(self.rt.snapshots, 1)  # Still the one from before the update.
+        # When the previous release crash-loops too, stop there instead of bouncing back.
+        self.crash(3)
+        self.s.step()
+        self.assertIsNone(self.s.child)
+        self.assertEqual(self.s.read("current"), release(1))
+
+    def test_update_that_hangs_or_cannot_restart_rolls_back(self):
+        for failure in ("hangs", "cannot restart"):
+            with self.subTest(failure):
+                self.setUp()
+                self.update()
+                if failure == "hangs":
+                    for _ in range(3):
+                        self.assertEqual(self.s.read("current"), release(2))
+                        self.hang(41)
+                else:
+                    self.rt.fail_revisions.add(release(2)["revision"])
+                    self.crash(1)
+                    self.s.step()
+                    self.assertEqual(self.s.read("current"), release(2))
+                    self.s.step()
+                self.assertEqual(self.s.read("current"), release(1))
+                self.assertEqual(self.s.read("failed")["revision"], release(2)["revision"])
+                self.assertTrue(self.rt.probe(self.s.child, release(1)))
+
+    def test_crash_loop_stops_and_waits_without_a_recent_update_to_undo(self):
+        now = int(time.time() * 1000)
+        recent = dict(release(2), updatedAt=now)
+        for case, activated, previous in (
+            ("old update", dict(release(2), updatedAt=now - 13 * 3600 * 1000), release(1)),
+            ("record without updatedAt", release(2), release(1)),
+            ("record of another release", dict(release(3), updatedAt=now), release(1)),
+            ("incompatible previous", recent, release(1, migration=9)),
+            ("tampered previous", recent, release(1, digest="bad")),
+            ("previous that won't start", recent, release(0)),
+        ):
+            with self.subTest(case):
+                self.setUp()
+                for name, value in (("current", release(2)), ("previous", previous), ("activated", activated)):
+                    self.s.write(name, value)
+                self.rt.fail_revisions.add(release(0)["revision"])
+                self.restart_supervisor()
+                self.crash(3)
+                if self.s.child is not None:
+                    self.crash(1)
+                self.s.step()
+                self.assertEqual(self.s.status()["backend"]["state"], "stopped")
+                self.assertEqual(self.s.read("current"), release(2))
+                self.assertFalse((self.root / "failed").exists())
+                self.assertIn("waiting for a manual restart", self.summaries("crash")[-1])
 
     def test_idle_paths_never_sigkill_and_keep_the_pending_release(self):
         child = self.s.child
