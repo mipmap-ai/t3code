@@ -1,21 +1,31 @@
 const { AndroidConfig, withAndroidManifest, withMainActivity } = require("expo/config-plugins");
 
-// FULL_USER respects rotation lock. Foldables change smallestScreenWidthDp without recreating the activity.
-
 const ORIENTATION_METHODS = `
   // Applied in onCreate and re-applied on fold/unfold; added by
   // withAndroidTabletOrientation.
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    applyTabletOrientation()
+    applyTabletOrientation(newConfig)
   }
 
-  private fun applyTabletOrientation() {
-    requestedOrientation = if (resources.configuration.smallestScreenWidthDp >= 600) {
+  private fun isLargeInnerDisplay(): Boolean {
+    // On Android 12L+ a portrait letterbox can hide the unfolded size from Configuration.
+    // Compare panel pixels with stable density and exclude tall phones running at reduced resolution.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S_V2) return false
+    val mode = display?.mode ?: return false
+    val shortSide = minOf(mode.physicalWidth, mode.physicalHeight)
+    val longSide = maxOf(mode.physicalWidth, mode.physicalHeight)
+    return longSide * 3 < shortSide * 5 &&
+      shortSide * DisplayMetrics.DENSITY_DEFAULT >= 600 * DisplayMetrics.DENSITY_DEVICE_STABLE
+  }
+
+  private fun applyTabletOrientation(config: Configuration = resources.configuration) {
+    val orientation = if (config.smallestScreenWidthDp >= 600 || isLargeInnerDisplay()) {
       ActivityInfo.SCREEN_ORIENTATION_FULL_USER
     } else {
       ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
+    if (requestedOrientation != orientation) requestedOrientation = orientation
   }
 `;
 
@@ -44,11 +54,19 @@ module.exports = function withAndroidTabletOrientation(config) {
     if (nextConfig.modResults.language !== "kt") {
       throw new Error("withAndroidTabletOrientation: MainActivity must be Kotlin.");
     }
-    if (!contents.includes("SCREEN_ORIENTATION_FULL_USER")) {
+    if (!contents.includes("private fun isLargeInnerDisplay()")) {
+      if (contents.includes("private fun applyTabletOrientation(")) {
+        throw new Error(
+          "withAndroidTabletOrientation: MainActivity has stale orientation code. Run expo prebuild with --clean.",
+        );
+      }
       contents = insertAfter(
         contents,
         "import android.os.Bundle",
-        "\nimport android.content.pm.ActivityInfo\nimport android.content.res.Configuration",
+        "\nimport android.content.pm.ActivityInfo\nimport android.content.res.Configuration" +
+          (contents.includes("import android.util.DisplayMetrics")
+            ? ""
+            : "\nimport android.util.DisplayMetrics"),
         "the android.os.Bundle import",
       );
       contents = insertAfter(
