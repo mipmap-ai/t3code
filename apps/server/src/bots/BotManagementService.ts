@@ -57,6 +57,7 @@ import {
   resolveRuntimeMode,
   runtimeModeRank,
 } from "../mcp/delegatedTaskModes.ts";
+import { bannedModelRefusal } from "../mcp/bannedModels.ts";
 import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -575,6 +576,7 @@ const make = Effect.gen(function* () {
   const pathService = yield* Effect.serviceOption(Path.Path);
   const httpClient = yield* Effect.serviceOption(HttpClient.HttpClient);
   const sqlClient = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const refuseBanned = yield* bannedModelRefusal;
   const hostEnv = yield* HostProcess.Environment;
 
   // Serialize per-Bot and per-trigger mutations so concurrent patches or mirror creates cannot race.
@@ -807,6 +809,7 @@ const make = Effect.gen(function* () {
 
   const validateModelSelection = Effect.fn("BotManagementService.validateModelSelection")(
     function* (caller: Caller, requested: ModelSelection, held?: ModelSelection) {
+      yield* refuseBanned(requested);
       const providerList = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
       const provider = providerList.find(
         (candidate) => candidate.instanceId === requested.instanceId,
@@ -1917,6 +1920,8 @@ const make = Effect.gen(function* () {
                 nextModelSelection,
                 existing.modelSelection,
               );
+            } else if (input.enabled === true) {
+              yield* refuseBanned(nextModelSelection);
             }
 
             const nextRuntimeMode = yield* resolveRuntimeMode(
@@ -2079,6 +2084,7 @@ const make = Effect.gen(function* () {
             const botTriggers = listed.tasks.filter((task) => task.botId === existing.id);
             yield* assertBotWithinCallerLimits(provenance, existing, botTriggers);
             if (targetEnabled) {
+              yield* refuseBanned(existing.modelSelection);
               const policyDenial = managedRuntimeModeDenial(
                 serverSettings.managedPolicy,
                 existing.runtimeMode,
@@ -2167,6 +2173,7 @@ const make = Effect.gen(function* () {
             }
             const botTriggers = listed.tasks.filter((task) => task.botId === bot.id);
             yield* assertBotWithinCallerLimits(provenance, bot, botTriggers);
+            yield* refuseBanned(bot.modelSelection);
             const policyDenial = managedRuntimeModeDenial(
               serverSettings.managedPolicy,
               bot.runtimeMode,
@@ -2286,6 +2293,7 @@ const make = Effect.gen(function* () {
               if (!input.schedule) {
                 return yield* fail("invalid_request", "Creating a trigger requires `schedule`.");
               }
+              if (input.enabled !== false) yield* refuseBanned(bot.modelSelection);
               const title = input.triggerTitle ?? bot.name;
               const upsertInput: ScheduledTaskUpsertInput = {
                 ...(input.taskId === undefined ? {} : { id: input.taskId }),
@@ -2392,6 +2400,7 @@ const make = Effect.gen(function* () {
               );
             }
 
+            if (input.enabled === true) yield* refuseBanned(bot.modelSelection);
             const nextSchedule = input.schedule ?? existingTask.schedule;
 
             const upsertInput: ScheduledTaskUpsertInput = {
@@ -2530,6 +2539,7 @@ const make = Effect.gen(function* () {
       bot,
       listed.tasks.filter((task) => task.botId === bot.id),
     );
+    yield* refuseBanned(bot.modelSelection);
     const context = input.context?.trim();
     const assignment = context ? `${input.task.trim()}\n\nContext:\n${context}` : input.task.trim();
     const result = yield* scheduledTasksInternal

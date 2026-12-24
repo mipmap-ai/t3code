@@ -40,6 +40,7 @@ import {
   type ModelRoutingUpdateConfigRequest,
   type ModelRoutingValidateInput,
   type ModelRoutingValidateResult,
+  type ModelSelection,
   type ServerProvider,
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
@@ -80,10 +81,16 @@ import {
 } from "./pricing.ts";
 import {
   admitResolvedRoute,
+  describeBan,
+  findBan,
   type AdmissionResult,
   type ResolvedRouteAdmission,
 } from "./admission.ts";
-import { createCanonicalCatalog, type CanonicalCatalog } from "./canonicalCatalog.ts";
+import {
+  canonicalModelsNamed,
+  createCanonicalCatalog,
+  type CanonicalCatalog,
+} from "./canonicalCatalog.ts";
 import { computeEvalDigest } from "./evals.ts";
 import {
   computeDiscovery,
@@ -129,6 +136,7 @@ export class ModelRoutingRouteSource extends Context.Service<
   ModelRoutingRouteSource,
   {
     readonly environmentId: Effect.Effect<string>;
+    readonly providers: Effect.Effect<ReadonlyArray<ServerProvider>>;
     readonly routeCandidates: Effect.Effect<ReadonlyArray<RouteCandidate>>;
     readonly offeredModels: Effect.Effect<ReadonlyArray<OfferedModel>>;
     readonly modelManifest: Effect.Effect<ModelManifest.ModelManifestData>;
@@ -163,6 +171,8 @@ export interface ModelRoutingServiceShape {
     input: ModelRoutingValidateInput,
   ) => Effect.Effect<ModelRoutingValidateResult>;
   readonly admit: (input: ResolvedRouteAdmission) => Effect.Effect<AdmissionResult>;
+  /** Why agents may not use a model, under whatever name they give it; null when it is not banned. */
+  readonly banRefusal: (selection: ModelSelection) => Effect.Effect<string | null>;
   /** Records a finished turn's request evidence; an eval target's run counts toward its eval. */
   readonly captureRun: (
     targetToken: string | null,
@@ -355,11 +365,7 @@ function solverCandidates(
       byOptions.set(record.optionsHash, entry);
     }
     const fallbackCostUsd = estimateRouteEvalCostUsd(pricingTables, route, {});
-    const banned = snapshot.overrides.bans.some(
-      (ban) =>
-        ban.canonicalModel === route.canonicalModel &&
-        (ban.driverKind === undefined || ban.driverKind === route.driverKind),
-    );
+    const banned = findBan(snapshot, route.driverKind, route.canonicalModel) !== undefined;
     for (const [optionsHash, entry] of byOptions) {
       candidates.push({
         ref: {
@@ -547,6 +553,21 @@ const make = Effect.gen(function* () {
       snapshot,
       lookupGrant: grants.lookup,
     });
+  });
+
+  const banRefusal = Effect.fn("ModelRoutingService.banRefusal")(function* ({
+    instanceId,
+    model,
+  }: ModelSelection) {
+    const snapshot = yield* ledger.getActiveSnapshot;
+    if (snapshot === null || snapshot.overrides.bans.length === 0) return null;
+    const providers = yield* source.providers;
+    const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+    const catalog = catalogFor(snapshot, yield* source.modelManifest);
+    const ban = canonicalModelsNamed(catalog, provider, model)
+      .map((canonicalModel) => findBan(snapshot, provider?.driver, canonicalModel))
+      .find((found) => found !== undefined);
+    return ban === undefined ? null : describeBan(ban);
   });
 
   const captureRun = Effect.fn("ModelRoutingService.captureRun")(function* (
@@ -1550,6 +1571,7 @@ const make = Effect.gen(function* () {
       return validateAssignment(input, yield* solverContext);
     }),
     admit,
+    banRefusal,
     captureRun,
     executeEvalTurn,
     getStatus,
@@ -1674,6 +1696,7 @@ const layerRouteSource = Layer.effect(
     const environmentId = Effect.map(environment.getEnvironmentId, String);
     return ModelRoutingRouteSource.of({
       environmentId,
+      providers: registry.getProviders,
       routeCandidates: Effect.gen(function* () {
         return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders, {
           sources: yield* usage.current,

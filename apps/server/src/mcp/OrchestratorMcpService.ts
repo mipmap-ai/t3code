@@ -169,6 +169,7 @@ import {
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import { bannedModelRefusal } from "./bannedModels.ts";
 import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
@@ -1684,6 +1685,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const refuseBanned = yield* bannedModelRefusal;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   const requireProject = (projectId: ProjectId) =>
@@ -2009,11 +2011,13 @@ const make = Effect.gen(function* () {
       (input.target?.driverKind === undefined
         ? input.parent.thread.modelSelection.instanceId
         : undefined);
+    const refuseBannedTarget = (target: ResolvedTarget) =>
+      input.skipAgentModeRefusal === true ? Effect.void : refuseBanned(target.modelSelection);
     const resolved = resolveTarget({
       ...input,
       providers: withWorkspaceModels(input.providers, input.cwd),
     });
-    if (instanceId === undefined) return resolved;
+    if (instanceId === undefined) return resolved.pipe(Effect.tap(refuseBannedTarget));
     return resolved.pipe(
       Effect.catchIf(
         (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
@@ -2029,6 +2033,7 @@ const make = Effect.gen(function* () {
             ),
           ),
       ),
+      Effect.tap(refuseBannedTarget),
     );
   };
 
@@ -2882,6 +2887,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      if (input.enabled !== false) yield* refuseBanned(modelSelection);
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3012,6 +3018,7 @@ const make = Effect.gen(function* () {
           limits,
         );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        if (input.enabled === true) yield* refuseBanned((ownerBot ?? existing).modelSelection);
         const bot = yield* botAuthority(scope, existing, parent);
         const grant = scheduledTaskCallerGrant(limits, bot);
         if (existing.botId !== undefined) {
@@ -4466,14 +4473,14 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
+      if (!(yield* threadManagement.hasReceipt(commandId))) {
+        yield* refuseBanned(target.thread.modelSelection);
+      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.

@@ -22,6 +22,8 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as ModelRoutingInMemory from "../../../../testkit/ModelRoutingInMemory.ts";
+import { ModelRoutingService } from "../../../modelRouting/service.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
@@ -48,6 +50,7 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  readonly bannedModel?: string;
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
   readonly defaultAutoPull?: boolean;
@@ -246,6 +249,13 @@ const clientLaunchHarness = (input: {
     layerWrappedProjects,
     layerWrappedManagedFolders,
     layerWrappedImport,
+    input.bannedModel === undefined
+      ? Layer.empty
+      : Layer.effectDiscard(
+          Effect.flatMap(ModelRoutingService, (routing) =>
+            routing.addBan({ canonicalModel: input.bannedModel!, reason: "too slow" }),
+          ),
+        ).pipe(Layer.provideMerge(ModelRoutingInMemory.layer()), Layer.orDie),
     Layer.succeed(McpInvocationContext.McpInvocationContext, {
       environmentId,
       requestNamespace: "client:session-1",
@@ -622,6 +632,41 @@ it.effect("a launch with a model its provider does not advertise creates no thre
         modelSelection: { instanceId: "codex", model: "folder-local" },
       });
       expect(launched).toHaveLength(2);
+    }),
+  ),
+);
+
+it.effect("a banned model launches no thread, whether it is named or inherited", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const codex = ProviderInstanceId.make("codex");
+      const launchAs = Effect.fn("launchAs")(function* (inherited: string, named?: string) {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, call } = yield* clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+          bannedModel: "slow-model",
+          overrideModel: { instanceId: codex, model: inherited },
+        });
+        const result = yield* call("t3_thread_launch", {
+          title: "Work",
+          projectId,
+          ...(named === undefined ? {} : { modelSelection: { instanceId: codex, model: named } }),
+        });
+        return [result.at(-1)?.result, launched.length];
+      });
+      const refused = [
+        {
+          code: "model_unavailable",
+          message: expect.stringMatching(
+            /banned slow-model .*"too slow".*Unban in Settings → Model Routing/,
+          ),
+        },
+        0,
+      ];
+      expect(yield* launchAs("fast-model", "slow-model")).toMatchObject(refused);
+      expect(yield* launchAs("slow-model")).toMatchObject(refused);
+      expect((yield* launchAs("slow-model", "fast-model"))[1]).toBe(1);
     }),
   ),
 );

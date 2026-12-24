@@ -7,7 +7,9 @@ import {
   type ModelRoutingCatalogEntry,
   type ModelRoutingResolvedProviderModel,
   type ModelRoutingResolvedServedModel,
+  type ServerProvider,
 } from "@t3tools/contracts";
+import { normalizeModelSlug } from "@t3tools/shared/model";
 import { BUNDLED_MODEL_MANIFEST, type ModelManifestData } from "../provider/ModelManifest.ts";
 
 const BUILTIN_DRIVERS = ["claudeAgent", "codex", "antigravity"] as const;
@@ -252,4 +254,33 @@ export function createCanonicalCatalog(
       };
     },
   };
+}
+
+/**
+ * The canonical names of the model a provider runs for `name`, which may be its slug, an alias or a dated
+ * snapshot, with or without a vendor prefix or a `[1m]` context suffix. More than one when the catalog
+ * lists Antigravity's older ids, which end in a thinking level, beside the model itself.
+ */
+export function canonicalModelsNamed(
+  catalog: CanonicalCatalog,
+  provider: Pick<ServerProvider, "driver" | "models"> | undefined,
+  name: string,
+): ReadonlyArray<string> {
+  const withoutContext = (slug: string) => slug.replace(/\[[^\]]*\]$/, "");
+  const canonical = (slug: string) => {
+    const own = catalog.resolveProviderModel(provider?.driver ?? "", slug);
+    const known = own.mapped ? own : catalog.resolveServedModel(slug);
+    return known.mapped ? known.canonicalModel : undefined;
+  };
+  const alias = withoutContext(name).toLowerCase();
+  const advertised =
+    provider?.models.find(({ slug }) => slug === name) ??
+    provider?.models.find(({ aliases }) => aliases?.some((known) => known.toLowerCase() === alias));
+  const slug = advertised?.slug ?? normalizeModelSlug(name, provider?.driver) ?? name;
+  const model = withoutContext(slug);
+  const unprefixed = model.slice(model.lastIndexOf("/") + 1);
+  const found = canonical(slug) ?? canonical(model) ?? canonical(unprefixed) ?? unprefixed;
+  return provider?.driver === "antigravity"
+    ? [...new Set([found, found.replace(/-(?:low|medium|high)$/, "")])]
+    : [found];
 }

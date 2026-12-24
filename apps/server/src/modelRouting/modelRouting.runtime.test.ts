@@ -31,6 +31,7 @@ import * as Path from "effect/Path";
 import * as Struct from "effect/Struct";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import {
   BUILTIN_CANONICAL_CATALOG_ENTRIES,
   ModelRoutingEvalExecutor,
@@ -1386,6 +1387,7 @@ describe("service", () => {
     });
     const source = Layer.succeed(ModelRoutingRouteSource, {
       environmentId: Effect.succeed("env-1"),
+      providers: Effect.succeed([]),
       routeCandidates: Effect.succeed([
         {
           environmentId: "env-1",
@@ -1479,6 +1481,7 @@ describe("service", () => {
       const { ledger } = makeLayer(dir, written);
       const source = Layer.succeed(ModelRoutingRouteSource, {
         environmentId: Effect.succeed("env-1"),
+        providers: Effect.succeed([]),
         routeCandidates: Effect.succeed([
           {
             environmentId: "env-1",
@@ -1737,6 +1740,7 @@ describe("service", () => {
         ];
         const source = Layer.succeed(ModelRoutingRouteSource, {
           environmentId: Effect.succeed("env-1"),
+          providers: Effect.succeed([]),
           routeCandidates: Effect.map(Clock.currentTimeMillis, (now) =>
             routeCandidatesFromProviders("env-1", providers, { sources: [], now }),
           ),
@@ -1812,6 +1816,7 @@ describe("service", () => {
       const slug = "claude-newer-than-build";
       const source = Layer.succeed(ModelRoutingRouteSource, {
         environmentId: Effect.succeed("env-1"),
+        providers: Effect.succeed([]),
         routeCandidates: Effect.succeed([
           {
             environmentId: "env-1",
@@ -2060,6 +2065,7 @@ describe("service", () => {
         });
         const multiSource = Layer.succeed(ModelRoutingRouteSource, {
           environmentId: Effect.succeed("env-1"),
+          providers: Effect.succeed([]),
           routeCandidates: Effect.succeed([
             {
               environmentId: "env-1",
@@ -2438,6 +2444,69 @@ describe("provider filtering for discovery and routes", () => {
     name: slug,
     isCustom: false,
     capabilities: null,
+  });
+
+  it.effect("recognizes a banned model by any of its names, on the drivers the ban covers", () => {
+    const providers = [
+      makeProvider({
+        instanceId: "claude",
+        driver: "claudeAgent",
+        models: [{ ...modelEntry("claude-opus-5-5"), aliases: ["opus"] }, modelEntry("fast")],
+      }),
+      makeProvider({
+        instanceId: "opencode",
+        driver: "opencode",
+        models: [modelEntry("anthropic/claude-opus-5-5")],
+      }),
+      ...["codex", "cursor"].map((driver) =>
+        makeProvider({ instanceId: driver, driver, models: [modelEntry("gpt-6.1-sol")] }),
+      ),
+      makeProvider({
+        instanceId: "antigravity",
+        driver: "antigravity",
+        models: [modelEntry("gemini-3.8-flash")],
+      }),
+    ];
+    return Effect.gen(function* () {
+      const routing = yield* ModelRoutingService;
+      const refusal = (instanceId: string, model: string) =>
+        routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model });
+      const names = [
+        ["claude", "claude-opus-5-5"],
+        ["claude", "Opus"],
+        ["claude", "opus[1m]"],
+        ["claude", "claude-opus-5-5[1m]"],
+        ["claude", "claude-opus-5-5-20261101"],
+        ["opencode", "anthropic/claude-opus-5-5"],
+        ["removed-instance", "claude-opus-5-5"],
+        ["antigravity", "gemini-3.8-flash"],
+        ["antigravity", "gemini-3.8-flash-high"],
+        ["codex", "gpt-6.1-sol"],
+      ] as const;
+      const refused = Effect.filter(names, ([instanceId, model]) =>
+        Effect.map(refusal(instanceId, model), (message) => message !== null),
+      );
+      expect(yield* refused).toEqual([]);
+
+      yield* TestClock.setTime(T0);
+      const bans = [
+        { canonicalModel: "claude-opus-5-5", reason: "too slow" },
+        { canonicalModel: "gemini-3.8-flash", reason: "too slow" },
+        { canonicalModel: "gpt-6.1-sol", driverKind: "codex", reason: "too slow" },
+      ];
+      yield* Effect.forEach(bans, routing.addBan);
+      expect(yield* refused).toEqual(names);
+      expect([yield* refusal("claude", "fast"), yield* refusal("cursor", "gpt-6.1-sol")]).toEqual([
+        null,
+        null,
+      ]);
+      expect(yield* refusal("codex", "gpt-6.1-sol")).toBe(
+        'The user banned gpt-6.1-sol on codex on 2026-12-07 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false and driverKind "codex" if they ask you to.',
+      );
+
+      yield* Effect.forEach(bans, routing.removeBan);
+      expect(yield* refused).toEqual([]);
+    }).pipe(Effect.provide(Layer.merge(ModelRoutingInMemory.layer(providers), TestClock.layer())));
   });
 
   it("excludes disabled, uninstalled, unavailable, error, and unauthenticated providers", () => {

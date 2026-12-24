@@ -14,6 +14,7 @@ import * as Upload from "../../../assets/AttachmentUpload.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { bannedModelRefusal } from "../../bannedModels.ts";
 import {
   isThreadManagementError,
   stableCommandId,
@@ -77,6 +78,7 @@ export const layer = McpToolAccess.toLayer(
     const sendToThread = yield* ThreadMessageIntake.makeAttachmentSender;
     const assetSigner = yield* AssetSigner.AssetSigner;
     const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+    const refuseBanned = yield* bannedModelRefusal;
     const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     return {
       // A pending upload belongs to its caller until a send claims it, so
@@ -122,7 +124,7 @@ export const layer = McpToolAccess.toLayer(
         (input) => [input.threadId],
         (input) =>
           Effect.gen(function* () {
-            const { caller, projection, scope } = yield* readThread(
+            const { caller, projection, scope, threads } = yield* readThread(
               input.threadId,
               ["messages"],
               input.attachments.every(Claims.attachmentIsPendingUpload)
@@ -156,6 +158,10 @@ export const layer = McpToolAccess.toLayer(
               projection.thread.id,
               input,
             );
+            // A retry of an accepted send replays it and starts nothing.
+            if (!(yield* threads.hasReceipt(commandId))) {
+              yield* refuseBanned(projection.thread.modelSelection);
+            }
             const result = yield* sendToThread({
               retryable: input.clientRequestId !== undefined,
               projectId: projection.thread.projectId,

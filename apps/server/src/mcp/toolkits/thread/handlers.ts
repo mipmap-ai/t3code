@@ -19,6 +19,7 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { bannedModelRefusal } from "../../bannedModels.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -201,12 +202,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      const { tasks, bots } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
+      const requested = tasks.find((task) => task.id === input.taskId);
+      if (requested === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",
         });
+      const refuseBanned = yield* bannedModelRefusal;
+      const owner = bots?.find((bot) => bot.id === requested.botId);
+      yield* refuseBanned((owner ?? requested).modelSelection);
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })
         .pipe(
@@ -328,6 +333,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const modelSelection = yield* required(input.modelSelection, "modelSelection");
+        const refuseBanned = yield* bannedModelRefusal;
+        yield* refuseBanned(modelSelection);
         const {
           threads,
           projection: { thread },

@@ -1,6 +1,7 @@
 import {
   MODEL_ROUTING_UNKNOWN,
   type ModelRoutingAccessMode,
+  type ModelRoutingBan,
   type ModelRoutingEffectiveHealth,
   type ModelRoutingEvalGrant,
   type ModelRoutingOptions,
@@ -82,18 +83,37 @@ function evalGrantChecks(
   return [];
 }
 
+export const findBan = (
+  snapshot: ModelRoutingPolicySnapshot,
+  driverKind: string | undefined,
+  canonicalModel: string,
+): ModelRoutingBan | undefined =>
+  snapshot.overrides.bans.find(
+    (ban) =>
+      ban.canonicalModel === canonicalModel &&
+      (ban.driverKind === undefined || ban.driverKind === driverKind),
+  );
+
+/** Tells an agent which ban stopped it, and that lifting one is not its own decision. */
+export function describeBan({
+  canonicalModel,
+  driverKind,
+  reason,
+  since,
+}: ModelRoutingBan): string {
+  const [scope, scoped] =
+    driverKind === undefined ? ["", ""] : [` on ${driverKind}`, ` and driverKind "${driverKind}"`];
+  return `The user banned ${canonicalModel}${scope} on ${since.slice(0, 10)} (reason: "${reason}"), so agents cannot start work on it. Use another model. Lifting the ban is the user's call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false${scoped} if they ask you to.`;
+}
+
 function productionChecks(
   input: ResolvedRouteAdmission,
   snapshot: ModelRoutingPolicySnapshot | null,
 ): Array<string> {
   if (snapshot === null) return ["No routing policy is available."];
   const { route } = input;
-  const banned = snapshot.overrides.bans.some(
-    (ban) =>
-      ban.canonicalModel === route.canonicalModel &&
-      (ban.driverKind === undefined || ban.driverKind === route.driverKind),
-  );
-  if (banned) return [`${route.canonicalModel} is banned.`];
+  const ban = findBan(snapshot, route.driverKind, route.canonicalModel);
+  if (ban !== undefined) return [describeBan(ban)];
   const harness = harnessProfileVersionFor(route.driverKind);
   const optionsHash = normalizedOptionsHash(input.options);
   const records = Object.values(snapshot.records);

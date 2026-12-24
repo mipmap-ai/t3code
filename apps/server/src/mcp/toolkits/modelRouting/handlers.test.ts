@@ -31,6 +31,7 @@ const unusedModelRoutingService: typeof ModelRoutingService.Service = {
   resolveModels: () => Effect.die("unused ModelRoutingService.resolveModels"),
   validateAssignment: () => Effect.die("unused ModelRoutingService.validateAssignment"),
   admit: () => Effect.die("unused ModelRoutingService.admit"),
+  banRefusal: () => Effect.die("unused ModelRoutingService.banRefusal"),
   captureRun: () => Effect.die("unused ModelRoutingService.captureRun"),
   executeEvalTurn: () => Effect.die("unused ModelRoutingService.executeEvalTurn"),
   getStatus: Effect.die("unused ModelRoutingService.getStatus"),
