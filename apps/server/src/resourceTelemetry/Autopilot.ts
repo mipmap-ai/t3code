@@ -42,6 +42,17 @@ export interface Work {
   since: number;
 }
 
+/**
+ * Severe pressure may come from outside T3 and never end, so it spaces starts out instead of
+ * stopping them: a minute (CPU and IO pressure are one-minute averages) per run of ours that may
+ * still finish. With none beside it, waiting relieves nothing, so a user's run, or a child whose
+ * parent waits for it, goes soon.
+ */
+const severePauseMs = (work: Work, peers: number) =>
+  peers === 0 && (!work.background || work.parentThreadId !== null)
+    ? 15_000
+    : 60_000 * Math.max(1, peers);
+
 export class Autopilot {
   private readonly pending = new Map<RunId, Work>();
   private readonly running = new Map<RunId, Work>();
@@ -58,6 +69,7 @@ export class Autopilot {
   private probeUntil = -Infinity;
   private probeRun: RunId | undefined;
   private lastDiskStart = -Infinity;
+  private lastStart = -Infinity;
   private lastPressure = -Infinity;
   private lastSample = -Infinity;
   private capacity = 0;
@@ -190,11 +202,7 @@ export class Autopilot {
     const work = this.pending.get(id);
     if (!work) return false;
     if (this.mode !== "off") {
-      if (
-        this.critical ||
-        (now < this.probeUntil && this.probeRun && !this.waiting.has(this.probeRun))
-      )
-        return false;
+      if (now < this.probeUntil && this.probeRun && !this.waiting.has(this.probeRun)) return false;
       const estimate = (job: Work) => this.memoryGiB.get(job.kind) ?? initialMemoryGiB[job.kind];
       const available = (this.baseline?.availableMemoryBytes ?? Infinity) / GiB;
       const running = Array.from(this.running.values()).filter((r) => !this.waiting.has(r.id));
@@ -239,18 +247,24 @@ export class Autopilot {
           if (item.kind !== "general" && peers.some((peer) => peer.kind !== "general"))
             return false;
         }
-        // Later chats may run on a calm host, but cannot extend an older job's wait forever.
+        const due =
+          !this.critical ||
+          now - Math.max(item.since, this.lastStart) >= severePauseMs(item, peers.length);
+        // Later chats may pass on a calm or severe host, but cannot extend an older job's wait forever.
         if (
-          !this.constrained &&
+          (!this.constrained || this.critical) &&
           item.kind !== "general" &&
           now - item.since >= 30_000 &&
           peers.every((peer) => peer.kind === "general" && peer.since > item.since)
         )
-          return "ready";
-        // Draining must also work when peers occupy every slot on a small host.
-        if (peers.length && item.kind !== "general" && estimate(item) > available) return "drain";
+          return due ? "ready" : "drain";
+        // Draining must also work when peers occupy every slot on a small host. Severe pressure
+        // already spaces chats out, so there they do not also wait for a job that does not fit.
+        if (peers.length && item.kind !== "general" && estimate(item) > available)
+          return this.critical ? false : "drain";
         const used = peers.reduce((sum, peer) => sum + cost(peer), 0);
         if (
+          !this.critical &&
           (this.constrained || item.kind !== "general") &&
           used > 0 &&
           used + cost(item) > this.capacity
@@ -266,14 +280,18 @@ export class Autopilot {
           }, 0);
           if (estimate(item) > available - reserved) return false;
         }
-        return "ready";
+        // Work that is not due yet keeps its place in line.
+        return due ? "ready" : "drain";
       };
-      const priority = (item: Work) => item.since + (item.background ? 30_000 : 0);
+      // Under severe pressure a user's run always goes before background work.
+      const priority = (item: Work) =>
+        item.since + (item.background ? (this.critical ? 86_400_000 : 30_000) : 0);
       // Most polls are for blocked work. Only a runnable request needs to check its place.
       if (eligibility(work) !== "ready") return false;
       const canPassDrain =
-        work.parentThreadId !== null ||
-        (!this.constrained && work.kind === "general" && !work.background);
+        !this.critical &&
+        (work.parentThreadId !== null ||
+          (!this.constrained && work.kind === "general" && !work.background));
       const rankOfWork = priority(work);
       let best = Infinity;
       let first = work;
@@ -293,6 +311,7 @@ export class Autopilot {
       if (work.parentThreadId) this.childStarts.push(now);
       if (writesHeavily(work.kind)) this.lastDiskStart = now;
     }
+    this.lastStart = now;
     this.pending.delete(id);
     this.running.set(id, work);
     this.reservations.set(id, {
