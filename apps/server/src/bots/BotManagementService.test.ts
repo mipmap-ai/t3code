@@ -47,6 +47,8 @@ import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
+import { ModelRoutingService } from "../modelRouting/service.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -941,6 +943,33 @@ it.effect(
     }).pipe(Effect.provide(fullLayer));
   },
 );
+
+it.effect("puts no Bot to work on a banned model, but can still edit or pause it", () => {
+  const { fullLayer, callTool } = createHarness();
+  return Effect.gen(function* () {
+    const manage = (args: Record<string, unknown>) =>
+      callTool<BotManageResult>(makeThreadScope(USER_THREAD_ID), "t3_bots_manage", args);
+    const created = yield* manage({ action: "create", name: "Watcher", instructions: "Watch." });
+    const botId = created.ok ? created.value.botId : undefined;
+    const routing = yield* ModelRoutingService;
+    yield* routing.addBan({ canonicalModel: DEFAULT_MODEL.model, reason: "too slow" });
+    const schedule = { type: "interval", everyMs: 3_600_000 };
+    for (const args of [
+      { action: "create", name: "Second", instructions: "Watch." },
+      { action: "run", botId },
+      { action: "set_enabled", botId, enabled: true },
+      { action: "update", botId, enabled: true },
+      { action: "upsert_trigger", botId, triggerTitle: "Hourly", schedule },
+    ]) {
+      expect([args.action, yield* manage(args)]).toMatchObject([
+        args.action,
+        { ok: false, error: { message: expect.stringContaining("The user banned") } },
+      ]);
+    }
+    expect((yield* manage({ action: "update", botId, name: "Renamed" })).ok).toBe(true);
+    expect((yield* manage({ action: "set_enabled", botId, enabled: false })).ok).toBe(true);
+  }).pipe(Effect.provide(fullLayer.pipe(Layer.provideMerge(ModelRoutingInMemory.layer()))));
+});
 
 it.effect(
   "refuses cloudMode when host does not advertise cloud support without breaking local Bots",

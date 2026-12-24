@@ -1104,6 +1104,65 @@ export function hubRoutes(
     account.models ? listed(account) : serving.has(account.driver) || account.driver === driver;
 }
 
+export interface ModelQuota {
+  /** Room left in the fullest limit on the model, 0 to 100. */
+  readonly remainingPercent: number;
+  /** When the model has more room again; null when its limits do not say. */
+  readonly resetsAt: string | null;
+  readonly checkedAt: string;
+}
+
+/** Finds the fill level at which `exhaustedUsageWindow` would stop the model, so both agree on what counts. */
+function accountQuota(provider: ServerProvider, model: string, now: number): ModelQuota | null {
+  const limits = provider.usageLimits;
+  if (!limits) return null;
+  const levels = [...new Set(limits.windows.map((window) => window.usedPercent))];
+  for (const level of levels.sort((left, right) => right - left)) {
+    const windows = limits.windows.map((window) => ({
+      ...window,
+      usedPercent: window.usedPercent >= level ? 100 : 0,
+    }));
+    const filled = { ...provider, usageLimits: { ...limits, windows } };
+    if (!exhaustedUsageWindow(filled, now, model)) continue;
+    // After a failed read only limits that a running session mentioned are known; others may be fuller.
+    if (limits.unavailable && level < 100) return null;
+    const resets = windows
+      .flatMap(({ resetsAt }) => (resetsAt && Date.parse(resetsAt) > now ? [resetsAt] : []))
+      .sort((left, right) => Date.parse(left) - Date.parse(right));
+    const resetsAt =
+      resets.find((reset) => !exhaustedUsageWindow(filled, Date.parse(reset), model)) ?? null;
+    return { remainingPercent: 100 - level, resetsAt, checkedAt: limits.checkedAt };
+  }
+  return null;
+}
+
+/**
+ * The quota behind a model on an instance, or null when it cannot be told. The instance spends its own
+ * login, or accounts its hub picks from: several of those count only once all of them are used up.
+ */
+export function modelQuota(
+  provider: ServerProvider,
+  sources: UsageLimitSourceSnapshots,
+  model: string,
+  now: number,
+): ModelQuota | null {
+  const proxied = provider.auth.endpoint !== undefined || provider.auth.type === "customEndpoint";
+  if (!proxied) return accountQuota(provider, model, now);
+  const hubs = instanceHubs(provider, sources);
+  if (hubs.some((hub) => hub.error !== undefined || hub.unreadProviders?.length)) return null;
+  const accounts = hubs
+    .flatMap((hub) => hub.accounts)
+    .filter(hubRoutes(hubs, provider.driver, model));
+  const reopens = (quota: ModelQuota) => Date.parse(quota.resetsAt ?? "") || Infinity;
+  let first: ModelQuota | null = null;
+  for (const { driver, usageLimits } of accounts) {
+    const quota = accountQuota({ ...provider, driver, usageLimits }, model, now);
+    if (!quota || (accounts.length > 1 && quota.remainingPercent > 0)) return null;
+    if (!first || reopens(quota) < reopens(first)) first = quota;
+  }
+  return first;
+}
+
 export function collectProviderUsageLimits(
   instanceId: ProviderInstanceId,
   providers: readonly ServerProvider[],
