@@ -138,6 +138,7 @@ describe("direct Ultra notifications", () => {
       expect(await new Response(init?.body).json()).toEqual({
         ...device,
         rich: true,
+        threadAlerts: true,
         preferences: {
           approval: true,
           question: false,
@@ -149,9 +150,10 @@ describe("direct Ultra notifications", () => {
       });
     },
   );
-  it("keeps rich delivery when a paired host predates tag watches", async () => {
+  it("keeps rich delivery when a paired host predates thread alerts or tag watches", async () => {
     const send = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "ios", token: "fixture-device" } as const;
@@ -162,13 +164,18 @@ describe("direct Ultra notifications", () => {
       send.mock.calls.map(([, init]) => new Response(init?.body).json()),
     );
     expect(bodies[0]).toMatchObject({ tagWatch: true, startToken: "fixture-start", rich: true });
-    expect(bodies[1]).toMatchObject({ rich: true });
-    expect(bodies[1]).not.toHaveProperty("startToken");
+    expect(bodies[0]).toHaveProperty("threadAlerts", true);
+    expect(bodies[1]).toMatchObject({ tagWatch: true, rich: true });
+    expect(bodies[1]).not.toHaveProperty("threadAlerts");
+    expect(bodies[2]).toMatchObject({ rich: true });
+    expect(bodies[2]).not.toHaveProperty("startToken");
   });
   it("asks for usage reset alerts without losing rich delivery on hosts that predate them", async () => {
     const send = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "ios", token: "fixture-device" } as const;
@@ -180,12 +187,15 @@ describe("direct Ultra notifications", () => {
     );
     expect(bodies[0].preferences).toMatchObject({ usageReset: true });
     expect(bodies[1].preferences).toMatchObject({ usageReset: true });
-    expect(bodies[2]).toMatchObject({ rich: true });
-    expect(bodies[2].preferences).not.toHaveProperty("usageReset");
+    expect(bodies[2].preferences).toMatchObject({ usageReset: true });
+    expect(bodies[4]).toMatchObject({ rich: true });
+    expect(bodies[4]).not.toHaveProperty("threadAlerts");
+    expect(bodies[4].preferences).not.toHaveProperty("usageReset");
   });
   it("retains basic delivery on old hosts without reporting rich opt-ins as active", async () => {
     const send = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 400 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const device = { platform: "android", token: "fixture-device" } as const;
@@ -196,6 +206,12 @@ describe("direct Ultra notifications", () => {
     expect(
       await Promise.all(send.mock.calls.map(([, init]) => new Response(init?.body).json())),
     ).toEqual([
+      {
+        ...device,
+        rich: true,
+        threadAlerts: true,
+        preferences: { ...basic, progress: true, previews: true },
+      },
       { ...device, rich: true, preferences: { ...basic, progress: true, previews: true } },
       { ...device, preferences: basic },
     ]);

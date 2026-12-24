@@ -663,3 +663,82 @@ NodeTest.test("concurrent hosts start only one Live Activity per phone", async (
   );
   NodeAssert.equal(calls.length, 1);
 });
+
+NodeTest.test(
+  "thread alerts share one slot, stay silent unless needed and clear in the background",
+  async (t) => {
+    const at = "1798141774843";
+    const run = { rich: "1", groupId: "c".repeat(64), runId: "d".repeat(64), at };
+    const alert = (base, extra) => ({ ...base, ...run, kind: "completed", ...extra });
+    const phone = fixture(t, apple, () => new Response());
+    const id = (n) => ({ eventId: String(n).repeat(64) });
+    for (const event of [
+      alert(ios, { ...id(1), threadTitle: "Model Routing", detail: "Merged." }),
+      alert(ios, {
+        ...id(2),
+        threadTitle: "Garden plan",
+        detail: "Please sign in.",
+        attention: "1",
+      }),
+      alert(ios, { ...id(3), runId: "e".repeat(64) }),
+      alert(ios, { ...id(4), threadId: "thread-2" }),
+    ])
+      NodeAssert.equal((await phone.send(event)).status, 204);
+    const bodies = phone.calls.map((call) => JSON.parse(call.body));
+    NodeAssert.deepEqual(bodies[0].aps.alert, { title: "Done · Model Routing", body: "Merged." });
+    NodeAssert.equal(bodies[0].aps["interruption-level"], "passive");
+    NodeAssert.equal(bodies[0].aps.sound, undefined);
+    NodeAssert.equal(bodies[0].body.threadTitle, undefined);
+    NodeAssert.equal(bodies[0].body.at, at);
+    NodeAssert.equal(bodies[1].aps.alert.title, "Needs you · Garden plan");
+    NodeAssert.equal(bodies[1].aps.sound, "default");
+    NodeAssert.equal(bodies[2].aps.alert.title, "Task completed");
+    const slots = phone.calls.map((call) => call.headers["apns-collapse-id"]);
+    NodeAssert.equal(slots[0], slots[2]);
+    NodeAssert.notEqual(slots[0], slots[3]);
+
+    const clear = {
+      ...id(5),
+      environmentId: "env",
+      threadId: "thread",
+      kind: "clear",
+      rich: "1",
+      at,
+    };
+    const read = { ...clear, platform: "ios", token: ios.token };
+    NodeAssert.equal((await phone.send(read)).status, 204);
+    const silent = phone.calls.at(-1);
+    NodeAssert.equal(silent.headers["apns-push-type"], "background");
+    NodeAssert.equal(silent.headers["apns-priority"], "5");
+    NodeAssert.deepEqual(JSON.parse(silent.body), {
+      aps: { "content-available": 1 },
+      body: { kind: "clear", environmentId: "env", threadId: "thread", at },
+    });
+    for (const bad of [
+      { ...read, detail: "x" },
+      { ...read, at: "soon" },
+      alert(ios, { ...id(6), attention: "1", kind: "failed" }),
+      alert(ios, { ...id(6), at: undefined, attention: "1" }),
+    ])
+      NodeAssert.equal((await phone.send(bad)).status, 400);
+  },
+);
+
+NodeTest.test("Android clears are data only", async (t) => {
+  const { send, calls } = fixture(t, google, (url) =>
+    url === oauth ? Response.json({ access_token: "access", expires_in: 3600 }) : new Response(),
+  );
+  const clear = {
+    ...data,
+    kind: "clear",
+    rich: "1",
+    at: "1798141774843",
+    platform: "android",
+    token: android.token,
+  };
+  NodeAssert.equal((await send(clear)).status, 204);
+  const { message } = JSON.parse(calls.at(-1).body);
+  NodeAssert.equal(message.notification, undefined);
+  NodeAssert.deepEqual(message.android, { priority: "normal", ttl: "86400s" });
+  NodeAssert.deepEqual(message.data, { ...data, kind: "clear", rich: "1", at: "1798141774843" });
+});

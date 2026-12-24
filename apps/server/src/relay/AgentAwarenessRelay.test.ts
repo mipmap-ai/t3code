@@ -47,7 +47,10 @@ const SECOND_THREAD_ID = ThreadId.make("relay-thread-2");
 const PROJECT_ID = ProjectId.make("relay-project");
 const NOW = "2026-09-04T12:00:00.000Z";
 
-function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
+type Shell = OrchestrationV2ThreadShell &
+  Required<Pick<OrchestrationV2ThreadShell, "lastVisitedAt" | "opens">>;
+
+function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Shell {
   return {
     id: THREAD_ID,
     projectId: PROJECT_ID,
@@ -68,6 +71,7 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     itemCount: 0,
     visibleItemCount: 0,
     lastVisitedAt: null,
+    opens: null,
     deletedAt: null,
     branch: null,
     linkedPullRequest: null,
@@ -94,9 +98,7 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
 
 const CHILD_THREAD_ID = ThreadId.make("relay-child-thread");
 
-function waitingChild(
-  overrides: Partial<OrchestrationV2ThreadShell> = {},
-): OrchestrationV2ThreadShell {
+function waitingChild(overrides: Partial<OrchestrationV2ThreadShell> = {}): Shell {
   return shell({
     id: CHILD_THREAD_ID,
     title: "Child",
@@ -202,9 +204,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number) => Response;
     readonly linked?: boolean;
-    readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
+    readonly readShell?: (threadId: ThreadId) => Effect.Effect<Shell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
-    readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly catchUpThreads?: ReadonlyArray<Shell>;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
   } = {},
 ) {
@@ -245,7 +247,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
         secretReads.push(name);
       }).pipe(Effect.andThen(baseSecrets.get(name))),
   });
-  const currentShell = yield* Ref.make<OrchestrationV2ThreadShell | null>(shell());
+  const currentShell = yield* Ref.make<Shell | null>(shell());
   const shellReads: ThreadId[] = [];
   const catchUp = { activitySnapshotReads: 0 };
   const threads: AgentAwarenessRelay.AgentAwarenessSource["threads"] = {
@@ -368,12 +370,12 @@ describe("AgentAwarenessRelay", () => {
   it.effect("publishes the parent as needing approval while its subagent waits", () =>
     Effect.gen(function* () {
       const shells = yield* Ref.make(
-        new Map<ThreadId, OrchestrationV2ThreadShell>([
+        new Map<ThreadId, Shell>([
           [THREAD_ID, shell({ status: "running" })],
           [CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })],
         ]),
       );
-      const setShell = (next: OrchestrationV2ThreadShell) =>
+      const setShell = (next: Shell) =>
         Ref.update(shells, (current) => new Map(current).set(next.id, next));
       const { relay, publications } = yield* makeTestRelay({
         readShell: (threadId) =>
@@ -432,7 +434,7 @@ describe("AgentAwarenessRelay", () => {
     Effect.gen(function* () {
       const login = { taskId: "login", kind: "command" as const, awaited: true as const };
       const shells = yield* Ref.make(
-        new Map<ThreadId, OrchestrationV2ThreadShell>([
+        new Map<ThreadId, Shell>([
           [
             THREAD_ID,
             shell({
