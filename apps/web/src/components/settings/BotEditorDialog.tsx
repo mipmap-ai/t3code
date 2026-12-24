@@ -1764,7 +1764,8 @@ function BotEditorForm({
                   }
                 />
               </CollapsibleTrigger>
-              <CollapsiblePanel>
+              {/* Unlike hidden, clip can't be scrolled by focus or scrollIntoView mid-expansion, which would carry an open menu off-screen. */}
+              <CollapsiblePanel className="overflow-clip">
                 <div className="space-y-4 border-t border-border/60 px-3.5 py-3.5">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <BotField label={gt`Project`} htmlFor="bot-editor-project">
