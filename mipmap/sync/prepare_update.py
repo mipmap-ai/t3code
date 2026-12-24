@@ -173,18 +173,21 @@ def next_step(root: Path, goal: str, limit: int) -> str:
     while high - low > 1:
         middle = (low + high) // 2
         low, high = (middle, high) if fits(commits[middle]) else (low, middle)
+    if low == 0 and not fits(commits[0]):
+        print(f"The next upstream commit alone conflicts in more than {limit} files.")
     return commits[low]
 
 
 def open_step(root: Path) -> Merge | None:
-    """The last step merged on this branch while its release is not complete."""
-    row = output(
-        root, "log", "-1", "--first-parent", "--merges", "--fixed-strings", f"--grep={STEP_SUBJECT}", "--format=%P %H"
-    ).split()
-    if len(row) != 3:
-        return None
-    done = git(root, "merge-base", "--is-ancestor", row[1], read_upstream_base(root).commit, ok=(0, 1))
-    return None if done.returncode == 0 else Merge(*row)
+    """The last step merged into this branch while its release is not complete."""
+    base = read_upstream_base(root).commit
+    rows = output(
+        root, "log", "--merges", "--fixed-strings", f"--grep={STEP_SUBJECT}", "--format=%P %H", f"{base}..HEAD"
+    ).splitlines()
+    for row in map(str.split, rows):
+        if len(row) == 3 and git(root, "merge-base", "--is-ancestor", row[1], base, ok=(0, 1)).returncode:
+            return Merge(*row)
+    return None
 
 
 def start(
@@ -222,13 +225,14 @@ def start(
 def resume(
     root: Path, version: str | None, releases: dict[str, str], head: str, limit: int | None
 ) -> tuple[UpstreamBase, str]:
-    matches = [v for v, commit in releases.items() if commit == head and version in (None, v)]
-    if not matches and limit is not None:
+    if limit is not None:
         goal = version or max(releases, key=order)
-        # The release was fetched when the step started, so a missing commit is not a step toward it.
-        inside = git(root, "merge-base", "--is-ancestor", head, releases[goal], ok=(0, 1, 128))
-        if inside.returncode == 0:
+        if goal != read_upstream_base(root).version:
+            # A release newer than the one this step was started for is not in the checkout yet.
+            git(root, "fetch", "--no-tags", "--no-write-fetch-head", UPSTREAM, f"refs/tags/v{goal}")
+        if git(root, "merge-base", "--is-ancestor", head, releases[goal], ok=(0, 1)).returncode == 0:
             return UpstreamBase(goal, releases[goal]), head
+    matches = [v for v, commit in releases.items() if commit == head and version in (None, v)]
     if not matches:
         raise DeliveryError(
             f"A merge of {head[:10]} is in progress, which is not stable release {version or 'tag'}."
@@ -246,6 +250,10 @@ def finish(root: Path, target: UpstreamBase, commit: str, conflicts: dict[str, s
         raise DeliveryError("Stage or move these files, then run this again:\n  " + "\n  ".join(unstaged))
     if names(root, "diff", "--cached", "--name-only", "-z", "HEAD", "--", FEATURES_PATH):
         raise DeliveryError(f"{FEATURES_PATH} is the import history. Keep it unchanged in this merge.")
+    if commit != target.commit and names(
+        root, "diff", "--cached", "--name-only", "-z", "HEAD", "--", UPSTREAM_RECORD_PATH
+    ):
+        raise DeliveryError(f"Only the complete release changes {UPSTREAM_RECORD_PATH}. Unstage it first.")
     if conflicts:
         check = git(
             root, "--literal-pathspecs", "diff", "--cached", "--check", "HEAD", "--", *conflicts, ok=(0, 2)
@@ -280,6 +288,8 @@ def prepare(root: Path, branch: str, version: str | None, limit: int | None = No
         print(f"Already on T3 Code v{read_upstream_base(root).version}. Nothing to do.")
         return 0
     target, commit = merge
+    if limit is not None:
+        print(f"Stepping toward T3 Code v{target.version}.")
     if commit == target.commit:
         write_record(root, target)
     ours = output(root, "rev-parse", "HEAD")
