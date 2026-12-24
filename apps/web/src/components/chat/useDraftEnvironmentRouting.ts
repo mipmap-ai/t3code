@@ -16,7 +16,10 @@ import {
   type ScopedProjectRef,
   type ThreadContextRecord,
 } from "@t3tools/contracts";
-import { findMatchingBalancedProvider } from "@t3tools/client-runtime/load-balancing";
+import {
+  findMatchingBalancedProvider,
+  SCRATCH_ATTEMPT_TIMEOUT_MS,
+} from "@t3tools/client-runtime/load-balancing";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -67,7 +70,8 @@ import { canSendFileFrom, environmentFileAttachmentBytes } from "./composerAttac
 import { preparedConnectionsAtom } from "../../state/session";
 import { environmentIdsKey } from "../../state/environmentAtomList";
 
-// Enough for a machine that drops and comes back while a send picks one.
+// Enough for a machine that drops and comes back while a send picks one, and for the next machines
+// when the best cannot open its scratch folder.
 const MACHINE_PICK_ATTEMPTS = 3;
 const NO_FILES: ReadonlyArray<ComposerFileAttachment> = [];
 const NO_DRAFT = DraftId.make("");
@@ -178,7 +182,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   );
   const allProjects = useProjects();
   const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
-  const { openScratchProject } = useScratchProject();
+  const { openScratchProject, tryOpenScratchProject } = useScratchProject();
   const draftModels = useComposerDraftModelState(draftId ?? NO_DRAFT);
   // The model the composer shows and a send uses, also when the draft saved none of its own.
   const shownModel =
@@ -422,12 +426,15 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           environmentId === id && routing.loadBalancingCandidates.includes(environmentId),
       );
     const moveDraft = (move: () => void) => changeDraftDuringSend(() => flushSync(move));
+    // Machines that could not open their scratch folder, and why: told only if no machine is left.
+    const unopened = new Map<EnvironmentId, () => Promise<void>>();
     const pickMachine = async (attemptsLeft: number): Promise<boolean | "changed"> => {
       const candidates = readRouting().loadBalancingCandidates;
-      const allowed =
+      const allowed = (
         activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
           ? candidates.filter((id) => id === originalDraft.environmentId)
-          : candidates;
+          : candidates
+      ).filter((id) => !unopened.has(id));
       const environmentId =
         attemptsLeft === 0
           ? null
@@ -443,12 +450,18 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const target = findEligible(current, environmentId);
       if (target && activeProjectIsScratch) {
         if (target.environmentId === originalDraft.environmentId) return true;
-        const project =
+        const opened =
           target.projectId === null
-            ? await openScratchProject(target.environmentId)
-            : readProject(scopeProjectRef(target.environmentId, target.projectId));
-        // A folder that would not open has been reported.
-        if (!project && target.projectId === null) return false;
+            ? await tryOpenScratchProject(
+                target.environmentId,
+                AbortSignal.timeout(SCRATCH_ATTEMPT_TIMEOUT_MS),
+              )
+            : { project: readProject(scopeProjectRef(target.environmentId, target.projectId)) };
+        if ("reportFailure" in opened) {
+          unopened.set(target.environmentId, opened.reportFailure);
+          return pickMachine(attemptsLeft - 1);
+        }
+        const { project } = opened;
         const latest = readCurrentRouting();
         if (!latest) return "changed";
         if (
@@ -477,6 +490,11 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return true;
       }
       if (!target?.projectId) {
+        const [reportUnopened] = unopened.values();
+        if (reportUnopened) {
+          await reportUnopened();
+          return false;
+        }
         toastManager.add({
           type: "warning",
           ...loadBalancingSendWarning(

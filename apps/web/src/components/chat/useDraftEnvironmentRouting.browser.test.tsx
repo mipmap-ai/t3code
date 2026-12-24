@@ -35,6 +35,7 @@ import { watchComposerSendEdits } from "./preparingComposerImages";
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
   openScratchProject: vi.fn<(id: EnvironmentId) => Promise<EnvironmentProject | null>>(),
+  reportScratchFailure: vi.fn<() => Promise<void>>(),
   refs: [] as VcsRef[],
   refsEnvironment: "machine-b",
   listRefs: vi.fn(),
@@ -84,7 +85,13 @@ vi.mock("../../state/entities", () => ({
     ) ?? null,
 }));
 vi.mock("../../hooks/useScratchProject", () => ({
-  useScratchProject: () => ({ openScratchProject: resources.openScratchProject }),
+  useScratchProject: () => ({
+    openScratchProject: resources.openScratchProject,
+    tryOpenScratchProject: async (id: EnvironmentId) => {
+      const project = await resources.openScratchProject(id);
+      return project ? { project } : { project, reportFailure: resources.reportScratchFailure };
+    },
+  }),
 }));
 
 vi.mock(import("../../state/vcs"), async (original) => {
@@ -163,6 +170,8 @@ function holdProjectFile() {
 function setup() {
   resources.refreshSelection.mockReset();
   resources.listRefs.mockReset();
+  resources.openScratchProject.mockReset();
+  resources.reportScratchFailure.mockReset();
   resources.getProjectFileQueryAtom.mockReset().mockReturnValue(projectFileAtom("{}"));
   resources.refs = [];
   resources.refsEnvironment = "machine-b";
@@ -800,6 +809,48 @@ it("opens only the chosen machine's first scratch folder at send time", async ()
     branch: null,
   });
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+});
+
+it.each<{
+  readonly left: string;
+  readonly excluded: readonly string[];
+  readonly ready: boolean;
+  readonly told: number;
+}>([
+  { left: "the draft's own machine", excluded: [], ready: true, told: 0 },
+  { left: "no machine", excluded: ["machine-a"], ready: false, told: 1 },
+])("goes on when a scratch folder will not open, with $left left", async (row) => {
+  const { a, b, input, store, draftId } = fanoutSetup();
+  resources.openScratchProject.mockResolvedValue(null);
+  resources.refreshSelection.mockImplementation(
+    async (ids) => [b, a].find((id) => ids.includes(id)) ?? null,
+  );
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "explicit-auto",
+    loadBalancedEnvironmentId: null,
+    envMode: "local",
+    branch: null,
+  });
+  const onPrepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      onPrepared={onPrepared}
+      input={{
+        ...input,
+        activeProjectIsScratch: true,
+        draftThread: store.getDraftSession(draftId),
+        excludedEnvironmentIds: row.excluded.map((id) => EnvironmentId.make(id)),
+        logicalProjectEnvironments: input.logicalProjectEnvironments.map((option) =>
+          option.environmentId === a ? option : { ...option, projectId: null },
+        ),
+      }}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(row.ready));
+  expect(resources.openScratchProject).toHaveBeenCalledExactlyOnceWith(b);
+  expect(resources.reportScratchFailure).toHaveBeenCalledTimes(row.told);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
 });
 
 it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId was still null", async () => {

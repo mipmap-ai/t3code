@@ -37,6 +37,10 @@ type ScratchEnvironment = Pick<EnvironmentPresentation, "connection" | "serverCo
   readonly environmentId: EnvironmentId;
 };
 
+type OpenedScratchProject =
+  | { readonly project: EnvironmentProject }
+  | { readonly project: null; readonly reportFailure: (title?: string) => Promise<void> };
+
 export function createScratchProjectActions(input: {
   readonly environments: () => Iterable<ScratchEnvironment>;
   readonly primaryEnvironmentId: () => EnvironmentId | null;
@@ -62,26 +66,34 @@ export function createScratchProjectActions(input: {
     return offering.length === 1 ? (offering[0]?.environmentId ?? null) : null;
   };
 
-  /** Null once the user has been told why it could not open. */
-  const openScratchProject = async (
+  /** Leaves telling the user why it could not open to the caller, who may have another machine. */
+  const tryOpenScratchProject = async (
     environmentId: EnvironmentId,
-    failureTitle?: string,
-  ): Promise<EnvironmentProject | null> => {
+    signal?: AbortSignal,
+  ): Promise<OpenedScratchProject> => {
     const command = projectEnvironment.openScratch;
     const result = await runAtomCommand(
       input.registry,
       command,
       { environmentId, input: {} },
-      { label: command.label, reportFailure: false, reportDefect: true },
+      { label: command.label, reportFailure: false, reportDefect: true, signal },
     );
-    if (result._tag === "Success") return result.value;
+    if (result._tag === "Success") return { project: result.value };
     const m = await getMessages();
-    // Nothing cancels this command, so an interruption means the machine's connection closed.
-    const error = isAtomCommandInterrupted(result)
-      ? new Error(m(msg("The environment is not connected.")))
-      : squashAtomCommandFailure(result);
-    await reportScratchFailure(error, failureTitle);
-    return null;
+    // Without the signal, an interruption means the machine's connection closed.
+    const error = signal?.aborted
+      ? new Error(m(msg("Connection timed out")))
+      : isAtomCommandInterrupted(result)
+        ? new Error(m(msg("The environment is not connected.")))
+        : squashAtomCommandFailure(result);
+    return { project: null, reportFailure: (title) => reportScratchFailure(error, title) };
+  };
+
+  /** Null once the user has been told why it could not open. */
+  const openScratchProject = async (environmentId: EnvironmentId, failureTitle?: string) => {
+    const opened = await tryOpenScratchProject(environmentId);
+    if (opened.project === null) await opened.reportFailure(failureTitle);
+    return opened.project;
   };
 
   const startScratchThread = async (environmentId: EnvironmentId) => {
@@ -93,7 +105,13 @@ export function createScratchProjectActions(input: {
     }
   };
 
-  return { scratchWorkspaceRootFor, scratchEnvironmentId, openScratchProject, startScratchThread };
+  return {
+    scratchWorkspaceRootFor,
+    scratchEnvironmentId,
+    tryOpenScratchProject,
+    openScratchProject,
+    startScratchThread,
+  };
 }
 
 export function useScratchProject() {

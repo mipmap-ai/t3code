@@ -23,7 +23,7 @@ const HISTORY_SHARE = 0.4;
 const OFTEN_OFFLINE_WEIGHT = 1 / 4;
 // The sender waits through every machine that fails to open its scratch folder.
 const MAX_SCRATCH_ATTEMPTS = 3;
-const SCRATCH_ATTEMPT_TIMEOUT_MS = 15_000;
+export const SCRATCH_ATTEMPT_TIMEOUT_MS = 15_000;
 
 export interface LoadBalancingCandidate {
   readonly environmentId: string;
