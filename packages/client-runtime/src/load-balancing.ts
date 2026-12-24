@@ -116,7 +116,7 @@ function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>)
  * A nearly full disk ranks last, because a run waits for a busy host but fails on a full one.
  * Callers supply only connected machines hosting the project and selected provider.
  */
-export function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCandidate>(
+function rankLoadBalancedEnvironments<Candidate extends LoadBalancingCandidate>(
   candidates: ReadonlyArray<Candidate>,
   now: number,
 ): ReadonlyArray<Candidate> {

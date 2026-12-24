@@ -9,7 +9,7 @@ import {
   cancelPreparingComposerImages,
   holdComposerSend,
   getPreparingComposerImages,
-  joinPreparedImagesToDraft,
+  changeDraftDuringSend,
   movedPreparingImageThread,
   movePreparingComposerImagesToThread,
   removePreparingComposerImages,
@@ -40,7 +40,7 @@ it("holds a message send until its images join the draft, and cancels on edit, c
   const held = holdComposerSend(draftTarget);
   await expect(holdComposerSend(draftTarget)).resolves.toEqual({ status: "cancelled" });
   removePreparingComposerImages(target, new Set(["first"]));
-  joinPreparedImagesToDraft(() => drafts.setPrompt(draftTarget, "check first"));
+  changeDraftDuringSend(() => drafts.setPrompt(draftTarget, "check first"));
   removePreparingComposerImages(target, new Set(["second"]));
   await expect(held).resolves.toEqual({ status: "ready" });
 
@@ -96,7 +96,7 @@ it("distinguishes draft edits from attachment progress while routing a send", ()
   const finishUnchangedSend = watchComposerSendEdits(draftTarget);
   drafts.setPrompt(draftTarget, drafts.getComposerDraft(draftTarget)!.prompt);
   drafts.setFileUpload(draftTarget, "notes", environmentId, "uploaded-notes");
-  joinPreparedImagesToDraft(() =>
+  changeDraftDuringSend(() =>
     drafts.addImages(draftTarget, [
       {
         type: "image",

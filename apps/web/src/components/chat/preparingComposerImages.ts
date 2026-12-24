@@ -194,9 +194,6 @@ export function changeDraftDuringSend<T>(change: () => T): T {
   }
 }
 
-/** Inserts finished images into the draft without counting as an edit to a held send. */
-export const joinPreparedImagesToDraft = changeDraftDuringSend;
-
 function composerSendSettingsChanged(
   before: ComposerThreadDraftState | null,
   after: ComposerThreadDraftState | null,
@@ -279,7 +276,7 @@ export function holdComposerSend(
     heldSends.set(targetKey, settle);
     const stopWatchingImages = usePreparingComposerImageStore.subscribe((state) => {
       if (state.byTargetKey[targetKey]) return;
-      // Let joinPreparedImagesToDraft finish inserting compressed images in this tick first.
+      // Let changeDraftDuringSend finish inserting compressed images in this tick first.
       queueMicrotask(() => settle({ status: "ready" }));
     });
     const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {

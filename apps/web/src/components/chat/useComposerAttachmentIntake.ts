@@ -64,7 +64,7 @@ import {
   addPreparingComposerImages,
   getPreparingComposerImages,
   isPreparingComposerImage,
-  joinPreparedImagesToDraft,
+  changeDraftDuringSend,
   movedPreparingImageThread,
   removePreparingComposerImages,
 } from "./preparingComposerImages";
@@ -538,7 +538,7 @@ export function useComposerAttachmentIntake(input: {
       }));
     const unrestoredImageNames: string[] = [];
     const draftStore = useComposerDraftStore.getState();
-    const storedImageIds = joinPreparedImagesToDraft(
+    const storedImageIds = changeDraftDuringSend(
       () =>
         new Set(
           movedThread
@@ -573,7 +573,7 @@ export function useComposerAttachmentIntake(input: {
     }
     if (storedImages.length > 0 && imageAttachmentsGetChips && !movedThread) {
       insertedAny =
-        joinPreparedImagesToDraft(() =>
+        changeDraftDuringSend(() =>
           insertAttachmentReferences(
             storedImages.map(imageContextReference),
             undefined,
