@@ -241,6 +241,7 @@ export function resolveGroupDefaultProject<TProject extends EnvironmentProject>(
 /**
  * The copy of `project` to use on each machine, which can hold several clones of a repository:
  * the project itself on its own machine, then the one in `preferred`, then the machine's first.
+ * Only `project` itself may be archived.
  */
 export function resolveProjectCopies<TProject extends EnvironmentProject>(
   project: TProject,
@@ -252,7 +253,7 @@ export function resolveProjectCopies<TProject extends EnvironmentProject>(
   const copies = new Map([[project.environmentId, project]]);
   const chosen = projects.filter(({ environmentId, id }) => preferred.get(environmentId) === id);
   for (const candidate of [...chosen, ...projects]) {
-    if (copies.has(candidate.environmentId)) continue;
+    if (candidate.archivedAt != null || copies.has(candidate.environmentId)) continue;
     if (deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey) {
       copies.set(candidate.environmentId, candidate);
     }

@@ -390,6 +390,18 @@ describe("buildProjectGroups", () => {
     expect(copies(there, second)).toEqual(["there", "second"]);
     // A remembered copy never replaces the one the draft is in.
     expect(copies(second, first)).toEqual(["second", "there"]);
+
+    const archived = { ...there, archivedAt: "2026-07-02T00:00:00.000Z" };
+    const withArchived = (project: EnvironmentProject, projects: EnvironmentProject[]) =>
+      resolveProjectCopies(
+        project,
+        projects,
+        settings("repository"),
+        new Map([[remote, archived.id]]),
+      ).map(({ id }) => id);
+    expect(withArchived(first, [first, archived, thereToo])).toEqual(["first", "there-too"]);
+    expect(withArchived(first, [first, archived])).toEqual(["first"]);
+    expect(withArchived(archived, [first, archived])).toEqual(["there", "first"]);
   });
 
   it("represents a repository group by its root checkout, even when it was added last", () => {
