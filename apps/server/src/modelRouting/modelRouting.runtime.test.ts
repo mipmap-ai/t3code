@@ -21,6 +21,7 @@ import {
   type ProviderOptionDescriptor,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1331,8 +1332,12 @@ describe("service", () => {
     failClosedOnSnapshotDrift: false,
   };
 
-  const makeLayer = (ledgerDir: string, written: Array<ModelRoutingRecord>) => {
-    const snapshot = snapshotWith([], {
+  const makeLayer = (
+    ledgerDir: string,
+    written: Array<ModelRoutingRecord>,
+    records: ReadonlyArray<ModelRoutingRecord> = [],
+  ) => {
+    const snapshot = snapshotWith(records, {
       defaultOptionTargets: [],
       evals: [evalDef("e1", { command: ["./run.sh"], inputs: ["run.sh"] })],
     });
@@ -1679,6 +1684,124 @@ describe("service", () => {
       yield* fs.writeFileString(path.join(dir, "route-health.json"), "{ not json");
       expect((yield* tiers).tripped).toBe("usable");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
+  );
+
+  it.effect(
+    "routes around accounts the server knows are used up, unless an agent says otherwise",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        yield* TestClock.setTime(T0);
+        const { ledger } = makeLayer(
+          dir,
+          [],
+          [
+            record({ score: 0.95 }),
+            record({
+              driverKind: "codex",
+              harnessProfileVersion: "codex:v1",
+              canonicalModel: "gpt-6.1-sol",
+              family: "openai",
+              score: 0.8,
+            }),
+          ],
+        );
+        const provider = (
+          driver: string,
+          slug: string,
+          usedPercent: number,
+          resetsAt: string,
+        ): ServerProvider => ({
+          instanceId: ProviderInstanceId.make(driver),
+          driver: ProviderDriverKind.make(driver),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: iso(T0),
+          models: [{ slug, name: slug, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: iso(T0),
+            windows: [
+              { id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt },
+            ],
+          },
+        });
+        const providers = [
+          provider("claudeAgent", "claude-opus-5-5", 100, iso(T0 + 3_600_000)),
+          provider("codex", "gpt-6.1-sol", 75, iso(T0 + 7_200_000)),
+        ];
+        const source = Layer.succeed(ModelRoutingRouteSource, {
+          environmentId: Effect.succeed("env-1"),
+          routeCandidates: Effect.map(Clock.currentTimeMillis, (now) =>
+            routeCandidatesFromProviders("env-1", providers, { sources: [], now }),
+          ),
+          offeredModels: Effect.succeed([]),
+          modelManifest: Effect.succeed(BUNDLED_MODEL_MANIFEST),
+        });
+        const executor = Layer.succeed(ModelRoutingEvalExecutor, {
+          run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
+        });
+
+        yield* Effect.gen(function* () {
+          const routing = yield* ModelRoutingService;
+          const pickOne = Effect.map(routing.resolveModels({ slots: [slot("a")] }), picked);
+          const tiers = Effect.map(routing.getSettings, ({ routes }) =>
+            routes.map(({ health }) => [health.tier, health.headroomPercent, health.recoversAt]),
+          );
+          const report = (driverKind: string, model: string, health: ModelRoutingHealthReport) =>
+            routing.reportRouteHealth({
+              environmentId: "env-1",
+              providerInstanceId: driverKind,
+              accountPoolId: "default",
+              driverKind,
+              model,
+              report: health,
+            });
+
+          expect(yield* tiers).toEqual([
+            ["exhausted", 0, iso(T0 + 3_600_000)],
+            ["degraded", 25, null],
+          ]);
+          expect(yield* pickOne).toEqual({ a: "gpt-6.1-sol" });
+
+          yield* report("codex", "gpt-6.1-sol", {
+            state: "tripped",
+            errorClass: "auth_failed",
+            until: null,
+            reason: "401",
+          });
+          expect(yield* pickOne).toMatchObject({
+            status: "infeasible",
+            earliestResetAt: iso(T0 + 3_600_000),
+          });
+
+          const roomy = { remainingPercent: 60, resetsAt: null };
+          yield* report("claudeAgent", "claude-opus-5-5", {
+            state: "measured",
+            window5h: roomy,
+            windowWeekly: roomy,
+          });
+          expect(yield* pickOne).toEqual({ a: "claude-opus-5-5" });
+
+          // The reset has passed and the reading is old, so neither account is known any more.
+          yield* TestClock.setTime(T0 + 3_600_001);
+          expect(yield* tiers).toEqual([
+            ["unknown", null, null],
+            ["tripped", null, null],
+          ]);
+        }).pipe(
+          Effect.provide(
+            layerModelRoutingService.pipe(
+              Layer.provide(Layer.mergeAll(ledger, source, executor, NodeServices.layer)),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
   );
 
   it.effect("evaluates a model the fetched manifest offers before this build bundles it", () =>
@@ -2359,7 +2482,7 @@ describe("provider filtering for discovery and routes", () => {
     ];
 
     const offered = offeredModelsFromProviders(providers);
-    const routes = routeCandidatesFromProviders("env-1", providers);
+    const routes = routeCandidatesFromProviders("env-1", providers, { sources: [], now: T0 });
     const discovery = computeDiscovery({
       catalog,
       offeredModels: offered,

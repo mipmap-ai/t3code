@@ -21,6 +21,7 @@ import {
   type ModelRoutingResolveResult,
   type ModelRoutingRoute,
   type ModelRoutingRouteAttestationEntry,
+  type ModelRoutingRouteId,
   type ModelRoutingRouteTrustRequest,
   type ModelRoutingRunLogEntry,
   type ModelRoutingRunRecord,
@@ -40,8 +41,10 @@ import {
   type ModelRoutingValidateInput,
   type ModelRoutingValidateResult,
   type ServerProvider,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { modelQuota, type ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -67,6 +70,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { loopbackUrlHostForAddress } from "../startupAccess.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   EMPTY_PRICING_TABLES,
   estimateRouteEvalCostUsd,
@@ -95,6 +99,7 @@ import {
   encodeHolds,
   loadHolds,
   makeRouteHealthStore,
+  quotaHealth,
   type RouteHealthStore,
 } from "./health.ts";
 import { harnessProfileVersionFor, lookupHarnessProfile } from "./harnessProfiles.ts";
@@ -106,6 +111,7 @@ import {
   buildRouteInventory,
   loadRoutesFile,
   routeIdOf,
+  routeKey,
   saveRoutesFile,
   type RouteCandidate,
 } from "./routes.ts";
@@ -472,20 +478,26 @@ const make = Effect.gen(function* () {
     const catalog = catalogFor(snapshot, yield* source.modelManifest);
     health.setCatalog(catalog);
     const routesFile = yield* provideFs(loadRoutesFile(routesFilePath));
-    const routes = buildRouteInventory(yield* source.routeCandidates, routesFile, catalog);
-    return { snapshot, catalog, routes };
+    const candidates = yield* source.routeCandidates;
+    const routes = buildRouteInventory(candidates, routesFile, catalog);
+    const quotas = new Map(
+      candidates.map((candidate) => [routeKey(routeIdOf(candidate)), candidate.quota]),
+    );
+    const healthOf = (route: ModelRoutingRouteId & { canonicalModel: string }, now: number) =>
+      healthOfRoute(route, quotas.get(routeKey(route)), catalog, now);
+    return { snapshot, catalog, routes, healthOf };
   });
 
-  const healthOfRoute = (route: ModelRoutingRoute, now: number) =>
-    health.effective(
-      {
-        environmentId: route.environmentId,
-        providerInstanceId: route.providerInstanceId,
-        canonicalModel: route.canonicalModel,
-        accountPoolId: route.accountPoolId,
-      },
-      now,
-    );
+  /** What an agent reported about the route wins while it holds; the server knows only the account. */
+  const healthOfRoute = (
+    route: ModelRoutingRouteId & { readonly canonicalModel: string },
+    quota: ModelQuota | undefined,
+    catalog: CanonicalCatalog,
+    now: number,
+  ): ModelRoutingEffectiveHealth => {
+    const reported = health.effective(route, now);
+    return reported.tier === "unknown" && quota ? quotaHealth(quota, now, catalog) : reported;
+  };
 
   const loadPricing = Effect.gen(function* () {
     const overrides = Option.isSome(serverSettingsOption)
@@ -498,14 +510,14 @@ const make = Effect.gen(function* () {
   });
 
   const solverContext = Effect.gen(function* () {
-    const { snapshot, routes } = yield* context;
+    const { snapshot, routes, healthOf } = yield* context;
     const now = yield* Clock.currentTimeMillis;
     const pricingTables = yield* loadPricing;
     const solverCtx: SolverContext = {
       candidates: solverCandidates(
         routes,
         snapshot,
-        (route) => healthOfRoute(route, now),
+        (route) => healthOf(route, now),
         pricingTables,
       ),
       evals: snapshot?.evals.evals ?? [],
@@ -516,7 +528,7 @@ const make = Effect.gen(function* () {
   const reportRouteHealth = Effect.fn("ModelRoutingService.reportRouteHealth")(function* (
     input: ModelRoutingReportHealthInput,
   ) {
-    yield* context;
+    const { healthOf } = yield* context;
     const now = yield* Clock.currentTimeMillis;
     const { report, driverKind, ...route } = input;
     const stored = health.report({ ...route, driverKind }, report, now);
@@ -524,22 +536,14 @@ const make = Effect.gen(function* () {
     return {
       key: stored.key,
       canonicalModel: stored.canonicalModel,
-      health: health.effective(
-        {
-          environmentId: route.environmentId,
-          providerInstanceId: route.providerInstanceId,
-          canonicalModel: stored.canonicalModel,
-          accountPoolId: route.accountPoolId,
-        },
-        now,
-      ),
+      health: healthOf({ ...route, canonicalModel: stored.canonicalModel }, now),
     };
   });
 
   const admit = Effect.fn("ModelRoutingService.admit")(function* (input: ResolvedRouteAdmission) {
-    const { snapshot } = yield* context;
+    const { snapshot, healthOf } = yield* context;
     return admitResolvedRoute(input, {
-      health: healthOfRoute(input.route, yield* Clock.currentTimeMillis),
+      health: healthOf(input.route, yield* Clock.currentTimeMillis),
       snapshot,
       lookupGrant: grants.lookup,
     });
@@ -1247,7 +1251,7 @@ const make = Effect.gen(function* () {
       );
       return {
         ...route,
-        health: healthOfRoute(route, now),
+        health: healthOfRoute(route, candidate?.quota, catalog, now),
         reportsRequestEvidence: candidate?.reportsRequestEvidence === true,
         isDirect,
         ...(attestationEntry !== undefined ? { attestationEntry } : {}),
@@ -1666,11 +1670,15 @@ const layerRouteSource = Layer.effect(
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const manifest = yield* ModelManifest.ModelManifest;
+    const usage = yield* UsageLimitSources.UsageLimitSources;
     const environmentId = Effect.map(environment.getEnvironmentId, String);
     return ModelRoutingRouteSource.of({
       environmentId,
       routeCandidates: Effect.gen(function* () {
-        return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders);
+        return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders, {
+          sources: yield* usage.current,
+          now: yield* Clock.currentTimeMillis,
+        });
       }),
       offeredModels: Effect.map(registry.getProviders, offeredModelsFromProviders),
       modelManifest: manifest.current,
@@ -1700,19 +1708,24 @@ function isActiveRoutingProvider(provider: ServerProvider): boolean {
 export function routeCandidatesFromProviders(
   environmentId: string,
   providers: ReadonlyArray<ServerProvider>,
+  usage: { readonly sources: UsageLimitSourceSnapshots; readonly now: number },
 ): ReadonlyArray<RouteCandidate> {
   return providers.filter(isActiveRoutingProvider).flatMap((provider) => {
     const profile = lookupHarnessProfile(harnessProfileVersionFor(provider.driver));
-    return provider.models.map((model) => ({
-      environmentId,
-      providerInstanceId: provider.instanceId,
-      driverKind: provider.driver,
-      model: model.slug,
-      ...(model.isCustom || model.subProvider !== undefined
-        ? { baseUrl: model.subProvider ?? "custom" }
-        : {}),
-      reportsRequestEvidence: profile?.evidenceComplete === true,
-    }));
+    return provider.models.map((model) => {
+      const quota = modelQuota(provider, usage.sources, model.slug, usage.now);
+      return {
+        environmentId,
+        providerInstanceId: provider.instanceId,
+        driverKind: provider.driver,
+        model: model.slug,
+        ...(model.isCustom || model.subProvider !== undefined
+          ? { baseUrl: model.subProvider ?? "custom" }
+          : {}),
+        reportsRequestEvidence: profile?.evidenceComplete === true,
+        ...(quota === null ? {} : { quota }),
+      };
+    });
   });
 }
 

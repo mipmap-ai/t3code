@@ -92,6 +92,7 @@ import * as SourceControlRepositoryService from "../sourceControl/SourceControlR
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -326,7 +327,16 @@ const layerUltraPush = Layer.succeed(
 
 const layerUltraTools = Layer.mergeAll(
   PickRequests.layer,
-  ModelRoutingService.layerLive,
+  ModelRoutingService.layerLive.pipe(
+    Layer.provide(
+      Layer.succeed(UsageLimitSources.UsageLimitSources, {
+        current: Effect.succeed([]),
+        streamChanges: Stream.make([]),
+        refresh: Effect.void,
+        consumeResetCredit: () => Effect.succeed({ outcome: "noCredit" as const }),
+      }),
+    ),
+  ),
   layerUltraPush,
 ).pipe(Layer.provideMerge(layerPeersAndHandoff));
 

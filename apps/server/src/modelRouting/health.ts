@@ -8,6 +8,7 @@ import {
   type ModelRoutingHealthReport,
   type ModelRoutingRouteId,
 } from "@t3tools/contracts";
+import type { ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -16,6 +17,9 @@ import * as Schema from "effect/Schema";
 import type { CanonicalCatalog } from "./canonicalCatalog.ts";
 
 export const ROUTE_HEALTH_FILE_NAME = "route-health.json";
+
+/** The server reads accounts every 5 minutes by default, so a reading outlives two missed ones. */
+const SERVER_QUOTA_TTL_MS = 15 * 60_000;
 
 export type StoredHealth =
   | {
@@ -145,6 +149,28 @@ export function effectiveHealth(
     recoversAt: null,
     quotaRecovery: false,
   };
+}
+
+/** Health from the server's own reading of the account behind a route. */
+export function quotaHealth(
+  { remainingPercent, resetsAt, checkedAt }: ModelQuota,
+  now: number,
+  catalog: CanonicalCatalog,
+): ModelRoutingEffectiveHealth {
+  const measuredAt = Date.parse(checkedAt);
+  // With no reset to wait for, an old reading cannot say that the account is still used up.
+  if (resetsAt === null && now - measuredAt > SERVER_QUOTA_TTL_MS) return UNKNOWN_HEALTH;
+  return effectiveHealth(
+    {
+      state: "measured",
+      window5h: { remainingPercent, resetsAt },
+      windowWeekly: { remainingPercent: 100, resetsAt: null },
+      measuredAt,
+      ttlMs: SERVER_QUOTA_TTL_MS,
+    },
+    now,
+    catalog,
+  );
 }
 
 /** Ranks usable health for the solver: healthy (>= 30%) > unknown > degraded (< 30%). */
