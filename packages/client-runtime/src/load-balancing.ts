@@ -12,6 +12,7 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@t3tools/contracts";
+import { readHostLoads } from "./hostLoads.ts";
 import { isScratchProject } from "./state/projects.ts";
 import type { EnvironmentProject } from "./state/models.ts";
 
@@ -308,14 +309,13 @@ export async function pickBalancedProject(input: {
       consider(id, project);
     }
   }
-  const candidates = await Promise.all(
-    Array.from(eligible.keys(), async (environmentId) => ({
-      environmentId,
-      resources: await input.read(environmentId, AbortSignal.timeout(5000)).catch(() => null),
-      receivedAt: input.now(),
-      alwaysOn: input.config(environmentId)?.environment.alwaysOn,
-    })),
-  );
+  const candidates = await readHostLoads({
+    environmentIds: Array.from(eligible.keys()),
+    read: input.read,
+    alwaysOn: (id) => input.config(id)?.environment.alwaysOn,
+    canStart: (load) => notReadyReason(load, input.now()) === null,
+    now: input.now,
+  });
   let attemptsLeft = MAX_SCRATCH_ATTEMPTS;
   for (const { environmentId } of rankLoadBalancedEnvironments(candidates, input.now())) {
     const project =
