@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SourceControlProviderKind,
+  type ServerConfig,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { mSource, type M } from "gt-i18n";
@@ -15,6 +16,7 @@ import {
   chooseLoadBalancedEnvironment,
   findMatchingBalancedProvider,
   hasSharedRepository,
+  pickBalancedProject,
   resolveBalancedModelSelection,
 } from "../load-balancing.ts";
 import {
@@ -189,6 +191,47 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("mini");
+  });
+
+  it("tries the next machine when the best cannot open its scratch folder, and opens no other", async () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const config = {
+      scratchWorkspaceRoot: "/scratch",
+      environment: {},
+      providers: [
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          availability: "available",
+          models: [{ slug: "model" }],
+        },
+      ],
+    } as unknown as ServerConfig;
+    const cpuCounts = new Map([
+      [EnvironmentId.make("smallest"), 4],
+      [EnvironmentId.make("best"), 16],
+      [EnvironmentId.make("second"), 8],
+    ]);
+    const opened: Array<string> = [];
+    const picked = await pickBalancedProject({
+      now: () => now,
+      project: makeProject("draft", "/draft", { isScratch: true }),
+      projects: [],
+      selection: { instanceId, model: "model" },
+      connected: new Set(cpuCounts.keys()),
+      config: () => config,
+      read: async (id) => ({ ...resources, cpuCount: cpuCounts.get(id)! }),
+      openScratch: async (id) => {
+        opened.push(id);
+        return id === "best" ? null : makeProject("scratch", "/scratch", { environmentId: id });
+      },
+    });
+    expect(picked?.environmentId).toBe("second");
+    expect(opened).toEqual(["best", "second"]);
   });
 
   it("matches an enabled same-driver provider instance across hosts and remaps modelSelection", () => {

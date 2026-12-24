@@ -84,12 +84,12 @@ export async function resolveAutoEnvironmentTarget(
     projects: source.allProjects,
     ...(source.isScratchDraft
       ? {
-          openScratch: async (id: EnvironmentId) => {
+          openScratch: async (id: EnvironmentId, signal: AbortSignal) => {
             const result = await runAtomCommand(
               appAtomRegistry,
               projectEnvironment.openScratch,
               { environmentId: id, input: {} },
-              { reportFailure: false },
+              { reportFailure: false, signal },
             );
             return result._tag === "Success" ? result.value : null;
           },
