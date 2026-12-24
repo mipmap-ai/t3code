@@ -26,6 +26,8 @@ from mipmap.delivery.upstream_base import (
 
 SHARED_BRANCHES = {"ultra", "main", "master"}
 OWNERSHIP_PATH = "mipmap/dev/ownership-map.json"
+STEP_SUBJECT = "chore(ultra): merge upstream T3 Code step"
+STEP_CONFLICTS = 25
 STABLE_TAG_RE = re.compile(r"refs/tags/v(\d+\.\d+\.\d+)")
 
 
@@ -158,7 +160,36 @@ def check_ignored_files(root: Path, target: UpstreamBase) -> None:
         )
 
 
-def start(root: Path, version: str | None, releases: dict[str, str]) -> UpstreamBase | None:
+def next_step(root: Path, goal: str, limit: int) -> str:
+    """The furthest commit toward goal whose merge conflicts in at most limit files, at least one commit on."""
+
+    def fits(commit: str) -> bool:
+        return len(compare(root, "HEAD", commit).conflicts) <= limit
+
+    if fits(goal):
+        return goal
+    commits = output(root, "rev-list", "--first-parent", "--reverse", goal, "^HEAD").splitlines()
+    low, high = 0, len(commits) - 1
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if fits(commits[middle]) else (low, middle)
+    return commits[low]
+
+
+def open_step(root: Path) -> Merge | None:
+    """The last step merged on this branch while its release is not complete."""
+    row = output(
+        root, "log", "-1", "--first-parent", "--merges", "--fixed-strings", f"--grep={STEP_SUBJECT}", "--format=%P %H"
+    ).split()
+    if len(row) != 3:
+        return None
+    done = git(root, "merge-base", "--is-ancestor", row[1], read_upstream_base(root).commit, ok=(0, 1))
+    return None if done.returncode == 0 else Merge(*row)
+
+
+def start(
+    root: Path, version: str | None, releases: dict[str, str], limit: int | None
+) -> tuple[UpstreamBase, str] | None:
     """Starts the merge without committing it. None when the release is already in."""
     base = verify_upstream_base(root)
     version = version or max(releases, key=order)
@@ -181,14 +212,23 @@ def start(root: Path, version: str | None, releases: dict[str, str]) -> Upstream
         raise DeliveryError(
             f"This branch lacks the published Ultra commit {published[:10]}. Merge origin/ultra first."
         )
-    result = git(root, "merge", "--no-ff", "--no-commit", "--no-overwrite-ignore", target.commit, ok=(0, 1))
-    if merging(root) != target.commit:
+    commit = target.commit if limit is None else next_step(root, target.commit, limit)
+    result = git(root, "merge", "--no-ff", "--no-commit", "--no-overwrite-ignore", commit, ok=(0, 1))
+    if merging(root) != commit:
         raise DeliveryError(f"Git did not start the merge: {(result.stderr or result.stdout).strip()}")
-    return target
+    return target, commit
 
 
-def resume(root: Path, version: str | None, releases: dict[str, str], head: str) -> UpstreamBase:
+def resume(
+    root: Path, version: str | None, releases: dict[str, str], head: str, limit: int | None
+) -> tuple[UpstreamBase, str]:
     matches = [v for v, commit in releases.items() if commit == head and version in (None, v)]
+    if not matches and limit is not None:
+        goal = version or max(releases, key=order)
+        # The release was fetched when the step started, so a missing commit is not a step toward it.
+        inside = git(root, "merge-base", "--is-ancestor", head, releases[goal], ok=(0, 1, 128))
+        if inside.returncode == 0:
+            return UpstreamBase(goal, releases[goal]), head
     if not matches:
         raise DeliveryError(
             f"A merge of {head[:10]} is in progress, which is not stable release {version or 'tag'}."
@@ -196,10 +236,10 @@ def resume(root: Path, version: str | None, releases: dict[str, str], head: str)
     target = UpstreamBase(max(matches, key=order), head)
     if contains(root, head):
         raise DeliveryError("This release is already an ancestor of the current branch.")
-    return target
+    return target, head
 
 
-def finish(root: Path, target: UpstreamBase, conflicts: dict[str, str]) -> None:
+def finish(root: Path, target: UpstreamBase, commit: str, conflicts: dict[str, str]) -> None:
     """Commits the merge once every resolution is staged."""
     entries = names(root, "status", "--porcelain", "--no-renames", "--untracked-files=normal", "-z")
     if unstaged := [entry[3:] for entry in entries if entry[1] != " "]:
@@ -213,34 +253,51 @@ def finish(root: Path, target: UpstreamBase, conflicts: dict[str, str]) -> None:
         if markers := [line for line in check.splitlines() if line.endswith("leftover conflict marker")]:
             raise DeliveryError("Conflict markers are still staged:\n  " + "\n  ".join(markers))
     ours = output(root, "rev-parse", "HEAD")
-    message = f"chore(ultra): merge upstream T3 Code v{target.version}"
+    # Only the merge that completes the release changes the record.
+    recorded = target if commit == target.commit else read_upstream_base(root)
+    message = (
+        f"chore(ultra): merge upstream T3 Code v{target.version}"
+        if commit == target.commit
+        else f"{STEP_SUBJECT} {commit[:12]} toward v{target.version}"
+    )
     git(root, "commit", "-m", message)
-    if output(root, "log", "-1", "--format=%P").split() != [ours, target.commit]:
+    if output(root, "log", "-1", "--format=%P").split() != [ours, commit]:
         raise DeliveryError("The merge commit does not have the expected two parents.")
-    if read_upstream_base(root) != target:
+    if read_upstream_base(root) != recorded:
         raise DeliveryError(f"{UPSTREAM_RECORD_PATH} does not match the merged release.")
 
 
-def prepare(root: Path, branch: str, version: str | None) -> int:
+def prepare(root: Path, branch: str, version: str | None, limit: int | None = None) -> int:
     check_branch(root, branch)
     releases = stable_releases(root)
     if version and version not in releases:
         raise DeliveryError(f"Upstream has no stable release {version}.")
     head = merging(root)
-    target = resume(root, version, releases, head) if head else start(root, version, releases)
-    if target is None:
+    merge = (
+        resume(root, version, releases, head, limit) if head else start(root, version, releases, limit)
+    )
+    if merge is None:
         print(f"Already on T3 Code v{read_upstream_base(root).version}. Nothing to do.")
         return 0
-    write_record(root, target)
+    target, commit = merge
+    if commit == target.commit:
+        write_record(root, target)
     ours = output(root, "rev-parse", "HEAD")
-    found = compare(root, ours, target.commit)
+    found = compare(root, ours, commit)
     unresolved = names(root, "diff", "--name-only", "--diff-filter=U", "-z")
     if not unresolved:
-        finish(root, target, found.conflicts)
-    show(root, Merge(ours, target.commit, None if unresolved else "HEAD"), found, unresolved, None)
+        finish(root, target, commit, found.conflicts)
+    show(root, Merge(ours, commit, None if unresolved else "HEAD"), found, unresolved, None)
     if unresolved:
-        print(f"\nResolve and git add the open files, then run ./ultra updates --prepare {branch} again.")
+        print("\nResolve and git add the open files, then run the same command again.")
         return 1
+    if commit != target.commit:
+        left = output(root, "rev-list", "--first-parent", "--count", target.commit, "^HEAD")
+        print(
+            f"\nMerged a step toward T3 Code v{target.version} as {output(root, 'rev-parse', '--short', 'HEAD')}. "
+            f"{left} upstream commits are left. Check this step, then run the same command again. Nothing was pushed."
+        )
+        return 0
     print(
         f"\nMerged T3 Code v{target.version} as {output(root, 'rev-parse', '--short', 'HEAD')}. Nothing was pushed."
     )
@@ -321,7 +378,7 @@ def review(root: Path, area: str | None) -> int:
     """Shows the update being merged, or the one this branch last merged."""
     if head := merging(root):
         merge = Merge(output(root, "rev-parse", "HEAD"), head, None)
-    else:
+    elif not (merge := open_step(root)):
         target = read_upstream_base(root).commit
         history = output(root, "rev-list", "--merges", "--parents", f"{target}..HEAD").splitlines()
         merges = [Merge(row[1], row[2], row[0]) for row in map(str.split, history) if row[2:] == [target]]
@@ -358,16 +415,28 @@ def main(root: Path, argv: list[str]) -> int | None:
         const="",
         help="show conflicts and automatic overlaps, optionally in one area such as apps/web",
     )
+    parser.add_argument(
+        "--step",
+        metavar="FILES",
+        type=int,
+        nargs="?",
+        const=STEP_CONFLICTS,
+        help=f"with --prepare, merge only as much of the release as conflicts in at most FILES files (default {STEP_CONFLICTS})",
+    )
     parser.add_argument("--version", metavar="X.Y.Z", help="stable release to prepare instead of the latest")
     flags = parser.parse_args(argv)
     if flags.version and flags.prepare is None:
         parser.error("--version needs --prepare")
+    if flags.step is not None and (flags.prepare is None or flags.step < 0):
+        parser.error("--step needs --prepare and a count of 0 or more")
     if flags.verify:
+        if open_step(root):
+            raise DeliveryError("This branch has part of a release. Finish it with --prepare before verifying.")
         from mipmap.sync.verify_update import verify
 
         return verify(root)
     if flags.prepare is not None:
-        return prepare(root, flags.prepare, flags.version and flags.version.removeprefix("v"))
+        return prepare(root, flags.prepare, flags.version and flags.version.removeprefix("v"), flags.step)
     if flags.review is not None:
         return review(root, flags.review or None)
     return status(root)
