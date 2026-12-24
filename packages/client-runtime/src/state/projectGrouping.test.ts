@@ -21,6 +21,7 @@ import {
   buildProjectGroups,
   derivePhysicalProjectKey,
   resolveGroupDefaultProject,
+  resolveProjectCopies,
   resolveScratchProjectScopeKey,
   type ProjectGroupingSettings,
 } from "./projectGrouping.ts";
@@ -369,6 +370,26 @@ describe("buildProjectGroups", () => {
       ]);
       expect(groups[0]?.memberProjectRefs).toHaveLength(3);
     }
+  });
+
+  it("gives each machine one copy, keeping the clone a draft is in or came from", () => {
+    const remote = EnvironmentId.make("remote");
+    const first = makeProject("first", "/work/t3code");
+    const second = makeProject("second", "/work/t3code-two");
+    const there = makeProject("there", "/work/t3code", { environmentId: remote });
+    const thereToo = makeProject("there-too", "/work/t3code-two", { environmentId: remote });
+    const other = makeProject("other", "/work/other", { repositoryIdentity: null });
+    const copies = (project: EnvironmentProject, preferred?: EnvironmentProject) =>
+      resolveProjectCopies(
+        project,
+        [first, second, there, thereToo, other],
+        settings("repository"),
+        new Map(preferred ? [[preferred.environmentId, preferred.id]] : []),
+      ).map(({ id }) => id);
+    expect(copies(second)).toEqual(["second", "there"]);
+    expect(copies(there, second)).toEqual(["there", "second"]);
+    // A remembered copy never replaces the one the draft is in.
+    expect(copies(second, first)).toEqual(["second", "there"]);
   });
 
   it("represents a repository group by its root checkout, even when it was added last", () => {

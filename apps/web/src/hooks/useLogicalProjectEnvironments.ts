@@ -1,29 +1,43 @@
+import { useAtomValue } from "@effect/atom-react";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   type EnvironmentId,
   type ProjectId,
+  type ThreadId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
-  deriveLogicalProjectKeyFromSettings,
+  resolveProjectCopies,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useClientSettings } from "./useSettings";
 
+const NO_COPIES_ATOM = Atom.make<ReadonlyMap<EnvironmentId, ProjectId>>(new Map());
+
+/** The copy of its project a draft had on each machine it left, so it comes back to that clone. */
+export const draftProjectCopiesAtom = Atom.family((_draftThreadId: ThreadId) =>
+  Atom.make<ReadonlyMap<EnvironmentId, ProjectId>>(new Map()).pipe(Atom.keepAlive),
+);
+
 export function useLogicalProjectEnvironments(
   activeProject: EnvironmentProject | null,
   scratchDraft: boolean,
+  draftThreadId: ThreadId | null = null,
 ): readonly EnvironmentOption[] {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const draftCopies = useAtomValue(
+    draftThreadId === null ? NO_COPIES_ATOM : draftProjectCopiesAtom(draftThreadId),
+  );
 
   if (!activeProject) return [];
   const environmentById = new Map(
@@ -59,13 +73,13 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
-    const seen = new Set<string>();
-    for (const p of allProjects) {
-      if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
-      seen.add(p.environmentId);
-      pushEnvironment(p.environmentId, p.id);
+    for (const copy of resolveProjectCopies(
+      activeProject,
+      allProjects,
+      projectGroupingSettings,
+      draftCopies,
+    )) {
+      pushEnvironment(copy.environmentId, copy.id);
     }
   }
   envs.sort((a, b) => {

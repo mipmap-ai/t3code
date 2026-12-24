@@ -7,7 +7,7 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 
 import { hasPendingKeys } from "../components/chat/pendingKeys";
-import { carryFanoutSelections } from "../components/chat/useDraftEnvironmentRouting";
+import { prepareDraftMove } from "../components/chat/useDraftEnvironmentRouting";
 import {
   composerDraftHasUserContent,
   composerTargetKey,
@@ -41,7 +41,7 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
     return false;
   }
   const projectRef = scopeProjectRef(project.environmentId, project.id);
-  carryFanoutSelections(session, project.environmentId);
+  prepareDraftMove(session, project.environmentId);
   store.setLogicalProjectDraftThreadId(
     deriveLogicalProjectKeyFromSettings(
       project,

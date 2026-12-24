@@ -3,7 +3,10 @@ import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-reque
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
-import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
+import {
+  draftProjectCopiesAtom,
+  type useLogicalProjectEnvironments,
+} from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
@@ -78,12 +81,18 @@ interface DraftEnvironmentRoutingInput {
   readonly sendInFlightRef: { readonly current: boolean };
 }
 
-// Multiple-model selections are kept per route, so a draft moving machine takes them along.
-export function carryFanoutSelections(
-  draft: Pick<DraftSessionState, "environmentId" | "threadId">,
+// Multiple-model selections are kept per route, so a draft moving machine takes them along. It
+// leaves behind which copy of the project it had there, to come back to the same clone.
+export function prepareDraftMove(
+  draft: Pick<DraftSessionState, "environmentId" | "projectId" | "threadId">,
   environmentId: EnvironmentId,
 ) {
   if (draft.environmentId === environmentId) return;
+  const copiesAtom = draftProjectCopiesAtom(draft.threadId);
+  appAtomRegistry.set(
+    copiesAtom,
+    new Map([...appAtomRegistry.get(copiesAtom), [draft.environmentId, draft.projectId]]),
+  );
   const selectionsOn = (id: EnvironmentId) =>
     draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(id, draft.threadId)));
   appAtomRegistry.set(
@@ -374,7 +383,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         )
           return pickMachine(attemptsLeft - 1);
         const projectRef = scopeProjectRef(target.environmentId, project.id);
-        carryFanoutSelections(originalDraft, target.environmentId);
+        prepareDraftMove(originalDraft, target.environmentId);
         moveDraft(() => {
           setLogicalProjectDraftThreadId(
             deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings),
@@ -424,7 +433,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (findEligible(latest, target.environmentId)?.projectId !== target.projectId)
         return pickMachine(attemptsLeft - 1);
 
-      carryFanoutSelections(originalDraft, target.environmentId);
+      prepareDraftMove(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
       moveDraft(() => {
         setDraftThreadContext(draftId, {
@@ -467,7 +476,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     if (!draft) return;
     const projectRef = scopeProjectRef(target.environmentId, target.projectId);
     const base = worktreeBase(draft);
-    carryFanoutSelections(draft, target.environmentId);
+    prepareDraftMove(draft, target.environmentId);
     setDraftThreadContext(draftId, {
       projectRef,
       environmentSelection: draft.environmentSelection ?? "auto",
@@ -698,7 +707,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         worktreeBase(currentDraft) === base
           ? { branch: resolvedBase }
           : {};
-      carryFanoutSelections(currentDraft, target.environmentId);
+      prepareDraftMove(currentDraft, target.environmentId);
       if (activeProjectIsScratch) {
         setLogicalProjectDraftThreadId(
           deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings),

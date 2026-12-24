@@ -25,6 +25,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { draftProjectCopiesAtom } from "../../hooks/useLogicalProjectEnvironments";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
@@ -421,6 +422,10 @@ it("refreshes a stored automatic choice before sending an unsent draft", async (
   });
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
   expect(appAtomRegistry.get(destinationSelections)).toEqual(selections);
+  // Coming back must land in the clone the draft left, not in another one on that machine.
+  expect(appAtomRegistry.get(draftProjectCopiesAtom(threadId)).get(a)).toBe(
+    input.draftThread!.projectId,
+  );
 });
 
 it.each(["manual", "attachments", "promoted"] as const)(
