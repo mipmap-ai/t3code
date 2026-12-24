@@ -9,11 +9,17 @@ import {
 import { View } from "react-native";
 
 import { ScreenContent } from "../../components/ui/ScreenContent";
+import { SupernovaThreadRibbon } from "../supernova/SupernovaThreadRibbon";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
-type ThreadScreenContent =
-  | { readonly props: ThreadDetailScreenProps; readonly header?: ReactNode }
-  | { readonly fallback: ReactNode; readonly header?: ReactNode };
+interface ThreadScreenHeader {
+  readonly header?: ReactNode;
+  /** A row under the header's bar, such as the thread's tags. */
+  readonly headerAccessory?: ReactNode;
+}
+
+type ThreadScreenContent = ThreadScreenHeader &
+  ({ readonly props: ThreadDetailScreenProps } | { readonly fallback: ReactNode });
 
 type Handler = (...args: never[]) => unknown;
 
@@ -68,8 +74,17 @@ function createThreadScreenStore() {
         ) as unknown as ThreadDetailScreenProps;
         const sameProps = shown !== null && shallowEqual(shown.props, props);
         // Unchanged props keep their identity, so only the header re-renders when it alone changed.
-        if (sameProps && shown.header === content.header) return;
-        next = { props: sameProps ? shown.props : props, header: content.header };
+        if (
+          sameProps &&
+          shown.header === content.header &&
+          shown.headerAccessory === content.headerAccessory
+        )
+          return;
+        next = {
+          props: sameProps ? shown.props : props,
+          header: content.header,
+          headerAccessory: content.headerAccessory,
+        };
       }
       current = next;
       for (const listener of listeners) listener();
@@ -120,9 +135,11 @@ function ThreadScreenOutlet() {
   return (
     <>
       {content.header}
-      <ScreenContent surface="canvas">
-        {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
-      </ScreenContent>
+      <SupernovaThreadRibbon shown={content.header != null} accessory={content.headerAccessory}>
+        <ScreenContent surface="canvas">
+          {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
+        </ScreenContent>
+      </SupernovaThreadRibbon>
     </>
   );
 }
@@ -144,12 +161,13 @@ export function ThreadScreenHost({ children }: { readonly children: ReactNode })
 /** Handler props reach the screen as stable functions; call them from handlers and effects only. */
 export function ThreadScreenBinding({
   header,
+  headerAccessory,
   ...props
-}: ThreadDetailScreenProps & { readonly header?: ReactNode }) {
+}: ThreadDetailScreenProps & ThreadScreenHeader) {
   const store = useContext(ThreadScreenContext)!;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the route's thread screen props to the external store the outlet reads
   useLayoutEffect(() => {
-    store.publish({ props, header });
+    store.publish({ props, header, headerAccessory });
   });
   return null;
 }

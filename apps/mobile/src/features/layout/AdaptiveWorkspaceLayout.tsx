@@ -1,3 +1,6 @@
+import { useBarInset } from "../../components/ui/useBarInset";
+import { SUPERNOVA_RIBBON_HEIGHT } from "../supernova/supernovaFlat.logic";
+import { useSupernovaFlat } from "../supernova/useSupernovaFlat";
 import { useGT } from "gt-react-native";
 import { AndroidHomeFabLayout } from "../home/AndroidHomeFab";
 import {
@@ -705,8 +708,10 @@ function AdaptiveWorkspaceLayoutContent(
   const inspectorColumnTargetWidth = panes.auxiliaryPaneVisible
     ? (panes.auxiliaryPaneWidth ?? 0)
     : 0;
+  const flat = useSupernovaFlat();
+  const barInset = useBarInset();
   // Android's split content is a rounded card: keep it off the screen edge like the list card.
-  const contentEndGap = Platform.OS === "android" && layout.usesSplitView ? 4 : 0;
+  const contentEndGap = Platform.OS === "android" && layout.usesSplitView && !flat ? 4 : 0;
   // Android's split is one strip: a sidebar slot of fixed width, then the detail pane. The
   // sidebar never resizes; both slide by one offset, so together they always fill the width.
   const stripSidebar =
@@ -1090,6 +1095,17 @@ function AdaptiveWorkspaceLayoutContent(
                 {sidebar ?? <WorkspaceThreadSidebar />}
               </RenderErrorBoundary>
             </PaneContext>
+            {flat && Platform.OS === "android" ? (
+              // Flush panes have no card edges to part them. The ribbon runs on above the lines.
+              <View
+                pointerEvents="none"
+                className="absolute inset-x-0 bottom-0 border-r border-drawer-border"
+                style={{
+                  top: barInset + SUPERNOVA_RIBBON_HEIGHT,
+                  borderLeftWidth: navigationRailWidth > 0 ? 1 : 0,
+                }}
+              />
+            ) : null}
             {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
             {floatingTabsEnabled && !workspacePage ? (
               <FloatingWorkspaceTabs

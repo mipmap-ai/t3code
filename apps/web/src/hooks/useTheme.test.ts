@@ -69,7 +69,7 @@ describe("useTheme Ultra desktop Supernova default", () => {
     const definition = getThemeDefinition("supernova");
     expect(definition).toEqual(SUPERNOVA_THEME);
     expect(definition?.label).toBe("Supernova · Parallax");
-    expect(definition?.css).toContain("--sn-up");
+    expect(definition?.css).toContain("--sn-ribbon");
     expect(definition?.css).toContain("--sn-low");
     expect(definition?.css).toContain("--sn-empty");
     expect(definition?.css).toContain("data:image/webp;base64,");

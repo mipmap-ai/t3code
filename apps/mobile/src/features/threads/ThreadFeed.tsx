@@ -254,6 +254,7 @@ import { useMobileThreadTurnBookmarks } from "../../state/turn-bookmarks";
 import { Menu } from "../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useBarInset, useContentTopInset } from "../../components/ui/useBarInset";
+import { useThreadRibbonInset } from "../supernova/SupernovaThreadRibbon";
 import { copyPromptLink } from "../prompt-links/prompt-link-actions";
 import {
   parseReviewCommentMessageSegments,
@@ -3814,8 +3815,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const userBubbleMaxWidth = contentWidth * 0.85;
   const markdownContentWidth = Math.max(0, contentWidth - ASSISTANT_ROW_HORIZONTAL_PADDING * 2);
   const reviewCommentBubbleWidth = Math.min(Math.max(280, contentWidth * 0.85), contentWidth);
-  const barInset = useBarInset();
-  const columnTopInset = useContentTopInset();
+  const ribbonInset = useThreadRibbonInset();
+  const barInset = useBarInset() + ribbonInset;
+  const columnTopInset = useContentTopInset() + ribbonInset;
   const bottomContentInset = props.contentBottomInset ?? 18;
   const usesNativeAutomaticInsets =
     props.usesAutomaticContentInsets === true && Platform.OS === "ios";

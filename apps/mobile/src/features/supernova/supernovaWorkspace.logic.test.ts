@@ -86,11 +86,12 @@ describe("supernovaWorkspace.logic", () => {
       const bands = SUPERNOVA_STATUS_BANDS[mode];
       const accents = new Set([
         bands.active.accent,
+        bands.activeBots.accent,
         bands.working.accent,
         bands.snoozed.accent,
         bands.settled.accent,
       ]);
-      expect(accents.size).toBe(4);
+      expect(accents.size).toBe(5);
     }
   });
 

@@ -12,7 +12,9 @@ import {
 } from "@t3tools/client-runtime/bot-portal";
 import { AvatarUndoRunner, BotAvatarPicker } from "./BotAvatarPicker";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
-import { SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import { SupernovaDock } from "../supernova/SupernovaDock";
+import { supernovaDockBleed } from "../supernova/supernovaFlat.logic";
+import { useThreadRibbonInset } from "../supernova/SupernovaThreadRibbon";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
 import { watchShownPage } from "./threadForkNavigation";
@@ -653,7 +655,7 @@ function ThreadDetailBody(
     }
   };
   const windowHeight = useWindowDimensions().height;
-  const navigationHeaderHeight = useBarOverlap();
+  const navigationHeaderHeight = useBarOverlap() + useThreadRibbonInset();
   const [screenMetrics, setScreenMetrics] = useState<NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const nativeMetrics = usesNativeWorkspaceColumns ? columnMetrics : screenMetrics;
@@ -1787,7 +1789,12 @@ function ThreadDetailBody(
       (showFloatingStatus || showScrollToEndButton ? FLOATING_WORKING_CONTROL_COVERAGE : 2),
     keyboardOffset: keyboardStickyEnabled ? composerKeyboardOffset : Number.POSITIVE_INFINITY,
   });
-  const { themeAppearance, themeVariables } = useAppearancePreferences();
+  const { themeId, themeAppearance, themeVariables } = useAppearancePreferences();
+  const dockBleed = supernovaDockBleed({
+    insets: controlInsets,
+    paneWidth: screenWidth,
+    contentMaxWidth,
+  });
   const isDarkMode = themeAppearance === "dark";
 
   const clearFeedLongPress = () => {
@@ -2048,12 +2055,6 @@ function ThreadDetailBody(
             popoverHeight={composerPopoverHeight}
             inFlow={questionInFlow}
           >
-            {!isKeyboardVisible && !questionInFlow ? (
-              <SupernovaPrismBackdrop
-                placement="composer"
-                maxHeight={controlInsets.bottom + feedEndFloor}
-              />
-            ) : null}
             {/* The fixed sticky host gives this bottom-anchored child a stable
               coordinate space. Its top and height can then animate together
               instead of the auto-sized host jumping to Yoga's destination. */}
@@ -2348,6 +2349,7 @@ function ThreadDetailBody(
                         paddingBottom: composerBottomInset + 6,
                       }}
                     >
+                      {themeId === "supernova" ? <SupernovaDock bleed={dockBleed} /> : null}
                       <ProviderSubagentBar
                         provider={providerSubagentProvider ?? null}
                         modelLabel={
@@ -2459,6 +2461,7 @@ function ThreadDetailBody(
                               }
                         }
                         bottomInset={composerBottomInset}
+                        dockBleed={dockBleed}
                         rowRef={composerRowRef}
                         rowHeight={composerRowHeight}
                         onChangeDraftMessage={props.onChangeDraftMessage}

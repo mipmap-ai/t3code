@@ -7,7 +7,9 @@ import { NewThreadButton } from "../../components/NewThreadButton";
 import { FloatingActionButton } from "../../components/ui/FloatingActionButton";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { SupernovaEmptyArc, SupernovaPrismBackdrop } from "../supernova/SupernovaPrismArt";
+import { useBarOverlap } from "../../components/ui/useBarInset";
+import { SupernovaEmptyArc } from "../supernova/SupernovaPrismArt";
+import { SupernovaBarRibbon, SupernovaRibbon } from "../supernova/SupernovaRibbon";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { workspaceUsesColumns, type WorkspaceTab } from "./workspace/workspace-tabs-state";
 
@@ -21,11 +23,14 @@ export function WorkspaceEmptyDetail(props: {
   const pullRequests = props.tab === "pullRequests";
   const issues = props.tab === "issues";
   const settings = props.tab === "settings";
+  const barOverlap = useBarOverlap();
+  // It runs on from the thread list's; the other tabs' lists have none.
+  const ribbon = !pullRequests && !issues && !settings;
   if (props.tab !== undefined && props.tab !== "settings" && !workspaceUsesColumns(props.tab))
     return <View className="flex-1 bg-screen" />;
   return (
     <ScreenContent surface="screen">
-      <SupernovaPrismBackdrop />
+      {ribbon && Platform.OS === "android" ? <SupernovaRibbon /> : null}
       <View
         className={
           Platform.OS === "android"
@@ -100,6 +105,7 @@ export function WorkspaceEmptyDetail(props: {
           </View>
         )}
       </View>
+      {ribbon && Platform.OS !== "android" ? <SupernovaBarRibbon barHeight={barOverlap} /> : null}
     </ScreenContent>
   );
 }

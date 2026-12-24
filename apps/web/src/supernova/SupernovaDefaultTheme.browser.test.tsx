@@ -102,10 +102,11 @@ describe("Supernova default theme on fresh Ultra desktop profiles", () => {
     expect(document.documentElement.dataset.themeId).toBe("supernova");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     const darkCss = readAppliedThemeCss();
-    expect(darkCss).toContain("--sn-up");
+    expect(darkCss).toContain("--sn-ribbon");
     expect(darkCss).toContain("data:image/webp;base64,");
     expect(getComputedStyle(wrapper).backgroundColor).toBe("rgb(7, 10, 20)");
-    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/webp");
+    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/svg+xml");
+    expect(getComputedStyle(wrapper, "::after").backgroundImage).toContain("data:image/webp");
     if (evidenceDir) {
       await page.screenshot({ path: `${evidenceDir}/supernova-ultra-dark.png` });
     }
@@ -114,7 +115,8 @@ describe("Supernova default theme on fresh Ultra desktop profiles", () => {
     expect(document.documentElement.dataset.themeId).toBe("supernova");
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(getComputedStyle(wrapper).backgroundColor).toBe("rgb(245, 247, 253)");
-    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/webp");
+    expect(getComputedStyle(wrapper, "::before").backgroundImage).toContain("data:image/svg+xml");
+    expect(getComputedStyle(wrapper, "::after").backgroundImage).toContain("data:image/webp");
     if (evidenceDir) {
       await page.screenshot({ path: `${evidenceDir}/supernova-ultra-light.png` });
     }
