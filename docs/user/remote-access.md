@@ -66,7 +66,7 @@ Each machine can override this when it was your last pick, or be set to **Never 
 
 ### Machines that are often offline
 
-T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Auto balance picks it only when no other machine can take the thread, also while it is online. There is no setting.
+T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Auto balance prefers machines that stay online. It picks one that is often offline only while that machine has far more free CPU and memory, or when no other machine can take the thread. There is no setting.
 
 ## Desktop-managed SSH
 

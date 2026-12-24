@@ -44,7 +44,7 @@ describe("load balancing shared project machines", () => {
     expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
     expect(hasSharedRepository(here, [here, there])).toBe(true);
   });
-  it("compares three machines by measured free capacity alone", () => {
+  it("compares machines by free capacity, favoring one that stays online until it is saturated", () => {
     const candidates = [
       { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 } },
       { environmentId: "idle", resources },
@@ -52,6 +52,16 @@ describe("load balancing shared project machines", () => {
     ];
     expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("idle");
     expect(chooseLoadBalancedEnvironment([candidates[0]!, candidates[2]!], now)).toBe("smaller");
+    const laptop = {
+      environmentId: "laptop",
+      resources: { ...resources, cpuUtilization: 0.05, availableMemoryBytes: 15_000 },
+      alwaysOn: false,
+    };
+    const halfBusy = { ...resources, cpuUtilization: 0.5 };
+    const saturated = { ...resources, cpuUtilization: 0.94, availableMemoryBytes: 1_000 };
+    const mini = (load: typeof resources) => ({ environmentId: "mini", resources: load });
+    expect(chooseLoadBalancedEnvironment([laptop, mini(halfBusy)], now)).toBe("mini");
+    expect(chooseLoadBalancedEnvironment([mini(saturated), laptop], now)).toBe("laptop");
   });
 
   it("weighs a machine's recent history against a momentary lull", () => {

@@ -17,6 +17,9 @@ import type { EnvironmentProject } from "./state/models.ts";
 // Mirrors the server's placement-history half-life: history counts fully once it spans one.
 const HISTORY_FULL_TRUST_MS = 20 * 60_000;
 const HISTORY_SHARE = 0.4;
+// An often offline machine can leave mid-task, so its free capacity counts a quarter: an identical
+// machine that stays online wins until it is about half busy on both CPU and memory.
+const OFTEN_OFFLINE_WEIGHT = 1 / 4;
 
 export interface LoadBalancingCandidate {
   readonly environmentId: string;
@@ -39,8 +42,34 @@ function isFreshSample(resources: HostResourcesSnapshot | null, sampledAt: numbe
 }
 
 /**
- * Scores machines on measured capacity only: free cores and memory now, blended with each
- * host's recent history, discounted by Autopilot's queue and how often it has been constrained.
+ * Free cores and memory now, blended with the host's recent history and discounted by Autopilot's
+ * queue and how often it has been constrained. Zero without a usable reading.
+ */
+function placementScore({ resources, alwaysOn }: LoadBalancingCandidate): number {
+  if (!resources || resources.totalMemoryBytes <= 0 || resources.cpuCount <= 0) return 0;
+  const memoryAvailable = Math.max(
+    0.01,
+    Math.min(1, resources.availableMemoryBytes / resources.totalMemoryBytes),
+  );
+  const history = resources.history;
+  const covered = history?.coveredMs ?? 0;
+  const cpuBusy = withHistory(resources.cpuUtilization ?? 1, history?.cpuUtilization, covered);
+  const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
+  const load = resources.autopilot;
+  const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
+  const recentlyConstrained = withHistory(
+    load?.constrained ? 1 : 0,
+    history?.constrainedShare,
+    covered,
+  );
+  const freeCapacity =
+    (resources.cpuCount * Math.max(0.01, 1 - cpuBusy) * Math.max(0.01, memoryFree)) /
+    ((1 + backlog) * (1 + recentlyConstrained));
+  return alwaysOn === false ? freeCapacity * OFTEN_OFFLINE_WEIGHT : freeCapacity;
+}
+
+/**
+ * Picks the machine with the best score among those ready to start work now.
  * Callers supply only connected machines hosting the project and selected provider.
  */
 export function chooseLoadBalancedEnvironment(
@@ -49,9 +78,8 @@ export function chooseLoadBalancedEnvironment(
 ): string | null {
   let selected: string | null = null;
   let bestScore = 0;
-  // A machine that is often offline can leave in the middle of the work it is given.
-  let selectedStays = false;
-  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
+  for (const candidate of candidates) {
+    const { environmentId, resources, receivedAt } = candidate;
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
     if (
       !resources ||
@@ -60,31 +88,15 @@ export function chooseLoadBalancedEnvironment(
       resources.cpuUtilization === null ||
       resources.cpuUtilization >= 0.95 ||
       resources.totalMemoryBytes <= 0 ||
-      resources.cpuCount <= 0
+      resources.cpuCount <= 0 ||
+      resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05
     ) {
       continue;
     }
-    const memoryAvailable = resources.availableMemoryBytes / resources.totalMemoryBytes;
-    if (memoryAvailable <= 0.05) continue;
-    const history = resources.history;
-    const covered = history?.coveredMs ?? 0;
-    const cpuBusy = withHistory(resources.cpuUtilization, history?.cpuUtilization, covered);
-    const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
-    const load = resources.autopilot;
-    const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
-    const recentlyConstrained = withHistory(
-      load?.constrained ? 1 : 0,
-      history?.constrainedShare,
-      covered,
-    );
-    const score =
-      (resources.cpuCount * (1 - cpuBusy) * memoryFree) /
-      ((1 + backlog) * (1 + recentlyConstrained));
-    const stays = alwaysOn !== false;
-    if (stays === selectedStays ? score > bestScore : stays) {
+    const score = placementScore(candidate);
+    if (score > bestScore) {
       selected = environmentId;
       bestScore = score;
-      selectedStays = stays;
     }
   }
   return selected;
@@ -102,33 +114,14 @@ export function chooseFallbackLoadBalancedEnvironment(
   if (ready !== null) return ready;
   let selected: string | null = null;
   let bestRank: readonly [number, number, number, number] | null = null;
-  for (const { environmentId, resources, receivedAt, alwaysOn } of candidates) {
+  for (const candidate of candidates) {
+    const { environmentId, resources, receivedAt, alwaysOn } = candidate;
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
     const fresh = isFreshSample(resources, sampledAt, now) ? 1 : 0;
     const notCritical = resources?.autopilot?.critical ? 0 : 1;
+    // Only a tie-break: every score is 0 when no machine sent telemetry.
     const stays = alwaysOn !== false ? 1 : 0;
-    let score = 0;
-    if (resources && resources.totalMemoryBytes > 0 && resources.cpuCount > 0) {
-      const memoryAvailable = Math.max(
-        0.01,
-        Math.min(1, resources.availableMemoryBytes / resources.totalMemoryBytes),
-      );
-      const history = resources.history;
-      const covered = history?.coveredMs ?? 0;
-      const cpuBusy = withHistory(resources.cpuUtilization ?? 1, history?.cpuUtilization, covered);
-      const memoryFree = withHistory(memoryAvailable, history?.memoryAvailableShare, covered);
-      const load = resources.autopilot;
-      const backlog = load ? (load.running + load.parked) / Math.max(1, load.capacity) : 0;
-      const recentlyConstrained = withHistory(
-        load?.constrained ? 1 : 0,
-        history?.constrainedShare,
-        covered,
-      );
-      score =
-        (resources.cpuCount * Math.max(0.01, 1 - cpuBusy) * Math.max(0.01, memoryFree)) /
-        ((1 + backlog) * (1 + recentlyConstrained));
-    }
-    const rank = [fresh, notCritical, stays, score] as const;
+    const rank = [fresh, notCritical, placementScore(candidate), stays] as const;
     if (
       bestRank === null ||
       rank[0] > bestRank[0] ||
