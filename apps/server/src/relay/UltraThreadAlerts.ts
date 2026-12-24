@@ -8,11 +8,6 @@ import { DateTime, Effect, Option, Schema, Semaphore } from "effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 
-/**
- * A thread asked to settle once its work is done settles as the run ends. That close is the
- * agent's, so it must not count as the user having dealt with the result.
- */
-const SELF_SETTLE_MS = 5_000;
 const LIFETIME_MS = 72 * 60 * 60 * 1000;
 const MAX_ENTRIES = 256;
 
@@ -66,8 +61,7 @@ const key = "ultra-thread-alerts";
 function dismisses(alert: Alert, event: Dismissal) {
   if (event.by === "answered") return alert.requestId === event.requestId;
   if (event.at < alert.at) return false;
-  if (event.by === "seen") return !alert.attention;
-  return event.by !== "settled" || event.at - alert.at > SELF_SETTLE_MS;
+  return event.by !== "seen" || !alert.attention;
 }
 
 /** Remembers which threads have an alert on a phone, so reads of any other thread send nothing. */
@@ -132,17 +126,24 @@ export function alreadyHandled(
   );
 }
 
-/** A result from a thread that closed itself is still news, unlike one the user settled. */
-export function settledItself(
-  thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
-  at: number,
-) {
-  return (
-    thread.settledOverride === "settled" &&
-    thread.settledAt !== null &&
-    Math.abs(DateTime.toEpochMillis(thread.settledAt) - at) <= SELF_SETTLE_MS
-  );
-}
+/**
+ * Whether the server settled this thread, on its agent's request or automatically. Its result is
+ * still news, unlike one the user settled. Only the command id records who asked.
+ */
+export const settledItself = Effect.fn("UltraPush.settledItself")(
+  function* (sql: SqlClient.SqlClient, threadId: ThreadId) {
+    const rows = yield* sql<{ readonly commandId: string | null }>`
+      SELECT command_id AS "commandId"
+      FROM orchestration_v2_events
+      WHERE thread_id = ${threadId} AND event_type = 'thread.settled'
+      ORDER BY sequence DESC
+      LIMIT 1
+    `;
+    return rows[0]?.commandId?.startsWith("server:") === true;
+  },
+  // Unknown keeps the alert.
+  Effect.orElseSucceed(() => true),
+);
 
 /**
  * True for a turn that answers another agent's message into an existing thread. The first run is

@@ -1168,7 +1168,13 @@ export const layer = Layer.effect(
             Stream.filter((event) => event !== null),
             Stream.mapEffect(
               (event) =>
-                threadAlerts.dismiss(event).pipe(
+                (event.by === "settled"
+                  ? settledItself(sql, event.threadId)
+                  : Effect.succeed(false)
+                ).pipe(
+                  Effect.flatMap((itself) =>
+                    itself ? Effect.succeed(false) : threadAlerts.dismiss(event),
+                  ),
                   Effect.flatMap((shown) =>
                     shown ? registry.clear(event, environmentId) : Effect.void,
                   ),
@@ -1197,7 +1203,9 @@ export const layer = Layer.effect(
                   return null;
                 const finished = notice.kind === "completed" || notice.kind === "failed";
                 const closedItself =
-                  finished && notice.at !== undefined && settledItself(thread, notice.at);
+                  finished &&
+                  thread.settledOverride === "settled" &&
+                  (yield* settledItself(sql, notice.threadId));
                 const phase = projectThreadAwarenessV2({
                   environmentId,
                   thread: closedItself ? { ...thread, settledOverride: null } : thread,

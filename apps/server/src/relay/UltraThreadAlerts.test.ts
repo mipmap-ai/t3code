@@ -62,17 +62,25 @@ describe("Ultra thread alerts", () => {
     }),
   );
 
-  it.effect("keeps the result of a thread that settled itself, but not one the user settled", () =>
+  it.effect("tells a thread that settled itself from one the user settled at the same moment", () =>
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const settle = Effect.fnUntraced(function* (id: string, commandId: string) {
+        yield* sql`INSERT INTO orchestration_v2_events(event_id,command_id,thread_id,event_type,occurred_at,payload_json)
+          VALUES(${`${id}:${commandId}`},${commandId},${id},'thread.settled','2026','{}')`;
+        return yield* settledItself(sql, ThreadId.make(id));
+      });
+      assert.isTrue(yield* settle("agent", "server:settle-after-run:run:1"));
+      assert.isTrue(yield* settle("timer", "server:auto-settle:timer:1"));
+      assert.isFalse(yield* settle("user", "client-command"));
+      assert.isFalse(yield* settle("agent", "client-command"));
       const alerts = yield* makeThreadAlerts(yield* store);
-      yield* alerts.shown(result, "run");
-      assert.isFalse(yield* alerts.dismiss(event("settled", 1_013)));
-      assert.isTrue(yield* alerts.dismiss(event("settled", 60_000)));
-      const settled = (at: number) =>
-        settledItself({ settledOverride: "settled", settledAt: DateTime.makeUnsafe(at) }, 1_000);
-      assert.isTrue(settled(1_013));
-      assert.isFalse(settled(60_000));
-    }),
+      yield* alerts.shown(ask, "run");
+      assert.isTrue(yield* alerts.dismiss(event("settled", ask.at)));
+    }).pipe(
+      Effect.provide(SqlitePersistence.layerMemory),
+      Effect.provide([NodeServices.layer, NodeCrypto.layer]),
+    ),
   );
 
   it.effect("keeps a Bot's own message until it is read, even when its run finishes", () =>
