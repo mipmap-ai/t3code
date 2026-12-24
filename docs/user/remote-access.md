@@ -58,7 +58,7 @@ Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://ta
 
 On web and desktop with 2+ connected machines, choose where new threads in shared projects start under **Settings → Environments → New thread machine** (per client):
 
-- **Auto balance** picks the machine with the most free CPU and memory, judged by its live reading and its load over the last hour.
+- **Auto balance** picks the machine with the most free CPU and memory, judged by its live reading and its load over the last hour. A machine that is almost out of disk space is picked last.
 - **Last used** starts on the machine you picked last, or on Auto balance if that was your last pick.
 - **Project's machine** stays on the machine you opened the project from.
 

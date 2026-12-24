@@ -1,4 +1,5 @@
 import {
+  diskSevereBytes,
   repositoryGroupingKeyOf,
   resolveReportedProviderEnabled,
   type EnvironmentId,
@@ -39,6 +40,13 @@ function withHistory(live: number, learned: number | null | undefined, coveredMs
 
 function isFreshSample(resources: HostResourcesSnapshot | null, sampledAt: number, now: number) {
   return resources !== null && now - sampledAt <= 15_000 && sampledAt <= now + 5_000;
+}
+
+/** Agents fail once T3's volume is full. A size the host does not report is unknown, not full. */
+function isDiskAlmostFull(resources: HostResourcesSnapshot | null) {
+  const free = resources?.diskFreeBytes ?? null;
+  const total = resources?.diskTotalBytes ?? null;
+  return free !== null && total !== null && free < diskSevereBytes(total);
 }
 
 /**
@@ -89,7 +97,8 @@ export function chooseLoadBalancedEnvironment(
       resources.cpuUtilization >= 0.95 ||
       resources.totalMemoryBytes <= 0 ||
       resources.cpuCount <= 0 ||
-      resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05
+      resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05 ||
+      isDiskAlmostFull(resources)
     ) {
       continue;
     }
@@ -102,9 +111,16 @@ export function chooseLoadBalancedEnvironment(
   return selected;
 }
 
+/** Compares by the first entry that differs. */
+function compareRanks(left: ReadonlyArray<number>, right: ReadonlyArray<number>) {
+  const index = left.findIndex((value, position) => value !== right[position]);
+  return index === -1 ? 0 : left[index]! - right[index]!;
+}
+
 /**
  * When every eligible machine is momentarily constrained, critical, or slow to answer telemetry,
  * pick the least-loaded eligible host so the run can queue in Autopilot instead of blocking send.
+ * A nearly full disk ranks last: a run waits for a busy host, but fails on a full one.
  */
 export function chooseFallbackLoadBalancedEnvironment(
   candidates: ReadonlyArray<LoadBalancingCandidate>,
@@ -113,23 +129,17 @@ export function chooseFallbackLoadBalancedEnvironment(
   const ready = chooseLoadBalancedEnvironment(candidates, now);
   if (ready !== null) return ready;
   let selected: string | null = null;
-  let bestRank: readonly [number, number, number, number] | null = null;
+  let bestRank: ReadonlyArray<number> | null = null;
   for (const candidate of candidates) {
     const { environmentId, resources, receivedAt, alwaysOn } = candidate;
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
+    const hasDiskSpace = isDiskAlmostFull(resources) ? 0 : 1;
     const fresh = isFreshSample(resources, sampledAt, now) ? 1 : 0;
     const notCritical = resources?.autopilot?.critical ? 0 : 1;
     // Only a tie-break: every score is 0 when no machine sent telemetry.
     const stays = alwaysOn !== false ? 1 : 0;
-    const rank = [fresh, notCritical, placementScore(candidate), stays] as const;
-    if (
-      bestRank === null ||
-      rank[0] > bestRank[0] ||
-      (rank[0] === bestRank[0] &&
-        (rank[1] > bestRank[1] ||
-          (rank[1] === bestRank[1] &&
-            (rank[2] > bestRank[2] || (rank[2] === bestRank[2] && rank[3] > bestRank[3])))))
-    ) {
+    const rank = [hasDiskSpace, fresh, notCritical, placementScore(candidate), stays];
+    if (bestRank === null || compareRanks(rank, bestRank) > 0) {
       selected = environmentId;
       bestRank = rank;
     }

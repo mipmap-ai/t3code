@@ -104,7 +104,7 @@ describe("load balancing shared project machines", () => {
     ).toBe("ready");
   });
 
-  it("rejects stale, unknown and saturated machines", () => {
+  it("rejects stale, unknown, saturated and full machines", () => {
     expect(
       chooseLoadBalancedEnvironment(
         [
@@ -124,6 +124,10 @@ describe("load balancing shared project machines", () => {
           {
             environmentId: "memory-full",
             resources: { ...resources, availableMemoryBytes: 100 },
+          },
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
           },
         ],
         now,
@@ -152,6 +156,19 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("busy");
+    // A run waits on a critical host, but fails once the disk is full.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
+          },
+          { environmentId: "critical", resources: critical },
+        ],
+        now,
+      ),
+    ).toBe("critical");
     // When every host is critical, prefers the one with the shorter queue.
     expect(
       chooseFallbackLoadBalancedEnvironment(
