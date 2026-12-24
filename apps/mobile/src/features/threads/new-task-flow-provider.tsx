@@ -667,7 +667,9 @@ export function NewTaskFlowProvider(
     const match =
       exactProject ??
       resolveEnvironmentProjectMatch(
-        projects.filter((project) => project.environmentId === environmentId),
+        projects.filter(
+          (project) => project.environmentId === environmentId && project.archivedAt == null,
+        ),
         selectedProject,
       );
     const draftKey = match
@@ -1020,6 +1022,10 @@ export function NewTaskFlowProvider(
       );
     };
     for (const project of projects) {
+      // An archived checkout is not offered, but the draft's own machine always is.
+      if (project.archivedAt != null && project !== selectedProject) {
+        continue;
+      }
       if (!hostsSelectedRepository(project)) {
         continue;
       }

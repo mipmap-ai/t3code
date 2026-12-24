@@ -1,7 +1,12 @@
 import { useDraftAttachments } from "../../state/composerAttachments.ts";
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { readRefExists } from "@t3tools/client-runtime/state/vcs";
-import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  repositoryGroupingKeyOf,
+  resolveEnvironmentMachineKind,
+} from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
@@ -186,6 +191,30 @@ function AutoEnvironmentRow(props: { readonly selected: boolean; readonly onPres
   );
 }
 
+/**
+ * The open copy of a project on another machine, by the repository key Auto uses. A title only
+ * chooses between copies, or stands in when either side's repository is unknown.
+ */
+function projectCopyOn(
+  environmentId: EnvironmentId,
+  project: EnvironmentProject | null,
+  projects: ReadonlyArray<EnvironmentProject>,
+) {
+  const keyOf = (entry: EnvironmentProject | null) =>
+    entry?.repositoryIdentity ? repositoryGroupingKeyOf(entry.repositoryIdentity) : null;
+  const key = keyOf(project);
+  const isCopy = (entry: EnvironmentProject) => key !== null && keyOf(entry) === key;
+  const open = projects.filter(
+    (entry) => entry.environmentId === environmentId && entry.archivedAt == null,
+  );
+  const sameTitle = open.filter((entry) => entry.title === project?.title);
+  return (
+    sameTitle.find(isCopy) ??
+    open.find(isCopy) ??
+    sameTitle.find((entry) => key === null || keyOf(entry) === null)
+  );
+}
+
 function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const theme = useTheme();
   const m = useMessages();
@@ -205,10 +234,7 @@ function EnvironmentPicker(props: { readonly draft: NewChatDraft }) {
   const select = (chosen: EnvironmentId) => {
     setNewChatAutoEnvironment(false);
     if (chosen !== environmentId) {
-      // The same project on the other machine, matched by title as apps/mobile falls back to.
-      const match = allProjects.find(
-        (entry) => entry.environmentId === chosen && entry.title === project?.title,
-      );
+      const match = projectCopyOn(chosen, project, allProjects);
       // A base picked for a new worktree goes along; one the destination lacks falls back below.
       const base =
         match !== undefined && match.workspaceRoot !== "" && workspaceMode === "worktree"

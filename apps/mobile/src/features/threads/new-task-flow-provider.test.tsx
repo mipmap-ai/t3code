@@ -96,7 +96,12 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => mocks.prepareTriage }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
-  useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
+  useSavedRemoteConnections: () => ({
+    savedConnectionsById: {
+      one: { environmentLabel: "Laptop" },
+      two: { environmentLabel: "Mini" },
+    },
+  }),
   useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
   setPendingConnectionError: vi.fn(),
 }));
@@ -593,6 +598,24 @@ it("keeps a draft on Auto, remembering it, until a machine is picked by hand", a
   await act(async () => void (await screen.current.chooseEnvironment(EnvironmentId.make("one"))));
   expect(screen.current.autoEnvironmentSelected).toBe(false);
   expect(savedAuto(screen)).toBe(false);
+});
+
+it("offers and picks only open checkouts when a machine is chosen by hand", async () => {
+  using screen = setup();
+  const [, own, open] = await renderSharedDraft(screen, {});
+  const archivedAt = "2026-12-01T00:00:00.000Z";
+  const offered = async (...projects: ReadonlyArray<EnvironmentProject>) => {
+    mocks.projects.mockReturnValue(projects);
+    await screen.render(true, undefined, screen.current.draftKey!);
+    return screen.current.environments.map((environment) => environment.environmentId);
+  };
+  expect(await offered(own!, { ...open!, archivedAt })).toEqual(["one"]);
+  // A draft opened on an archived project keeps its own machine.
+  expect(await offered({ ...own!, archivedAt }, open!)).toEqual(["one", "two"]);
+
+  await offered(own!, { ...open!, id: ProjectId.make("old"), archivedAt }, open!);
+  await act(async () => void (await screen.current.chooseEnvironment(open!.environmentId)));
+  expect(screen.current.selectedProject).toBe(open);
 });
 
 it("leaves machines excluded from Auto out of it, the draft's own included", async () => {

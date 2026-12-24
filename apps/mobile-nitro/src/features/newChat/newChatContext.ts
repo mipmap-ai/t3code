@@ -123,7 +123,8 @@ export function useNewChatContext(draft: NewChatDraft) {
     (project) => project.environmentId === environmentId,
   );
   const projects = environmentAllProjects.filter(
-    (project) => !isScratchProject(project, config?.scratchWorkspaceRoot),
+    (project) =>
+      project.archivedAt == null && !isScratchProject(project, config?.scratchWorkspaceRoot),
   );
   const latestProject = useDefaultProject(environmentId, projects);
   const fallbackProject = useLastProject
