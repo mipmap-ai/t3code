@@ -612,6 +612,11 @@ export const ModelRoutingResolveResult = Schema.Union([
     assignments: Schema.Array(ModelRoutingAssignment),
     objective: Schema.Array(Schema.Finite),
     warnings: Schema.Array(ModelRoutingSolverWarning),
+    /**
+     * Present when the search hit its work limit: the assignments are valid, but better ones may exist.
+     * A key and not a warning code, because an older linked server refuses a code it does not know.
+     */
+    provenOptimal: Schema.optionalKey(Schema.Literal(false)),
   }),
   Schema.Struct({
     status: Schema.Literal("infeasible"),

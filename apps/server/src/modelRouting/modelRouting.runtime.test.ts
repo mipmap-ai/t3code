@@ -922,6 +922,66 @@ describe("solver", () => {
     ]);
   });
 
+  it("solves large requests, rules out contradictions, and never calls an undecided one infeasible", () => {
+    const names = (count: number) =>
+      Array.from({ length: count }, (_, index) => `s${String(index).padStart(2, "0")}`);
+    const routes = (count: number, overrides: (index: number) => Partial<SolverCandidate>) =>
+      names(count).map((name, index) =>
+        candidate(name, `m-${name}`, `f${index}`, overrides(index)),
+      );
+    const allDifferent = (slots: ReadonlyArray<string>) =>
+      slots.flatMap((left, index) =>
+        slots
+          .slice(index + 1)
+          .map((right) => ({ slots: [left, right] as const, kind: "different_family" as const })),
+      );
+
+    const equal = routes(15, () => ({ family: "openai" }));
+    const solved = solve(
+      { slots: names(5).map((name) => slot(name)) },
+      { candidates: equal, evals },
+    );
+    expect(
+      solved.status === "ok" && [solved.provenOptimal, new Set(Object.values(picked(solved)))],
+    ).toEqual([undefined, new Set(["m-s00"])]);
+
+    const contradiction = solve(
+      {
+        slots: names(12).map((name) => slot(name)),
+        constraints: [
+          { slots: ["s10", "s11"], kind: "same_family" },
+          { slots: ["s10", "s11"], kind: "different_family" },
+        ],
+      },
+      { candidates: equal, evals },
+    );
+    expect(contradiction).toEqual({
+      status: "infeasible",
+      reason: "No assignment satisfies every constraint.",
+      earliestResetAt: null,
+    });
+
+    const lowPools = routes(12, (index) => ({
+      health: { ...HEALTHY, headroomPercent: 20 + index },
+    }));
+    const heavy = names(10).map((name) => slot(name, { weight: "heavy" }));
+    const cutShort = solve({ slots: heavy }, { candidates: lowPools, evals });
+    expect(cutShort).toMatchObject({ status: "ok", provenOptimal: false });
+    expect(
+      cutShort.status === "ok" &&
+        validateAssignment(
+          { slots: heavy, assignments: [...cutShort.assignments] },
+          { candidates: lowPools, evals },
+        ),
+    ).toEqual({ valid: true, violations: [] });
+
+    const undecided = solve(
+      { slots: names(20).map((name) => slot(name)), constraints: allDifferent(names(20)) },
+      { candidates: routes(19, () => ({})), evals },
+    );
+    expect(undecided.status).toBe("invalid");
+  });
+
   it("validates proposed assignments", () => {
     expect([
       validateAssignment(
@@ -1029,6 +1089,86 @@ const prng = (seed: number) => {
   };
 };
 
+/** Picks by scanning every assignment of `e1` slots, in slot and route order: what `solve` must match. */
+const scanEverything = (
+  { slots, constraints = [], historicalFamilies = [] }: ModelRoutingResolveInput,
+  candidates: ReadonlyArray<SolverCandidate>,
+) => {
+  const weights = { heavy: 3, normal: 2, conditional: 1 };
+  const constrained = new Set(constraints.flatMap((constraint) => constraint.slots));
+  const all = slots.reduce<ReadonlyArray<ReadonlyArray<SolverCandidate>>>(
+    (partial, { slot: name }) =>
+      partial.flatMap((picks) =>
+        candidates
+          .filter(
+            (c) =>
+              c.evalScores.e1 !== undefined &&
+              (!constrained.has(name) || (c.attestation === "attested" && c.family !== "unknown")),
+          )
+          .map((c) => [...picks, c]),
+      ),
+    [[]],
+  );
+  const total = slots.reduce((sum, { weight }) => sum + weights[weight], 0);
+  const judged = all.flatMap((picks) => {
+    const pickOf = (name: string) => picks[slots.findIndex((entry) => entry.slot === name)];
+    const valid = constraints.every(
+      ({ slots: [left, right], kind }) =>
+        (pickOf(left)?.family === pickOf(right)?.family) === (kind === "same_family"),
+    );
+    if (!valid) return [];
+    const sum = (of: (pick: SolverCandidate, entry: ModelRoutingSlot) => number) =>
+      picks.reduce((so, pick, index) => so + of(pick, slots[index] as ModelRoutingSlot), 0);
+    const heavy = picks.filter((_, index) => slots[index]?.weight === "heavy");
+    const lowPools = heavy
+      .filter(({ health }) => health.headroomPercent !== null && health.headroomPercent < 50)
+      .map(({ ref: r }) => `${r.providerInstanceId}/${r.accountPoolId}`);
+    const cost = sum((pick, { weight }) => weights[weight] * (pick.evalCosts?.e1 ?? Infinity));
+    return [
+      {
+        picks,
+        cost: cost / total,
+        terms: [
+          new Set(picks.map((p) => p.family).filter((f) => !historicalFamilies.includes(f))).size,
+          heavy.filter(({ health }) => health.tier === "degraded").length,
+          lowPools.filter((pool) => lowPools.filter((other) => other === pool).length > 1).length,
+          -sum((pick, { weight }) => weights[weight] * (pick.evalScores.e1 ?? 0)) / total,
+          heavy.length === 0 ? 0 : -Math.min(...heavy.map(({ health }) => headroomRank(health))),
+          -sum((pick, entry) => (entry.preferredRoute?.model === pick.ref.model ? 1 : 0)),
+        ],
+      },
+    ];
+  });
+  type Judged = (typeof judged)[number];
+  const beats = (left: Judged, right: Judged) => {
+    const term = left.terms.findIndex(
+      (a, index) => Math.abs(a - (right.terms[index] ?? 0)) > 1e-12,
+    );
+    return term >= 0 && (left.terms[term] ?? 0) < (right.terms[term] ?? 0);
+  };
+  const best = judged.reduce<Judged | undefined>(
+    (so, entry) => (so === undefined || beats(entry, so) ? entry : so),
+    undefined,
+  );
+  if (best === undefined || best.cost === Infinity) return best;
+  const inBand = judged.filter(
+    ({ terms }) =>
+      terms.slice(0, 3).join() === best.terms.slice(0, 3).join() &&
+      (terms[3] ?? 0) <= (best.terms[3] ?? 0) + 0.02 + 1e-12,
+  );
+  return inBand.reduce(
+    (so, entry) =>
+      Math.max(entry.cost, so.cost) < Infinity && Math.abs(entry.cost - so.cost) > 1e-12
+        ? entry.cost < so.cost
+          ? entry
+          : so
+        : beats(entry, so)
+          ? entry
+          : so,
+    best,
+  );
+};
+
 describe("properties", () => {
   it("health store matches a model of TTL, exhaustion hold and recovery over random reports", () => {
     const mismatches: Array<unknown> = [];
@@ -1076,29 +1216,39 @@ describe("properties", () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("solver is order-independent, stays in domain and satisfies every constraint", () => {
-    const families = ["anthropic", "openai", "google", "unknown"];
+  it("solver matches an exhaustive scan, is order-independent and satisfies every constraint", () => {
     const tiers: ReadonlyArray<ModelRoutingEffectiveHealth> = [
       HEALTHY,
+      { ...HEALTHY, headroomPercent: 40 },
       UNKNOWN,
       degraded(10),
       degraded(25),
     ];
+    const routeOrder = ({ ref: r }: SolverCandidate) =>
+      [r.providerInstanceId, r.accountPoolId, r.model].join();
     const failures: Array<unknown> = [];
-    for (let seed = 1; seed <= 150; seed += 1) {
+    for (let seed = 1; seed <= 4_000; seed += 1) {
       const random = prng(seed);
       const pick = <T>(items: ReadonlyArray<T>): T =>
         items[Math.floor(random() * items.length)] as T;
-      const candidates = Array.from({ length: 2 + Math.floor(random() * 5) }, (_, index) =>
-        candidate(`p${index}`, `m${index}`, pick(families), {
-          attestation: random() < 0.75 ? "attested" : "unattested",
-          health: pick(tiers),
-          evalScores: random() < 0.85 ? { e1: Math.round(random() * 100) / 100 } : {},
-          ref: ref(`p${index}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
-        }),
+      const families = ["anthropic", "openai", "google", "unknown"].slice(
+        0,
+        1 + Math.floor(random() * 4),
       );
-      const slots = Array.from({ length: 1 + Math.floor(random() * 3) }, (_, index) =>
-        slot(`s${index}`, { weight: pick(["heavy", "normal", "conditional"] as const) }),
+      const candidates = Array.from({ length: 2 + Math.floor(random() * 3) }, (_, index) =>
+        candidate(`p${index % 2}`, `m${index}`, pick(families), {
+          attestation: random() < 0.85 ? "attested" : "unattested",
+          health: pick(tiers),
+          evalScores: random() < 0.85 ? { e1: pick([0.8, 0.9, 0.9, 0.91, 0.92]) } : {},
+          ...(random() < 0.6 ? { evalCosts: { e1: pick([0.01, 0.01, 0.02]) } } : {}),
+          ref: ref(`p${index % 2}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
+        }),
+      ).sort((left, right) => (routeOrder(left) < routeOrder(right) ? -1 : 1));
+      const slots = Array.from({ length: 1 + Math.floor(random() * 4) }, (_, index) =>
+        slot(`s${index}`, {
+          weight: pick(["heavy", "normal", "conditional"] as const),
+          ...(random() < 0.4 ? { preferredRoute: pick(candidates).ref } : {}),
+        }),
       );
       const constraints =
         slots.length >= 2 && random() < 0.6
@@ -1109,19 +1259,27 @@ describe("properties", () => {
               },
             ]
           : [];
-      const input = { slots, constraints, historicalFamilies: random() < 0.5 ? ["anthropic"] : [] };
+      const input = {
+        slots,
+        constraints,
+        historicalFamilies: families.filter(() => random() < 0.5),
+      };
       const first = solve(input, { candidates, evals: [evalDef("e1")] });
       const second = solve(input, {
         candidates: [...candidates].reverse(),
         evals: [evalDef("e1")],
       });
       if (JSON.stringify(first) !== JSON.stringify(second)) failures.push({ seed, kind: "order" });
+      const scanned = scanEverything(input, candidates)?.picks.map((entry) => entry.ref);
+      const solved =
+        first.status === "ok" ? first.assignments.map((entry) => entry.candidate) : undefined;
+      if (JSON.stringify(solved) !== JSON.stringify(scanned)) {
+        failures.push({ seed, kind: "exhaustive", solved, scanned });
+      }
       if (first.status !== "ok") continue;
       const byKey = new Map(first.assignments.map((entry) => [entry.slot, entry]));
       for (const entry of first.assignments) {
-        const source = candidates.find(
-          (c) => c.ref.providerInstanceId === entry.candidate.providerInstanceId,
-        );
+        const source = candidates.find((c) => c.ref.model === entry.candidate.model);
         if (source === undefined || !source.health.usable || source.evalScores.e1 === undefined) {
           failures.push({ seed, kind: "domain", entry });
         }
