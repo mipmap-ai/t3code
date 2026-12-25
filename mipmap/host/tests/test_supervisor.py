@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 
 from helpers import ENV_ID, FakeRuntime, FastConfig, control, release, short_tempdir, sup
 
@@ -46,12 +47,15 @@ class SupervisorTests(unittest.TestCase):
     def wedge(self):
         os.kill(self.s.child.pid, signal.SIGUSR1)
 
-    def hang(self, checks, seconds=15):
-        """Hang the running child for some checks, with this much awake time before each."""
-        self.rt.hung = self.s.child
+    def tick(self, checks, seconds=15):
+        """Run some checks with this much awake time before each."""
         for _ in range(checks):
             self.awake += seconds
             self.s.step()
+
+    def hang(self, checks, seconds=15):
+        self.rt.hung = self.s.child
+        self.tick(checks, seconds)
 
     def crash(self, times):
         for _ in range(times):
@@ -262,6 +266,7 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(self.rt.probe(self.s.child, release(1)))
         hung = self.s.child
         self.cmd("/restart", mode="when-idle")
+        self.rt.descriptor = lambda timeout: self.restart_now() and None  # Pressed during the last check.
         self.s.write("pending", release(2))
         self.hang(40)
         self.assertIs(self.s.child, hung)
@@ -282,6 +287,26 @@ class SupervisorTests(unittest.TestCase):
         self.hang(100, seconds=1)
         self.assertIs(self.s.child, child)
         self.assertEqual(self.summaries("recovered"), ["backend answered again after 64800s unresponsive"])
+
+    def test_backend_that_still_answers_is_left_running(self):
+        for case, name, value, kind in (
+            ("slow", "identity", ENV_ID, "slow"),
+            ("another environment", "identity", "env-other", "error"),
+            ("another version", "current", dict(release(1), serverVersion="0.0.9"), "error"),
+        ):
+            with self.subTest(case):
+                self.setUp()
+                self.s.write(name, value)
+                child = self.rt.slow = self.s.child
+                self.tick(100)
+                self.assertIs(self.s.child, child)
+                self.assertEqual(self.s.status()["backend"]["state"], "unresponsive")
+                self.assertEqual([len(self.summaries(k)) for k in ("slow", "error")], [kind == "slow", kind == "error"])
+                # When it really hangs, the limits count from its last answer, 19 checks ago.
+                self.hang(20)
+                self.assertIs(self.s.child, child)
+                self.hang(1)
+                self.assertIsNot(self.s.child, child)
 
     def test_repeated_hangs_back_off(self):
         for _ in range(2):
@@ -332,24 +357,41 @@ class SupervisorTests(unittest.TestCase):
         self.assertIsNone(self.s.child)
         self.assertEqual(self.s.read("current"), release(1))
 
-    def test_update_that_hangs_or_cannot_restart_rolls_back(self):
-        for failure in ("hangs", "cannot restart"):
+    def test_update_that_hangs_or_cannot_start_rolls_back(self):
+        for failure in ("hangs", "cannot restart", "cannot start with the supervisor"):
             with self.subTest(failure):
                 self.setUp()
                 self.update()
-                if failure == "hangs":
-                    for _ in range(3):
-                        self.assertEqual(self.s.read("current"), release(2))
-                        self.hang(41)
-                else:
+                if failure != "hangs":
                     self.rt.fail_revisions.add(release(2)["revision"])
-                    self.crash(1)
-                    self.s.step()
+                    self.s.child.kill()
+                    self.s.child.wait()
+                    if failure == "cannot start with the supervisor":
+                        self.restart_supervisor()
+                for _ in range(3):
                     self.assertEqual(self.s.read("current"), release(2))
-                    self.s.step()
+                    self.hang(41) if failure == "hangs" else self.s.step()
                 self.assertEqual(self.s.read("current"), release(1))
                 self.assertEqual(self.s.read("failed")["revision"], release(2)["revision"])
                 self.assertTrue(self.rt.probe(self.s.child, release(1)))
+
+    def test_failed_start_after_a_failed_automatic_rollback_is_retried(self):
+        self.update()
+        self.rt.fail_revisions.add(release(1)["revision"])
+        self.crash(3)
+        self.assertTrue(self.rt.probe(self.s.child, release(2)))
+        self.rt.fail_revisions.add(release(2)["revision"])
+        self.hang(41)
+        self.assertIsNone(self.s.child)
+        self.rt.fail_revisions.clear()
+        self.s.step()
+        self.assertTrue(self.rt.probe(self.s.child, release(2)))
+
+    def test_start_that_leaves_its_process_behind_ends_the_supervisor(self):
+        _, rt, s = make_supervisor(self)
+        rt.start = Mock(side_effect=subprocess.TimeoutExpired("backend", 100))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            s.handoff()
 
     def test_crash_loop_stops_and_waits_without_a_recent_update_to_undo(self):
         now = int(time.time() * 1000)
