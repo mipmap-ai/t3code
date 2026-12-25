@@ -917,6 +917,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification center bell unread badge inbox alerts")],
   },
   {
+    id: "feature-waiting-on-you",
+    title: msg("Waiting on you"),
+    to: "/settings/features",
+    searchTerms: [msg("waiting on you questions approvals answer list count")],
+  },
+  {
     id: "feature-supernova-workspace",
     title: msg("Supernova workspace"),
     to: "/settings/features",

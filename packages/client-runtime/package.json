@@ -680,6 +680,10 @@
       "types": "./src/state/pendingUserInput.ts",
       "default": "./src/state/pendingUserInput.ts"
     },
+    "./state/waiting-on-you": {
+      "types": "./src/state/waitingOnYou.ts",
+      "default": "./src/state/waitingOnYou.ts"
+    },
     "./state/thread-requests": {
       "types": "./src/state/threadRequests.ts",
       "default": "./src/state/threadRequests.ts"

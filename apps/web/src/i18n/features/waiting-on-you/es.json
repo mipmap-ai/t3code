@@ -1,0 +1,62 @@
+{
+  "0b8ebb2d7116b139": "Todo al día",
+  "1cf25107c7b29313": [
+    "Enviando a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1fc71196d0bec92b": [
+    "Pregunta ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Esperan tu respuesta",
+  "289f176226b4cf95": "Mostrar lo que espera tu respuesta",
+  "321de757f3cb7b62": "Tu propia respuesta",
+  "3442571a8101a589": "Esperan tu respuesta: mostrar u ocultar",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " espera tu respuesta"],
+        "other": [["count"], " esperan tu respuesta"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Abrir selecciones",
+  "47c77a112e5698f7": "O escribe tu propia respuesta",
+  "4b90ad11b84053d7": "Más tarde",
+  "4cef2634da3d5f73": "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
+  "782e8b817a3f5a64": "Cargando la pregunta…",
+  "82fcc134a197c722": "Omitir",
+  "933c4daa7a25d05f": [
+    "Enviado a ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "98d64b53fda81abb": "Atrás",
+  "9c7c2e4be405184b": "esperan tu respuesta preguntas aprobaciones responder lista recuento",
+  "9e9c02e28cd05462": "Aquí aparecen las preguntas y aprobaciones de tus hilos.",
+  "a71644a6669b6de1": "Muestra cuántos hilos esperan tu respuesta y permite contestarlos desde una sola lista. Si se desactiva, las preguntas y aprobaciones siguen disponibles en sus hilos.",
+  "ac897e11071548cd": "Enviar",
+  "b2452755c3ba979b": "Cerrar la lista de pendientes",
+  "b42f22eecd4a8dd2": "Siguiente",
+  "be69e9b96d98a7cd": "Nada espera tu respuesta",
+  "c23447ebb769e0d1": "Restablecer «Esperan tu respuesta» al valor predeterminado",
+  "c9f6fab93f8e9c38": "Respuestas",
+  "da1fcc6086c5661b": "Responde a esto en su hilo.",
+  "da3798c874adead1": ["Recomendado. ", ["description"]],
+  "f510356291976f4f": "Deshacer"
+}

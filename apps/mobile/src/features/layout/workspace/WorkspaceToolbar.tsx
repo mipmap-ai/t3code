@@ -23,6 +23,7 @@ import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWo
 import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useRememberThreadSearch } from "../../home/useThreadSearchHistory";
+import { useWaitingOnYouHeaderButton } from "../../waiting-on-you/useWaitingOnYouHeaderButton";
 import { useOpenPullRequestReference } from "../../pull-requests/useOpenPullRequestReference";
 
 const SEARCH_LABELS = {
@@ -38,6 +39,7 @@ export function WorkspaceToolbar(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const waitingButton = useWaitingOnYouHeaderButton();
   const workspace = useWorkspaceTabs()!;
   const activeNewTask = useActiveNewTask();
   const deviceType = useDeviceType();
@@ -259,6 +261,7 @@ export function WorkspaceToolbar(props: {
               onPress={focusSearch}
             />
           )}
+          {waitingButton ? <Toolbar.Button {...waitingButton} /> : null}
         </Toolbar>
       )}
       <Toolbar placement="bottom">

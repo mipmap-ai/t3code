@@ -42,6 +42,7 @@ import { useGuideRunStore } from "./pullRequest/guide/guideRunStore";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { Button } from "./ui/button";
 import { showUsageLimitsNext } from "./usage/usagePagePreferences";
+import { WaitingOnYouPill } from "./waitingOnYou/WaitingOnYouPill";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "./ui/popover";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
@@ -294,16 +295,27 @@ interface NotificationCenterButtonProps {
   readonly onBackdrop?: boolean;
   readonly onNavigate?: () => void;
   readonly className?: string;
+  readonly inSidebar?: boolean;
 }
 
-export const NotificationCenterButton = memo(function NotificationCenterButton(
-  props: NotificationCenterButtonProps,
-) {
+export const NotificationCenterButton = memo(function NotificationCenterButton({
+  inSidebar = false,
+  ...props
+}: NotificationCenterButtonProps) {
   const notificationCenterEnabled = useFeatureEnabled("notificationCenter");
-  if (!notificationCenterEnabled) {
-    return null;
-  }
-  return <NotificationCenterButtonInner {...props} />;
+  const bell = notificationCenterEnabled ? <NotificationCenterButtonInner {...props} /> : null;
+  // In the title bar the count comes last, so the bell stays put as it appears.
+  return inSidebar ? (
+    <>
+      <WaitingOnYouPill inSidebar onToggle={props.onNavigate} />
+      {bell}
+    </>
+  ) : (
+    <>
+      {bell}
+      <WaitingOnYouPill inSidebar={false} />
+    </>
+  );
 });
 
 const NotificationCenterButtonInner = memo(function NotificationCenterButtonInner({

@@ -23,6 +23,7 @@ import {
   toggleNotificationCenter,
   useNotificationCenterUnreadCount,
 } from "../../features/notifications/notificationCenter";
+import { useWaitingOnYouAppBar } from "../../features/waiting-on-you/useWaitingOnYouAppBar.android";
 
 const SEARCH_ICON = require("../../../assets/icons/search.xml");
 const NOTIFICATIONS_ICON = require("../../../assets/icons/notifications.xml");
@@ -144,6 +145,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
   const unreadNotifications = useNotificationCenterUnreadCount();
+  const waiting = useWaitingOnYouAppBar();
   const notificationsLabel =
     unreadNotifications > 0
       ? gt`Notifications, ${{ count: unreadNotifications }} unread`
@@ -197,14 +199,14 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
           {filterMenu}
         </View>
       ) : (
-        <View>
+        <View onLayout={waiting.onBarLayout}>
           <NativeAppBar
             title={
               <RNHostView matchContents={{ vertical: true }}>
                 <View
                   collapsable={false}
                   className="justify-center"
-                  style={{ height: ACTION_SIZE }}
+                  style={{ height: ACTION_SIZE, paddingEnd: waiting.titleInset }}
                 >
                   {props.titleContent ?? (
                     <AppText textRole="title" numberOfLines={1} className="text-header-foreground">
@@ -260,6 +262,17 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
               </AppText>
             </View>
           ) : null}
+          <View
+            pointerEvents="box-none"
+            className="absolute justify-center"
+            style={{
+              right: ACTION_END_INSET + ACTION_SIZE * 3,
+              top: (height - ACTION_SIZE) / 2,
+              height: ACTION_SIZE,
+            }}
+          >
+            {waiting.pill}
+          </View>
           {search ? (
             <Pressable
               accessibilityLabel={search.accessibilityLabel}

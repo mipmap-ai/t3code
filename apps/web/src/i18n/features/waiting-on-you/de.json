@@ -1,0 +1,64 @@
+{
+  "0b8ebb2d7116b139": "Alles erledigt",
+  "1cf25107c7b29313": [
+    "Wird an ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gesendet"
+  ],
+  "1fc71196d0bec92b": [
+    "Frage ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "26ea1bc60a71e117": "Wartet auf dich",
+  "289f176226b4cf95": "Anzeigen, was auf dich wartet",
+  "321de757f3cb7b62": "Eigene Antwort",
+  "3442571a8101a589": "Wartet auf dich: umschalten",
+  "40988a11adcd6145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wartet auf dich"],
+        "other": [["count"], " warten auf dich"]
+      }
+    ]
+  ],
+  "45dc2bb8b4ddfe52": "Auswahl öffnen",
+  "47c77a112e5698f7": "Oder gib eine eigene Antwort ein",
+  "4b90ad11b84053d7": "Später",
+  "4cef2634da3d5f73": "Deine Antwort konnte nicht gesendet werden. Versuch es noch einmal.",
+  "782e8b817a3f5a64": "Frage wird geladen…",
+  "82fcc134a197c722": "Überspringen",
+  "933c4daa7a25d05f": [
+    "An ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gesendet"
+  ],
+  "98d64b53fda81abb": "Zurück",
+  "9c7c2e4be405184b": "wartet auf dich fragen genehmigungen antworten liste anzahl",
+  "9e9c02e28cd05462": "Fragen und Genehmigungen aus deinen Threads erscheinen hier.",
+  "a71644a6669b6de1": "Zeigt, wie viele Threads auf deine Antwort warten, und lässt dich sie in einer Liste beantworten. Wenn deaktiviert, bleiben Fragen und Genehmigungen in ihren Threads verfügbar.",
+  "ac897e11071548cd": "Senden",
+  "b2452755c3ba979b": "Warteliste schließen",
+  "b42f22eecd4a8dd2": "Weiter",
+  "be69e9b96d98a7cd": "Nichts wartet auf dich",
+  "c23447ebb769e0d1": "„Wartet auf dich“ auf Standard zurücksetzen",
+  "c9f6fab93f8e9c38": "Antworten",
+  "da1fcc6086c5661b": "Beantworte das im zugehörigen Thread.",
+  "da3798c874adead1": ["Empfohlen. ", ["description"]],
+  "f510356291976f4f": "Rückgängig"
+}
