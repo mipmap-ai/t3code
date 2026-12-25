@@ -2013,25 +2013,25 @@ describe("service", () => {
           providers[0] = provider("claudeAgent", "claude-opus-5-5", ...reread);
           expect((yield* tiers)[0]).toEqual(["exhausted", 0, iso(T0 + 3_600_000)]);
 
-          // An account an agent found used up is open again once the server reads that it has room.
-          yield* report("claudeAgent", "claude-opus-5-5", {
-            state: "measured",
-            window5h: { remainingPercent: 1, resetsAt: iso(T0 + 3_600_000) },
-            windowWeekly: roomy,
-          });
-          const refilled = [40, iso(T0 + 3_600_000)] as const;
-          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 120_000);
-          expect((yield* tiers)[0]).toEqual(["exhausted", 1, iso(T0 + 3_600_000)]);
-          yield* TestClock.setTime(T0 + 240_000);
-          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 240_000);
-          expect((yield* tiers)[0]).toEqual(["healthy", 60, null]);
-
           // The reset has passed and the reading is old, so neither account is known any more.
           yield* TestClock.setTime(T0 + 3_600_001);
           expect(yield* tiers).toEqual([
             ["unknown", null, null],
             ["tripped", null, null],
           ]);
+
+          // An account an agent found used up is open again once the server reads that it has room.
+          yield* report("claudeAgent", "claude-opus-5-5", {
+            state: "measured",
+            window5h: { remainingPercent: 1, resetsAt: iso(T0 + 7_200_000) },
+            windowWeekly: roomy,
+          });
+          const refilled = [40, iso(T0 + 7_200_000)] as const;
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 3_600_000);
+          expect((yield* tiers)[0]).toEqual(["exhausted", 1, iso(T0 + 7_200_000)]);
+          yield* TestClock.setTime(T0 + 3_660_000);
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 3_660_000);
+          expect((yield* tiers)[0]).toEqual(["healthy", 60, null]);
         }).pipe(
           Effect.provide(
             layerModelRoutingService.pipe(
@@ -2683,11 +2683,11 @@ describe("provider filtering for discovery and routes", () => {
   it.effect("holds a ban however the model or the ban is spelled", () =>
     Effect.gen(function* () {
       const routing = yield* ModelRoutingService;
-      const refused = (model: string, instanceId = "claude") =>
-        Effect.map(
-          routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model }),
-          (refusal) => refusal !== null,
-        );
+      yield* TestClock.setTime(Date.UTC(2026, 11, 24, 12));
+      const refusal = (model: string, instanceId = "claude") =>
+        routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model });
+      const opusRefusal =
+        'The user banned claude-opus-5-5 on 2026-12-24 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.';
       const opus = [
         "opus",
         "claude-opus-5.5",
@@ -2700,10 +2700,12 @@ describe("provider filtering for discovery and routes", () => {
       const others = ["claude-opus-4-5", "claude-5-opus", "claude-sonnet-5", "gpt-5.1-codex"];
       for (const canonicalModel of ["claude-opus-5-5", ...opus]) {
         yield* routing.addBan({ canonicalModel, reason: "too slow" });
-        for (const model of opus) expect([model, yield* refused(model)]).toEqual([model, true]);
-        for (const model of others) expect([model, yield* refused(model)]).toEqual([model, false]);
+        for (const model of ["claude-opus-5-5", ...opus])
+          expect([model, yield* refusal(model)]).toEqual([model, opusRefusal]);
+        for (const model of others) expect([model, yield* refusal(model)]).toEqual([model, null]);
         yield* routing.removeBan({ canonicalModel });
-        expect(yield* refused("claude-opus-5-5")).toBe(false);
+        for (const model of ["claude-opus-5-5", ...opus])
+          expect([model, yield* refusal(model)]).toEqual([model, null]);
       }
 
       // Nobody lists this instance, so its driver is unknown and a ban on one driver counts too.
@@ -2712,8 +2714,12 @@ describe("provider filtering for discovery and routes", () => {
         driverKind: "codex",
         reason: "too slow",
       });
-      expect(yield* refused("gpt-5.1-codex-max", "removed")).toBe(true);
-      expect(yield* refused("gpt-5.1-codex", "removed")).toBe(false);
+      expect(yield* refusal("gpt-5.1-codex-max", "removed")).toBe(
+        'The user banned gpt-5.1-codex-max on codex on 2026-12-24 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false and driverKind "codex" if they ask you to.',
+      );
+      expect(yield* refusal("gpt-5.1-codex", "removed")).toBe(null);
+      // On an instance that is listed, another driver's ban does not count.
+      expect(yield* refusal("gpt-5.1-codex-max")).toBe(null);
     }).pipe(
       Effect.provide(
         ModelRoutingInMemory.layer([
