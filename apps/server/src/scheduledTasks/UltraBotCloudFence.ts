@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { WebhookTriggerResult } from "./ScheduledTaskService.ts";
+
 export class CloudDispatchFenced extends Schema.TaggedError<CloudDispatchFenced>()(
   "CloudDispatchFenced",
   {
@@ -23,3 +25,11 @@ export interface CloudDispatchFence {
   readonly verifyBeforeCommit: Effect.Effect<void, CloudDispatchFenced>;
   readonly verifyInsideAdmissionTx: Effect.Effect<void, CloudDispatchFenced>;
 }
+
+/** What a cloud dispatch learns from delivering a webhook, beyond what an HTTP caller is told. */
+export type CloudWebhookTriggerResult =
+  | WebhookTriggerResult
+  | { readonly _tag: "busy" }
+  | { readonly _tag: "dispatch_skipped"; readonly reason: string }
+  | { readonly _tag: "dispatch_failed"; readonly error: string }
+  | { readonly _tag: "fenced"; readonly fence: CloudDispatchFenced };
