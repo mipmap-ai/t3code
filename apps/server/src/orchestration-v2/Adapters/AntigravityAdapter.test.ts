@@ -518,6 +518,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
     readonly profileDirectory?: string;
     readonly detachedChild?: boolean;
     readonly agentVersion?: string;
+    readonly runtimeMode?: OpenAgyOptions["runtimeMode"];
     readonly holdsFirstPrompt?: boolean;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
     readonly skipInitialReply?: boolean;
@@ -548,6 +549,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
   const agy = yield* openAgyHarness({
     ...(options.profileDirectory ? { profileDirectory: options.profileDirectory } : {}),
     ...(options.agentVersion ? { agentVersion: options.agentVersion } : {}),
+    ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
     ...(options.hasPendingReply
       ? { flavorOverrides: { hasPendingReply: () => options.hasPendingReply!() } }
       : {}),
@@ -1881,24 +1883,131 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  it.effect("settles a silent background command after the post-settle hold timeout", () =>
-    Effect.gen(function* () {
-      const agy = yield* openRunningCommand({ WaitMsBeforeAsync: 10000 });
-      const turn = yield* agy.thread.startTurn("chart");
-      yield* agy.awaitPromptSettled();
-      yield* TestClock.adjust("20 minutes");
-      yield* TestClock.adjust("11 minutes");
-      const terminal = yield* turn.awaitTerminal();
-      assert.equal(terminal.status, "completed");
-      assert.isNull(terminal.failure);
-      assert.lengthOf(agy.offers, 0);
-      assert.equal(
-        agy.harness
+  it.effect.each([
+    { prompt: "settled", holdsFirstPrompt: false },
+    { prompt: "open", holdsFirstPrompt: true },
+  ])(
+    "detaches a command silent for 15 minutes from its $prompt prompt, and its late result wakes the thread",
+    ({ holdsFirstPrompt }) =>
+      Effect.gen(function* () {
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          { agentVersion: "1.5.29", holdsFirstPrompt, skipInitialUsage: holdsFirstPrompt },
+        );
+        const turn = yield* agy.thread.startTurn("chart");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const terminal = yield* turn
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+
+        yield* TestClock.adjust("10 minutes");
+        yield* agy.send({
+          sessionUpdate: "tool_call_update",
+          ...agy.command,
+          status: "in_progress",
+          rawOutput: { output: "step 10/100" },
+        });
+        yield* TestClock.adjust("899999 millis");
+        assert.isUndefined(terminal.pollUnsafe());
+        yield* TestClock.adjust("1 millis");
+        if (holdsFirstPrompt) assert.equal(yield* Queue.take(agy.inactivityChecks), "done");
+        const settled = yield* Fiber.join(terminal);
+        assert.equal(settled.status, "completed");
+        assert.isNull(settled.failure);
+        const running = agy.harness
           .turnItems(turn)
-          .find((i) => i.nativeItemRef?.nativeId === agy.command.toolCallId)?.status,
-        "completed",
-      );
-    }).pipe(Effect.provide(layerSession)),
+          .find((i) => i.nativeItemRef?.nativeId === agy.command.toolCallId);
+        assert.equal(running?.status, "running");
+
+        yield* TestClock.adjust("25 minutes");
+        assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+        assert.deepEqual(
+          agy.harness
+            .eventsOf("provider_thread.updated")
+            .at(-1)
+            ?.providerThread.pendingBackgroundTasks?.map((task) => task.taskId),
+          [agy.command.toolCallId],
+        );
+        assert.equal(agy.controller().cancels(), 0);
+        assert.equal(agy.spawnCount(), 1);
+        assert.lengthOf(agy.offers, 0);
+
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.id === running?.id && e.turnItem.status === "completed",
+        );
+        assert.lengthOf(agy.offers, 1);
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+        const wake = yield* agy.thread.startTurn("wake", agy.continuation);
+        yield* agy.send(u.msg("Here is the chart."));
+        yield* agy.send(AGY_USAGE);
+        yield* TestClock.adjust("3 seconds");
+        assert.equal((yield* wake.awaitTerminal()).status, "completed");
+        assert.include(agy.harness.assistantText(wake), "Here is the chart.");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "waits for an approval beside a silent command, then detaches the command once it is answered",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          {
+            agentVersion: "1.5.29",
+            runtimeMode: "approval-required",
+            holdsFirstPrompt: true,
+            skipInitialUsage: true,
+          },
+        );
+        const turn = yield* agy.thread.startTurn("chart");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const terminal = yield* turn
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const permission = yield* agy
+          .controller()
+          .requestPermission({
+            sessionId: SESSION_ID,
+            toolCall: {
+              toolCallId: "call_publish",
+              kind: "execute",
+              title: "node publish.mjs",
+              status: "pending",
+            },
+            options: [
+              { optionId: "allow", name: "Allow", kind: "allow_once" },
+              { optionId: "deny", name: "Deny", kind: "reject_once" },
+            ],
+          })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        const request = yield* turn.awaitRequest();
+        yield* TestClock.adjust("1 hour");
+        assert.isUndefined(terminal.pollUnsafe());
+        assert.isUndefined(permission.pollUnsafe());
+        yield* Queue.clear(agy.inactivityChecks);
+
+        yield* turn.respond({ requestId: request.id, decision: "accept" });
+        assert.deepEqual(yield* Fiber.join(permission), {
+          outcome: { outcome: "selected", optionId: "allow" },
+        });
+        yield* agy.send({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call_publish",
+          status: "completed",
+        });
+        yield* TestClock.adjust("15 minutes");
+        assert.equal(yield* Queue.take(agy.inactivityChecks), "done");
+        assert.equal((yield* Fiber.join(terminal)).status, "completed");
+        assert.equal(agy.spawnCount(), 1);
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("handles two parallel background commands finishing 500 ms apart", () =>
