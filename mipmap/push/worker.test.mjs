@@ -801,6 +801,9 @@ NodeTest.test("a host without the card's token updates and ends the card silentl
     ["mini", "update", 3, "working", 200, "204 update 3"],
     ["other", "report", 0, "working", 410, "410 update 3"],
     ["other", "report", 0, "working", 200, "204"],
+    ["other", "update", 4, "working", 200, "204 update 4"],
+    ["mini", "update", 4, "idle", 200, "204 update 4"],
+    ["other", "report", 0, "working", 200, "204"],
   ];
   const seen = [];
   for (const [i, [environmentId, mode, token, state, answer]] of steps.entries()) {

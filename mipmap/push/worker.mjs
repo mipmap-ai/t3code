@@ -441,7 +441,7 @@ export class PushEvents {
     );
     this.storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON delivered(expires)");
     this.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS watches (device TEXT, host TEXT, time INTEGER NOT NULL, state TEXT NOT NULL, PRIMARY KEY (device, host)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS watches (device TEXT, host TEXT, time INTEGER NOT NULL, state TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (device, host)) WITHOUT ROWID",
     );
     this.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS activities (device TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID",
@@ -583,19 +583,24 @@ export class PushEvents {
       const time = Number(data.time);
       const hosts = new Map(
         this.storage.sql
-          .exec("SELECT host, time, state FROM watches WHERE device = ?", data.deviceId)
+          .exec("SELECT host, time, state, token FROM watches WHERE device = ?", data.deviceId)
           .toArray()
-          .map((row) => [row.host, { time: row.time, state: JSON.parse(row.state) }]),
+          .map((row) => [
+            row.host,
+            { time: row.time, state: JSON.parse(row.state), token: row.token },
+          ]),
       );
-      if (hosts.get(data.environmentId)?.time > time) return 204;
+      const last = hosts.get(data.environmentId);
+      if (last?.time > time) return 204;
       const reported = JSON.stringify(JSON.parse(data.body), watchFields);
       hosts.set(data.environmentId, { time, state: JSON.parse(reported) });
       this.storage.sql.exec(
-        "INSERT OR REPLACE INTO watches(device,host,time,state) VALUES (?,?,?,?)",
+        "INSERT OR REPLACE INTO watches(device,host,time,state,token) VALUES (?,?,?,?,?)",
         data.deviceId,
         data.environmentId,
         time,
         reported,
+        holdsToken ? token : "",
       );
       // Before the send, so a failed delivery cannot leave titles stored past their expiry.
       await this.schedule(await this.storage.getAlarm());
@@ -603,9 +608,10 @@ export class PushEvents {
       if (!holdsToken) {
         // This host had the card's token and now has none: the phone told it the card is gone.
         this.storage.sql.exec(
-          "DELETE FROM activities WHERE device = ? AND host = ?",
+          "DELETE FROM activities WHERE device = ? AND (host = ? OR token = ?)",
           data.deviceId,
           data.environmentId,
+          last?.token ?? "",
         );
         const [activity] = this.storage.sql.exec(
           "SELECT token FROM activities WHERE device = ?",

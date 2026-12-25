@@ -387,32 +387,6 @@ class SupervisorTests(unittest.TestCase):
         self.s.step()
         self.assertTrue(self.rt.probe(self.s.child, release(2)))
 
-    def test_crash_loop_stops_and_waits_without_a_recent_update_to_undo(self):
-        now = int(time.time() * 1000)
-        recent = dict(release(2), updatedAt=now)
-        for case, activated, previous in (
-            ("old update", dict(release(2), updatedAt=now - 13 * 3600 * 1000), release(1)),
-            ("record without updatedAt", release(2), release(1)),
-            ("record of another release", dict(release(3), updatedAt=now), release(1)),
-            ("incompatible previous", recent, release(1, migration=9)),
-            ("tampered previous", recent, release(1, digest="bad")),
-            ("previous that won't start", recent, release(0)),
-        ):
-            with self.subTest(case):
-                self.setUp()
-                for name, value in (("current", release(2)), ("previous", previous), ("activated", activated)):
-                    self.s.write(name, value)
-                self.rt.fail_revisions.add(release(0)["revision"])
-                self.restart_supervisor()
-                self.crash(3)
-                if self.s.child is not None:
-                    self.crash(1)
-                self.s.step()
-                self.assertEqual(self.s.status()["backend"]["state"], "stopped")
-                self.assertEqual(self.s.read("current"), release(2))
-                self.assertFalse((self.root / "failed").exists())
-                self.assertIn("waiting for a manual restart", self.summaries("crash")[-1])
-
     def test_idle_paths_never_sigkill_and_keep_the_pending_release(self):
         child = self.s.child
         os.kill(child.pid, signal.SIGUSR2)

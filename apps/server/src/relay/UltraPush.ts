@@ -1197,8 +1197,8 @@ export const layer = Layer.effect(
           );
           // A relay deployed before reports answers 400, and retrying sooner cannot change that.
           if (status === 204 || (mode === "report" && status === 400)) {
-            // Idle is remembered without a card token: one registered later must still end the card.
-            if (state.active || start) delivered.set(device.sessionId, { signature, time: now });
+            // Idle is remembered so that a card token registered or lost later still gets reported.
+            if (enabled || start) delivered.set(device.sessionId, { signature, time: now });
             else delivered.delete(device.sessionId);
           }
         }

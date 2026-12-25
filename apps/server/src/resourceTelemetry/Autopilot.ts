@@ -128,11 +128,11 @@ const JOB_MS = 10 * 60_000;
 /**
  * Severe pressure may come from outside T3 and never end, so it spaces starts out instead of
  * stopping them: a minute (CPU and IO pressure are one-minute averages) per run of ours that may
- * still finish. With none beside it, waiting relieves nothing, so a user's run, or a child whose
- * parent waits for it, goes soon.
+ * still finish, up to five. With none beside it, waiting relieves nothing, so a user's run, or a
+ * child whose parent waits for it, goes soon.
  */
 const severePauseMs = (work: Work, peers: number) =>
-  peers === 0 && !isBot(work) ? 15_000 : 60_000 * Math.max(1, peers);
+  peers === 0 && !isBot(work) ? 15_000 : 60_000 * Math.min(5, Math.max(1, peers));
 
 interface Entry extends Work {
   /** Orders arrivals and starts, to tell whether a run started while another was waiting. */

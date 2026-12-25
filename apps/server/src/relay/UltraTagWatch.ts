@@ -50,7 +50,7 @@ export function watchMode(
   next: { readonly signature: string; readonly time: number },
 ) {
   const unchanged = last?.signature === next.signature;
-  if (unchanged && ((start && !state.active) || next.time - last.time < 120_000)) return null;
+  if (unchanged && (!state.active || next.time - last.time < 120_000)) return null;
   if (!start) return "update";
   // A repeated start could open a second card, so an unchanged or idle state is only reported.
   return state.active && !unchanged ? "start" : "report";
