@@ -4408,7 +4408,14 @@ it.effect("creates, keeps, changes and clears a Bot's fallback model", () => {
     ])
       expect([args, yield* manage(args)]).toMatchObject([
         args,
-        { ok: false, error: { message: expect.stringContaining("banned claude-test") } },
+        {
+          ok: false,
+          error: {
+            code: "model_unavailable",
+            message:
+              'The user banned claude-test on 1970-01-01 (reason: "slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
+          },
+        },
       ]);
     yield* accept({ action: "run", botId });
   }).pipe(Effect.provide(fullLayer.pipe(Layer.provideMerge(ModelRoutingInMemory.layer()))));

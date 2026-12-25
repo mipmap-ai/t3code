@@ -1296,7 +1296,10 @@ describe("BotsSettings", () => {
     await screen.getByRole("button", { name: "Configure", exact: true }).click();
     await page.getByRole("button", { name: /^Run settings/ }).click();
     const fallback = page.getByRole("button", { name: "Fallback model", exact: true });
-    await vi.waitFor(() => expect(fallback.element().textContent).toContain("saved-fallback"));
+    // The provider no longer lists this model, so its name carries the badge.
+    await vi.waitFor(() =>
+      expect(fallback.element().textContent).toBe("saved-fallbackUnavailable"),
+    );
     await page.getByRole("button", { name: "Clear fallback model" }).click();
     await vi.waitFor(() => expect(fallback.element().textContent).toBe("None"));
     await page.getByRole("button", { name: "Save Bot" }).click();

@@ -407,13 +407,24 @@ it.live(
         SELECT kind, payload_json FROM ultra_bot_telemetry_events
         WHERE execution_id = 'message:first-job' AND kind IN ('bot.run.requested', 'bot.run.dispatched')
         ORDER BY kind`;
-        assert.lengthOf(facts, 2);
-        for (const { payload_json } of facts)
-          assert.deepInclude(JSON.parse(payload_json), {
-            provider: "codex",
-            botModelRole: "secondary",
-            botFallbackReason: "usage_limited",
-          });
+        const payload = {
+          origin: "composer",
+          triggerType: null,
+          threadMode: "new_thread",
+          dispatch: "local",
+          limitMinutes: null,
+          provider: "codex",
+          model: modelSelection.model,
+          botModelRole: "secondary",
+          botFallbackReason: "usage_limited",
+        };
+        assert.deepEqual(
+          facts.map(({ kind, payload_json }) => [kind, JSON.parse(payload_json)]),
+          [
+            ["bot.run.dispatched", payload],
+            ["bot.run.requested", payload],
+          ],
+        );
       }).pipe(Effect.provide(layer));
     }),
 );

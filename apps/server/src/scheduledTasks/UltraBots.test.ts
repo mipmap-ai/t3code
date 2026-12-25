@@ -1941,7 +1941,7 @@ it.effect("starts a Bot on its fallback model only when the primary cannot run a
         grant: { ...withheld, mayNotStart: ({ model }) => Effect.succeed(model === MODEL.model) },
       })
       .pipe(Effect.flip);
-    expect(refused.message).toContain("Model Routing");
+    expect(refused.message).toBe("Model Routing does not let agents start this Bot's model.");
     expect(launched).toHaveLength(started);
   }).pipe(Effect.provide(layer));
 });
