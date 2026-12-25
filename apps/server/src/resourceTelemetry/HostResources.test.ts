@@ -1056,12 +1056,19 @@ describe("Autopilot", () => {
     expect(predictWork("run npm install")).toBe("install");
     expect(predictWork("Can you please run `cargo build`?")).toBe("build");
     expect(predictWork("Run the tests and fix what fails")).toBe("test");
+    expect(predictWork("npm install lodash")).toBe("install");
+    expect(predictWork("cd ios && pod install")).toBe("install");
+    expect(predictWork("npm run build && npm test")).toBe("build");
+    expect(predictWork("pytest tests/test_x.py -k login")).toBe("test");
+    expect(predictWork("Looks good. Run the tests.")).toBe("test");
     for (const mention of [
       "Explain why npm install is slow, don't run it",
       "Do not run the tests; just read the file",
       "What does cargo build do?",
       "cargo build --release fails with a linker error",
       "Fix the login redirect, then run the tests",
+      "Run the tests only if you change code",
+      "npm install hangs",
       "> run the tests\nWhy did that fail?",
       "```\nrun npm install\n```\nWhat does this step do?",
     ]) {
@@ -1123,8 +1130,8 @@ describe("Autopilot", () => {
   });
   it("parks under critical pressure, drains gradually and forgets cancelled work", () => {
     const pilot = new Autopilot();
-    const [a, b, c] = [work("a"), work("b"), work("c")] as const;
-    for (const job of [a, b, c]) pilot.enqueue(job);
+    const [a, b, c, d] = [work("a"), work("b"), work("c"), work("d")] as const;
+    for (const job of [a, b, c, d]) pilot.enqueue(job);
     pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, memory: "severe" }, "balanced", 0);
     expect(pilot.admit(a.id, 0)).toBe(false);
     pilot.release(a.id);
@@ -1132,7 +1139,9 @@ describe("Autopilot", () => {
     expect(pilot.admit(b.id, 16000)).toBe(true);
     expect(pilot.admit(c.id, 16000)).toBe(false);
     expect(pilot.admit(c.id, 21000)).toBe(true);
-    expect(pilot.snapshot).toMatchObject({ running: 2, parked: 0 });
+    expect(pilot.admit(d.id, 21000)).toBe(false);
+    expect(pilot.admit(d.id, 26000)).toBe(true);
+    expect(pilot.snapshot).toMatchObject({ running: 3, parked: 0 });
   });
   it("starts parked work slowly, users first, while pressure never ends", () => {
     const starts = (
@@ -1175,6 +1184,21 @@ describe("Autopilot", () => {
       "bot 195s",
     ]);
     expect(starts([child, sibling], [parent])).toEqual(["child 15s", "sibling 75s"]);
+    // A chat waits for the delegate that a user's thread asked for first, not for all of them.
+    const [first, second] = [child, sibling].map((delegate) => ({
+      ...delegate,
+      background: false,
+    }));
+    expect(starts([first!, second!, work("chat", "", false, 5_000)], [parent])).toEqual([
+      "child 15s",
+      "chat 135s",
+      "sibling 255s",
+    ]);
+    // Bots wait for each other to end, but not for chats, which can go on for hours.
+    const four = (background: boolean) =>
+      ["one", "two", "three", "four"].map((name) => work(name, "", background));
+    expect(starts([bot], four(false))).toEqual(["bot 240s"]);
+    expect(starts([bot], four(true), { endsAt: 400_000 })).toEqual(["bot 400s"]);
     // A build without memory still waits for the run beside it, but holds up no chat.
     for (const io of ["severe", "elevated"] as const) {
       expect(starts([build, work("chat")], [work("long")], { io, freeGiB: 1.5 })).toEqual([

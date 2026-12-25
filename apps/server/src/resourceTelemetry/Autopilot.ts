@@ -14,32 +14,34 @@ const GiB = 2 ** 30;
 const initialMemoryGiB = { general: 0.5, browser: 1, test: 1.5, build: 2, install: 1 };
 const writesHeavily = (kind: WorkKind) => kind === "build" || kind === "install";
 
-/** `command` counts after "run" or on its own; `request` is a plain-words way to ask for the job. */
+/** `command` counts after "run" or as the whole message; `request` is a plain-words way to ask. */
 const jobs: ReadonlyArray<{
   readonly kind: WorkKind;
   readonly command: RegExp;
-  readonly request?: RegExp;
+  readonly request: RegExp;
 }> = [
   {
     kind: "install",
-    command: /^(?:npm ci|(?:npm|pnpm|bun|yarn|vp|pod|pip) (?:i|install))\b/i,
+    command: /^(?:npm ci|yarn$|(?:npm|pnpm|bun|yarn|vp|pod|pip) (?:i|install))\b/i,
+    request: /^install (?:the )?dep(?:endencie)?s\b/i,
   },
   {
     kind: "build",
     command:
-      /^(?:xcodebuild|(?:gradlew )?assembleDebug|(?:cargo|swift|gradlew?|go|npm run|(?:pnpm|bun|vp|yarn)(?: run)?) build|gradlew)\b/i,
-    request: /^compile (?:the )?(?:app|project|workspace)\b/i,
+      /^(?:xcodebuild|make$|(?:gradlew )?assembleDebug|(?:cargo|swift|gradlew?|go|npm run|(?:pnpm|bun|vp|yarn)(?: run)?) build|gradlew)\b/i,
+    request:
+      /^(?:(?:re-?)?run (?:the|a) build\b|compile (?:the )?(?:app|project|workspace)(?=\W*$|[^\w\s]| (?:and|for|with|again|now)\b))/i,
   },
   {
     kind: "browser",
-    command: /^(?:npx )?(?:playwright(?: test)?|puppeteer)\b/i,
-    request: /^use (?:playwright|puppeteer|browser automation)\b/i,
+    command: /^(?:playwright(?: test)?|puppeteer)\b/i,
+    request: /^use (?:playwright|puppeteer|browser automation)\b(?! doc)/i,
   },
   {
     kind: "test",
     command:
       /^(?:vitest|pytest|(?:vp run )?check:changed|(?:cargo|go|swift|(?:npm|pnpm|vp|bun|yarn)(?: run)?) test)\b/i,
-    request: /^(?:(?:re-?)?run|execute) (?:the )?(?:full )?tests?\b/i,
+    request: /^(?:(?:re-?)?run|execute) (?:all )?(?:the )?(?:[\w-]+ )?tests?\b/i,
   },
 ];
 
@@ -47,6 +49,42 @@ const jobs: ReadonlyArray<{
 const quoted = /^(?:(?:>.*|```[\s\S]*?(?:```|$))\s*)+/;
 /** One quoted or fenced line and nothing else, so that line is the request. */
 const onlyQuote = /^(?:>|```(?:\w*\n)?)(.*?)(?:\n?```)?$/;
+/** "Looks good. Run the tests." Not "Fix the redirect, then run the tests." */
+const leadIn = /^\W*\w[\w'’]*(?: [\w'’]+){0,2}[,.!)]\s+(?!(?:and|then)\b)/i;
+const openers =
+  /^\W*(?:(?:please|now|just|then|and|also|so|hey|ok(?:ay)?|yes|(?:can|could|would|will) you|first|i(?:['’]d like| need| want) you to|we need to|go ahead and|let['’]?s|sudo|npx|cd \S+ &&)\W+)*/i;
+/** "run the tests only if you change code", "run npm install? or is it already done" */
+const notNow = /^\W*(?:(?:only )?(?:if|when|after|unless)|\?\s*(?:no|or))\b/i;
+/** A flag, path, package or subcommand, not a word of a sentence. */
+const argument = /^[-.:@~]|\/|\w[.:=@_-]\w|[a-z][A-Z]|^(?:run|build|test|clean|all|again|please)\b/;
+/** Words that tell how a command went: "npm install hangs". */
+const verdict =
+  /^(?:hang|fail|crash|broke|error|issue|problem|stuck|slow|time|work|done|finish|complet|succe)/i;
+
+function isCommandLine(kind: WorkKind, rest: string) {
+  const words = rest.split(/[;|&]/, 1)[0]!.match(/\S*\w\S*/g) ?? [];
+  if (words.some((word) => verdict.test(word))) return false;
+  const plain = words.filter((word, i) => !argument.test(word) && !words[i - 1]?.startsWith("-"));
+  // One plain word can be a package. Several are a sentence.
+  return plain.length <= (kind === "install" ? 1 : 0);
+}
+
+function jobIn(words: string): WorkKind | undefined {
+  const ask = words.replace(openers, "");
+  const command = ask.replace(
+    /^(?:(?:re-?)?run|execute)\W+(?:(?:the|an?|sh|bash|sudo|npx)\W+)?/i,
+    "",
+  );
+  return jobs.find((job) => {
+    const asked = job.request.exec(ask)?.[0];
+    if (asked !== undefined) return !notNow.test(ask.slice(asked.length));
+    const named = job.command.exec(command)?.[0];
+    if (named === undefined) return false;
+    const rest = command.slice(named.length);
+    if (command !== ask) return !notNow.test(rest);
+    return /^[^\n?]{1,200}$/.test(ask) && isCommandLine(job.kind, rest);
+  })?.kind;
+}
 
 /**
  * The job a message opens by asking for, or is nothing but the command for. A wrong guess holds a
@@ -54,20 +92,9 @@ const onlyQuote = /^(?:>|```(?:\w*\n)?)(.*?)(?:\n?```)?$/;
  * catches it. So a job named anywhere else in the message does not count.
  */
 export function predictWork(text: string): WorkKind {
-  const message = text.trim();
+  const message = text.trim().replace(/ {2,}/g, " ");
   const own = onlyQuote.exec(message)?.[1] ?? message.replace(quoted, "");
-  const ask = own.replace(
-    /^\W*(?:(?:please|now|just|then|ok(?:ay)?|yes|(?:can|could|would) you|go ahead and|let['’]?s)\W+)*/i,
-    "",
-  );
-  const command = ask.replace(/^(?:(?:re-?)?run|execute)\W+(?:(?:the|an?|sh|bash)\W+)?/i, "");
-  const job = jobs.find((candidate) => {
-    if (candidate.request?.test(ask)) return true;
-    const named = candidate.command.exec(command)?.[0];
-    if (named === undefined) return false;
-    return command !== ask || /^(?:\s+-\S+)*\W*$/.test(command.slice(named.length));
-  });
-  return job?.kind ?? "general";
+  return jobIn(own) ?? jobIn(own.replace(leadIn, "")) ?? "general";
 }
 
 export interface Work {
@@ -81,6 +108,8 @@ export interface Work {
 }
 
 const isChild = (work: Work) => work.ancestors.length > 0;
+/** Nobody waits for it. */
+const isBot = (work: Work) => work.background && !isChild(work);
 
 /** One of the two waits for the other's result, so it must never wait for its slot as well. */
 const related = (a: Work, b: Work) =>
@@ -99,7 +128,7 @@ const JOB_MS = 10 * 60_000;
  * parent waits for it, goes soon.
  */
 const severePauseMs = (work: Work, peers: number) =>
-  peers === 0 && (!work.background || isChild(work)) ? 15_000 : 60_000 * Math.max(1, peers);
+  peers === 0 && !isBot(work) ? 15_000 : 60_000 * Math.max(1, peers);
 
 /** A user's chat, or a child whose parent waits for it. */
 const isAwaited = (work: Work) => isChild(work) || (work.kind === "general" && !work.background);
@@ -107,6 +136,8 @@ const isAwaited = (work: Work) => isChild(work) || (work.kind === "general" && !
 interface Entry extends Work {
   /** Orders arrivals and starts, to tell whether a run started while another was waiting. */
   readonly turn: number;
+  /** Unfinished delegates its parent had asked for before this one. */
+  readonly ahead: number;
   /** Started past the limits for elevated pressure. */
   readonly extra: boolean;
 }
@@ -129,14 +160,14 @@ export class Autopilot {
     { until: number; availableBytes: number; observedGiB: number }
   >();
   private diskLow = false;
-  private probeUntil = -Infinity;
-  private probeRun: RunId | undefined;
+  private recoveringUntil = -Infinity;
   private lastDiskStart = -Infinity;
   private lastStart = -Infinity;
   /** Not `lastStart`: starts within the elevated limits must not keep pushing back a waiting chat. */
   private lastExtra = -Infinity;
   private lastPressure = -Infinity;
   private lastSample = -Infinity;
+  private ceiling = 1;
   private capacity = 0;
   private constrained = false;
   private critical = false;
@@ -159,7 +190,10 @@ export class Autopilot {
   enqueue(work: Work) {
     // Restart replaces the old reservation under the same run id.
     this.release(work.id);
-    this.pending.set(work.id, { ...work, turn: this.turn++, extra: false });
+    const parent = work.ancestors[0];
+    const others = [...this.pending.values(), ...this.running.values()];
+    const ahead = parent ? others.filter((other) => other.ancestors[0] === parent).length : 0;
+    this.pending.set(work.id, { ...work, turn: this.turn++, ahead, extra: false });
   }
 
   observeStatus(id: RunId, status: string) {
@@ -169,7 +203,6 @@ export class Autopilot {
 
   release(id: RunId) {
     this.waiting.delete(id);
-    if (this.probeRun === id) this.probeRun = undefined;
     this.reservations.delete(id);
     this.pending.delete(id);
     this.running.delete(id);
@@ -187,36 +220,37 @@ export class Autopilot {
       (host.cpuUtilization ?? 0) >= 0.92;
     if (busy) this.lastPressure = now;
     this.diskLow = mode !== "off" && pressure.disk === "severe";
-    // Let one start probe the host for a sampling interval after a critical stall.
-    if (this.critical && !severe) {
-      this.probeUntil = now + 5000;
-      this.probeRun = undefined;
-    }
+    const constrained = now - this.lastPressure < 15_000;
+    // Whatever pressure held back starts one run at a time, with a new sample of the host between.
+    if (this.critical && !severe)
+      this.recoveringUntil = now + 5000 * Math.max(1, this.pending.size);
+    else if (this.constrained && !constrained)
+      this.recoveringUntil = now + 5000 * this.pending.size;
     if (mode === "off") {
-      this.probeUntil = -Infinity;
+      this.recoveringUntil = -Infinity;
       this.lastDiskStart = -Infinity;
     }
     // Reported in every mode, so clients can prefer another machine. With Autopilot off nothing
     // here acts on them: `capacity`, `admit` and `reclaimIdle` follow the mode.
     this.critical = severe;
-    this.constrained = now - this.lastPressure < 15_000;
+    this.constrained = constrained;
     const scale = mode === "conservative" ? 0.25 : mode === "performance" ? 1 : 0.5;
-    const ceiling = Math.max(
+    this.ceiling = Math.max(
       1,
       Math.floor(Math.min(host.cpuCount, host.totalMemoryBytes / 2 ** 30) * scale),
     );
     const freeCores = host.cpuCount * (1 - (host.cpuUtilization ?? 0));
     // Keep a small interactive lane under load. Reopen slots as the measured headroom returns.
-    const floor = Math.min(3, Math.max(1, Math.floor(ceiling / 2)));
+    const floor = Math.min(3, Math.max(1, Math.floor(this.ceiling / 2)));
     const cap =
       pressure.memory === "elevated" || pressure.io === "elevated"
-        ? Math.max(1, Math.floor(ceiling / 2))
-        : ceiling;
+        ? Math.max(1, Math.floor(this.ceiling / 2))
+        : this.ceiling;
     this.capacity =
       mode === "off" || !this.constrained
-        ? ceiling
+        ? this.ceiling
         : this.critical
-          ? 0
+          ? 1
           : Math.min(cap, Math.max(floor, Math.floor(freeCores * scale)));
     if (host.sampledAt <= this.lastSample) return;
     this.lastSample = host.sampledAt;
@@ -270,7 +304,8 @@ export class Autopilot {
     if (!work) return false;
     let extra = false;
     if (this.mode !== "off") {
-      if (now < this.probeUntil && this.probeRun && !this.waiting.has(this.probeRun)) return false;
+      const recovering = now < this.recoveringUntil;
+      if (recovering && now - this.lastStart < 5000) return false;
       const estimate = (job: Work) => this.memoryGiB.get(job.kind) ?? initialMemoryGiB[job.kind];
       const available = (this.baseline?.availableMemoryBytes ?? Infinity) / GiB;
       const running = Array.from(this.running.values())
@@ -291,9 +326,12 @@ export class Autopilot {
             (!parent || peer.ancestors[0] === parent || !parents.has(peer.threadId)),
         );
       };
-      // Under severe pressure a user's run always goes before background work.
-      const priority = (item: Work, severe: boolean) =>
-        item.since + (item.background ? (severe ? 86_400_000 : 30_000) : 0);
+      // While starts are spaced out, work for a user goes before background work, and a parent's
+      // later delegates line up behind its first, so that many of them do not hold up a chat.
+      const priority = (item: Entry, severe: boolean) =>
+        severe || recovering
+          ? item.since + item.ahead * 300_000 + (item.background ? 86_400_000 : 0)
+          : item.since + (item.background ? 30_000 : 0);
       const elevated = this.constrained && !this.critical;
       const eligibility = (item: Entry, severe: boolean) => {
         if (isChild(item) && this.childStarts.length >= 2) return false;
@@ -321,6 +359,9 @@ export class Autopilot {
           if (item.kind !== "general" && peers.some((peer) => peer.kind !== "general"))
             return false;
         }
+        // The pause alone would let more bots pile up than elevated pressure does. They wait only
+        // for each other here, because a chat beside them can go on for hours.
+        if (severe && isBot(item) && peers.filter(isBot).length >= this.ceiling) return false;
         const last = this.critical ? this.lastStart : this.lastExtra;
         const due =
           !severe || now - Math.max(item.since, last) >= severePauseMs(item, peers.length);
@@ -390,7 +431,6 @@ export class Autopilot {
       extra = !goesNext(this.critical);
       if (extra && !(elevated && isAwaited(work) && goesNext(true))) return false;
       if (extra || this.critical) this.lastExtra = now;
-      if (now < this.probeUntil) this.probeRun = id;
       if (isChild(work)) this.childStarts.push(now);
       if (writesHeavily(work.kind)) this.lastDiskStart = now;
     }

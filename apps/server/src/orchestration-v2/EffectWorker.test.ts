@@ -327,6 +327,12 @@ it.effect("a finished-delegate notice starts beside the delegates its thread sti
       setup: "parent",
       helper: "reviewer",
       reviewer: "parent",
+      later: "reviewer",
+    };
+    const notice = {
+      createdBy: "agent",
+      creationSource: "server",
+      text: "Delegated task reviewer (Review) in child thread reviewer [completed]:\nnpm install\nvp i",
     };
     const messages: Record<string, object> = {
       setup: {
@@ -335,13 +341,12 @@ it.effect("a finished-delegate notice starts beside the delegates its thread sti
         text: "Run `vp i` first, then fix the login redirect.",
       },
       helper: { createdBy: "agent", creationSource: "mcp", text: "Check the migration." },
-      parent: {
-        createdBy: "agent",
-        creationSource: "server",
-        text: "Delegated task reviewer (Review) in child thread reviewer [completed]:\nnpm install\nvp i",
-      },
+      parent: notice,
       other: { createdBy: "user", creationSource: "web", text: "npm install" },
       next: { createdBy: "user", creationSource: "web", text: "npm install" },
+      bot: notice,
+      later: { createdBy: "agent", creationSource: "mcp", text: "Check the copy." },
+      chat: notice,
     };
     const pilot = new Autopilot();
     let memory: HostPressure["memory"] = "elevated";
@@ -388,6 +393,10 @@ it.effect("a finished-delegate notice starts beside the delegates its thread sti
               getRunMessage: (id) => Effect.succeed(messages[id] as never),
               getThreadRecords: (id) => Effect.succeed({ thread: thread(id) } as never),
               findThread: (id) => Effect.succeed(thread(id) as never),
+              getThreadShell: (id) =>
+                Effect.succeed({
+                  latestUserAuthoredMessageAt: id === "parent" || id === "chat" ? now : null,
+                } as never),
             }),
           ),
         ),
@@ -441,6 +450,15 @@ it.effect("a finished-delegate notice starts beside the delegates its thread sti
       assert.equal(log.at(-1), "next waits");
       yield* TestClock.adjust("10 minutes");
       assert.equal(log.at(-1), "next starts");
+      // What agents write in a user's thread, or in one that works for it, goes before a bot's run.
+      memory = "severe";
+      for (const name of ["bot", "later", "chat"]) yield* start(name);
+      yield* TestClock.adjust("20 minutes");
+      assert.deepEqual(log.filter((line) => line.endsWith("starts")).slice(-3), [
+        "later starts",
+        "chat starts",
+        "bot starts",
+      ]);
     }).pipe(Effect.provide(layer));
   }),
 );

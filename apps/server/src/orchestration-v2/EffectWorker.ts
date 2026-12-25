@@ -175,15 +175,17 @@ export const layerExecutor: Layer.Layer<
         message?.createdBy === "user" &&
         message.creationSource !== "server" &&
         message.scheduledTaskId === undefined;
+      // A delegate, or the notice that one finished, matters as much as the thread it works for.
+      const forUser =
+        message?.createdBy === "user" ||
+        (yield* projectionStore.getThreadShell(ancestors.at(-1) ?? threadId))
+          ?.latestUserAuthoredMessageAt != null;
       pilot.enqueue({
         id,
         threadId,
         kind: typed ? predictWork(message.text) : "general",
         ancestors,
-        background:
-          ancestors.length > 0 ||
-          message?.createdBy !== "user" ||
-          message.scheduledTaskId !== undefined,
+        background: !forUser || message?.scheduledTaskId !== undefined,
         since: DateTime.toEpochMillis(run.requestedAt),
       });
       let notified = run.waitingForCapacity === true;
