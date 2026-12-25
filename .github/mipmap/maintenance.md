@@ -17,11 +17,27 @@ This repository tracks `pingdotgg/t3code`. Use short-lived branches and pull req
 
 ## Updating Ultra to a stable release
 
-1. Run `./ultra updates` to compare the published `origin/ultra` base with stable T3 tags. Check for an existing update PR first. The hourly checker can run from an older checkout.
+1. Run `./ultra updates` to compare the published `origin/ultra` base with stable T3 tags. Check for an existing update PR first. When the branch that follows upstream (below) is up to date, finish the release there and skip to step 4.
 2. From a clean branch off the latest `origin/ultra`, run `./ultra updates --prepare BRANCH` with the checked-out branch name. Add `--version X.Y.Z` to pick a specific release. Git keeps both parents and the command stages the release in `mipmap/upstream.json`. Leave the original import in `mipmap/features.json` untouched.
 3. If Git stops, use `./ultra updates --review` to divide conflicts and automatic merges by area and Ultra feature. For example, `./ultra updates --review apps/mobile` lists individual files and comparison commands. Resolve and stage each file, then repeat the prepare command. It resumes the same release. Review automatic merges even when no conflicts occurred. Neither command pushes. For a large release, add `--step` to every prepare command. It merges only as much of the release as conflicts in at most 25 files, or `--step FILES`, as its own commit. Check each step, then repeat the command until it reports the release itself. Keep the steps on the feature branch: only a complete release changes `mipmap/upstream.json`, passes `--verify` and goes to `ultra`, in one PR.
 4. Install the frozen dependencies. On a Mac with access to the [Android release repository](../../mipmap/play/README.md), run `./ultra updates --verify` on the committed candidate. It checks both stores' dependency pins, release helpers, mobile tests, iOS and Android JS bundles, the desktop bundle and six Electron flows in temporary profiles. It prints the log and screenshot directory. Push the branch, run the hosted [Ultra checks](https://github.com/mipmap-ai/ultra-android-ci#readme) on the exact commit instead of the full suite on a Mac, and verify the affected flows on devices.
 5. Use a PR into `ultra`. Require Ultra Verification on the current head and use a merge commit to preserve the release ancestry. Check the merged tree against the candidate, then verify [Apple](../../mipmap/testflight/README.md) and [Android](../../mipmap/play/README.md) on the merged revision. Hosted builds own packaged checks, signing and distribution.
+
+## Following upstream between releases
+
+`sync/upstream-main` is a standing branch that takes in upstream `main` a little at a time, so a stable release is mostly merged by the time it is published. It never ships as it is: only a complete stable release passes `--verify` and goes to `ultra`.
+
+On a clean checkout of the branch, `./ultra updates --prepare sync/upstream-main --follow` makes one merge and commits it without pushing:
+
+- Published Ultra, if the branch lacks any of it.
+- Otherwise the exact tag of a stable release newer than Ultra's, once there is one.
+- Otherwise upstream `main` as it was a day ago. Stable releases have been cut within hours of their commit, so the delay keeps the branch from passing one.
+
+Upstream steps are limited to 25 conflicted files, like `--step`. Resolve and repeat the command as in step 3 above. Incoming migrations get their Ultra numbers during the merge. Push the branch and run the hosted Ultra checks on each step.
+
+When the release is complete, continue with step 4 above from this branch. The command adds nothing more until that PR has merged, and then carries on. Finish releases here rather than on another branch: Git cannot cleanly merge Ultra back into this one if a different branch brought in the same upstream commits.
+
+If the branch did pass a release, the command changes nothing and names the last merge to start a release branch from. That branch replaces this one.
 
 ## Updating the development branch
 
@@ -39,9 +55,15 @@ GitHub does not trigger push or PR CI for PRs created with `GITHUB_TOKEN`. A mai
 
 Run manually with `gh workflow run mipmap-upstream-sync.yml --repo mipmap-ai/t3code --ref main`.
 
-## Upgrading an Ultra database to 0.1.17
+## Database migration numbers
 
-Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. The script therefore upgrades a copy, checks it, and then replaces the database with it in one rename. Run it on macOS or Linux, with the server stopped, before starting the new build:
+A database runs only the migrations above its last recorded number, so a number that has shipped in Ultra never changes meaning. Upstream picks its numbers without knowing about Ultra's, so its new migrations get the next free Ultra numbers when they arrive. A migration's name stays the same and identifies it on both sides.
+
+`./ultra migrations` renumbers a feature branch's unshipped migrations to follow the last one on `origin/ultra`, including file names, imports, tests and the numbers pinned in `Migrations.ts`. It stages the result and commits nothing. Run it when Ultra ships a migration while your branch has its own. `./ultra migrations --check` only reports problems.
+
+## Upgrading an Ultra database
+
+The server's own migrations commit one by one, so a failure part way can leave a database that neither the old nor the new build opens. For a release with many or slow migrations, `migrate-ultra-db.ts` upgrades a copy instead, checks it, and then replaces the database with it in one rename. It starts from whatever migration the database is at and goes to the last one in the checkout. Run it on macOS or Linux, with the server stopped, before starting the new build:
 
 1. Stop the T3 server and close every Ultra app that uses the T3 home. The script stops nothing itself and refuses while either has the database open.
 2. In the new build's checkout, run `node apps/server/scripts/migrate-ultra-db.ts --base-dir <T3 home>`. This upgrades a copy, checks every original row and changes nothing.
@@ -50,6 +72,8 @@ Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps comm
 
 The disk needs room for about three more copies of the database while this runs.
 
-Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `145-to-175-*` folder without `upgrade.json`, the database was not replaced from it.
+The script expects a migration to leave existing rows alone and new tables empty. One that rewrites or fills data needs a rule in `migrate-ultra-db-rules.ts`, or the check fails and names the tables. Add those rules in the PR that brings the migration in, and run the script on a database from the last shipped release before merging.
 
-To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.
+Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `<from>-to-<to>-*` folder without `upgrade.json`, the database was not replaced from it.
+
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the old build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.

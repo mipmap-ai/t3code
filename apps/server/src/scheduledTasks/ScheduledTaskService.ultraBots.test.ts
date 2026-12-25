@@ -227,6 +227,69 @@ it.effect("pausing a delayed event trigger after its run starts does not interru
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("pausing or deleting an event trigger or its Bot drops the delayed run", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const bot = yield* decodeBot({
+        id: "bot:event-delay",
+        name: "Event Delay",
+        description: "",
+        instructions: "Check the disk.",
+        enabled: true,
+        projectId: "project:test",
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+      });
+      const id = ScheduledTaskId.make("task:event-drop");
+      const trigger = yield* decodeUpsertInput({
+        ...bot,
+        id,
+        botId: bot.id,
+        title: "Disk check",
+        prompt: "Disk check",
+        schedule: { type: "event", event: "host.disk.low", delaySeconds: 300 },
+        workspaceStrategy: { type: "root" },
+      });
+      const createBot = service.botCommand({ type: "save", bot, create: true });
+      const createTrigger = service.upsert(trigger);
+      yield* createBot;
+      yield* createTrigger;
+
+      const send = service.triggerEvent({ event: "host.disk.low", episodeKey: "episode" });
+      const drops = {
+        pauseTrigger: Effect.andThen(
+          service.setEnabled({ id, enabled: false }),
+          service.setEnabled({ id, enabled: true }),
+        ),
+        deleteTrigger: Effect.andThen(service.delete({ id }), createTrigger),
+        pauseBot: Effect.andThen(
+          service.botCommand({ type: "setEnabled", id: bot.id, enabled: false }),
+          service.botCommand({ type: "setEnabled", id: bot.id, enabled: true }),
+        ),
+        deleteBot: service
+          .botCommand({ type: "delete", id: bot.id })
+          .pipe(Effect.andThen(createBot), Effect.andThen(createTrigger)),
+      };
+      assert.deepEqual(yield* send, { triggered: 1, skipped: 0 });
+      for (const [name, drop] of Object.entries(drops)) {
+        assert.deepEqual(yield* send, { triggered: 0, skipped: 1 }, `pending before ${name}`);
+        yield* drop;
+        assert.deepEqual(yield* send, { triggered: 1, skipped: 0 }, `dropped by ${name}`);
+      }
+    }).pipe(
+      Effect.provide(
+        makeScheduledTaskServiceLayer({ sql, scheduler: { register: () => Effect.void } }),
+      ),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("replaying an applied Bot patch republishes the live catalog to stale subscribers", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
