@@ -84,6 +84,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeExpoApi } from "./ExpoApi.ts";
 import * as Exit from "effect/Exit";
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
+import { type DeviceHolderThread, makeLeftoverDevices } from "./leftoverDevices.ts";
 
 export const DEVICE_HUB_ROUTE_PREFIX = "/api/device-hub";
 
@@ -298,6 +299,15 @@ export class DeviceService extends Context.Service<
       claim: DeviceSession,
       idle: Effect.Effect<boolean>,
     ) => Effect.Effect<boolean, DeviceError>;
+    /** Counts a device as in use, so it is not reported as left running, until the scope closes. */
+    readonly useDevice: (input: {
+      readonly hostId: DeviceHostId;
+      readonly deviceId: DeviceId;
+    }) => Effect.Effect<void, never, Scope.Scope>;
+    /** One pass that marks the devices agents started and nothing uses any more. */
+    readonly sweepLeftoverDevices: <E>(
+      getThreadShell: (threadId: ThreadId) => Effect.Effect<DeviceHolderThread | null, E>,
+    ) => Effect.Effect<void>;
   }
 >()("t3/device/DeviceService") {}
 
@@ -390,6 +400,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     },
   });
 
+  const leftovers = makeLeftoverDevices(
+    SynchronizedRef.get(stateRef).pipe(Effect.map(({ state }) => state.sessions)),
+    Effect.suspend(() => publish((state) => state)),
+  );
   const launcherLock = yield* Semaphore.make(1);
   /** Launchers bound since startup, by agent-device session. */
   const boundLaunchers = new Map<string, string>();
@@ -443,7 +457,12 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
   // Uninterruptible so a committed retirement always prunes, even if its caller is cancelled.
   const publish = (update: (state: DeviceServiceState) => DeviceServiceState) =>
     SynchronizedRef.modifyEffect(stateRef, ({ state }) => {
-      const next = { ...update(state), revision: state.revision + 1 };
+      const updated = update(state);
+      const next = {
+        ...updated,
+        devices: leftovers.annotate(updated.devices),
+        revision: state.revision + 1,
+      };
       const retired = state.sessions.some((session) => !next.sessions.includes(session));
       return PubSub.publish(statePubSub, next).pipe(
         Effect.as([{ next, retired }, { state: next }] as const),
@@ -1022,6 +1041,17 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           });
         }
       }
+      const { id: requestedId, platform } = device;
+      const status = state.hostStatuses[host.id];
+      // An incomplete listing or a boot already under way leaves who started the device unknown.
+      const startedByAgent =
+        context?.openedByAgent === true &&
+        !device.booted &&
+        !device.physical &&
+        state.hosts.find(({ id }) => id === host.id)?.kind === "local" &&
+        !status?.incompletePlatforms?.includes(platform) &&
+        !(platform === "android" && status?.androidDiscoveryIncomplete) &&
+        !state.bootingDevices?.some(({ hostId, id }) => hostId === host.id && id === requestedId);
       if (!device.booted && input.boot !== false) {
         const booting = { ...device, threadId: input.threadId };
         yield* publish((current) => ({
@@ -1064,7 +1094,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           hostLabel: host.label,
           reason: "Host configuration changed. Retry the operation.",
         });
-      const openedAt = DateTime.formatIso(yield* DateTime.now);
+      const now = yield* DateTime.now;
+      const openedAt = DateTime.formatIso(now);
       const session: DeviceSession = {
         threadId: input.threadId,
         hostId: host.id,
@@ -1081,6 +1112,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               hostLabel: host.label,
               reason: "Device support was turned off while the device was opening.",
             });
+          if (startedByAgent) leftovers.track(session, now.epochMilliseconds);
+          else if (context?.openedByAgent) yield* leftovers.touch(session);
+          else leftovers.forget(session);
           yield* publish((current) => {
             const replaced = current.sessions.find(
               (existing) =>
@@ -1241,6 +1275,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const device =
       findDevice(state, host.id, deviceId) ?? findDevice(yield* refresh(ready), host.id, deviceId);
     if (!device) return yield* new DeviceNotFoundError({ hostId: host.id, deviceId });
+    yield* leftovers.touch({ hostId: host.id, deviceId });
     return { ready, device };
   });
 
@@ -1550,6 +1585,8 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       sessionsForThread,
       agentClaims,
       releaseIdleClaim,
+      useDevice: leftovers.useDevice,
+      sweepLeftoverDevices: leftovers.sweep,
     }),
     setHostStatus,
     syncSettings,
