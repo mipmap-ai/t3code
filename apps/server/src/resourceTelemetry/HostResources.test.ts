@@ -1025,6 +1025,7 @@ describe("Autopilot", () => {
     ancestors: [],
     background,
     since,
+    queuedAt: since,
   });
   it("admits nested dependencies without admitting a competing sibling at capacity one", () => {
     const pilot = new Autopilot();
@@ -1151,7 +1152,7 @@ describe("Autopilot", () => {
         io = "severe",
         freeGiB = 8,
         endsAt = Infinity,
-      }: { io?: "elevated" | "severe"; freeGiB?: number; endsAt?: number } = {},
+      }: { io?: "none" | "elevated" | "severe"; freeGiB?: number; endsAt?: number } = {},
     ) => {
       const pilot = new Autopilot();
       const host = { ...snapshot, availableMemoryBytes: freeGiB * 2 ** 30 };
@@ -1199,26 +1200,35 @@ describe("Autopilot", () => {
       ["one", "two", "three", "four"].map((name) => work(name, "", background));
     expect(starts([bot], four(false))).toEqual(["bot 240s"]);
     expect(starts([bot], four(true), { endsAt: 400_000 })).toEqual(["bot 400s"]);
-    // A build without memory still waits for the run beside it, but holds up no chat.
+    // A build that a person asked for waits a minute for each run beside it, on a calm host too.
+    // Another build holds it for up to ten, counted from when it got here. Then one goes at a time.
+    const next = work("next", "cargo build");
+    const followUp = { ...work("followUp", "cargo build", false, -3_600_000), queuedAt: 0 };
+    for (const io of ["none", "elevated", "severe"] as const) {
+      expect(starts([build, next], four(false), { io })).toEqual(["build 240s", "next 600s"]);
+      expect(starts([followUp, next], [build], { io })).toEqual(["followUp 600s"]);
+    }
+    // A build without memory waits as long for the run beside it, but holds up no chat.
     for (const io of ["severe", "elevated"] as const) {
       expect(starts([build, work("chat")], [work("long")], { io, freeGiB: 1.5 })).toEqual([
         "chat 60s",
+        "build 600s",
       ]);
     }
-    // Long runs fill both slots that elevated pressure leaves, so chats and awaited children go at
-    // the pace of severe pressure. Older work keeps to the slots. It gets them once they are free,
-    // which does not set the last chat back.
+    // Long runs fill both slots that elevated pressure leaves, so whatever someone waits for goes at
+    // the pace of severe pressure. A bot keeps to the slots. It gets one once it is free, which does
+    // not set the next chat back.
     const full = [[work("one"), work("two")], { io: "elevated", endsAt: 400_000 }] as const;
     const chats = ["a", "b", "c"].map((name) => work(name, "", false, 40_000));
     expect(starts([build, bot, ...chats], ...full)).toEqual([
-      "a 160s",
-      "b 340s",
-      "build 400s",
+      "build 120s",
+      "a 300s",
       "bot 400s",
-      "c 520s",
+      "b 420s",
+      "c 600s",
     ]);
-    // Two builds never run at once.
-    expect(starts([build, { ...child, kind: "build" }], ...full)).toEqual(["child 120s"]);
+    // A delegate's build waits for the other one, however long that takes.
+    expect(starts([build, { ...child, kind: "build" }], ...full)).toEqual(["build 120s"]);
   });
   it("reopens multiple slots on recovery and keeps pressure limits on a busy host", () => {
     const pilot = new Autopilot();
