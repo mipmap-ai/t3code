@@ -660,6 +660,18 @@ const readPushBot = Effect.fn("UltraPush.readPushBot")(function* (
   return { id: row.id, name: bot.name?.trim(), notifications: bot.notifications };
 });
 
+export const resolveAutomaticNotice = Effect.fn("UltraPush.resolveAutomaticNotice")(function* (
+  sql: SqlClient.SqlClient,
+  notice: Notification,
+) {
+  const bot = yield* readPushBot(sql, notice.threadId).pipe(
+    Effect.catch(() => Effect.logWarning("Ultra push registry unavailable").pipe(Effect.as(null))),
+  );
+  if (!bot) return notice;
+  if (!shouldNotifyBot(bot.notifications, notice.kind)) return null;
+  return { ...notice, botId: bot.id, ...(bot.name ? { botName: bot.name } : {}) };
+});
+
 export const resolveBotAlert = Effect.fn("UltraPush.resolveBotAlert")(function* <E>(
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
@@ -1377,17 +1389,8 @@ export const layer = Layer.effect(
                   });
                   return;
                 }
-                const bot = yield* readPushBot(sql, notice.threadId);
-                if (bot) {
-                  if (!shouldNotifyBot(bot.notifications, notice.kind)) return;
-                  yield* send({
-                    ...notice,
-                    botId: bot.id,
-                    ...(bot.name ? { botName: bot.name } : {}),
-                  });
-                  return;
-                }
-                yield* send(notice);
+                const alert = yield* resolveAutomaticNotice(sql, notice);
+                if (alert) yield* send(alert);
               }).pipe(Effect.catch(() => Effect.logWarning("Ultra push registry unavailable")));
             },
             { concurrency: 4 },

@@ -521,6 +521,7 @@ function makeSettlementFixture() {
   const watched = new Set<ThreadId>();
   const runIdByThread = new Map<ThreadId, RunId>();
   const disabled = new Set<ThreadId>();
+  const pending = new Map<ThreadId, "subagent" | "command" | "approval">();
   const expectedHeads: RunId[] = [];
   const rejectOnce = new Set<ThreadId>();
   const rejectedCommands = new Set<CommandId>();
@@ -552,6 +553,13 @@ function makeSettlementFixture() {
         projectId: PROJECT_ID,
         deletedAt: null,
         archivedAt: null,
+        pendingRuntimeRequest: pending.get(threadId) === "approval" ? { kind: "command" } : null,
+        pendingBackgroundTasks:
+          pending.get(threadId) === "subagent"
+            ? [{ kind: "subagent" }]
+            : pending.get(threadId) === "command"
+              ? [{ kind: "command", awaited: true }]
+              : [],
         pinnedAt: pinned.has(threadId) ? "2026-06-02" : null,
         settledOverride: settledThreads.includes(threadId) ? "settled" : null,
         activeRunId: null,
@@ -589,10 +597,42 @@ function makeSettlementFixture() {
     runIdByThread,
     disabled,
     expectedHeads,
+    pending,
     rejectOnce,
     pinned,
   };
 }
+
+it.effect.each(["subagent", "command", "approval"] as const)(
+  "defers settle dispatch until the pending %s clears",
+  (blocker) => {
+    const { layer, pending, runIdByThread, expectedHeads, settledThreads } =
+      makeSettlementFixture();
+    return Effect.gen(function* () {
+      const bots = yield* makeBots;
+      const sql = yield* SqlClient.SqlClient;
+      const bot = makeBot("bot-pending");
+      yield* bots.command({ type: "save", create: true, bot }, () => Effect.void);
+      const result = yield* bots.command(
+        { type: "run", id: bot.id, assignment: "Check" },
+        () => Effect.void,
+      );
+      const threadId = result.threadId!;
+      const runId = runIdByThread.get(threadId)!;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+        VALUES (${runId},${threadId},1,'codex','completed','2026-06-02','{}')`;
+      pending.set(threadId, blocker);
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([]);
+      pending.delete(threadId);
+      yield* bots.expire();
+      yield* bots.expire();
+      expect(expectedHeads).toEqual([runId]);
+      expect(settledThreads).toEqual([threadId]);
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 it.effect(
   "settles through cancelled queued PR wakes and idle compaction after the head stabilizes",

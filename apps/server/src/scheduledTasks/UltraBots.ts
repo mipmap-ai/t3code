@@ -31,6 +31,7 @@ import {
   botThreadTopic,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
@@ -535,7 +536,13 @@ export const makeBots = Effect.gen(function* () {
       shell.settledOverride === "settled"
     )
       return "skip";
-    if (hasActivePullRequestWatch(shell) || shell.activeRunId !== null) return "defer";
+    if (
+      hasActivePullRequestWatch(shell) ||
+      shell.activeRunId !== null ||
+      shell.pendingRuntimeRequest != null ||
+      backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+    )
+      return "defer";
 
     const later = yield* sql<{
       run_id: RunId;

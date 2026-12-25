@@ -50,6 +50,7 @@ import {
   payload,
   type PushBody,
   resetPayload,
+  resolveAutomaticNotice,
   resolveBotAlert,
   shouldNotifyBot,
   UltraPush,
@@ -290,7 +291,7 @@ describe("Ultra push", () => {
       );
     }
   });
-  it.effect("distinguishes thread and Bot lookup failures before sending an alert", () =>
+  it.effect("falls back to plain alerts only for automatic Bot notifications", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const { threadId } = notice;
@@ -311,7 +312,9 @@ describe("Ultra push", () => {
         delivered: false,
         errorCode: "bot_notifications_off",
       });
+      assert.isNull(yield* resolveAutomaticNotice(sql, notice));
       yield* sql`UPDATE ultra_bots SET definition='{"notifications":42}'`;
+      assert.deepEqual(yield* resolveAutomaticNotice(sql, notice), notice);
       assert.include(yield* resolveBotAlert(sql, threadId, running), {
         delivered: false,
         errorCode: "bot_lookup_error",
