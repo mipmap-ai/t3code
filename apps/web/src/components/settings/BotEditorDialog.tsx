@@ -27,6 +27,7 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  raisesBotToFullAccess,
   reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
   resolveBotTriggerWebhookSignatureConflict,
@@ -1081,9 +1082,77 @@ function BotEditorForm({
       );
     };
 
+    let nextTriggers = currentTriggers;
+    let nextRemovedTriggers = currentRemoved;
+    let failures: BotTriggerSaveFailure[] = carriedFailures.map(triggerFailureRow);
+    let unconfirmed = false;
+    const sendTriggerPlan = async () => {
+      if (triggerPlan?.kind !== "planned") return;
+      const store = browserBotMutationStore();
+      let stored = true;
+      try {
+        await store.begin(startBotMutationProgress(triggerPlan.plan), triggerPlan.credentials);
+      } catch {
+        stored = false;
+      }
+      if (stored) {
+        const run = { planId: triggerPlan.plan.planId, sent };
+        const settled = await runTriggerPlan(
+          run,
+          { triggers: currentTriggers, removed: currentRemoved, revisions, botRevision },
+          reconcileSaved,
+        );
+        nextTriggers = settled.triggers;
+        nextRemovedTriggers = settled.removed;
+        setTriggerRevisions(settled.revisions);
+        setPinnedBotRevision(settled.botRevision);
+        setPendingTriggerPlan(settled.pending);
+        unconfirmed = settled.pending !== null;
+        failures = [...failures, ...settled.failures.map(triggerFailureRow)];
+      } else {
+        failures = [
+          ...failures,
+          ...[...sent].map(([triggerId, entry]) => ({
+            triggerId,
+            title: entry.title,
+            action: entry.draft === undefined ? ("delete" as const) : ("upsert" as const),
+            message: gt`Progress could not be saved on this device, so nothing was sent.`,
+          })),
+        ];
+      }
+    };
+    const showUnconfirmed = () =>
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          title: gt`Change not confirmed yet`,
+          description: gt`It is kept on this device. Click Retry save, or retry it from Settings › Bots.`,
+        }),
+      );
+
+    // The host refuses full access while a webhook is unsigned, so sign it before raising.
+    const raisesToFullAccess = raisesBotToFullAccess(persistedBot, botToSave);
+    if (guarded && raisesToFullAccess) {
+      await sendTriggerPlan();
+      if (failures.length > 0) {
+        submissionPending.current = false;
+        commitDraftState(
+          {
+            triggers: nextTriggers,
+            removedTriggers: nextRemovedTriggers,
+            partialFailures: failures,
+          },
+          false,
+        );
+        if (unconfirmed) showUnconfirmed();
+        return;
+      }
+    }
+
     const execution = await executeBotSave({
       botPersisted: persistedBot !== null,
       botDirty,
+      raisesToFullAccess,
       saveBot: async (create): Promise<BotOperationOutcome> => {
         const saveTargets: ReadonlyArray<{
           readonly environmentId: EnvironmentId;
@@ -1180,15 +1249,24 @@ function BotEditorForm({
       botRevision = undefined;
       setPinnedBotRevision(undefined);
     }
+    if (!guarded) {
+      const savedSet = new Set(execution.savedTriggerIds);
+      nextTriggers = currentTriggers.map((item) =>
+        savedSet.has(item.id) ? reconcileSaved(item) : item,
+      );
+      const deletedSet = new Set(execution.deletedTriggerIds);
+      nextRemovedTriggers = currentRemoved.filter((item) => !deletedSet.has(item.id));
+      failures = [...failures, ...execution.failures];
+    }
     if (execution.botError !== null) {
       submissionPending.current = false;
       commitDraftState(
         {
           botDirty: nextBotDirty,
           botSaveError: execution.botError,
-          triggers: currentTriggers,
-          removedTriggers: currentRemoved,
-          partialFailures: carriedFailures.map(triggerFailureRow),
+          triggers: nextTriggers,
+          removedTriggers: nextRemovedTriggers,
+          partialFailures: failures,
         },
         false,
       );
@@ -1202,52 +1280,7 @@ function BotEditorForm({
       return;
     }
 
-    let nextTriggers = currentTriggers;
-    let nextRemovedTriggers = currentRemoved;
-    let failures: BotTriggerSaveFailure[] = carriedFailures.map(triggerFailureRow);
-    let unconfirmed = false;
-    if (triggerPlan?.kind === "planned") {
-      const store = browserBotMutationStore();
-      let stored = true;
-      try {
-        await store.begin(startBotMutationProgress(triggerPlan.plan), triggerPlan.credentials);
-      } catch {
-        stored = false;
-      }
-      if (stored) {
-        const run = { planId: triggerPlan.plan.planId, sent };
-        const settled = await runTriggerPlan(
-          run,
-          { triggers: currentTriggers, removed: currentRemoved, revisions, botRevision },
-          reconcileSaved,
-        );
-        nextTriggers = settled.triggers;
-        nextRemovedTriggers = settled.removed;
-        setTriggerRevisions(settled.revisions);
-        setPinnedBotRevision(settled.botRevision);
-        setPendingTriggerPlan(settled.pending);
-        unconfirmed = settled.pending !== null;
-        failures = [...failures, ...settled.failures.map(triggerFailureRow)];
-      } else {
-        failures = [
-          ...failures,
-          ...[...sent].map(([triggerId, entry]) => ({
-            triggerId,
-            title: entry.title,
-            action: entry.draft === undefined ? ("delete" as const) : ("upsert" as const),
-            message: gt`Progress could not be saved on this device, so nothing was sent.`,
-          })),
-        ];
-      }
-    } else if (!guarded) {
-      const savedSet = new Set(execution.savedTriggerIds);
-      nextTriggers = currentTriggers.map((item) =>
-        savedSet.has(item.id) ? reconcileSaved(item) : item,
-      );
-      const deletedSet = new Set(execution.deletedTriggerIds);
-      nextRemovedTriggers = currentRemoved.filter((item) => !deletedSet.has(item.id));
-      failures = [...failures, ...execution.failures];
-    }
+    if (guarded && !raisesToFullAccess) await sendTriggerPlan();
 
     submissionPending.current = false;
     commitDraftState(
@@ -1261,14 +1294,7 @@ function BotEditorForm({
       false,
     );
     if (failures.length > 0) {
-      if (unconfirmed)
-        toastManager.add(
-          stackedThreadToast({
-            type: "warning",
-            title: gt`Change not confirmed yet`,
-            description: gt`It is kept on this device. Click Retry save, or retry it from Settings › Bots.`,
-          }),
-        );
+      if (unconfirmed) showUnconfirmed();
       return;
     }
     const designRequest = avatarDesignRequest(initialBot, form.avatarDescription);

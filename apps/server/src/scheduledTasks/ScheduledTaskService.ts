@@ -167,6 +167,8 @@ const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
+const UNSIGNED_FULL_ACCESS_WEBHOOK =
+  "A Bot with full access needs a signed webhook. Set schedule.signature with a secretRef from request_secret, or lower the Bot's runtimeMode.";
 const GATE_TIMEOUT = "60 seconds";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -2907,10 +2909,7 @@ export const layer = Layer.effect(
                 webhook.secret === null &&
                 !pausesUnsignedWebhook
               ) {
-                return yield* taskError(
-                  "A Bot with full access needs a signed webhook. Set schedule.signature with a secretRef from request_secret, or lower the Bot's runtimeMode.",
-                  { taskId: id },
-                );
+                return yield* taskError(UNSIGNED_FULL_ACCESS_WEBHOOK, { taskId: id });
               }
 
               if (bot?.cloudMode !== undefined && (effectiveInput.enabled || latestTask === null)) {
@@ -3032,10 +3031,16 @@ export const layer = Layer.effect(
       upsertWith(input, creatorBotId, options);
 
     const checkEnable = Effect.fn("ScheduledTaskService.checkEnable")(function* (
-      existing: Pick<ScheduledTask, "id" | "schedule" | "runtimeMode" | "threadId">,
+      existing: Pick<ScheduledTask, "id" | "schedule" | "runtimeMode" | "threadId"> & {
+        readonly webhook: { readonly hasSecret: boolean } | undefined;
+      },
+      owner: Pick<UltraBot, "runtimeMode"> | null,
     ) {
       if (existing.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(webhookPolicyBlock, { taskId: existing.id });
+      }
+      if (owner?.runtimeMode === "full-access" && isUnsignedWebhookTrigger(existing)) {
+        return yield* taskError(UNSIGNED_FULL_ACCESS_WEBHOOK, { taskId: existing.id });
       }
       const modeDenial =
         existing.threadId === null
@@ -3050,14 +3055,26 @@ export const layer = Layer.effect(
       bot: UltraBot,
     ) {
       const now = yield* localNow;
+      // Webhooks go last: one caller ignores refusals, and a refused webhook must not leave the
+      // Bot's timers unscheduled.
       const rows = yield* sql<
-        Pick<ScheduledTaskRow, "task_id" | "schedule_json" | "next_run_at">
-      >`SELECT task_id,schedule_json,next_run_at FROM scheduled_tasks WHERE bot_id=${bot.id} AND enabled=1`;
+        Pick<ScheduledTaskRow, "task_id" | "schedule_json" | "next_run_at" | "webhook_secret">
+      >`SELECT task_id,schedule_json,next_run_at,webhook_secret FROM scheduled_tasks WHERE bot_id=${bot.id} AND enabled=1
+        ORDER BY json_extract(schedule_json,'$.type')='webhook', created_at, task_id`;
       for (const row of rows) {
         const id = ScheduledTaskId.make(row.task_id);
         const schedule = yield* decodeScheduleJson(row.schedule_json);
         if (schedule.type === "once" && row.next_run_at === null) continue;
-        yield* checkEnable({ id, schedule, runtimeMode: bot.runtimeMode, threadId: null });
+        yield* checkEnable(
+          {
+            id,
+            schedule,
+            runtimeMode: bot.runtimeMode,
+            threadId: null,
+            webhook: { hasSecret: row.webhook_secret !== null },
+          },
+          bot,
+        );
         const task = { enabled: true, schedule };
         yield* requireFutureOnce(task, now, id);
         yield* sql`UPDATE scheduled_tasks SET next_run_at=${nextRunAt(task, now)}, updated_at=${iso(now)} WHERE task_id=${id}`;
@@ -3069,7 +3086,10 @@ export const layer = Layer.effect(
     )(function* (input) {
       const existing = yield* loadTask(input.id);
       if (existing.enabled === input.enabled) return { task: existing };
-      if (input.enabled) yield* checkEnable(existing);
+      if (input.enabled) {
+        const owner = existing.botId === undefined ? null : yield* bots.load(existing.botId);
+        yield* checkEnable({ ...existing, webhook: existing.webhook }, owner?.bot ?? null);
+      }
       const now = yield* localNow;
       yield* requireFutureOnce(
         { enabled: input.enabled, schedule: existing.schedule },

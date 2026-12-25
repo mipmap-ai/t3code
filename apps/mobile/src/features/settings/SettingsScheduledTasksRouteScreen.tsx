@@ -30,6 +30,7 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  raisesBotToFullAccess,
   formatBotEventDelay,
   formatBotIntervalSummary,
   resolveBotTriggerTitle,
@@ -1506,9 +1507,11 @@ function TaskForm({
       const savedRevisions: Record<string, number | null> = {};
       submissionPending.current = true;
       setSaving(true);
+      const raisesToFullAccess = raisesBotToFullAccess(draft.bot, request.bot);
       const outcome = await executeBotSave({
         botPersisted: draft.bot !== null,
         botDirty: isBotFieldsDirty(draft.botBaseline, request.bot),
+        raisesToFullAccess,
         saveBot: async (create) => {
           const result = await command({
             environmentId,
@@ -1566,6 +1569,9 @@ function TaskForm({
           botTriggerRevisions: mergeTriggerRevisions(prev.botTriggerRevisions, savedRevisions),
         }));
       if (outcome.botError !== null) {
+        // Triggers sent ahead of the Bot are already saved, so a retry must not send them again.
+        if (raisesToFullAccess)
+          setDraft((prev) => applyBotSaveResult(prev, request.bot, outcome, m, savedTriggerMeta));
         Dialog.alert(m(msg("Bots")), outcome.botError);
         return;
       }

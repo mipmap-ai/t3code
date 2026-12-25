@@ -42,6 +42,26 @@ describe("evaluateBotReadiness", () => {
       [],
       [],
     ],
+    ...[
+      "Never call `watch_pull_request`.",
+      "Don't use watch_pull_request.",
+      "Don’t watch_pull_request.",
+      "Do not call watch_pull_request.",
+      "You must not call watch_pull_request.",
+    ].map((rule): [string, Partial<Bot>, Triggers, string[]] => [
+      `no PR watcher for "${rule}"`,
+      { instructions: `${ready.instructions} ${rule}` },
+      [],
+      [],
+    ]),
+    [
+      "a PR watcher with an exception",
+      { instructions: `Do not call watch_pull_request on drafts. ${watcher}` },
+      [],
+      ["pr_watcher_auto_settle"],
+    ],
+    ["an unsigned webhook that is off", {}, [{ ...unsigned, enabled: false }], []],
+    ["an unsigned webhook that is on", {}, [{ ...unsigned, enabled: true }], ["unsigned_webhook"]],
     [
       "short instructions with full access",
       { instructions: "  Fix the build.  " },

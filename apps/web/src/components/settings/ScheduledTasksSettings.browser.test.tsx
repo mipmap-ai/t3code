@@ -1157,6 +1157,40 @@ describe("BotsSettings", () => {
       expect(state.upsert).not.toHaveBeenCalled();
     });
 
+    it("saves triggers before raising the Bot to full access, and leaves it unraised when one fails", async () => {
+      setupCurrentHost();
+      state.mutate
+        .mockImplementationOnce((_context: unknown, { input }: { input: BotMutationInput }) =>
+          Effect.succeed(mutationAnswer(input, { status: "conflict" })),
+        )
+        .mockImplementation((_context: unknown, { input }: { input: BotMutationInput }) =>
+          Effect.succeed(mutationAnswer(input, { status: "applied", triggerRevision: 4 })),
+        );
+
+      await using _screen = await render(<BotsSettings view="bot" logicalBotId="bot-edit" />, {
+        router: "/settings/bots",
+      });
+      await page.getByRole("button", { name: "Configure", exact: true }).click();
+      await page.getByRole("switch", { name: "Enable Hourly check" }).click();
+      await page.getByRole("button", { name: /^Run settings/ }).click();
+      await page.getByRole("combobox", { name: "Approval mode" }).click();
+      await page.getByRole("option", { name: "Full access" }).click();
+      await page.getByRole("button", { name: "Save Bot" }).click();
+      await expect.element(page.getByText(/Hourly check: It changed on Laptop/)).toBeVisible();
+      const botSaves = () =>
+        state.bot.mock.calls.flatMap(([, { input }], index) =>
+          input.type === "save"
+            ? [{ mode: input.bot.runtimeMode, order: state.bot.mock.invocationCallOrder[index]! }]
+            : [],
+        );
+      expect(botSaves()).toEqual([]);
+
+      await page.getByRole("button", { name: "Retry save" }).click();
+      await vi.waitFor(() => expect(botSaves()).toMatchObject([{ mode: "full-access" }]));
+      expect(state.mutate).toHaveBeenCalledTimes(2);
+      expect(state.mutate.mock.invocationCallOrder[1]).toBeLessThan(botSaves()[0]!.order);
+    });
+
     it("pins a standalone trigger edit to the revision it opened, even after the host moves on", async () => {
       setupCurrentHost();
       state.mutate.mockImplementation((_context: unknown, { input }: { input: BotMutationInput }) =>

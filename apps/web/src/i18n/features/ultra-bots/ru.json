@@ -631,7 +631,7 @@
   "9ef8455e6cf766c3": "Advanced webhook options",
   "9f2e0f83aed74622": ["Update trigger “", ["title"], "”"],
   "9f6c1ba570cac103": ["Future edits can update ", ["hosts"], " together."],
-  "9f8bf673095479fa": "Anyone with the webhook URL can start this Bot.",
+  "9f8bf673095479fa": "Любой, у кого есть URL вебхука, может запустить этого бота.",
   "9f9f66d7abb8f2fd": "Хост перезапустился во время анимации. Возможно, она уже оплачена, поэтому перед повтором проверьте Avatar Studio или используйте статичное изображение.",
   "a04b8b387470c87a": [["host"], " doesn't offer the chosen ", ["option"], " for ", ["model"], "."],
   "a069b8e067b76254": "Ждёт вашего ответа",

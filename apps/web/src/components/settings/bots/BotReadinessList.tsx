@@ -2,7 +2,7 @@ import type { ScheduledTask } from "@t3tools/contracts";
 import {
   type BotReadinessCode,
   evaluateBotReadiness,
-  isUnsignedWebhookTrigger,
+  isExposedWebhookTrigger,
 } from "@t3tools/shared/botReadiness";
 import { msg, T, useGT, useMessages } from "gt-react";
 
@@ -34,7 +34,7 @@ export function BotReadinessList({
     const triggers = installation.triggers ?? [];
     return evaluateBotReadiness(installation.health.bot, triggers).flatMap(({ code }) => {
       const subjects: ReadonlyArray<ScheduledTask | undefined> =
-        code === "unsigned_webhook" ? triggers.filter(isUnsignedWebhookTrigger) : [undefined];
+        code === "unsigned_webhook" ? triggers.filter(isExposedWebhookTrigger) : [undefined];
       return subjects.map((trigger) => ({ installation, code, trigger }));
     });
   });

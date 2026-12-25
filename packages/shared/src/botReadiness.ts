@@ -22,13 +22,22 @@ type ReadinessBot = Pick<
   "enabled" | "runtimeMode" | "instructions" | "limitMinutes" | "threadMode" | "autoSettle"
 >;
 
+/** The tool name used as an instruction, not forbidden and not `unwatch_pull_request`. */
+const WATCHES_PULL_REQUESTS =
+  /(?<!un)(?<!\b(?:never|don['’]t|do not|must not)\s+(?:(?:call|use)\s+)?`?)watch_pull_request/i;
+
 interface ReadinessTrigger {
+  readonly enabled?: boolean | undefined;
   readonly schedule: Pick<ScheduledTask["schedule"], "type">;
   readonly webhook?: { readonly hasSecret: boolean } | undefined;
 }
 
 export const isUnsignedWebhookTrigger = (trigger: ReadinessTrigger): boolean =>
   trigger.schedule.type === "webhook" && trigger.webhook?.hasSecret !== true;
+
+/** An unsigned webhook that is turned on, so its URL starts the Bot right now. */
+export const isExposedWebhookTrigger = (trigger: ReadinessTrigger): boolean =>
+  trigger.enabled !== false && isUnsignedWebhookTrigger(trigger);
 
 /** Non-blocking problems with how a Bot is set up, in a stable order. */
 export function evaluateBotReadiness(
@@ -42,15 +51,14 @@ export function evaluateBotReadiness(
       message: "Runs have no time limit. Set limitMinutes to stop a stuck run.",
     });
   }
-  if (triggers.some(isUnsignedWebhookTrigger)) {
+  if (triggers.some(isExposedWebhookTrigger)) {
     warnings.push({
       code: "unsigned_webhook",
       message:
         "Anyone with a webhook trigger's URL can start this Bot. Set schedule.signature with a secret from request_secret.",
     });
   }
-  // `unwatch_pull_request` alone does not start a watch.
-  if (botAutoSettle(bot) && /(?<!un)watch_pull_request/.test(bot.instructions)) {
+  if (botAutoSettle(bot) && WATCHES_PULL_REQUESTS.test(bot.instructions)) {
     warnings.push({
       code: "pr_watcher_auto_settle",
       message:

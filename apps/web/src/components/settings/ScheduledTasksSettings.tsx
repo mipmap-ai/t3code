@@ -120,6 +120,7 @@ import {
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useManagedPolicy } from "~/state/managedPolicy";
@@ -1623,6 +1624,7 @@ function ScheduledTaskEditorForm({
       ? taskToDraft(task)
       : {
           ...EMPTY_DRAFT,
+          ...(template?.bot === null ? { limit: String(DEFAULT_BOT_LIMIT_MINUTES) } : {}),
           ...template,
           projectId: template?.projectId ?? defaultScheduledTaskProjectId(scopedProjects, scope),
         },

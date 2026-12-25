@@ -81,6 +81,8 @@ export interface BotTriggerDraft {
   readonly assignment: string;
   readonly enabled: boolean;
   readonly mode: BotTriggerMode;
+  /** Mode of the row already on the server; absent until the first save. */
+  readonly savedMode?: BotTriggerMode | undefined;
   readonly intervalAmount: string;
   readonly intervalUnit: BotIntervalUnit;
   /** True when editing a legacy task whose saved interval was below 1 minute. */
@@ -370,6 +372,7 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     schedule.type === "event"
       ? eventDelayFromSeconds(schedule.delaySeconds)
       : { amount: "", unit: "minutes" as const };
+  const mode = schedule.type === "fixed_time" ? "fixed" : schedule.type;
   return {
     id: task.id,
     persisted: true,
@@ -377,7 +380,8 @@ export function taskToBotTriggerDraft(task: ScheduledTask): BotTriggerDraft {
     name: task.title,
     assignment: task.prompt,
     enabled: task.enabled,
-    mode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
+    mode,
+    savedMode: mode,
     intervalAmount: interval.amount,
     intervalUnit: interval.unit,
     legacySubMinuteInterval: interval.legacySubMinute,
@@ -580,7 +584,7 @@ export function validateBotTriggerDraft(
   } else if (options?.requiresSignature) {
     // Hosts still let a webhook saved before this rule be turned off.
     const pausesUnsigned =
-      draft.persisted && draft.savedSignatureEnabled !== true && !draft.enabled;
+      draft.savedMode === "webhook" && draft.savedSignatureEnabled !== true && !draft.enabled;
     if (!pausesUnsigned) {
       return resolve(msg("Bots with full access need a signed webhook. Turn on the signature."));
     }
@@ -1370,6 +1374,7 @@ export function reconcileSavedBotTriggerDraft(
     name: nextName,
     persisted: true,
     dirty: false,
+    savedMode: draft.mode,
     savedEnabled: draft.enabled,
     savedRunAt: nextSavedRunAt,
     savedEveryMs: nextEveryMs,
@@ -1410,13 +1415,14 @@ export type BotOperationOutcome =
   | { readonly ok: false; readonly error: string };
 
 /**
- * Executes a Bot save followed by only dirty trigger upserts and explicit removals.
- * Callers update local state with `botSaved`, `savedTriggerIds`, and `deletedTriggerIds` so retries
- * never duplicate the Bot or re-dispatch triggers that already succeeded.
+ * Hosts refuse full access while a webhook is unsigned, so `raisesToFullAccess` sends triggers
+ * first and keeps the Bot unsaved when one fails; `botError` can then come with saved triggers.
+ * Callers must apply the saved and deleted ids so a retry never repeats what already succeeded.
  */
 export async function executeBotSave(params: {
   readonly botPersisted: boolean;
   readonly botDirty: boolean;
+  readonly raisesToFullAccess?: boolean | undefined;
   readonly saveBot: (create: boolean) => Promise<BotOperationOutcome>;
   readonly triggers: ReadonlyArray<{
     readonly draft: BotTriggerDraft;
@@ -1430,54 +1436,64 @@ export async function executeBotSave(params: {
   readonly upsertTrigger: (input: ScheduledTaskUpsertInput) => Promise<BotOperationOutcome>;
   readonly deleteTrigger: (id: ScheduledTaskId) => Promise<BotOperationOutcome>;
 }): Promise<BotSaveExecutionResult> {
-  let botPersisted = params.botPersisted;
-  let botSaved = false;
-  if (!params.botPersisted || params.botDirty) {
-    const botOutcome = await params.saveBot(!params.botPersisted);
-    if (!botOutcome.ok) {
-      return {
-        botSaved: false,
-        botPersisted,
-        botError: botOutcome.error,
-        savedTriggerIds: [],
-        deletedTriggerIds: [],
-        failures: [],
-      };
-    }
-    botPersisted = true;
-    botSaved = true;
-  }
-
   const savedTriggerIds: ScheduledTaskId[] = [];
   const deletedTriggerIds: ScheduledTaskId[] = [];
   const failures: BotTriggerSaveFailure[] = [];
 
-  for (const item of params.triggers) {
-    if (!item.draft.dirty) continue;
-    const outcome = await params.upsertTrigger(item.input);
-    if (outcome.ok) savedTriggerIds.push(item.draft.id);
-    else {
-      failures.push({
-        triggerId: item.draft.id,
-        title: item.title,
-        action: "upsert",
-        message: outcome.error,
-      });
+  const saveTriggers = async () => {
+    for (const item of params.triggers) {
+      if (!item.draft.dirty) continue;
+      const outcome = await params.upsertTrigger(item.input);
+      if (outcome.ok) savedTriggerIds.push(item.draft.id);
+      else {
+        failures.push({
+          triggerId: item.draft.id,
+          title: item.title,
+          action: "upsert",
+          message: outcome.error,
+        });
+      }
     }
-  }
-
-  for (const removed of params.removedTriggers) {
-    const outcome = await params.deleteTrigger(removed.id);
-    if (outcome.ok) deletedTriggerIds.push(removed.id);
-    else {
-      failures.push({
-        triggerId: removed.id,
-        title: removed.title,
-        action: "delete",
-        message: outcome.error,
-      });
+    for (const removed of params.removedTriggers) {
+      const outcome = await params.deleteTrigger(removed.id);
+      if (outcome.ok) deletedTriggerIds.push(removed.id);
+      else {
+        failures.push({
+          triggerId: removed.id,
+          title: removed.title,
+          action: "delete",
+          message: outcome.error,
+        });
+      }
     }
-  }
+  };
+  const result = (botSaved: boolean, botError: string | null): BotSaveExecutionResult => ({
+    botSaved,
+    botPersisted: params.botPersisted || botSaved,
+    botError,
+    savedTriggerIds,
+    deletedTriggerIds,
+    failures,
+  });
 
-  return { botSaved, botPersisted, botError: null, savedTriggerIds, deletedTriggerIds, failures };
+  const savesBot = !params.botPersisted || params.botDirty;
+  const triggersFirst = params.raisesToFullAccess === true && params.botPersisted && savesBot;
+  if (triggersFirst) {
+    await saveTriggers();
+    const [failure] = failures;
+    if (failure) return result(false, failure.message);
+  }
+  if (savesBot) {
+    const outcome = await params.saveBot(!params.botPersisted);
+    if (!outcome.ok) return result(false, outcome.error);
+  }
+  if (!triggersFirst) await saveTriggers();
+  return result(savesBot, null);
 }
+
+/** Whether saving `next` over an existing Bot is what gives it full access. */
+export const raisesBotToFullAccess = (
+  saved: Pick<UltraBot, "runtimeMode"> | null | undefined,
+  next: Pick<UltraBot, "runtimeMode">,
+): boolean =>
+  saved != null && saved.runtimeMode !== "full-access" && next.runtimeMode === "full-access";

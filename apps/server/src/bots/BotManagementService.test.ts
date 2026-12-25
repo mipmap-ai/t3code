@@ -4447,6 +4447,11 @@ it.effect("keeps unsigned webhooks off full-access Bots", () => {
         triggerTitle: "Still on",
       }),
     );
+    const toggle = (enabled: boolean) => schedules.setEnabled({ id: taskId, enabled });
+    const toggleBot = (enabled: boolean) =>
+      schedules.botCommand({ type: "setEnabled", id: "bot-ask", enabled });
+    yield* toggleBot(false);
+    expect((yield* Effect.flip(toggleBot(true))).message).toContain("signed webhook");
     const paused = yield* manage({
       action: "upsert_trigger",
       botId: "bot-ask",
@@ -4454,10 +4459,19 @@ it.effect("keeps unsigned webhooks off full-access Bots", () => {
       enabled: false,
     });
     expect(paused.ok && paused.value.trigger?.enabled).toBe(false);
+    yield* toggleBot(true);
+    expect((yield* Effect.flip(toggle(true))).message).toContain("signed webhook");
+    expect((yield* schedules.list()).tasks.find((task) => task.id === taskId)?.enabled).toBe(false);
 
+    yield* sql`UPDATE ultra_bots SET definition=json_set(definition,'$.runtimeMode','approval-required') WHERE id='bot-ask'`;
+    expect((yield* toggle(true)).task.enabled).toBe(true);
+    yield* sql`UPDATE ultra_bots SET definition=json_set(definition,'$.runtimeMode','full-access') WHERE id='bot-ask'`;
+    expect((yield* toggle(false)).task.enabled).toBe(false);
     yield* sql`UPDATE ultra_bots SET definition=json_set(definition,'$.runtimeMode','approval-required') WHERE id='bot-ask'`;
     expect((yield* upsert("bot-ask", { type: "webhook", signature }, { taskId })).ok).toBe(true);
     expect((yield* manage(upgrade)).ok).toBe(true);
+    yield* toggle(false);
+    expect((yield* toggle(true)).task.enabled).toBe(true);
   }).pipe(Effect.provide(fullLayer));
 });
 

@@ -465,6 +465,14 @@ describe("Bot skills, cloudMode, and old-host capability handling", () => {
     expect(save("")).toMatchObject({ avatarDescription: "" });
   });
 
+  it("gives a new Bot a run limit that can still be cleared", () => {
+    const fields = botPreset({ kind: "new" });
+    const limitOf = (limit = fields.limit) =>
+      saveBot({ ...fields, limit }, baseUpsert, () => "new-bot")?.bot.limitMinutes;
+    expect(limitOf()).toBe(15);
+    expect(limitOf("")).toBeNull();
+  });
+
   it("defaults botFeatures to false on older hosts and reads advertised flags", () => {
     expect(readBotFeatures(null)).toEqual({ skills: false, cloud: false });
     expect(readBotFeatures({ tasks: [] })).toEqual({ skills: false, cloud: false });
