@@ -64,7 +64,7 @@ it("kills a GT process that hangs and ignores SIGTERM", async () => {
     });
   });
 
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 0 });
   onTestFinished(() => {
     vi.useRealTimers();
   });
@@ -72,7 +72,8 @@ it("kills a GT process that hangs and ignores SIGTERM", async () => {
   const { socket, pid } = await childSocket;
 
   const ignoredSigterm = NodeEvents.EventEmitter.once(socket, "data");
-  vi.advanceTimersByTime(500);
+  vi.advanceTimersToNextTimer();
+  expect(vi.getMockedSystemTime()?.getTime()).toBe(500);
   await ignoredSigterm;
   expect(() => process.kill(pid, 0)).not.toThrow();
 

@@ -301,54 +301,45 @@ function branchFixture(options: { readonly ultra: boolean }) {
   return {
     clone,
     branch(from: string) {
-      run(clone, "checkout", "--quiet", "--no-track", "-b", "work", from);
+      const start =
+        from === "unrelated history" ? ["--orphan", "work"] : ["--no-track", "-b", "work", from];
+      run(clone, "checkout", "--quiet", ...start);
       commit(clone, "work 1");
     },
     sha: (rev: string) => run(clone, "rev-parse", rev),
-    git: (...args: Array<string>) => run(clone, ...args),
     [Symbol.dispose]() {
       NodeFS.rmSync(parent, { recursive: true, force: true });
     },
   };
 }
 
-describe("comparisonBase", () => {
-  const compare = (root: string, ref: Option.Option<string> = Option.none()) =>
-    comparisonBase(root, ref).pipe(Effect.provide(NodeServices.layer));
-
-  it.live.each([
-    { from: "origin/ultra", ultra: true, ref: "origin/ultra" },
-    { from: "origin/main", ultra: true, ref: "origin/main" },
-    { from: "origin/main", ultra: false, ref: "origin/main" },
-  ])("compares a branch off $from against it (remote has ultra: $ultra)", ({ from, ultra, ref }) =>
+it.live.each([
+  { from: "origin/ultra", ultra: true, explicit: undefined, expected: "origin/ultra, 1 ahead" },
+  { from: "origin/main", ultra: true, explicit: undefined, expected: "origin/main, 1 ahead" },
+  { from: "origin/main", ultra: false, explicit: undefined, expected: "origin/main, 1 ahead" },
+  { from: "origin/ultra", ultra: true, explicit: "origin/main", expected: "origin/main, 4 ahead" },
+  {
+    from: "unrelated history",
+    ultra: false,
+    explicit: undefined,
+    expected: "check:changed: no merge base with origin/main. Run git fetch or pass a ref.",
+  },
+])(
+  "compares $from (remote has ultra: $ultra, asked for: $explicit) -> $expected",
+  ({ from, ultra, explicit, expected }) =>
     Effect.gen(function* () {
       using repo = branchFixture({ ultra });
       repo.branch(from);
-      assert.deepStrictEqual(yield* compare(repo.clone), { ref, base: repo.sha(ref), ahead: 1 });
-    }),
-  );
-
-  it.live("keeps an explicit ref, and names only branches that exist when none matches", () =>
-    Effect.gen(function* () {
-      using fork = branchFixture({ ultra: true });
-      fork.branch("origin/ultra");
-      const explicit = yield* compare(fork.clone, Option.some("origin/main"));
-      assert.deepStrictEqual(explicit, {
-        ref: "origin/main",
-        base: fork.sha("origin/main"),
-        ahead: 4,
-      });
-
-      using upstream = branchFixture({ ultra: false });
-      upstream.git("checkout", "--quiet", "--orphan", "unrelated");
-      upstream.git("commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "unrelated");
-      assert.strictEqual(
-        yield* Effect.flip(compare(upstream.clone)),
-        "check:changed: no merge base with origin/main. Run git fetch or pass a ref.",
+      const actual = yield* comparisonBase(repo.clone, Option.fromUndefinedOr(explicit)).pipe(
+        Effect.map(({ ref, base, ahead }) => {
+          assert.strictEqual(base, repo.sha(ref));
+          return `${ref}, ${ahead} ahead`;
+        }),
+        Effect.catch((message) => Effect.succeed(message)),
       );
-    }),
-  );
-});
+      assert.strictEqual(actual, expected);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it("invalidates cached checks for same-size tracked binary edits", () => {
   using project = launcherFixture();
@@ -442,7 +433,7 @@ it("checks a changed package with every package that depends on it, and nothing 
   expect(expected).toEqual(
     expect.arrayContaining(["packages/contracts", "packages/shared", "apps/server", "apps/web"]),
   );
-  expect(contracts).toEqual(expect.arrayContaining(expected));
+  expect(contracts.toSorted()).toEqual(expected.toSorted());
   expect(contracts).not.toContain("packages/audio-cpp");
 
   // It depends on contracts and shared, and nothing depends on it.
