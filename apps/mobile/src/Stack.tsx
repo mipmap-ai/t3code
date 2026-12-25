@@ -141,12 +141,12 @@ import { BotNewScreen } from "./features/settings/bots/BotNewScreen";
 import { BotNewTriggerScreen } from "./features/settings/bots/BotNewTriggerScreen";
 import { BotOverviewScreen } from "./features/settings/bots/BotOverviewScreen";
 import { BotsManageScreen } from "./features/settings/bots/BotsManageScreen";
+import { SettingsBotsRouteScreen } from "./features/settings/bots/BotsByHostScreen";
 import {
-  SettingsBotsRouteScreen,
-  SettingsScheduledTasksRouteScreen,
   SettingsScheduledTaskNewRouteScreen,
   SettingsScheduledTaskEditRouteScreen,
-} from "./features/settings/SettingsScheduledTasksRouteScreen";
+} from "./features/settings/bots/ScheduledTaskEditorRouteScreens";
+import { SettingsScheduledTasksRouteScreen } from "./features/settings/SettingsScheduledTasksRouteScreen";
 import {
   ScheduledTaskModelPickerRouteScreen,
   ScheduledTaskBranchPickerRouteScreen,
