@@ -84,13 +84,18 @@ const sameRoute = (left: ModelRoutingRouteId, right: ModelRoutingRouteId) =>
 const graphEligible = (candidate: SolverCandidate) =>
   candidate.family !== MODEL_ROUTING_UNKNOWN && candidate.attestation === "attested";
 
+const tooLarge = (
+  slots: ReadonlyArray<ModelRoutingSlot>,
+  constraints: ReadonlyArray<ModelRoutingConstraint>,
+) => slots.length > MAX_SLOTS || constraints.length > MAX_CONSTRAINTS;
+
 /** Rejects slots no eval can qualify, before any search. */
 function validateSlots(
   slots: ReadonlyArray<ModelRoutingSlot>,
   constraints: ReadonlyArray<ModelRoutingConstraint>,
   evals: ReadonlyArray<ModelRoutingEvalDefinition>,
 ): ReadonlyArray<string> {
-  if (slots.length > MAX_SLOTS || constraints.length > MAX_CONSTRAINTS) {
+  if (tooLarge(slots, constraints)) {
     return [
       `At most ${MAX_SLOTS} slots and ${MAX_CONSTRAINTS} constraints can be resolved at a time.`,
     ];
@@ -1042,9 +1047,8 @@ export function validateAssignment(
   input: ModelRoutingValidateInput,
   context: SolverContext,
 ): ModelRoutingValidateResult {
-  const violations: Array<string> = [
-    ...validateSlots(input.slots, input.constraints ?? [], context.evals),
-  ];
+  const violations = [...validateSlots(input.slots, input.constraints ?? [], context.evals)];
+  if (tooLarge(input.slots, input.constraints ?? [])) return { valid: false, violations };
   const constraints = liveConstraints(input);
   const active = buildActive(input.slots, constraints, context.candidates);
   const chosen = new Map<string, SolverCandidate>();

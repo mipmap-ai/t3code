@@ -515,7 +515,8 @@ const make = Effect.gen(function* () {
     const usedUpAt =
       last?.state === "measured" && reported.tier === "exhausted"
         ? last.measuredAt
-        : last?.state === "tripped" && last.errorClass === "quota_exhausted"
+        : // With an end, the report may be about a limit the server's reading doesn't cover.
+          last?.state === "tripped" && last.errorClass === "quota_exhausted" && last.until === null
           ? last.reportedAt
           : undefined;
     if (usedUpAt === undefined || readAt <= usedUpAt) return reported;

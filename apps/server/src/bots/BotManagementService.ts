@@ -821,13 +821,18 @@ const make = Effect.gen(function* () {
   });
 
   const validateModelSelection = Effect.fn("BotManagementService.validateModelSelection")(
-    function* (caller: Caller, requested: ModelSelection, held?: ModelSelection) {
+    function* (
+      caller: Caller,
+      requested: ModelSelection,
+      held?: ModelSelection,
+      inherited = false,
+    ) {
       yield* refuseBanned(requested);
       const providerList = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
       const provider = providerList.find(
         (candidate) => candidate.instanceId === requested.instanceId,
       );
-      yield* requireSelectableModel(provider, requested, held);
+      yield* requireSelectableModel(provider, requested, inherited ? requested : held);
       yield* refuseAgentModePick({
         callerRuntimeMode: caller.limits.runtimeMode,
         picked: requested.options,
@@ -1784,7 +1789,12 @@ const make = Effect.gen(function* () {
               input.modelSelection ??
               provenance.caller.caller?.modelSelection ??
               (yield* projectDefaultModelSelection(project));
-            yield* validateModelSelection(provenance.caller, modelSelection);
+            yield* validateModelSelection(
+              provenance.caller,
+              modelSelection,
+              undefined,
+              input.modelSelection === undefined,
+            );
 
             const requestedRuntime = input.runtimeMode ?? "approval-required";
             const runtimeMode = yield* resolveRuntimeMode(

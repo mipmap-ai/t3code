@@ -111,22 +111,21 @@ export function effectiveHealth(
 ): ModelRoutingEffectiveHealth {
   if (stored === undefined || stored.state === "unknown") return UNKNOWN_HEALTH;
   if (stored.state === "tripped") {
-    if (
-      stored.errorClass === "served_model_uncataloged" &&
-      stored.uncatalogedRawModelId !== undefined &&
-      catalog.resolveServedModel(stored.uncatalogedRawModelId).mapped
-    ) {
+    // Ends once the catalog maps the served model, so it needs that model's name.
+    const unmapped =
+      stored.errorClass === "served_model_uncataloged" ? stored.uncatalogedRawModelId : undefined;
+    if (unmapped !== undefined && catalog.resolveServedModel(unmapped).mapped) {
       return UNKNOWN_HEALTH;
     }
     const until = parseTime(stored.until) ?? stored.reportedAt + OPEN_ENDED_TRIP_TTL_MS;
-    if (stored.errorClass !== "served_model_uncataloged" && until <= now) {
+    if (unmapped === undefined && until <= now) {
       return UNKNOWN_HEALTH;
     }
     return {
       tier: "tripped",
       usable: false,
       headroomPercent: null,
-      recoversAt: stored.errorClass === "served_model_uncataloged" ? null : stored.until,
+      recoversAt: unmapped === undefined ? stored.until : null,
       quotaRecovery: stored.errorClass === "quota_exhausted" && stored.until !== null,
       reason: stored.reason,
     };

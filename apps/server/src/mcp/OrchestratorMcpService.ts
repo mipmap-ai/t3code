@@ -636,7 +636,8 @@ export const requireSelectableModel = (
 ) => {
   if (
     provider === undefined ||
-    provider.models.length === 0 ||
+    // Some providers list only `default` until their models have loaded.
+    provider.models.every(({ slug }) => slug === "default") ||
     (held?.instanceId === provider.instanceId && held.model === model)
   ) {
     return Effect.void;
