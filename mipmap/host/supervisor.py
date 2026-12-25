@@ -8,6 +8,7 @@ keep working unchanged.
 """
 
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from collections import deque
 from pathlib import Path
 
@@ -66,6 +68,9 @@ class Config:
     hang_probes = 20
     hang_restarts = 2
     hang_window = 3600.0
+    # host.py's health check gives up after 2 s, which a very slow backend fails as well. A backend
+    # about to be restarted as hung gets this long to answer once.
+    patience = 15.0
     stop_grace = 100.0
     kill_grace = 10.0
     crash_window = 600.0
@@ -88,6 +93,15 @@ class HostRuntime:
 
     def probe(self, child, release):
         return self.h.ready(child, release)
+
+    def descriptor(self, timeout):
+        """What the backend says it is, or None if no proper answer comes in time."""
+        url = f"http://127.0.0.1:{self.h.port}/.well-known/t3/environment"
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout) as r:
+                return json.load(r)
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
 
     def idle(self):
         return self.h.idle()
@@ -136,6 +150,7 @@ class Supervisor:
         self.probe_latency = None
         self.failures = 0
         self.failing_since = None
+        self.hang_from = (0, 0.0)  # Failed checks and awake time when the hang limits last started counting.
         self.hangs = deque()
         self.crashes = deque()
         self.crash_loop = False
@@ -266,6 +281,7 @@ class Supervisor:
             self.last_probe = now
             self.failures = 0
             self.failed_starts = 0
+            self.crash_loop = False
         self.record("ready", f"backend {release.get('serverVersion')} ready at {release['revision']}")
         if outage is not None:
             self.record("recovered", f"backend restarted after {outage}s unresponsive")
@@ -330,7 +346,6 @@ class Supervisor:
             self.write("failed", quarantine)
         with self.lock:
             # The failures so far were the replaced release's.
-            self.crash_loop = False
             self.crashes.clear()
             self.hangs.clear()
         try:
@@ -338,7 +353,7 @@ class Supervisor:
         except OSError as error:
             self.record("error", f"release cleanup failed ({type(error).__name__})")
 
-    # Startup handoff, unchanged from host.py's run().
+    # Startup handoff. A first activation behaves as in host.py's run().
     def handoff(self):
         self.record("start", "waiting for exclusive handoff")
         while not self.stopping.is_set() and not (self.exists("armed") and self.runtime.vacant()):
@@ -353,15 +368,20 @@ class Supervisor:
             if first:
                 self.runtime.snapshot()
             self.start_child(current)
-        except Exception:
+        except Exception as error:
             if first:
                 (self.root / "armed").unlink(missing_ok=True)
                 self.record("error", "initial start failed, restoring desktop")
                 self.runtime.restore_desktop()
-            raise
-        # Rewriting the record would lose when an update activated this release.
-        if revision(self.optional("activated")) != current["revision"]:
-            self.write("activated", current)
+            # After a timeout the process that wouldn't start or stop is still there. launchd clears it once this one exits.
+            if first or isinstance(error, subprocess.TimeoutExpired):
+                raise
+            # step() retries, and rolls back a recent update. Exiting would lose its count every time.
+            self.record("error", f"backend didn't start with the supervisor ({type(error).__name__}), retrying")
+        else:
+            # Rewriting the record would lose when an update activated this release.
+            if revision(self.optional("activated")) != current["revision"]:
+                self.write("activated", current)
         self.handed_off = True
         return True
 
@@ -454,6 +474,7 @@ class Supervisor:
                 self.probe_latency = None
                 if self.failures == 0:
                     self.failing_since = started
+                    self.hang_from = (0, started)
                 self.failures += 1
         if healthy and outage is not None:
             self.record("recovered", f"backend answered again after {outage}s unresponsive")
@@ -461,7 +482,8 @@ class Supervisor:
             self.record("unresponsive", f"backend failed {self.failures} health checks in a row")
         # Idle can't be trusted while the backend is unresponsive, so deferred work waits.
         if not healthy:
-            if self.failures >= self.cfg.hang_probes and self.outage() >= self.cfg.hang_after:
+            failures, since = self.hang_from
+            if self.failures - failures >= self.cfg.hang_probes and self.monotonic() - since >= self.cfg.hang_after:
                 self.restart_hung(current)
             return
         updating = self.exists("pending") and not self.exists("hold")
@@ -479,7 +501,28 @@ class Supervisor:
             return
         self.activate_pending(current)
 
+    def answers_late(self, current):
+        """One patient check before a restart ends live turns. An answer starts the hang limits over."""
+        asked = self.monotonic()
+        answer = self.runtime.descriptor(self.cfg.patience)
+        if answer is None:
+            return False
+        now = self.monotonic()
+        self.hang_from = (self.failures, now)
+        if (
+            compatible(answer, current)
+            and answer.get("serverVersion") == current.get("serverVersion")
+            and answer.get("environmentId") == self.identity()
+        ):
+            self.report_once(("slow", self.failing_since), "slow", f"backend fails its health checks but answered in {now - asked:.1f}s, leaving it running")
+        else:
+            # It still serves its clients, and host.py refuses to start with the wrong identity.
+            self.report_once(("mismatch", self.failing_since), "error", "backend answers as another release or environment, leaving it running")
+        return True
+
     def restart_hung(self, current):
+        if self.answers_late(current):
+            return
         now = self.monotonic()
         while self.hangs and self.hangs[0] <= now - self.cfg.hang_window:
             self.hangs.popleft()
@@ -491,9 +534,9 @@ class Supervisor:
         self.hangs.append(now)
         self.record("restart", f"backend unresponsive for {self.outage()}s, restarting it")
         if self.replace(current, current, "restart after hang", force=True):
-            # The new process is also what a restart waiting for idle asked for.
+            # The new process is also what any restart request so far asked for.
             with self.lock:
-                self.restart_request = None
+                self.immediate = self.restart_request = None
 
     def activate_pending(self, current):
         nxt = self.optional("pending")
