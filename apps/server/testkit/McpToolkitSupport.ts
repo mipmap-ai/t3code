@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  CALM_HOST_PRESSURE,
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -60,6 +61,7 @@ import * as WorktreeSetupTracker from "../src/project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../src/provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../src/provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../src/provider/ProviderRegistry.ts";
+import * as HostResources from "../src/resourceTelemetry/HostResources.ts";
 import * as ScheduledTaskService from "../src/scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../src/scheduling/Scheduler.ts";
 import * as SecretRequests from "../src/secrets/SecretRequests.ts";
@@ -89,6 +91,28 @@ const layerTerminalManager = Layer.effect(
     }),
   ),
 );
+
+/** This machine's load as a test sets it, instead of the load of whatever runs the test. */
+export const layerHostResources = (
+  load: Partial<Effect.Success<HostResources.HostResources["Service"]["read"]>> = {},
+) =>
+  Layer.succeed(
+    HostResources.HostResources,
+    HostResources.HostResources.of({
+      read: Effect.succeed({
+        sampledAt: 0,
+        cpuUtilization: null,
+        cpuCount: 1,
+        availableMemoryBytes: 0,
+        totalMemoryBytes: 0,
+        diskFreeBytes: null,
+        diskTotalBytes: null,
+        ...load,
+      }),
+      pressure: Stream.never,
+      readPressure: Effect.succeed(CALM_HOST_PRESSURE),
+    }),
+  );
 
 const layerFoundation = Layer.mergeAll(
   ManagedPolicy.layerTest(),
@@ -151,7 +175,7 @@ const layerWorkspaceServices = Layer.mergeAll(
 const layerProjectOrchestration = Layer.mergeAll(
   ProjectCloneTracker.layer,
   ProjectSetupScriptRunner.layer,
-  Layer.fresh(RemoteDelegation.layer),
+  Layer.fresh(RemoteDelegation.layer.pipe(Layer.provide(layerHostResources()))),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),

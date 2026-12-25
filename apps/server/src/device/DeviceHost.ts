@@ -83,9 +83,12 @@ export interface AgentDeviceEndpoint {
 
 export type HostDevice = Omit<DeviceSummary, "hostId">;
 
-/** Where a device is being opened from, for hosts whose devices depend on the project. */
+/** Where a device is being opened from. */
 export interface DeviceOpenContext {
+  /** For hosts whose devices depend on the project. */
   readonly workspaceRoot?: string | undefined;
+  /** An agent opened the device, not a person in the Device panel. */
+  readonly openedByAgent?: boolean;
 }
 
 export type AgentDaemonEndpoint = Pick<AgentDeviceEndpoint, "baseUrl" | "token">;

@@ -71,6 +71,8 @@ def check(work: Path) -> None:
             _run_shell_command(
                 repo_root=repo, command=command, env={**isolated.env, "CHECK_CHANGED_TIMEOUT": "2700"},
                 log_path=log, evidence_dir=evidence, timeout_seconds=3600,
+                # Xcode Cloud stops a build after 15 minutes without output.
+                heartbeat_seconds=60,
             )
         except CommandExecutionError:
             report_failed_command(shadow)

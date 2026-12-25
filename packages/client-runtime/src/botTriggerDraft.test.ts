@@ -22,6 +22,7 @@ import {
   hasAdvancedWebhookOptions,
   hasPreservedInterval,
   intervalFromEveryMs,
+  raisesBotToFullAccess,
   reconcileSavedBotTriggerDraft,
   resolveBotTriggerTitle,
   resolveBotTriggerWebhookSignatureConflict,
@@ -399,6 +400,23 @@ describe("botTriggerDraft", () => {
     expect(firstTitle).not.toContain("secret-42");
   });
 
+  it("asks for a signature on a full-access Bot's webhook, but lets an old unsigned one be turned off", () => {
+    const options = { requiresSignature: true };
+    const unsigned = createEmptyBotTriggerDraft(() => "hook", { mode: "webhook", nowMs: 0 });
+    expect(validateBotTriggerDraft(unsigned)).toBeNull();
+    expect(validateBotTriggerDraft(unsigned, options)).toContain("need a signed webhook");
+    expect(validateBotTriggerDraft({ ...unsigned, enabled: false }, options)).not.toBeNull();
+    const saved = taskToBotTriggerDraft({
+      ...baseTask,
+      schedule: { type: "webhook", signature: null },
+      webhook: { path: "/api/hooks/task-1/tok", url: null, hasSecret: false },
+    });
+    expect(validateBotTriggerDraft(saved, options)).not.toBeNull();
+    expect(validateBotTriggerDraft({ ...saved, enabled: false }, options)).toBeNull();
+    const pausedTimer = taskToBotTriggerDraft({ ...baseTask, enabled: false });
+    expect(validateBotTriggerDraft({ ...pausedTimer, mode: "webhook" }, options)).not.toBeNull();
+  });
+
   it("prevents a stale webhook trigger draft from silently removing HMAC enabled on another device", () => {
     const initialWebhookTask: ScheduledTask = {
       ...baseTask,
@@ -649,6 +667,51 @@ describe("botTriggerDraft", () => {
     );
     expect(deleteMock).toHaveBeenCalledExactlyOnceWith(ScheduledTaskId.make("task-removed"));
     expect(result.deletedTriggerIds).toEqual([ScheduledTaskId.make("task-removed")]);
+  });
+
+  it("never leaves a full-access Bot with an unsigned webhook while saving both changes at once", async () => {
+    const draft = createEmptyBotTriggerDraft(() => "hook", { mode: "webhook", nowMs: 0 });
+    const input = buildBotTriggerUpsertInput({ bot, draft, title: "Hook", creationSource: "web" })!;
+    const full: UltraBot = { ...bot, runtimeMode: "full-access" };
+    const save = async (from: UltraBot, to: UltraBot, triggerError?: string) => {
+      const calls: string[] = [];
+      const result = await executeBotSave({
+        botPersisted: true,
+        botDirty: true,
+        raisesToFullAccess: raisesBotToFullAccess(from, to),
+        saveBot: async () => {
+          calls.push("bot");
+          return { ok: true };
+        },
+        triggers: [{ draft, title: "Hook", input }],
+        removedTriggers: [{ id: ScheduledTaskId.make("old"), title: "Old" }],
+        upsertTrigger: async () => {
+          calls.push("trigger");
+          return triggerError === undefined ? { ok: true } : { ok: false, error: triggerError };
+        },
+        deleteTrigger: async () => {
+          calls.push("delete");
+          return { ok: true };
+        },
+      });
+      return { calls, result };
+    };
+
+    const raised = await save(bot, full);
+    expect(raised.calls).toEqual(["trigger", "delete", "bot"]);
+    expect(raised.result).toMatchObject({ botSaved: true, botError: null, failures: [] });
+    expect((await save(full, bot)).calls).toEqual(["bot", "trigger", "delete"]);
+    expect((await save(full, full)).calls).toEqual(["bot", "trigger", "delete"]);
+
+    const refused = await save(bot, full, "Bad secret");
+    expect(refused.calls).toEqual(["trigger", "delete"]);
+    expect(refused.result).toMatchObject({
+      botSaved: false,
+      botError: "Bad secret",
+      savedTriggerIds: [],
+      deletedTriggerIds: ["old"],
+      failures: [{ triggerId: "hook", action: "upsert" }],
+    });
   });
 
   it("persists generated title in post-save draft state so removing a failed sibling never reuses (2)", () => {

@@ -27,6 +27,8 @@ Enable **Settings → Devices → Agents can use devices** so agents can drive d
 
 When an agent opens a device, it floats over chat by default (disable **Settings → Browser → Auto-show floating preview** to open in the right panel instead). On mobile, tap the device button above the composer to watch and interact.
 
+A local simulator or emulator that an agent opened and nothing has used for 30 minutes shows **Left running** in the device list. Stop it there to free its memory. Devices you opened yourself, physical devices, and devices on other hosts are never marked, and restarting the environment server clears the record of what agents started.
+
 ## Remote connections
 
 Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators).

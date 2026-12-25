@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from mipmap.delivery.errors import ManifestError
+from mipmap.delivery.errors import CommandExecutionError, ManifestError
 from mipmap.testflight.desktop import host
+from mipmap.testflight.verification import check as verification
 from mipmap.testflight.verification.check import expected_parents
 
 
@@ -64,6 +65,30 @@ class TestCloudHost(unittest.TestCase):
             self.assertEqual(git.call_args_list[3].args[0][-2:], [source, target])
             self.assertEqual(git.call_args_list[4].args[0], ["git", "merge-base", "--is-ancestor", source, merge])
             self.assertEqual(git.call_args_list[5].args[0], ["git", "merge-base", "--is-ancestor", target, merge])
+
+    def test_verification_keeps_xcode_cloud_awake_during_long_checks(self) -> None:
+        head = "1" * 40
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"CI_COMMIT": head}, clear=True),
+            patch.object(verification, "validate_source_tree") as tree,
+            patch.object(verification, "verify_base", return_value="1.2.3"),
+            patch.object(verification, "check_clerk_pin"),
+            patch.object(verification, "load_feature_catalog"),
+            patch.object(verification, "build_isolated_environment") as isolated,
+            patch.object(verification, "install_chromium"),
+            patch.object(verification, "report_failed_command"),
+            # Failing the first check stops before the real receipt is written.
+            patch.object(verification, "_run_shell_command", side_effect=CommandExecutionError("stop")) as run,
+            redirect_stdout(io.StringIO()),
+        ):
+            tree.return_value.head_commit = head
+            isolated.return_value.env = {}
+            isolated.return_value.run_root = Path(directory)
+            with self.assertRaises(SystemExit):
+                verification.check(Path(directory))
+        self.assertEqual(run.call_args.kwargs["heartbeat_seconds"], 60)
+        self.assertEqual(run.call_args.kwargs["timeout_seconds"], 3600)
 
     def test_failed_assertion_survives_the_summary_without_private_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

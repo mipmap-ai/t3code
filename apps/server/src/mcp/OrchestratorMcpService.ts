@@ -183,6 +183,7 @@ import {
 } from "./threadAccess.ts";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import { AUTO_ENVIRONMENT } from "../peer/AutoPlacement.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
@@ -3535,7 +3536,33 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+    delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, asked) {
+      let input = asked;
+      if (asked.target?.environmentId === AUTO_ENVIRONMENT) {
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const { environmentId: _auto, ...target } = asked.target;
+        const here = Effect.gen(function* () {
+          const resolved = yield* resolveTargetRechecking({
+            parent,
+            target,
+            providers: yield* loadProviders,
+            cwd: yield* parentWorkspaceCwd(parent),
+          });
+          return {
+            providerInstanceId: resolved.modelSelection.instanceId,
+            model: resolved.modelSelection.model,
+            ...(target.model === undefined || target.model === resolved.modelSelection.model
+              ? {}
+              : { options: resolved.modelSelection.options }),
+            runtimeMode: yield* resolveRuntimeMode(
+              parent.thread.runtimeMode,
+              asked.runtimeMode,
+              resolved,
+            ),
+          };
+        });
+        input = yield* remoteDelegation.place(scope, asked, here);
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined

@@ -661,6 +661,63 @@ class PipelineAndRollbackTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child_pid, 0)
 
+    def _run_with_heartbeat(
+        self, root: Path, run: str, *, timeout: float, heartbeat: float | None
+    ) -> dict[str, object]:
+        return pipeline._run_shell_command(
+            repo_root=root,
+            command=CommandSpec(name="slow-check", run=run),
+            env=dict(os.environ),
+            log_path=root / "slow.log",
+            evidence_dir=root,
+            timeout_seconds=timeout,
+            heartbeat_seconds=heartbeat,
+        )
+
+    def test_heartbeat_reports_progress_without_log_content(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mipmap-heartbeat-") as tmp:
+            root = Path(tmp)
+
+            class ReleasingOutput(io.StringIO):
+                """Lets the command finish once a flushed heartbeat has seen its output."""
+
+                def flush(self) -> None:
+                    if " 13 log bytes" in self.getvalue():
+                        (root / "release").touch()
+
+            wait_for_release = "printf private-value; until [ -e release ]; do sleep 0.02; done"
+            with redirect_stdout(ReleasingOutput()) as output:
+                record = self._run_with_heartbeat(
+                    root, wait_for_release, timeout=30, heartbeat=0.05
+                )
+            self.assertEqual(record["exitCode"], 0)
+            self.assertEqual((root / "slow.log").read_text(), "private-value")
+            for line in output.getvalue().splitlines():
+                self.assertRegex(
+                    line, r"^Still running slow-check: \d+s elapsed, (0|13) log bytes$"
+                )
+
+            for heartbeat in (None, 0):
+                with self.subTest(heartbeat=heartbeat), redirect_stdout(io.StringIO()) as output:
+                    self._run_with_heartbeat(root, "sleep 0.2", timeout=30, heartbeat=heartbeat)
+                    self.assertEqual(output.getvalue(), "")
+
+    def test_heartbeat_keeps_the_absolute_timeout_and_group_cleanup(self) -> None:
+        for heartbeat, beats in ((0.1, True), (60, False)):
+            with (
+                self.subTest(heartbeat=heartbeat),
+                tempfile.TemporaryDirectory(prefix="mipmap-heartbeat-") as tmp,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                root = Path(tmp)
+                with self.assertRaisesRegex(CommandExecutionError, "timed out after 1s"):
+                    self._run_with_heartbeat(
+                        root, "echo $$; sleep 30 & wait", timeout=1, heartbeat=heartbeat
+                    )
+                self.assertEqual("Still running" in output.getvalue(), beats)
+                pgid = int((root / "slow.log").read_text())
+                self.assertFalse(pipeline._process_group_alive(pgid))
+
     def test_default_checks_compare_with_the_verified_upstream_commit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="mipmap-upstream-") as tmp:
             root = Path(tmp)

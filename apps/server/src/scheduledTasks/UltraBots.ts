@@ -1169,6 +1169,17 @@ export const makeBots = Effect.gen(function* () {
     }
     const denial = managedRuntimeModeDenial(policy.summary, effectiveBot.runtimeMode);
     if (denial) return yield* error(denial);
+    // Only the upgrade is refused, so a Bot that already has both can still save other changes.
+    if (old.bot.runtimeMode !== "full-access" && effectiveBot.runtimeMode === "full-access") {
+      const [unsigned] = yield* sql<{
+        readonly title: string;
+      }>`SELECT title FROM scheduled_tasks WHERE bot_id=${effectiveBot.id} AND json_extract(schedule_json,'$.type')='webhook' AND webhook_secret IS NULL ORDER BY created_at, task_id LIMIT 1`;
+      if (unsigned) {
+        return yield* error(
+          `The webhook trigger "${unsigned.title}" is unsigned, so this Bot cannot get full access. First set its schedule.signature with a secretRef from request_secret, or delete the trigger.`,
+        );
+      }
+    }
     if (
       effectiveBot.cloudMode !== undefined &&
       (effectiveBot.enabled || old.bot.cloudMode === undefined)

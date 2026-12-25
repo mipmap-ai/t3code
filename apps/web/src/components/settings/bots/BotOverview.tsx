@@ -68,6 +68,7 @@ import {
   type BotRowInstallation,
   type BotRunTarget,
 } from "./botsFleet.logic";
+import { BotReadinessList } from "./BotReadinessList";
 import { BotRemoveDialog } from "./BotRemoveDialog";
 import { BotsPane, BotsPaneHeader, BotStatusText } from "./BotsParts";
 import { useLocale } from "gt-react";
@@ -468,6 +469,11 @@ export function BotOverview({
             </ul>
           </details>
         ) : null}
+        <BotReadinessList
+          installations={installations}
+          onEditInstallation={onEditInstallation}
+          onEditTrigger={onEditTrigger}
+        />
         {runOpen ? (
           <div className="mt-3 space-y-2 rounded-lg border border-border/70 bg-muted/20 p-3">
             {chosenRunTarget === undefined ? (

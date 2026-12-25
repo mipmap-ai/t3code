@@ -344,6 +344,24 @@ describe("bot editor trigger & skill helpers", () => {
     expect(afterPartial.botTriggers?.[1]).toMatchObject({ persisted: false, dirty: true });
     expect(afterPartial.botTriggerErrors?.[fresh.id]).toBe("Network timeout");
     expect(afterPartial.botSaveFailure).toContain("without duplicating the Bot");
+
+    // Triggers went first and the Bot was refused: the retry still has the Bot change to send.
+    const raised = { ...savedBot, runtimeMode: "full-access" as const };
+    const refused = applyBotSaveResult(
+      { ...afterPartial, botTriggers: [{ ...persisted, dirty: true }] },
+      raised,
+      {
+        botSaved: false,
+        botPersisted: true,
+        botError: "Refused",
+        savedTriggerIds: [persisted.id],
+        deletedTriggerIds: [],
+        failures: [],
+      },
+    );
+    expect(isBotFieldsDirty(refused.botBaseline, raised)).toBe(true);
+    expect(refused.botTriggers?.[0]).toMatchObject({ dirty: false });
+    expect(refused.botSaveFailure).toBe("Refused");
   });
 
   it("applies and removes nested trigger edits by stable ID, refusing reordered-away, deleted, or changed targets", () => {

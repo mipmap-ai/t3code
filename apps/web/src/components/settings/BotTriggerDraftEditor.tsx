@@ -44,7 +44,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useClientSettings } from "../../hooks/useSettings";
 import { markdownProseDirection } from "~/textDirection";
 import { ManagedNotice } from "../ManagedPolicy";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   DialogDescription,
@@ -116,6 +116,7 @@ export function BotTriggerDraftEditor({
   timeZone,
   offersOnce,
   webhookDenial,
+  fullAccess,
   disabled = false,
   submitLabel,
   onUnsavedChangesChange,
@@ -134,6 +135,8 @@ export function BotTriggerDraftEditor({
   readonly timeZone: string | undefined;
   readonly offersOnce: boolean;
   readonly webhookDenial: string | undefined;
+  /** The Bot runs with full access, so its webhooks must be signed. */
+  readonly fullAccess: boolean;
   readonly disabled?: boolean;
   readonly submitLabel: string;
   readonly onUnsavedChangesChange?: ((dirty: boolean) => void) | undefined;
@@ -166,6 +169,13 @@ export function BotTriggerDraftEditor({
     onUnsavedChangesChange?.(true);
   };
 
+  const liveSignatureAddedRemotely =
+    draft.persisted &&
+    !draft.signatureTouched &&
+    draft.mode === "webhook" &&
+    !draft.signatureEnabled &&
+    liveTask?.schedule.type === "webhook" &&
+    liveTask.schedule.signature !== null;
   const zoneLabel = scheduleTimeZoneLabel(timeZone);
   const preview = computeBotTriggerActivePreview(draft, {
     nowMs,
@@ -176,19 +186,13 @@ export function BotTriggerDraftEditor({
     timestampFormat,
     offersOnce,
     webhookDenial,
+    requiresSignature: fullAccess && !liveSignatureAddedRemotely,
     persistedNextRunAt: liveTask?.nextRunAt,
     resolve: messages,
   });
   const { forecast } = preview;
 
   const preservedCustomInterval = hasPreservedInterval(draft) ? draft.preservedEveryMs! : null;
-  const liveSignatureAddedRemotely =
-    draft.persisted &&
-    !draft.signatureTouched &&
-    draft.mode === "webhook" &&
-    !draft.signatureEnabled &&
-    liveTask?.schedule.type === "webhook" &&
-    liveTask.schedule.signature !== null;
   const intervalMinutes = intervalMinutesFromDraft(draft);
   const amountNum = Number(draft.intervalAmount.trim());
   const isSingular = amountNum === 1;
@@ -609,6 +613,26 @@ export function BotTriggerDraftEditor({
                   task={liveTask}
                   unsavedHint={gt`After saving, point an external service at this webhook URL.`}
                 />
+                {!draft.signatureEnabled && !liveSignatureAddedRemotely ? (
+                  <p className="flex flex-wrap items-center gap-x-2 text-xs text-warning-foreground">
+                    <span>
+                      {fullAccess ? (
+                        <T>Bots with full access need a signed webhook.</T>
+                      ) : (
+                        <T>Anyone with the webhook URL can start this Bot.</T>
+                      )}
+                    </span>
+                    <InlineButton
+                      disabled={disabled}
+                      onClick={() => {
+                        patch({ signatureEnabled: true, signatureTouched: true });
+                        setWebhookAdvancedOpen(true);
+                      }}
+                    >
+                      <T>Require signature</T>
+                    </InlineButton>
+                  </p>
+                ) : null}
                 {isCloudBot ? (
                   <p className="text-xs text-muted-foreground">
                     <T>Cloud webhooks require the sender to be connected to Tailscale.</T>

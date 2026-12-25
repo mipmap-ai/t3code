@@ -2119,7 +2119,12 @@ it.effect(
         expect(preservedFull.task.webhook?.hasSecret).toBe(true);
         expect(preservedFull.task.webhook?.path).toBe(preserved.task.webhook?.path);
 
-        // 4. Explicit null / [] / {} clear each advanced webhook field cleanly.
+        // 4. Explicit null / [] / {} clear each advanced webhook field cleanly. Full access keeps its signature.
+        yield* service.botCommand({
+          type: "save",
+          bot: { ...bot, runtimeMode: "approval-required" },
+          create: false,
+        });
         const cleared = yield* service.upsert(
           yield* decodeUpsertInput({
             ...bot,

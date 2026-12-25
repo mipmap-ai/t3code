@@ -18,6 +18,7 @@ import {
   type ThreadId,
   type UltraBot,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { scopeThreadRef, scopedThreadKey } from "./environment/scoped.ts";
 import type { createServerEnvironmentAtoms } from "./state/server.ts";
@@ -290,6 +291,7 @@ export function botPreset(action: BotAction) {
       avatarDescription: "",
       triggerBotId: undefined,
       runtimeMode: "approval-required" as const,
+      limit: String(DEFAULT_BOT_LIMIT_MINUTES),
       skills: [] as readonly string[],
       cloudMode: undefined as BotCloudMode | undefined,
       notifications: "attention" as BotNotificationPolicy,

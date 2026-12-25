@@ -23,6 +23,7 @@ import {
   computeBotTriggerForecast,
   createEmptyBotTriggerDraft,
   executeBotSave,
+  raisesBotToFullAccess,
   resolveBotTriggerTitle,
   resolveBotTriggerWebhookSignatureConflict,
   taskToBotTriggerDraft,
@@ -1612,6 +1613,7 @@ function ScheduledTaskEditor(props: {
     const validationError = validateBotTriggerDraft(triggerToBuild, {
       offersOnce,
       webhookDenial,
+      requiresSignature: (ownerBot?.runtimeMode ?? draft.runtimeMode) === "full-access",
       nowMs: currentTimeMs(),
       resolve: m,
     });
@@ -1793,6 +1795,7 @@ function ScheduledTaskEditor(props: {
         const validationError = validateBotTriggerDraft(triggerToBuild, {
           offersOnce,
           webhookDenial,
+          requiresSignature: clampedRuntime === "full-access",
           nowMs: saveNowMs,
           resolve: m,
         });
@@ -1892,20 +1895,20 @@ function ScheduledTaskEditor(props: {
           if (settled) await save();
           return;
         }
-        if (isBotFieldsDirty(currentDraft.botBaseline, request.bot)) {
+        const saveBotFields = async (): Promise<boolean> => {
+          if (!isBotFieldsDirty(currentDraft.botBaseline, request.bot)) return true;
           const saved = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
             environmentId: currentEnvId,
             input: { type: "save", create: false, bot: request.bot },
           });
           if (saved._tag === "Failure") {
-            finish(false);
             void showAlert(
               m(msg("Bots")),
               isAtomCommandInterrupted(saved)
                 ? m(msg("Save was interrupted."))
                 : String(squashAtomCommandFailure(saved)),
             );
-            return;
+            return false;
           }
           updateDraft((prev) => ({
             ...prev,
@@ -1913,41 +1916,54 @@ function ScheduledTaskEditor(props: {
             botBaseline: request.bot,
             botDraftId: request.bot.id,
           }));
+          return true;
+        };
+        const saveTriggers = async (): Promise<boolean> => {
+          if (guarded.changes.length === 0) return true;
+          const outcome = await submitBotChange({
+            request: {
+              logicalBotId: request.bot.id,
+              hosts: [
+                {
+                  kind: "triggers",
+                  environmentId: currentEnvId,
+                  botId: request.bot.id,
+                  ...(request.bot.cloudMode === undefined
+                    ? {}
+                    : { cloudMode: request.bot.cloudMode }),
+                  changes: guarded.changes,
+                },
+              ],
+            },
+            label: request.bot.name,
+            destinations,
+            newTriggerId: queuedTriggerIds(guarded.createIds, () =>
+              ScheduledTaskId.make(randomUUID()),
+            ),
+          });
+          await supersedeRefusedPlans(outcome);
+          return settleGuardedTriggerRun(outcome, destinations, guarded.submissions);
+        };
+        // The host refuses full access while a webhook is unsigned, so sign it before raising.
+        const steps = raisesBotToFullAccess(currentDraft.bot, request.bot)
+          ? [saveTriggers, saveBotFields]
+          : [saveBotFields, saveTriggers];
+        for (const step of steps) {
+          if (!(await step())) {
+            finish(false);
+            return;
+          }
         }
-        if (guarded.changes.length === 0) {
-          finish(true);
-          return;
-        }
-        const outcome = await submitBotChange({
-          request: {
-            logicalBotId: request.bot.id,
-            hosts: [
-              {
-                kind: "triggers",
-                environmentId: currentEnvId,
-                botId: request.bot.id,
-                ...(request.bot.cloudMode === undefined
-                  ? {}
-                  : { cloudMode: request.bot.cloudMode }),
-                changes: guarded.changes,
-              },
-            ],
-          },
-          label: request.bot.name,
-          destinations,
-          newTriggerId: queuedTriggerIds(guarded.createIds, () =>
-            ScheduledTaskId.make(randomUUID()),
-          ),
-        });
-        await supersedeRefusedPlans(outcome);
-        finish(await settleGuardedTriggerRun(outcome, destinations, guarded.submissions));
+        finish(true);
         return;
       }
       submissionPending.current = true;
       setSaving(true);
+      const raisesToFullAccess = raisesBotToFullAccess(currentDraft.bot, request.bot);
       const outcome = await executeBotSave({
         botPersisted: currentDraft.bot !== null,
         botDirty: isBotFieldsDirty(currentDraft.botBaseline, request.bot),
+        raisesToFullAccess,
         saveBot: async (create) => {
           const result = await runAtomCommand(appAtomRegistry, serverEnvironment.botCommand, {
             environmentId: currentEnvId,
@@ -1997,6 +2013,11 @@ function ScheduledTaskEditor(props: {
       submissionPending.current = false;
       setSaving(false);
       if (outcome.botError !== null) {
+        // Triggers sent ahead of the Bot are already saved, so a retry must not send them again.
+        if (raisesToFullAccess)
+          updateDraft((prev) =>
+            applyBotSaveResult(prev, request.bot, outcome, m, savedTriggerMeta),
+          );
         void showAlert(m(msg("Bots")), outcome.botError);
         return;
       }

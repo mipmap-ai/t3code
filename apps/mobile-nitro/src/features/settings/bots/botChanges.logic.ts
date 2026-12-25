@@ -45,6 +45,7 @@ import {
   type ScheduledTaskUpsertSchedule,
   type UltraBot,
 } from "@t3tools/contracts";
+import { DEFAULT_BOT_LIMIT_MINUTES } from "@t3tools/shared/botReadiness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { mSource, msg, part, plural } from "gt-i18n";
@@ -787,6 +788,7 @@ export function newBotIssues(
       const message = validateBotTriggerDraft(forHost, {
         offersOnce: context.offersOnce,
         webhookDenial: context.webhookDenial,
+        requiresSignature: context.runtimeMode(host.runtimeMode) === "full-access",
         nowMs: options.nowMs,
         resolve: options.resolve,
       });
@@ -942,7 +944,7 @@ function newBotInstallation(
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     threadMode: "new_thread",
     scheduling: "disabled",
-    limitMinutes: null,
+    limitMinutes: DEFAULT_BOT_LIMIT_MINUTES,
     ...(host.cloudMode === "local" ? {} : { cloudMode: host.cloudMode }),
   };
 }
