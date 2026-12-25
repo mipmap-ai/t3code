@@ -53,6 +53,8 @@ export class ThreadWaitWakeStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ThreadWaitWake>, SqlError.SqlError>;
     readonly add: (wake: ThreadWaitWake) => Effect.Effect<void, SqlError.SqlError>;
     readonly remove: (id: string) => Effect.Effect<void, SqlError.SqlError>;
+    /** A Bot run that ends with its turn: its answer goes to the thread that called it, or it settles. */
+    readonly isReportingBotRun: (threadId: ThreadId) => Effect.Effect<boolean, SqlError.SqlError>;
   }
 >()("t3/mcp/threadWaitWakes/ThreadWaitWakeStore") {}
 
@@ -105,6 +107,14 @@ const make = Effect.gen(function* () {
     }),
     remove: Effect.fn("ThreadWaitWakeStore.remove")(function* (id) {
       yield* sql`DELETE FROM thread_wait_wakes WHERE id = ${id}`;
+    }),
+    isReportingBotRun: Effect.fn("ThreadWaitWakeStore.isReportingBotRun")(function* (threadId) {
+      const rows = yield* sql`
+        SELECT 1 FROM ultra_bot_runs
+        WHERE thread_id = ${threadId} AND (invoker_status = 'pending' OR auto_settle = 1)
+        LIMIT 1
+      `;
+      return rows.length > 0;
     }),
   });
 });

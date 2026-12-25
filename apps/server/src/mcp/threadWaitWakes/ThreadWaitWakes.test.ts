@@ -5,6 +5,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   NodeId,
@@ -26,7 +27,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
@@ -83,6 +84,9 @@ const timedOutOn = (threadId: ThreadId): OrchestratorMcpThreadWaitResult => ({
   timedOut: true,
 });
 const timedOut = timedOutOn(target);
+
+const endedText = (threadId: ThreadId, status: string) =>
+  `Thread "Title of ${threadId}" ${threadId}, which you waited for, ended: run ${runOf(threadId)} is ${status}. Read it with t3_thread_read, threadId ${threadId}.`;
 
 const makeServer = (database: Context.Context<SqlClient.SqlClient>) =>
   Effect.gen(function* () {
@@ -180,6 +184,7 @@ const makeServer = (database: Context.Context<SqlClient.SqlClient>) =>
     });
 
     return {
+      sql: Context.get(database, SqlClient.SqlClient),
       orchestrator,
       sink,
       runUpdated,
@@ -283,9 +288,7 @@ it.effect.each(["completed", "failed", "interrupted"] as const)(
 
         yield* server.runUpdated(target, status);
         const message = yield* server.wakeMessage();
-        expect(message.text).toContain(target);
-        expect(message.text).toContain(status);
-        expect(message.text).toContain("t3_thread_read");
+        expect(message.text).toBe(endedText(target, status));
         expect(message.notification?.outcome).toBe(status === "interrupted" ? "cancelled" : status);
       }),
     ),
@@ -296,7 +299,7 @@ it.effect("a run that ended before its wake was recorded wakes the caller at onc
     Effect.gen(function* () {
       yield* server.runUpdated(target, "completed");
       expect((yield* wait(server)).next).toBe(ORCHESTRATOR_MCP_THREAD_WAIT_NEXT);
-      expect((yield* server.wakeMessage()).text).toContain("completed");
+      expect((yield* server.wakeMessage()).text).toBe(endedText(target, "completed"));
     }),
   ),
 );
@@ -306,11 +309,13 @@ it.effect("a question wakes the caller, and waiting again wakes it only for what
     Effect.gen(function* () {
       yield* wait(server);
       yield* askQuestion(server, "request:one");
-      expect((yield* server.wakeMessage()).text).toContain("t3_pending_request");
+      expect((yield* server.wakeMessage()).text).toBe(
+        `Thread "Title of ${target}" ${target}, which you waited for, cannot continue until a question or approval is answered. Read it with t3_thread_read, and its questions with t3_pending_request action list, threadId ${target}. Only the user can answer an approval. If nothing is pending, it was answered. To be woken when run ${runOf(target)} ends, call t3_thread_wait again.`,
+      );
 
       yield* wait(server);
       yield* server.runUpdated(target, "completed");
-      expect((yield* server.wakeMessage(1)).text).toContain("completed");
+      expect((yield* server.wakeMessage(1)).text).toBe(endedText(target, "completed"));
     }),
   ),
 );
@@ -351,7 +356,7 @@ it.effect("stopping the caller drops its wake but not one it asks for afterwards
       yield* wait(server, later);
       yield* server.runUpdated(target, "completed");
       yield* server.runUpdated(later, "completed");
-      expect((yield* server.wakeMessage()).text).toContain(later);
+      expect((yield* server.wakeMessage()).text).toBe(endedText(later, "completed"));
       expect(yield* server.messages).toHaveLength(1);
     }),
   ),
@@ -370,19 +375,53 @@ it.effect("a wake left open by a restart is followed by the next server", () =>
     const after = yield* makeServer(database);
     yield* after.runUpdated(target, "completed");
     yield* after.wakes.start();
-    expect((yield* after.wakeMessage()).text).toContain("completed");
+    expect((yield* after.wakeMessage()).text).toBe(endedText(target, "completed"));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("only a thread of this environment gets a wake", () =>
+it.effect("only a thread here whose turn may end without its answer gets a wake", () =>
   withServer((server) =>
     Effect.gen(function* () {
-      const outside = { ...scope, thread: undefined };
-      const linked = {
+      const delegated = ThreadId.make("thread:delegated");
+      const link = { sessionId: "session:linked", label: "Linked", access: "full-access" as const };
+      yield* server.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make("command:create:delegated"),
+        threadId: delegated,
+        projectId: ProjectId.make("project:here"),
+        title: "Delegated from there",
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        linkOrigin: link,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("environment-there"),
+          threadId: ThreadId.make("thread:parent"),
+          title: "Parent",
+        },
+      });
+      yield* server.runUpdated(delegated, "running");
+      yield* server.sql`
+        INSERT INTO ultra_bot_runs (
+          message_id, bot_id, thread_id, run_id, assignment, requested_at, mode, invoker_status
+        ) VALUES (
+          'message:bot', 'bot', ${later}, ${runOf(later)}, '', '2026-12-25', 'chat', 'pending'
+        )
+      `;
+      const asThread = (threadId: ThreadId) => ({
         ...scope,
-        client: { sessionId: "session:linked", label: "Linked", access: "full-access" as const },
-      };
-      for (const other of [outside, linked]) {
+        thread: { ...scope.thread!, threadId },
+      });
+      for (const other of [
+        { ...scope, thread: undefined },
+        { ...scope, client: link },
+        asThread(delegated),
+        asThread(later),
+      ]) {
         const result = yield* server.wakes.afterWait(other, { threadId: target }, null, timedOut);
         expect(result).toEqual(timedOut);
       }

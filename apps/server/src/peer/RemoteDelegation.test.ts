@@ -2876,10 +2876,9 @@ it.effect(
         yield* Ref.set(b.descriptor, box);
         yield* Queue.offer(retries.retry, undefined);
 
-        const text = yield* wakeMessage;
-        expect(text).toContain(boxThreadId);
-        expect(text).toContain(box.environmentId);
-        expect(text).toContain("completed");
+        expect(yield* wakeMessage).toBe(
+          `Thread ${boxThreadId} in Box, which you waited for, ended: run run:box is completed. Read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
+        );
         const { messages } = yield* a.orchestrator.getThreadProjection(parentThreadId);
         expect(messages).toHaveLength(1);
       }),
@@ -2894,7 +2893,9 @@ it.effect("revoking the link wakes the caller of a wait on a thread there", () =
       const [session] = yield* b.linkedSessions;
       yield* b.auth.revokeSession(session!.sessionId);
       yield* TestClock.adjust(FOLLOWER_WAIT_MS);
-      expect(yield* wakeMessage).toContain("The linked environment no longer accepts this link.");
+      expect(yield* wakeMessage).toBe(
+        `Waiting for run run:box of Thread ${boxThreadId} in Box ended without its result: The linked environment no longer accepts this link. It may have been revoked there; link it again. If the thread can still be reached, read it with t3_thread_read, threadId ${boxThreadId} and environmentId ${box.environmentId}.`,
+      );
     }),
   ),
 );

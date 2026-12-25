@@ -2,6 +2,7 @@ import {
   canonicalJsonDigest,
   CommandId,
   type EnvironmentId,
+  isDelegatedAppThread,
   MessageId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   ORCHESTRATOR_MCP_THREAD_WAIT_NEXT,
@@ -469,8 +470,17 @@ const make = Effect.gen(function* () {
           ? result
           : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
       }
+      const caller = yield* threads.getThreadShell(callerThreadId);
       // A turn stopped during its wait has nobody left to wake.
-      if ((yield* threads.getThreadShell(callerThreadId))?.activeRunId == null) return result;
+      if (caller?.activeRunId == null) return result;
+      // Whoever started this work takes the end of its turn as the answer, so it keeps waiting.
+      if (
+        isDelegatedAppThread(caller) ||
+        caller.workflowRun != null ||
+        (yield* store.isReportingBotRun(callerThreadId))
+      ) {
+        return result;
+      }
       const conditions = {
         untilDelegatedWorkSettled: input.untilDelegatedWorkSettled === true,
         untilOutput: input.untilOutput === true,
