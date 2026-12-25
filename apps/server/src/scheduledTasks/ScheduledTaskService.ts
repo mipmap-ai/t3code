@@ -2086,7 +2086,15 @@ export const layer = Layer.effect(
             ? yield* sql<{ aggregate_id: ThreadId }>`
                 SELECT aggregate_id FROM orchestration_command_receipts
                 WHERE command_id = ${commandId} AND status = 'accepted'
-              `.pipe(Effect.onError(() => Ref.set(webhook.dispatched, true)))
+              `.pipe(
+                Effect.mapError((cause) =>
+                  taskError("Could not check whether the webhook run started.", {
+                    taskId: active.id,
+                    cause,
+                  }),
+                ),
+                Effect.onError(() => Ref.set(webhook.dispatched, true)),
+              )
             : [];
         const result =
           receipt === undefined

@@ -298,7 +298,8 @@ import { SidebarTagSections } from "./sidebar/SidebarTagSections";
 import { useTagRowExpansionStore } from "./sidebar/tagRowExpansionStore";
 import { buildSidebarTagLayout, tagSectionRowSize } from "./sidebar/threadTagSections.logic";
 import { ThreadTagsPopover } from "./ThreadTagsPopover";
-import { useThreadTagColorRegistries } from "../state/threadTags";
+import { useFavoriteThreadKeys } from "../state/favoriteThreads";
+import { readThreadTagEditingSupported, useThreadTagColorRegistries } from "../state/threadTags";
 import {
   draftTerminalLabel,
   SidebarDraftBlock,
@@ -652,11 +653,11 @@ function useSidebarThreads(input: {
   const taggedThreadCount = allPartitionThreads.filter(
     (thread) => (thread.tags?.length ?? 0) > 0,
   ).length;
+  const favoriteKeys = useFavoriteThreadKeys();
   const { favorites, rest } = separateFavoriteThreads(
     fullPartition,
     (thread: EnvironmentThreadShell) =>
-      supernovaWorkspaceEnabled &&
-      serverConfigs.get(thread.environmentId)?.settings?.favoriteThreads?.[thread.id] === true,
+      supernovaWorkspaceEnabled && favoriteKeys.has(threadShellKey(thread)),
   );
   const favoriteRows = threadFilter === "all" || threadFilter === "favorites" ? [...favorites] : [];
   const filterCounts = countThreadFilters(openThreads, taggedThreadCount, favorites.size);
@@ -3602,9 +3603,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
                   : {}),
                 canEditTags:
-                  threadTagsEnabled &&
-                  serverConfigs.get(thread.environmentId)?.environment.capabilities.threadTags ===
-                    true,
+                  threadTagsEnabled && readThreadTagEditingSupported(thread.environmentId),
                 supports: {
                   settlement: configLoaded,
                   snooze: configLoaded,

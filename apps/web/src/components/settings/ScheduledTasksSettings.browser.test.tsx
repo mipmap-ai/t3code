@@ -187,7 +187,7 @@ function secondaryEnvironment() {
     ...environment(),
     environmentId: secondaryId,
     label: "Secondary",
-    connection: { phase: connected ? "connected" : "disconnected" },
+    connection: { phase: state.pendingPhase ?? (connected ? "connected" : "disconnected") },
     serverConfig: connected
       ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
       : null,

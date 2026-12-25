@@ -11,6 +11,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import * as shelfHooks from "../state/olderSettledShelf";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -50,6 +51,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { useEnvironmentIdentities } from "../state/environments";
+import { favoriteThreadKeys, useFavoriteThreadKeys } from "../state/favoriteThreads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -69,6 +71,7 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
 vi.mock("../state/assets", { spy: true });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
+vi.mock("../state/favoriteThreads", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
@@ -731,21 +734,27 @@ describe("sidebar favorites", () => {
     const threads = [threadShell(activeProject.id, 0), threadShell(activeProject.id, 1)];
     vi.mocked(useProjects).mockReturnValue([activeProject]);
     vi.mocked(useQuietThreadShells).mockReturnValue(threads);
-    vi.mocked(useServerConfigs).mockReturnValue(
-      new Map([
-        [
-          activeProject.environmentId,
-          {
-            environment: { capabilities: { threadFavorites: true } },
-            settings: { favoriteThreads: { "thread-1": true } },
-          } as unknown as EnvironmentServerConfig,
-        ],
-      ]),
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(
+      new Set([activeProject.environmentId]),
+    );
+    vi.mocked(useFavoriteThreadKeys).mockReturnValue(
+      favoriteThreadKeys(
+        new Map([
+          [
+            activeProject.environmentId,
+            {
+              environment: { capabilities: { threadFavorites: true } },
+              settings: { favoriteThreads: { "thread-1": true } },
+            } as unknown as EnvironmentServerConfig,
+          ],
+        ]),
+      ),
     );
     stack.defer(() => {
       vi.mocked(useProjects).mockReset();
       vi.mocked(useQuietThreadShells).mockReset();
-      vi.mocked(useServerConfigs).mockReset();
+      vi.mocked(useServerConfigEnvironmentIds).mockReset();
+      vi.mocked(useFavoriteThreadKeys).mockReset();
     });
     await using screen = await render(
       <SidebarProvider>

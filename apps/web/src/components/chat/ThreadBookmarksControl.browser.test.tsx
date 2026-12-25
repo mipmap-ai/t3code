@@ -2,7 +2,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { Activity, createRef, StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import {
@@ -177,7 +177,7 @@ describe("ThreadBookmarksControl", () => {
           hitStrip={{ left: 8, width: 28 }}
           ref={minimap}
           stripMap={stripMap}
-          onWheel={() => {}}
+          scrollNode={document.body}
           onSelect={onSelect}
           items={[
             {
@@ -202,7 +202,7 @@ describe("ThreadBookmarksControl", () => {
     expect(stripMap.get("u1")?.dataset.bookmarked).toEqual(undefined);
     expect(stripMap.get("u2")?.dataset.bookmarked).toEqual("true");
 
-    const railElement = screen.getByRole("button", { name: /Jump to message/ }).element();
+    const railElement = page.getByRole("button", { name: /Jump to message/ }).element();
     if (!(railElement instanceof HTMLElement)) {
       throw new Error("Expected TimelineMinimap button to be an HTMLElement");
     }

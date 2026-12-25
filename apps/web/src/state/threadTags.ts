@@ -67,6 +67,13 @@ export function useThreadTagEditingSupported(environmentId: EnvironmentId): bool
   return useServerConfigs().get(environmentId)?.environment.capabilities.threadTags === true;
 }
 
+export function readThreadTagEditingSupported(environmentId: EnvironmentId): boolean {
+  return (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .threadTags === true
+  );
+}
+
 export interface ThreadTagCatalogEntry {
   readonly key: string;
   readonly label: string;

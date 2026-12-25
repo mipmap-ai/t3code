@@ -10,7 +10,7 @@ import {
   toggleBotPin,
 } from "@t3tools/client-runtime/bot-preferences";
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
-import { useState } from "react";
+import { createRef, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -449,6 +449,7 @@ describe("@ suggestions", () => {
   const menu = (items: ComposerCommandItem[]) => (
     <ComposerCommandMenu
       listId="composer-test"
+      composerFormRef={createRef()}
       items={items}
       resolvedTheme="light"
       isLoading={false}
@@ -456,6 +457,7 @@ describe("@ suggestions", () => {
       activeItemId={null}
       onHighlightedItemChange={() => undefined}
       onSelect={() => undefined}
+      onDismiss={() => undefined}
     />
   );
 
