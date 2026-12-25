@@ -4,7 +4,6 @@
 // different en.json, or a locale catalog's keys differ from en.json, or feature-owned translation
 // modules fail parity, collision, upstream-preservation, explicit-override, or static-registry checks.
 // Needs no GT credentials or network.
-import * as NodeChildProcess from "node:child_process";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -15,6 +14,7 @@ import {
   stageComposedCatalogsForGt,
   verifyStaticFeatureRegistry,
 } from "./lib/i18n-features.ts";
+import { parseGtCheckTimeoutMs, runGtGenerateCheck } from "./lib/i18n-gt-check.ts";
 
 const APPS = ["apps/web", "apps/mobile", "apps/desktop"];
 const root = NodePath.resolve(import.meta.dirname, "..");
@@ -41,50 +41,7 @@ const gtCliExists = (cwd: string) =>
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
-interface GtCheckResult {
-  readonly ok: boolean;
-  /** False when the check itself could not run, so regenerating catalogs would not help. */
-  readonly drifted: boolean;
-  readonly output: string;
-}
-
-function runGtGenerateCheck(appDir: string, configPath?: string): Promise<GtCheckResult> {
-  return new Promise((resolve) => {
-    const args = ["node_modules/gt/bin/main.js", "generate", "--check"];
-    if (configPath !== undefined) {
-      args.push("--config", configPath);
-    }
-    // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
-    const child = NodeChildProcess.spawn(process.execPath, args, {
-      cwd: appDir,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-    child.once("error", (error) => {
-      resolve({
-        ok: false,
-        drifted: false,
-        output: `GT check did not complete: ${error.message}`,
-      });
-    });
-    child.once("close", (status, signal) => {
-      if (signal !== null) {
-        resolve({ ok: false, drifted: false, output: `GT check did not complete: ${signal}` });
-        return;
-      }
-      resolve({ ok: status === 0, drifted: status !== 0, output: stdout + stderr });
-    });
-  });
-}
+const gtTimeoutMs = parseGtCheckTimeoutMs(process.env.I18N_CHECK_TIMEOUT);
 
 const perAppResults = await Promise.all(
   APPS.map(async (app) => {
@@ -102,7 +59,7 @@ const perAppResults = await Promise.all(
         hasFeatureTranslations(appDir).pipe(Effect.provide(NodeServices.layer)),
       );
       if (!hasFeatures) {
-        const result = await runGtGenerateCheck(appDir);
+        const result = await runGtGenerateCheck(appDir, gtTimeoutMs);
         return { app, ...result };
       }
 
@@ -118,7 +75,9 @@ const perAppResults = await Promise.all(
                 inputs: staged.inputs,
               });
             }
-            return yield* Effect.promise(() => runGtGenerateCheck(appDir, staged.configPath));
+            return yield* Effect.promise(() =>
+              runGtGenerateCheck(appDir, gtTimeoutMs, staged.configPath),
+            );
           }),
         ).pipe(Effect.provide(NodeServices.layer)),
       );
