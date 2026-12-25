@@ -70,7 +70,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as ProviderContinuationService from "../orchestration-v2/ProviderContinuationService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -2934,8 +2936,25 @@ it.effect("revoking the link wakes the caller of a wait on a thread there", () =
 );
 
 it.effect("a timed-out wait on the caller's own task there leaves the wake to the task", () =>
-  withThreadThere(({ thread, a, database, timedOutWait }) =>
+  withThreadThere(({ thread, offers, a, database, timedOutWait, endTurn, wokenBy }) =>
     Effect.gen(function* () {
+      let taken = 0;
+      yield* ProviderContinuationService.layer.pipe(
+        Layer.provide(
+          Layer.succeed(ProviderContinuationRequests.ProviderContinuationRequests, {
+            offer: () => Effect.void,
+            take: SubscriptionRef.changes(offers).pipe(
+              Stream.filter((seen) => seen.length > taken),
+              Stream.runHead,
+              Effect.map((seen) => Option.getOrThrow(seen)[taken++]!),
+            ),
+          }),
+        ),
+        Layer.provide(Layer.succeed(ThreadManagement.ThreadManagementService, a.threads)),
+        Layer.provide(IdAllocator.layer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.build,
+      );
       const task = yield* delegateToBox(a);
       const waited = yield* timedOutWait(task.remoteChild.threadId);
       expect(waited).toEqual({
@@ -2948,9 +2967,18 @@ it.effect("a timed-out wait on the caller's own task there leaves the wake to th
 
       const sql = Context.get(database, SqlClient.SqlClient);
       expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
+      yield* endTurn;
+      yield* Ref.set(thread.reply, "All 412 tests pass on the box.");
       yield* Ref.set(thread.status, "completed");
       yield* Deferred.succeed(thread.finished, undefined);
-      expect(yield* taskResult(a, task.taskId)).toMatchObject({ status: "completed" });
+      expect(yield* taskResult(a, task.taskId)).toMatchObject({
+        status: "completed",
+        result: "All 412 tests pass on the box.",
+      });
+      expect(yield* wokenBy).toBe(
+        `Delegated task ${task.taskId} [completed]:\nAll 412 tests pass on the box.`,
+      );
+      expect(yield* sql`SELECT id FROM thread_wait_wakes`).toEqual([]);
     }),
   ),
 );
