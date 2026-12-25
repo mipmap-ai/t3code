@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 
 from helpers import ENV_ID, FakeRuntime, FastConfig, control, release, short_tempdir, sup
 
@@ -343,14 +344,18 @@ class SupervisorTests(unittest.TestCase):
         self.update()
         self.restart_supervisor()
         self.rt.busy = True
+        self.crash(2)
         self.cmd("/rollback", targetRevision=release(1)["revision"], confirmation="rollback")
-        self.crash(3)
+        self.crash(1)
         self.assertIsNone(self.s.rollback_request)
         self.assertEqual((self.s.read("current"), self.s.read("previous")), (release(1), release(2)))
         self.assertEqual(self.s.read("failed")["revision"], release(2)["revision"])
         self.assertTrue(self.rt.probe(self.s.child, release(1)))
         self.assertEqual(self.summaries("rollback")[-1], f"rolled back to {release(1)['revision']}")
         self.assertEqual(self.rt.snapshots, 1)  # Still the one from before the update.
+        # Undone by the crash limit, not by the waiting request.
+        why = f"3 crashes in 60s, 0 min after updating to {release(2)['revision']}"
+        self.assertEqual(self.summaries("rollback")[-2], f"{why}, returning to {release(1)['revision']}")
         # When the previous release crash-loops too, stop there instead of bouncing back.
         self.crash(3)
         self.s.step()
@@ -386,6 +391,64 @@ class SupervisorTests(unittest.TestCase):
         self.rt.fail_revisions.clear()
         self.s.step()
         self.assertTrue(self.rt.probe(self.s.child, release(2)))
+
+    def test_rollback_and_staged_update_run_while_current_cannot_start(self):
+        self.rt.busy = True  # Runs that died with the backend still count as work.
+        self.s.write("previous", release(2))
+        self.cmd("/rollback", targetRevision=release(2)["revision"], confirmation="rollback")
+        self.tick(1)
+        self.assertEqual(self.s.read("current"), release(1))
+        self.rt.fail_revisions = {release(1)["revision"]}
+        self.crash(1)
+        self.assertIsNone(self.s.rollback_request)
+        self.assertEqual(self.s.read("current"), release(2))
+        self.assertTrue(self.rt.probe(self.s.child, release(2)))
+        self.rt.fail_revisions = {release(2)["revision"]}
+        self.s.write("pending", release(3))
+        self.crash(1)
+        self.assertEqual(self.s.read("current"), release(2))
+        self.tick(3)
+        self.assertEqual(self.s.read("current"), release(3))
+        self.assertTrue(self.rt.probe(self.s.child, release(3)))
+
+    def test_failing_staged_update_keeps_the_first_snapshot_and_makes_way(self):
+        # Its first start leaves a database that the current release can't open.
+        self.rt.fail_revisions = {release(1)["revision"], release(2)["revision"]}
+        self.s.write("pending", release(2))
+        self.tick(1)
+        self.assertIsNone(self.s.child)
+        self.assertEqual(self.s.optional("pending"), release(2))
+        low_space = type("LowSpaceError", (RuntimeError,), {})
+        self.rt.check_snapshot_space = Mock(side_effect=low_space("low space"))
+        self.tick(10)
+        self.assertEqual(self.s.optional("pending"), release(2))
+        self.rt.check_snapshot_space = Mock()
+        self.tick(2)
+        failed = [s for s in self.summaries("update") if s.startswith(f"update to {release(2)['revision']} failed")]
+        self.assertEqual((len(failed), self.s.read("failed")), (3, release(2)))
+        self.assertFalse((self.root / "pending").exists())
+        self.s.write("pending", release(3))
+        self.tick(1)
+        self.assertEqual((self.s.read("current"), self.rt.snapshots), (release(3), 1))
+        # A backend has run since, so the next update takes its own.
+        self.s.write("pending", release(4))
+        self.tick(1)
+        self.assertEqual((self.s.read("current"), self.rt.snapshots), (release(4), 2))
+
+    def test_bad_staged_update_is_given_up_even_if_current_comes_back_late(self):
+        self.s.write("pending", release(2))
+        start, starts = self.rt.start, []
+
+        def first_start_back_fails(target):
+            starts.append(target["revision"])
+            if target == release(2) or starts[-2:-1] == [release(2)["revision"]]:
+                raise RuntimeError("readiness failed")
+            return start(target)
+
+        self.rt.start = first_start_back_fails
+        self.tick(12)
+        self.assertEqual((starts.count(release(2)["revision"]), self.s.read("failed")), (3, release(2)))
+        self.assertTrue(self.rt.probe(self.s.child, release(1)))
 
     def test_idle_paths_never_sigkill_and_keep_the_pending_release(self):
         child = self.s.child

@@ -155,7 +155,10 @@ class FakeRuntime:
         if release.get("digest") != "ok":
             raise ValueError("bad digest")
 
-    def snapshot(self):
+    def check_snapshot_space(self, migrating=False):
+        pass
+
+    def snapshot(self, migrating=False):
         self.snapshots += 1
 
     def vacant(self):
@@ -176,3 +179,4 @@ class FastConfig(sup.Config):
     crash_window = 60.0
     crash_limit = 3
     restart_backoff = 0.0
+    defer_backoff = 0.0
