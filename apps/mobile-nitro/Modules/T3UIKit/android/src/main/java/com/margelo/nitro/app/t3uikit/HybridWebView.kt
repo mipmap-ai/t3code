@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
@@ -198,6 +199,11 @@ private constructor(
   companion object : HybridWebViewSpec.Companion {
     override fun constructor(): HybridWebView {
       val webView = WebView(AndroidHost.context)
+      // An attached parent gives a child without params WRAP_CONTENT, and WebView then lays its page out at zero height.
+      webView.layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
       return HybridWebView(webView, ViewState(webView))
     }
   }
