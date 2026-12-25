@@ -155,7 +155,10 @@ class FakeRuntime:
         if release.get("digest") != "ok":
             raise ValueError("bad digest")
 
-    def snapshot(self):
+    def check_snapshot_space(self, migrating=False):
+        pass
+
+    def snapshot(self, migrating=False):
         self.snapshots += 1
 
     def vacant(self):

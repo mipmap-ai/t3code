@@ -353,6 +353,9 @@ class SupervisorTests(unittest.TestCase):
         self.assertTrue(self.rt.probe(self.s.child, release(1)))
         self.assertEqual(self.summaries("rollback")[-1], f"rolled back to {release(1)['revision']}")
         self.assertEqual(self.rt.snapshots, 1)  # Still the one from before the update.
+        # Undone by the crash limit, not by the waiting request.
+        why = f"3 crashes in 60s, 0 min after updating to {release(2)['revision']}"
+        self.assertEqual(self.summaries("rollback")[-2], f"{why}, returning to {release(1)['revision']}")
         # When the previous release crash-loops too, stop there instead of bouncing back.
         self.crash(3)
         self.s.step()
