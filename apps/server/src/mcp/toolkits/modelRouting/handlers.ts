@@ -1,9 +1,10 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure, type ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ModelRouting from "../../../modelRouting/service.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { bannedModelRefusal } from "../../bannedModels.ts";
 import { ModelRoutingToolkit } from "./tools.ts";
 
 const MAX_STATUS_ROUTES = 200;
@@ -84,6 +85,12 @@ export const layer = McpToolAccess.toLayer(ModelRoutingToolkit, {
     (input) =>
       Effect.gen(function* () {
         const routing = yield* ModelRouting.ModelRoutingService;
+        const refuseBanned = yield* bannedModelRefusal;
+        // A driver's default instance carries its name and is listed even when it is turned off.
+        yield* refuseBanned({
+          instanceId: input.driverKind as ProviderInstanceId,
+          model: input.providerModelId,
+        });
         const started = yield* routing.startRun({
           driverKind: input.driverKind,
           providerModelId: input.providerModelId,

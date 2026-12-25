@@ -409,6 +409,10 @@ it.effect("runs evals with and without wait, handles busy runs, skips, and saves
     let runMode: "started" | "busy" = "started";
 
     const dependencies = makeDeps({
+      banRefusal: ({ instanceId, model }) =>
+        Effect.succeed(
+          instanceId === "codex" && model === "gpt-5.4" ? "The user banned gpt-5.4." : null,
+        ),
       startRun: (request) =>
         Effect.sync(() => {
           startCalls.push(request);
@@ -521,6 +525,19 @@ it.effect("runs evals with and without wait, handles busy runs, skips, and saves
           Effect.map((parts) => parts.at(-1)?.result),
         );
 
+      const banned = yield* toolkit
+        .handle("t3_model_routing_run_eval", {
+          driverKind: "codex",
+          providerModelId: "gpt-5.4",
+          canonicalModel: "gpt-5.4",
+          options: {},
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((parts) => parts.at(-1)?.result),
+        );
+
       const skipped = yield* toolkit
         .handle("t3_model_routing_skip_eval", {
           driverKind: "codex",
@@ -569,6 +586,7 @@ it.effect("runs evals with and without wait, handles busy runs, skips, and saves
         started,
         completed,
         busy,
+        banned,
         awaitCalls,
         startCalls,
         skipped,
@@ -591,6 +609,10 @@ it.effect("runs evals with and without wait, handles busy runs, skips, and saves
           },
         },
         { status: "busy", targetLabel: "codex/other" },
+        new OrchestratorMcpFailure({
+          code: "model_unavailable",
+          message: "The user banned gpt-5.4.",
+        }),
         1,
         [
           {

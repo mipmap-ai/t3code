@@ -667,7 +667,7 @@ function search(problem: Problem): SearchOutcome {
     depth: number,
   ): boolean => {
     if (Math.abs(totals.score - rival.score) > tie) return totals.score > rival.score;
-    if (totals.headroom !== rival.headroom) return totals.headroom > rival.headroom;
+    if (Math.abs(totals.headroom - rival.headroom) > 1e-12) return totals.headroom > rival.headroom;
     if (totals.preferred !== rival.preferred) return totals.preferred > rival.preferred;
     for (const [index, other] of rival.picks.entries()) {
       budget.steps -= 1;
@@ -912,7 +912,7 @@ const recoveredHealth: ModelRoutingEffectiveHealth = {
   quotaRecovery: false,
 };
 
-/** Earliest time a quota-exhaustion recovery alone makes the problem feasible. */
+/** Earliest time a quota-exhaustion recovery alone makes the problem feasible, as far as `budget` can prove. */
 function earliestResetAt(
   input: ModelRoutingResolveInput,
   constraints: ReadonlyArray<ModelRoutingConstraint>,
@@ -928,7 +928,8 @@ function earliestResetAt(
       ),
     ),
   ].sort((left, right) => Date.parse(left) - Date.parse(right));
-  for (const time of times) {
+  const helps = (time: string | undefined): boolean => {
+    if (time === undefined) return false;
     const at = Date.parse(time);
     const simulated = candidates.map((candidate) =>
       candidate.health.quotaRecovery &&
@@ -943,9 +944,19 @@ function earliestResetAt(
       new Set(),
       budget,
     );
-    if (topScoring(problem) !== undefined) return time;
+    return topScoring(problem) !== undefined;
+  };
+  // A later reset frees every route an earlier one does. So the last settles whether any helps, and it
+  // stays the answer until an earlier one is proven to.
+  let known = times.length - 1;
+  if (!helps(times[known])) return null;
+  let low = 0;
+  while (low < known) {
+    const middle = (low + known) >> 1;
+    if (helps(times[middle])) known = middle;
+    else low = middle + 1;
   }
-  return null;
+  return times[known] ?? null;
 }
 
 export function solve(

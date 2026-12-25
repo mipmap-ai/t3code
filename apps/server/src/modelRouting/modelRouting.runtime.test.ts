@@ -979,11 +979,44 @@ describe("solver", () => {
         ),
     ).toEqual({ valid: true, violations: [] });
 
-    const undecided = solve(
-      { slots: names(20).map((name) => slot(name)), constraints: allDifferent(names(20)) },
-      { candidates: routes(19, () => ({})), evals },
-    );
+    const crowded = {
+      slots: names(20).map((name) => slot(name)),
+      constraints: allDifferent(names(20)),
+    };
+    const undecided = solve(crowded, { candidates: routes(19, () => ({})), evals });
     expect(undecided.status).toBe("invalid");
+
+    // The first reset fills the gate but leaves the rest undecided; the second frees a route for all.
+    const usedUpUntil = (at: number) => ({
+      health: {
+        tier: "exhausted" as const,
+        usable: false,
+        headroomPercent: 0,
+        recoversAt: iso(at),
+        quotaRecovery: true,
+      },
+    });
+    const gate = candidate("gate", "m-gate", "gate", {
+      ...usedUpUntil(T0 + 3_600_000),
+      evalScores: { e2: 0.9 },
+    });
+    const lastFree = (index: number) => (index === 19 ? usedUpUntil(T0 + 7_200_000) : {});
+    expect(
+      solve(
+        {
+          ...crowded,
+          slots: [
+            slot("gate", { access: "worktree_write", requiresEvals: ["e2"] }),
+            ...crowded.slots,
+          ],
+        },
+        { candidates: [gate, ...routes(20, lastFree)], evals },
+      ),
+    ).toEqual({
+      status: "infeasible",
+      reason: "No usable qualified route for slot(s): gate.",
+      earliestResetAt: iso(T0 + 7_200_000),
+    });
   });
 
   it("bounds its work when every trade-off of score for cost between slots has to be weighed", () => {
@@ -1273,7 +1306,9 @@ describe("properties", () => {
       { ...HEALTHY, headroomPercent: 40 },
       UNKNOWN,
       degraded(10),
-      degraded(25),
+      // The same room, but one reading was worked out from what is used and differs by rounding.
+      degraded(25.1),
+      degraded(100 - 74.9),
     ];
     const routeOrder = ({ ref: r }: SolverCandidate) =>
       [r.providerInstanceId, r.accountPoolId, r.model].join();
@@ -1724,6 +1759,15 @@ describe("service", () => {
       });
       const saved = yield* fs.readFileString(path.join(dir, "route-health.json"));
       expect(saved).not.toContain("sk-ant-secret");
+      yield* fs.writeFileString(
+        path.join(dir, "route-health.json"),
+        saved.replace(iso(T0 + 7_200_000), "soon"),
+      );
+      expect(yield* tiers).toMatchObject({
+        tripped: "usable",
+        exhausted: "Route health is exhausted.",
+      });
+      yield* fs.writeFileString(path.join(dir, "route-health.json"), saved);
 
       yield* TestClock.setTime(T0 + 3_600_001);
       yield* restarted((routing) =>
@@ -1762,6 +1806,7 @@ describe("service", () => {
           slug: string,
           usedPercent: number,
           resetsAt: string,
+          readAt = T0,
         ): ServerProvider => ({
           instanceId: ProviderInstanceId.make(driver),
           driver: ProviderDriverKind.make(driver),
@@ -1775,7 +1820,7 @@ describe("service", () => {
           slashCommands: [],
           skills: [],
           usageLimits: {
-            checkedAt: iso(T0),
+            checkedAt: iso(readAt),
             windows: [
               { id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt },
             ],
@@ -1831,6 +1876,7 @@ describe("service", () => {
             earliestResetAt: iso(T0 + 3_600_000),
           });
 
+          yield* TestClock.setTime(T0 + 60_000);
           const roomy = { remainingPercent: 60, resetsAt: null };
           yield* report("claudeAgent", "claude-opus-5-5", {
             state: "measured",
@@ -1838,6 +1884,13 @@ describe("service", () => {
             windowWeekly: roomy,
           });
           expect(yield* pickOne).toEqual({ a: "claude-opus-5-5" });
+
+          // The report has gone stale, but the server's reading is older still until it reads again.
+          yield* TestClock.setTime(T0 + 180_000);
+          expect(yield* pickOne).toEqual({ a: "claude-opus-5-5" });
+          const reread = [100, iso(T0 + 3_600_000), T0 + 180_000] as const;
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...reread);
+          expect((yield* tiers)[0]).toEqual(["exhausted", 0, iso(T0 + 3_600_000)]);
 
           // The reset has passed and the reading is old, so neither account is known any more.
           yield* TestClock.setTime(T0 + 3_600_001);
@@ -2529,6 +2582,9 @@ describe("provider filtering for discovery and routes", () => {
         ["antigravity", "gemini-3.8-flash"],
         ["antigravity", "gemini-3.8-flash-high"],
         ["codex", "gpt-6.1-sol"],
+        ["codex", "gpt-6.1-sol(high)"],
+        ["claude", "opus(high)[1m]"],
+        ["cursor", "gpt-6.1-sol(low)"],
       ] as const;
       const refused = Effect.filter(names, ([instanceId, model]) =>
         Effect.map(refusal(instanceId, model), (message) => message !== null),
@@ -2540,6 +2596,7 @@ describe("provider filtering for discovery and routes", () => {
         { canonicalModel: "claude-opus-5-5", reason: "too slow" },
         { canonicalModel: "gemini-3.8-flash", reason: "too slow" },
         { canonicalModel: "gpt-6.1-sol", driverKind: "codex", reason: "too slow" },
+        { canonicalModel: "gpt-6.1-sol(low)", reason: "too slow" },
       ];
       yield* Effect.forEach(bans, routing.addBan);
       expect(yield* refused).toEqual(names);

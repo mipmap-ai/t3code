@@ -4473,14 +4473,14 @@ const make = Effect.gen(function* () {
         requestKey: key,
         operation: "thread-send",
       });
-      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
-      if (!(yield* threadManagement.hasReceipt(commandId))) {
-        yield* refuseBanned(target.thread.modelSelection);
-      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId,
+          commandId: stableCommandId({
+            scope,
+            requestKey: key,
+            operation: "thread-send",
+          }),
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.

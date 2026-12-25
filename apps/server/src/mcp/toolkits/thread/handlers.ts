@@ -297,6 +297,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
           }
+          const refuseBanned = yield* bannedModelRefusal;
+          yield* refuseBanned(projection.thread.modelSelection);
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);
           const result = yield* threads
