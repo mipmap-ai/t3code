@@ -55,6 +55,20 @@ vi.mock(import("~/state/use-atom-command"), () => ({
   }) as never,
 }));
 
+const links = vi.hoisted(() => ({ names: new Map<EnvironmentId, string>() }));
+vi.mock(import("~/state/peerLinks"), async (original) => ({
+  ...(await original()),
+  useLinkedEnvironments: () => links.names,
+}));
+
+const linkedRead = vi.hoisted(() =>
+  vi.fn<(typeof import("~/lib/sideChatPane"))["openLinkedThreadRead"]>(),
+);
+vi.mock(import("~/lib/sideChatPane"), async (original) => ({
+  ...(await original()),
+  openLinkedThreadRead: linkedRead,
+}));
+
 vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
   useLongLivedAssetUrl: () => ({
     _tag: "Success",
@@ -190,13 +204,34 @@ describe("McpAppFrame", () => {
     );
   });
 
-  it("opens a same-environment thread link in T3 instead of a browser tab", async () => {
-    const target = "https://app.t3.codes/threads/environment/other-thread";
+  it.each([
+    {
+      name: "opens a same-environment thread link in T3",
+      target: "environment",
+      linked: false,
+      tab: false,
+    },
+    {
+      name: "opens a linked environment's thread in T3",
+      target: "other",
+      linked: true,
+      tab: false,
+    },
+    {
+      name: "opens an unknown environment's thread in a browser tab",
+      target: "other",
+      linked: false,
+      tab: true,
+    },
+  ])("$name", async ({ target: targetEnvironment, linked, tab }) => {
+    const target = `https://app.t3.codes/threads/${targetEnvironment}/other-thread`;
+    links.names = linked ? new Map([[EnvironmentId.make("other"), "Other machine"]]) : new Map();
     setup(
       injectMcpAppDocumentBootstrap(
         `<script>
 addEventListener("message", (event) => {
-  if (event.data === "tap") parent.postMessage({ jsonrpc: "2.0", id: "link", method: "ui/open-link", params: { url: ${JSON.stringify(target)} } }, "*");
+  if (event.data === "expand") parent.postMessage({ jsonrpc: "2.0", id: "expand", method: "ui/request-display-mode", params: { mode: "fullscreen" } }, "*");
+  else if (event.data === "tap") parent.postMessage({ jsonrpc: "2.0", id: "link", method: "ui/open-link", params: { url: ${JSON.stringify(target)} } }, "*");
   else if (event.data?.id === "init") ${sizeChanged(200)}
   else if (event.data?.id === "link") parent.postMessage({ answered: event.data }, "*");
 });
@@ -233,13 +268,35 @@ parent.postMessage({ jsonrpc: "2.0", id: "init", method: "ui/initialize", params
       configurable: true,
       value: { isActive: true, hasBeenActive: true },
     });
+    const box = frame.parentElement!;
     try {
+      frame.contentWindow!.postMessage("expand", "*");
+      await expect.element(box).toHaveAttribute("data-mcp-app-fullscreen");
       frame.contentWindow!.postMessage("tap", "*");
       await answered;
-      expect(open).not.toHaveBeenCalledWith(target, expect.anything(), expect.anything());
+      // A thread that opens in T3 must not stay behind the full-screen app.
+      await vi.waitFor(() => expect(box.hasAttribute("data-mcp-app-fullscreen")).toBe(tab));
+      expect(open.mock.calls.some(([url]) => url === target)).toBe(tab);
+      expect(screen.router!.state.location.pathname).toBe(
+        targetEnvironment === "environment" ? "/environment/other-thread" : "/",
+      );
+      expect(linkedRead).toHaveBeenCalledTimes(linked ? 1 : 0);
+      if (linked) {
+        expect(linkedRead.mock.calls[0]![0]).toMatchObject({
+          panelRef: { environmentId: "environment", threadId: "thread" },
+          target: {
+            viaEnvironmentId: "environment",
+            environmentId: "other",
+            threadId: "other-thread",
+            label: "Other machine",
+          },
+        });
+      }
     } finally {
       Reflect.deleteProperty(navigator, "userActivation");
       open.mockRestore();
+      linkedRead.mockClear();
+      links.names = new Map();
     }
   });
 });
