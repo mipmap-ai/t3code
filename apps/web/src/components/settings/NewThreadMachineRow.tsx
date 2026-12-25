@@ -120,7 +120,8 @@ export function NewThreadMachineRow({
         disabled={!settingsHydrated || saving !== null || (blocked && saved === "exclude")}
         onValueChange={(choice) => {
           const value = RULES.find((entry) => entry.value === choice)?.value;
-          if (value !== undefined) choose(value);
+          // Picking the current choice again fires too.
+          if (value !== undefined && value !== saved) choose(value);
         }}
       >
         <SelectTrigger
