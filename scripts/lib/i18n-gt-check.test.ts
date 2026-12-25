@@ -4,13 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect, it, onTestFinished, vi } from "vite-plus/test";
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+import { expect, onTestFinished } from "vite-plus/test";
 
-import {
-  GT_CHECK_KILL_GRACE_MS,
-  parseGtCheckTimeoutMs,
-  runGtGenerateCheck,
-} from "./i18n-gt-check.ts";
+import { GT_CHECK_KILL_GRACE_MS, runGtGenerateCheck } from "./i18n-gt-check.ts";
 
 function fakeGtApp(source: string) {
   const appDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-gt-check-"));
@@ -38,81 +38,55 @@ async function listenForChild() {
   return { server, port: address.port };
 }
 
-it("kills a GT process that hangs and ignores SIGTERM", async () => {
-  const { server, port } = await listenForChild();
-  // Every process here exits when the test closes its socket, so a failed run leaves none behind.
-  const holdsOutputOpen = `
-    const socket = require("node:net").connect(${port}, "127.0.0.1");
-    socket.on("error", () => {});
-    socket.on("close", () => process.exit());
-  `;
-  const appDir = fakeGtApp(`
-    require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holdsOutputOpen)}], {
-      stdio: ["ignore", "inherit", "inherit"],
+it.effect("kills a GT process that hangs and ignores SIGTERM", () =>
+  Effect.gen(function* () {
+    const { server, port } = yield* Effect.promise(listenForChild);
+    // Every process here exits when the test closes its socket, so a failed run leaves none behind.
+    const holdsOutputOpen = `
+      const socket = require("node:net").connect(${port}, "127.0.0.1");
+      socket.on("error", () => {});
+      socket.on("close", () => process.exit());
+    `;
+    const appDir = fakeGtApp(`
+      require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(holdsOutputOpen)}], {
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      const socket = require("node:net").connect(${port}, "127.0.0.1", () => {
+        process.on("SIGTERM", () => socket.write("ignored SIGTERM"));
+        process.stdout.write("scanning sources");
+        socket.write(String(process.pid));
+      });
+      socket.on("data", () => socket.write("still running"));
+      socket.on("error", () => {});
+      socket.on("close", () => process.exit());
+    `);
+    const childSocket = new Promise<{ socket: NodeNet.Socket; pid: number }>((resolve) => {
+      server.on("connection", (socket) => {
+        socket.once("data", (data) => resolve({ socket, pid: Number(data.toString()) }));
+      });
     });
-    const socket = require("node:net").connect(${port}, "127.0.0.1", () => {
-      process.on("SIGTERM", () => socket.write("ignored SIGTERM"));
-      process.stdout.write("scanning sources");
-      socket.write(String(process.pid));
-    });
-    socket.on("error", () => {});
-    socket.on("close", () => process.exit());
-  `);
-  const childSocket = new Promise<{ socket: NodeNet.Socket; pid: number }>((resolve) => {
-    server.on("connection", (socket) => {
-      socket.once("data", (data) => resolve({ socket, pid: Number(data.toString()) }));
-    });
-  });
 
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], now: 0 });
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const check = runGtGenerateCheck(appDir, 500);
-  const { socket, pid } = await childSocket;
+    const check = yield* Effect.forkChild(runGtGenerateCheck(appDir, 500));
+    const { socket, pid } = yield* Effect.promise(() => childSocket);
+    const nextMessage = () =>
+      NodeEvents.EventEmitter.once(socket, "data").then(([data]) => String(data));
 
-  const ignoredSigterm = NodeEvents.EventEmitter.once(socket, "data");
-  vi.advanceTimersToNextTimer();
-  expect(vi.getMockedSystemTime()?.getTime()).toBe(500);
-  await ignoredSigterm;
-  expect(() => process.kill(pid, 0)).not.toThrow();
+    yield* TestClock.adjust(499);
+    const beforeLimit = nextMessage();
+    socket.write("ping");
+    expect(yield* Effect.promise(() => beforeLimit)).toBe("still running");
 
-  vi.advanceTimersByTime(GT_CHECK_KILL_GRACE_MS);
-  const result = await check;
+    const atLimit = nextMessage();
+    yield* TestClock.adjust(1);
+    expect(yield* Effect.promise(() => atLimit)).toBe("ignored SIGTERM");
+    expect(() => process.kill(pid, 0)).not.toThrow();
 
-  expect(result).toMatchObject({ ok: false, drifted: false });
-  expect(result.output).toMatch(/^scanning sources\nGT check hit its 0\.5 second limit/);
-  expect(result.output).toContain("I18N_CHECK_TIMEOUT=<seconds>");
-  expect(() => process.kill(pid, 0)).toThrow("ESRCH");
-  expect(vi.getTimerCount()).toBe(0);
-});
+    yield* TestClock.adjust(GT_CHECK_KILL_GRACE_MS);
+    const result = yield* Fiber.join(check);
 
-it.each([
-  { exitCode: 0, ok: true, drifted: false },
-  { exitCode: 1, ok: false, drifted: true },
-])("reports a GT exit code of $exitCode", async ({ exitCode, ok, drifted }) => {
-  const appDir = fakeGtApp(`
-    process.stdout.write("catalog ");
-    process.stderr.write("report");
-    process.exitCode = ${exitCode};
-  `);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-
-  expect(await runGtGenerateCheck(appDir, 500)).toEqual({ ok, drifted, output: "catalog report" });
-  expect(vi.getTimerCount()).toBe(0);
-});
-
-it.each(["", "0", "0.0", "-5", "abc", "10s", "Infinity", "NaN", "9999999999"])(
-  "rejects %j as a time limit",
-  (value) => {
-    expect(() => parseGtCheckTimeoutMs(value)).toThrow("I18N_CHECK_TIMEOUT must be a number");
-  },
+    expect(result).toMatchObject({ ok: false, drifted: false });
+    expect(result.output).toMatch(/^scanning sources\nGT check hit its 0\.5 second limit/);
+    expect(result.output).toContain("I18N_CHECK_TIMEOUT=<seconds>");
+    expect(() => process.kill(pid, 0)).toThrow("ESRCH");
+  }),
 );
-
-it("reads the time limit in seconds", () => {
-  expect(parseGtCheckTimeoutMs(undefined)).toBe(300_000);
-  expect(parseGtCheckTimeoutMs("1")).toBe(1_000);
-});

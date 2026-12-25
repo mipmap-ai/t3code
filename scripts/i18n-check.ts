@@ -59,7 +59,7 @@ const perAppResults = await Promise.all(
         hasFeatureTranslations(appDir).pipe(Effect.provide(NodeServices.layer)),
       );
       if (!hasFeatures) {
-        const result = await runGtGenerateCheck(appDir, gtTimeoutMs);
+        const result = await Effect.runPromise(runGtGenerateCheck(appDir, gtTimeoutMs));
         return { app, ...result };
       }
 
@@ -75,9 +75,7 @@ const perAppResults = await Promise.all(
                 inputs: staged.inputs,
               });
             }
-            return yield* Effect.promise(() =>
-              runGtGenerateCheck(appDir, gtTimeoutMs, staged.configPath),
-            );
+            return yield* runGtGenerateCheck(appDir, gtTimeoutMs, staged.configPath);
           }),
         ).pipe(Effect.provide(NodeServices.layer)),
       );
