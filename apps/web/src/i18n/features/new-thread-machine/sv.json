@@ -1,4 +1,5 @@
 {
+  "009ebac69530e544": "Anslut till den här miljön för att ändra ”Aldrig automatiskt”.",
   "295650e65c5773dc": "Nya trådar startar på",
   "3e1a3a62ec89be47": "Aldrig automatiskt",
   "57d8044d716d2202": "Senast använd",
@@ -15,7 +16,9 @@
     "” finns där."
   ],
   "a2f64d906fbbdbb7": [["environment"], ": automatisk balansering"],
+  "b460b7ab11af75a7": "Aldrig automatiskt hindrar Automatisk balansering från att välja en dator, på alla dina enheter.",
   "cbb7ff4a503c6de0": "Automatisk balansering startar nya trådar i delade projekt på den dator som har mest ledig CPU och minne, bedömt utifrån aktuell mätning och belastningen den senaste timmen. Senast använd startar dem på datorn du valde senast. En dators eget val gäller när den var ditt senaste val.",
+  "d7e4ad7fa0701897": "Aldrig automatiskt gäller bara på den här enheten.",
   "db6a81ac6d091489": [["environment"], ": senast använd"],
   "eb4e9d6290a7faaf": [
     "Auto valde ",
