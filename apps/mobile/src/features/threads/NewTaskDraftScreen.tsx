@@ -21,6 +21,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { pendingWorktreeBaseCheck } from "@t3tools/client-runtime/state/vcs";
 import {
   CommonActions,
   StackActions,
@@ -64,6 +65,7 @@ import {
   getComposerDraftSnapshot,
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
+  newWorktreeBase,
 } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useProjectClone } from "../../state/projectClones";
@@ -699,6 +701,16 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
 
+    // A machine picked by hand may still be saying whether it has the base branch.
+    const base = newWorktreeBase(workspaceSelection);
+    const baseCheck =
+      base === null
+        ? undefined
+        : pendingWorktreeBaseCheck(draftKey, {
+            environmentId: selectedProject.environmentId,
+            cwd: selectedProject.workspaceRoot,
+            name: base,
+          });
     let autoTarget: AutoEnvironmentTarget | undefined;
     if (flow.autoEnvironmentSelected) {
       // Lock the composer while Auto reads each machine's load.
@@ -729,6 +741,28 @@ export function NewTaskDraftScreen(props: {
         return null;
       }
       autoTarget = target;
+    }
+    if (
+      baseCheck !== undefined &&
+      (autoTarget === undefined ||
+        autoTarget.project.environmentId === selectedProject.environmentId)
+    ) {
+      flow.setSubmitting(true);
+      const answer = await baseCheck;
+      if (answer === null || answer.branch === null) {
+        flow.setSubmitting(false);
+        // Without an answer, the machine switch that started the check says so itself.
+        if (answer !== null) {
+          Dialog.alert(
+            gt`Could not queue task`,
+            gt`The thread can only start on ${{ machine: selectedEnvironmentLabel }} if it has the branch "${{ branch: base }}".`,
+          );
+        }
+        return null;
+      }
+      updateComposerDraftSettings(draftKey, {
+        workspaceSelection: { ...workspaceSelection, branch: answer.branch },
+      });
     }
     const message = flow.buildPendingTaskMessage(creationMetadata, {
       currentCheckoutBranch: queuesInsteadOfStarting ? null : flow.currentCheckoutBranchName,

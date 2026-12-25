@@ -93,7 +93,11 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { readRefExists, readWorktreeBase, type VcsRef } from "@t3tools/client-runtime/state/vcs";
+import {
+  readWorktreeBase,
+  startWorktreeBaseCheck,
+  type VcsRef,
+} from "@t3tools/client-runtime/state/vcs";
 import {
   buildHomeProjectScopes,
   sortHomeProjectScopes,
@@ -231,7 +235,9 @@ type NewTaskFlowContextValue = {
     readonly kind: "missing" | "pickProject";
   } | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
-  readonly pickAutoEnvironment: (() => Promise<EnvironmentProject | null>) | null;
+  readonly pickAutoEnvironment:
+    | ((excluded: ReadonlySet<EnvironmentId>) => Promise<EnvironmentProject | null>)
+    | null;
   /** Machines Auto never picks on this device. */
   readonly autoExcludedEnvironments: ReadonlySet<EnvironmentId>;
   /** The draft runs on Auto: the machine is picked when it is sent. */
@@ -689,22 +695,22 @@ export function NewTaskFlowProvider(
         ? newWorktreeBase(getComposerDraftSnapshot(draftKey).workspaceSelection)
         : null;
     if (!match || draftKey === null || base === null || match.workspaceRoot === "") return;
-    // A base the destination lacks falls back to its default branch.
-    void readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+    // A base the destination lacks falls back to its default branch. A send waits for this check.
+    void startWorktreeBaseCheck(draftKey, appAtomRegistry, vcsEnvironment.readRefs, {
       environmentId: match.environmentId,
       cwd: match.workspaceRoot,
       name: base,
-    }).then((exists) => {
+    }).then((answer) => {
       const { project, workspaceSelection } = getComposerDraftSnapshot(draftKey);
       if (
-        exists === true ||
+        answer?.branch === base ||
         workspaceSelection === undefined ||
         project?.environmentId !== match.environmentId ||
         project.projectId !== match.id ||
         newWorktreeBase(workspaceSelection) !== base
       )
         return;
-      if (exists === null) {
+      if (answer === null) {
         const machine =
           savedConnectionsById[environmentId]?.environmentLabel ?? messages(msg("Environment"));
         Dialog.alert(
@@ -1077,7 +1083,7 @@ export function NewTaskFlowProvider(
             environmentId === selectedEnvironmentId || !autoExcludedEnvironments.has(environmentId),
         ).length > 1 && !isTriagePrompt(prompt)
       : hasSharedRepository(selectedProject, projects, autoExcludedEnvironments))
-      ? () =>
+      ? (excluded: ReadonlySet<EnvironmentId>) =>
           pickBalancedProject({
             now: Date.now,
             project: selectedProject,
@@ -1096,7 +1102,7 @@ export function NewTaskFlowProvider(
                 .filter((e) => e.connectionState === "connected")
                 .map((e) => e.environmentId),
             ),
-            excluded: autoExcludedEnvironments,
+            excluded,
             config: (id) => serverConfigs.get(id),
             read: async (environmentId, signal) => {
               const result = await executeAtomQuery(
@@ -1122,24 +1128,31 @@ export function NewTaskFlowProvider(
     const source = selectedProject;
     if (pickAutoEnvironment === null || source === null || selectedProjectDraftKey === null)
       return null;
-    const project = await pickAutoEnvironment();
-    if (project === null) return null;
     const selection = resolveWorkspaceSelection(
       getComposerDraftSnapshot(selectedProjectDraftKey).workspaceSelection,
     );
-    if (project.environmentId === source.environmentId) {
-      return { project, branch: selection.branch };
+    const excluded = new Set(autoExcludedEnvironments);
+    let project = await pickAutoEnvironment(excluded);
+    while (project !== null) {
+      if (project.environmentId === source.environmentId) {
+        return { project, branch: selection.branch };
+      }
+      // The current checkout is that machine's own.
+      if (selection.mode === "local" || selection.branch === null || project.workspaceRoot === "") {
+        return { project, branch: null };
+      }
+      const base = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
+        environmentId: project.environmentId,
+        cwd: project.workspaceRoot,
+        name: selection.branch,
+      });
+      if (base === null) return { project, unconfirmedBranch: selection.branch };
+      if (base.branch !== null) return { project, branch: base.branch };
+      // The project's folder there has no usable repository, so Auto goes on to the next machine.
+      excluded.add(project.environmentId);
+      project = await pickAutoEnvironment(excluded);
     }
-    // The current checkout is that machine's own; a worktree base it lacks falls back to its default.
-    if (selection.mode === "local" || selection.branch === null || project.workspaceRoot === "") {
-      return { project, branch: null };
-    }
-    const branch = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
-      environmentId: project.environmentId,
-      cwd: project.workspaceRoot,
-      name: selection.branch,
-    });
-    return branch === null ? { project, unconfirmedBranch: selection.branch } : { project, branch };
+    return null;
   };
 
   const value = {

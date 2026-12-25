@@ -43,9 +43,11 @@ describe("load balancing shared project machines", () => {
   it("offers Auto only for a live repository copy on another machine", () => {
     const here = makeProject("one", "/one");
     const there = makeProject("two", "/two", { environmentId: EnvironmentId.make("other") });
-    expect(hasSharedRepository(here, [here])).toBe(false);
-    expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
-    expect(hasSharedRepository(here, [here, there])).toBe(true);
+    const unidentified = { ...there, repositoryIdentity: null };
+    const none = new Set<EnvironmentId>();
+    expect(hasSharedRepository(here, [here], none)).toBe(false);
+    expect(hasSharedRepository(here, [here, unidentified], none)).toBe(false);
+    expect(hasSharedRepository(here, [here, there], none)).toBe(true);
     expect(hasSharedRepository(here, [here, there], new Set([there.environmentId]))).toBe(false);
   });
   it("compares machines by free capacity, favoring one that stays online until it is saturated", () => {

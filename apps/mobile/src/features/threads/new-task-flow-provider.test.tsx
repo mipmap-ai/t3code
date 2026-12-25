@@ -618,10 +618,10 @@ it("offers and picks only open checkouts when a machine is chosen by hand", asyn
   expect(screen.current.selectedProject).toBe(open);
 });
 
-it("leaves machines excluded from Auto out of it, the draft's own included", async () => {
+it("offers Auto only while another machine is left to it", async () => {
   using screen = setup();
   const [one, two] = [EnvironmentId.make("one"), EnvironmentId.make("two")];
-  const projects = await renderSharedDraft(screen, {
+  await renderSharedDraft(screen, {
     newThreadAutoEnvironment: true,
     newThreadAutoExcludedEnvironments: [two],
   });
@@ -638,9 +638,6 @@ it("leaves machines excluded from Auto out of it, the draft's own included", asy
     ),
   );
   expect(screen.current.autoEnvironmentSelected).toBe(true);
-  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
-  await act(async () => void (await screen.current.resolveAutoTarget()));
-  expect(mocks.pickBalancedProject.mock.lastCall?.[0].excluded).toEqual(new Set([one]));
 });
 
 it("sends an Auto worktree only from a base branch its machine confirmed", async () => {
@@ -665,11 +662,21 @@ it("sends an Auto worktree only from a base branch its machine confirmed", async
   mocks.runAtomCommand.mockResolvedValueOnce(listing("feature"));
   expect.soft(await resolve()).toEqual({ project: projects[2], branch: "feature" });
 
-  // It lacks the branch, so its default branch stands in, not whatever is checked out there.
+  // It lacks the branch, so its default branch stands in, or its checkout when none is marked.
   mocks.runAtomCommand
     .mockResolvedValueOnce(listing())
     .mockResolvedValueOnce(listing("wip", "main"));
   expect.soft(await resolve()).toEqual({ project: projects[2], branch: "main" });
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing("wip"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "wip" });
+
+  // Its project folder is gone, so Auto goes on to the next machine.
+  mocks.pickBalancedProject.mockImplementation(
+    async ({ excluded }: { excluded: ReadonlySet<EnvironmentId> }) =>
+      [projects[2]!, projects[1]!].find((copy) => !excluded.has(copy.environmentId)) ?? null,
+  );
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing());
+  expect.soft(await resolve()).toEqual({ project: projects[1], branch: "feature" });
 });
 
 it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {
