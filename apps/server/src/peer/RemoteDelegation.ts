@@ -166,7 +166,7 @@ const isModeRefusal = (error: OrchestratorMcpFailure) =>
  * or forgotten, or the thread or run there is gone. Anything else (the other
  * machine asleep, a dropped route) is worth retrying.
  */
-const isFinal = (error: OrchestratorMcpFailure) =>
+export const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
   error.code === "thread_not_found" ||
   error.code === "run_not_found";

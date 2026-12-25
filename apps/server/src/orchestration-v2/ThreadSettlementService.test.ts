@@ -5,6 +5,7 @@ import {
   CommandId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -13,12 +14,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import {
   gitManagerTestLayer,
   pullRequestServiceTestLayer,
 } from "../../testkit/PullRequestFixtures.ts";
+import * as ThreadWaitWakeStore from "../mcp/threadWaitWakes/ThreadWaitWakeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -507,61 +510,77 @@ describe("worktreeUsedByOtherThread", () => {
   });
 });
 
+const layerSettlement = (options: {
+  readonly name: string;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly closeOnSettle: (threadId: string) => Effect.Effect<unknown>;
+}) => {
+  const layerDatabase = SqlitePersistence.layerMemory;
+  const layerServices = Layer.mergeAll(
+    ProviderReplayHarness.layerWithRegistry(
+      { name: options.name },
+      ProviderAdapterRegistry.layerFromAdapters([]),
+      { databaseLayer: layerDatabase, runEffectWorker: false },
+    ),
+    ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    ServerSettings.layerTest(options.settings),
+    gitManagerTestLayer(),
+    pullRequestServiceTestLayer(),
+    Layer.succeed(TerminalManager.TerminalManager, {
+      closeOnSettle: ({ threadId }: { readonly threadId: string }) =>
+        options.closeOnSettle(threadId),
+      hasActiveSubprocess: () => Effect.succeed(false),
+    } as unknown as TerminalManager.TerminalManager["Service"]),
+    Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
+      runForThread: () => Effect.succeed({ status: "no-script" }),
+    }),
+    Layer.succeed(PendingSettleScripts.PendingSettleScripts, {
+      has: () => false,
+      isQueued: () => false,
+      track: () => (effect) => effect,
+      unstarted: [],
+      enqueue: () => Effect.succeed(false),
+      settle: () => Effect.void,
+      isPersisted: () => Effect.succeed(false),
+    }),
+    RepositoryIdentityResolver.layer,
+    ThreadWaitWakeStore.layer.pipe(Layer.provide(layerDatabase)),
+  );
+  return layerServices.pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
+};
+
+const createThread = (threadId: ThreadId) =>
+  Orchestrator.OrchestratorV2.pipe(
+    Effect.flatMap((orchestrator) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId: ProjectId.make("project-1"),
+        title: threadId,
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      }),
+    ),
+  );
+
 it.effect("settling a favorited thread clears its star and keeps the others", () =>
   Effect.gen(function* () {
     const settled = ThreadId.make("settled-favorite");
     const other = ThreadId.make("other-favorite");
     const terminalsClosed = yield* Queue.unbounded<string>();
-    const layerDatabase = SqlitePersistence.layerMemory;
-    const layerServices = Layer.mergeAll(
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "settle-favorite" },
-        ProviderAdapterRegistry.layerFromAdapters([]),
-        { databaseLayer: layerDatabase, runEffectWorker: false },
-      ),
-      ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
-      ServerSettings.layerTest({ favoriteThreads: { [settled]: true, [other]: true } }),
-      gitManagerTestLayer(),
-      pullRequestServiceTestLayer(),
-      Layer.succeed(TerminalManager.TerminalManager, {
-        closeOnSettle: ({ threadId }: { readonly threadId: string }) =>
-          Queue.offer(terminalsClosed, threadId),
-      } as unknown as TerminalManager.TerminalManager["Service"]),
-      Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
-        runForThread: () => Effect.succeed({ status: "no-script" }),
-      }),
-      Layer.succeed(PendingSettleScripts.PendingSettleScripts, {
-        has: () => false,
-        isQueued: () => false,
-        track: () => (effect) => effect,
-        unstarted: [],
-        enqueue: () => Effect.succeed(false),
-        settle: () => Effect.void,
-        isPersisted: () => Effect.succeed(false),
-      }),
-      RepositoryIdentityResolver.layer,
-    );
-
     yield* Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const settings = yield* ServerSettings.ServerSettingsService;
       const settlement = yield* ThreadSettlementService.make;
       yield* settlement.start();
       for (const threadId of [settled, other]) {
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`create:${threadId}`),
-          threadId,
-          projectId: ProjectId.make("project-1"),
-          title: threadId,
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-        });
+        yield* createThread(threadId);
       }
       yield* orchestrator.dispatch({
         type: "thread.settle",
@@ -574,7 +593,50 @@ it.effect("settling a favorited thread clears its star and keeps the others", ()
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        layerServices.pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+        layerSettlement({
+          name: "settle-favorite",
+          settings: { favoriteThreads: { [settled]: true, [other]: true } },
+          closeOnSettle: (threadId) => Queue.offer(terminalsClosed, threadId),
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect("a thread waiting to be woken by another's run is not settled for inactivity", () =>
+  Effect.gen(function* () {
+    const waiting = ThreadId.make("waiting-caller");
+    const idle = ThreadId.make("idle");
+    const terminalsClosed = yield* Queue.unbounded<string>();
+    yield* Effect.gen(function* () {
+      for (const threadId of [waiting, idle]) yield* createThread(threadId);
+      const wakes = yield* ThreadWaitWakeStore.ThreadWaitWakeStore;
+      yield* wakes.add({
+        id: "wake",
+        callerThreadId: waiting,
+        callerProviderInstanceId: ProviderInstanceId.make("codex"),
+        environmentId: null,
+        threadId: ThreadId.make("target"),
+        runId: RunId.make("run-target"),
+        untilDelegatedWorkSettled: false,
+        untilOutput: false,
+        createdAtMs: 0,
+      });
+      yield* TestClock.adjust("30 days");
+      const settlement = yield* ThreadSettlementService.make;
+      yield* settlement.start();
+      expect(yield* Queue.take(terminalsClosed)).toBe(idle);
+
+      yield* wakes.remove("wake");
+      yield* TestClock.adjust("1 day");
+      expect(yield* Queue.take(terminalsClosed)).toBe(waiting);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerSettlement({
+          name: "settle-waiting",
+          closeOnSettle: (threadId) => Queue.offer(terminalsClosed, threadId),
+        }),
       ),
     );
   }),
