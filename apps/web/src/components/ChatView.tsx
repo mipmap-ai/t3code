@@ -337,7 +337,7 @@ import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
-import { useEnvironmentScope } from "~/state/session";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
 import {
   primaryServerKeybindingsAtom,
   providersIgnoringCheckedAtAtom,
@@ -1692,8 +1692,14 @@ export default function ChatView(props: ChatViewProps) {
     newThreadLastEnvironment: settings.newThreadLastEnvironment,
   }));
   const newThreadStart = resolveNewThreadStart(newThreadSettings);
+  const operableEnvironments = useEnvironmentsWithScope(
+    logicalProjectEnvironments,
+    AuthOrchestrationOperateScope,
+  );
   const excludedEnvironmentIds = logicalProjectEnvironments.flatMap(({ environmentId }) =>
-    isExcludedFromAuto(newThreadSettings, environmentId) ? [environmentId] : [],
+    isExcludedFromAuto(newThreadSettings, environmentId) || !operableEnvironments.has(environmentId)
+      ? [environmentId]
+      : [],
   );
   // Scratch drafts open a folder only on the machine chosen at send time, so they use Auto instead.
   const rememberedEnvironmentId =

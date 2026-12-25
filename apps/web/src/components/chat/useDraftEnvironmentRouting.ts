@@ -488,15 +488,15 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           environmentId === id && routing.loadBalancingCandidates.includes(environmentId),
       );
     const moveDraft = (move: () => void) => changeDraftDuringSend(() => flushSync(move));
-    // Machines that could not open their scratch folder, and why: told only if no machine is left.
-    const unopened = new Map<EnvironmentId, () => Promise<void>>();
+    // Machines this send gave up on, and how to report each: told only if no machine is left.
+    const passedOver = new Map<EnvironmentId, (() => Promise<void>) | null>();
+    const staysOnMachine = activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "");
+    const allowedBy = (routing: ReturnType<typeof readRouting>) =>
+      routing.loadBalancingCandidates.filter(
+        (id) => !passedOver.has(id) && (!staysOnMachine || id === originalDraft.environmentId),
+      );
     const pickMachine = async (attemptsLeft: number): Promise<boolean | "changed"> => {
-      const candidates = readRouting().loadBalancingCandidates;
-      const allowed = (
-        activeProjectIsScratch && isTriagePrompt(composerDraft?.prompt ?? "")
-          ? candidates.filter((id) => id === originalDraft.environmentId)
-          : candidates
-      ).filter((id) => !unopened.has(id));
+      const allowed = allowedBy(readRouting());
       const environmentId =
         attemptsLeft === 0
           ? null
@@ -507,7 +507,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (!current) return "changed";
       // Machines came or went, so pick again. The last pick stands while its machine is eligible:
       // one that keeps reconnecting must not hold up the send.
-      if (attemptsLeft > 1 && current.loadBalancingCandidates.join("\n") !== candidates.join("\n"))
+      if (attemptsLeft > 1 && allowedBy(current).join("\n") !== allowed.join("\n"))
         return pickMachine(attemptsLeft - 1);
       const target = findEligible(current, environmentId);
       if (target && activeProjectIsScratch) {
@@ -522,6 +522,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           );
           return true;
         }
+        // Tried once: whatever goes wrong there, the next pick is another machine.
+        passedOver.set(target.environmentId, null);
         const opened =
           target.projectId === null
             ? await tryOpenScratchProject(
@@ -530,7 +532,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               )
             : { project: readProject(scopeProjectRef(target.environmentId, target.projectId)) };
         if ("reportFailure" in opened) {
-          unopened.set(target.environmentId, opened.reportFailure);
+          passedOver.set(target.environmentId, opened.reportFailure);
           return pickMachine(attemptsLeft - 1);
         }
         const { project } = opened;
@@ -562,9 +564,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return true;
       }
       if (!target?.projectId) {
-        const [reportUnopened] = unopened.values();
-        if (reportUnopened) {
-          await reportUnopened();
+        const reportFailure = [...passedOver.values()].find((report) => report !== null);
+        if (reportFailure) {
+          await reportFailure();
           return false;
         }
         toastManager.add({
