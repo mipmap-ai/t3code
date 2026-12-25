@@ -344,7 +344,10 @@ class SupervisorTests(unittest.TestCase):
         self.update()
         self.restart_supervisor()
         self.rt.busy = True
-        self.crash(3)
+        self.crash(2)
+        self.cmd("/rollback", targetRevision=release(1)["revision"], confirmation="rollback")
+        self.crash(1)
+        self.assertIsNone(self.s.rollback_request)
         self.assertEqual((self.s.read("current"), self.s.read("previous")), (release(1), release(2)))
         self.assertEqual(self.s.read("failed")["revision"], release(2)["revision"])
         self.assertTrue(self.rt.probe(self.s.child, release(1)))
