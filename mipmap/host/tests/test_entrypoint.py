@@ -38,7 +38,8 @@ def start(r):
 def idle(): return not (root / "busy").exists()
 def verify(r):
     if r.get("digest") != "ok": raise ValueError("bad digest")
-def snapshot(): pass
+def check_snapshot_space(migrating=False): pass
+def snapshot(migrating=False): pass
 def vacant(): return True
 """
 

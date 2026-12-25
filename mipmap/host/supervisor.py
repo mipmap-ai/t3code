@@ -43,7 +43,13 @@ def scrub(text):
     """Keep exported history free of paths, addresses and anything key-shaped."""
     text = str(text).replace(str(Path.home()), "~")
     text = _SECRETISH.sub("[redacted]", text)
-    return _ABSOLUTE.sub("[path]", text)[:300]
+    return _ABSOLUTE.sub("[path]", text)[:600]
+
+
+def _format_error(error):
+    name = type(error).__name__
+    detail = " ".join(str(error).split())
+    return f"{name}: {detail}" if detail else name
 
 
 # Marks optional state that exists but can't be parsed, so callers can refuse instead of guessing.
@@ -76,6 +82,9 @@ class Config:
     crash_window = 600.0
     crash_limit = 5
     restart_backoff = 30.0
+    defer_backoff = 600.0
+    # Failed starts of a staged release before it is given up even if the current one didn't come back.
+    update_tries = 3
     # Updates activate while the host is idle, often overnight, so the first real use of a new
     # release can come hours later. Beyond this its failures aren't blamed on the update.
     rollback_window = 12 * 3600.0
@@ -99,7 +108,8 @@ class HostRuntime:
         url = f"http://127.0.0.1:{self.h.port}/.well-known/t3/environment"
         try:
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=timeout) as r:
-                return json.load(r)
+                answer = json.load(r)
+                return answer if isinstance(answer, dict) else None
         except (OSError, ValueError, http.client.HTTPException):
             return None
 
@@ -109,8 +119,11 @@ class HostRuntime:
     def verify(self, release):
         self.h.verify(release)
 
-    def snapshot(self):
-        self.h.snapshot()
+    def check_snapshot_space(self, migrating=False):
+        self.h.check_snapshot_space(migrating=migrating)
+
+    def snapshot(self, migrating=False):
+        self.h.snapshot(migrating=migrating)
 
     def vacant(self):
         return self.h.vacant()
@@ -131,6 +144,10 @@ def _ms(seconds):
     return None if seconds is None else int(seconds * 1000)
 
 
+# By name: host.py raises them when a start failed for a reason that isn't the release's fault.
+TRANSIENT_ERRORS = ("TransientSnapshotError", "LowSpaceError", "OccupiedError")
+
+
 class Supervisor:
     def __init__(self, root, runtime, config=None, clock=time.time, monotonic=time.monotonic):
         self.root = Path(root)
@@ -144,6 +161,7 @@ class Supervisor:
         self.stopping = threading.Event()
         self.handed_off = False
         self.child = None
+        self.next_activate_at = 0.0
         self.child_started = None
         self.last_ready = None
         self.last_probe = None
@@ -282,68 +300,109 @@ class Supervisor:
             self.failures = 0
             self.failed_starts = 0
             self.crash_loop = False
+        attempt = self.optional("attempt")
+        if isinstance(attempt, dict) and attempt.get("snapshot"):
+            self.write("attempt", dict(attempt, snapshot=False))
         self.record("ready", f"backend {release.get('serverVersion')} ready at {release['revision']}")
         if outage is not None:
             self.record("recovered", f"backend restarted after {outage}s unresponsive")
         return child
+
+    def tries(self, release):
+        """How often release failed to start as an update."""
+        attempt = self.optional("attempt")
+        return attempt.get("failed", 0) if revision(attempt) == release["revision"] else 0
+
+    def attempted(self, release, failed):
+        # snapshot: the one on disk is from before the tries, and no backend has started since.
+        self.write("attempt", dict(revision=release["revision"], failed=failed, snapshot=True))
 
     def replace(self, current, target, reason, force=False, when_idle=False):
         """Stop the child and start target, returning to current if target fails.
 
         Returns True when target runs, False when it failed, and None when nothing
         changed or the host went back to current because work started (when_idle).
-        when_idle paths never SIGKILL and recheck idle right before and after the stop,
-        like host.py's update loop.
+        when_idle paths never SIGKILL a running backend and recheck idle right before
+        and after the stop, like host.py's update loop.
         """
         with self.lock:
             self.busy = reason
+        # With no backend there's no work to wait for, and idle() may count runs that died with it.
+        when_running_idle = when_idle and self.child is not None
         try:
             switching = target["revision"] != current["revision"]
+            migrating = switching and current.get("databaseMigration") != target.get("databaseMigration")
             if switching:
                 try:
                     self.runtime.verify(target)
                 except Exception as error:
-                    self.record("update", f"{reason} to {target['revision']} refused ({type(error).__name__})")
+                    self.record("update", f"{reason} to {target['revision']} refused ({_format_error(error)})")
                     return False
-            if when_idle and self.child is not None and not (
+            if when_running_idle and not (
                 self.runtime.idle() and self.runtime.probe(self.child, current)
             ):
                 return None
+            # Undoing an update keeps the snapshot from before it, which the bad release never touched.
+            # So does retrying one until a backend has started: a failed start may have changed the database.
+            updating = switching and when_idle
+            attempt = self.optional("attempt")
+            snapshotting = updating and not (isinstance(attempt, dict) and attempt.get("snapshot"))
+            if updating and hasattr(self.runtime, "check_snapshot_space"):
+                try:
+                    self.runtime.check_snapshot_space(migrating=migrating)
+                except Exception as error:
+                    if type(error).__name__ in TRANSIENT_ERRORS:
+                        self.record("update", f"{reason} to {target['revision']} deferred ({error})")
+                        return None
+                    raise
             if not self.stop_child(reason, force=force):
                 return None
             if not switching:
                 self.start_child(current)
                 return True
+            starting = False
             try:
-                # Undoing an update keeps the snapshot from before it, which the bad release never touched.
-                if when_idle:
-                    self.runtime.snapshot()
-                if when_idle and not self.runtime.idle():
+                if snapshotting:
+                    try:
+                        self.runtime.snapshot(migrating=migrating)
+                    except TypeError:
+                        self.runtime.snapshot()
+                    self.attempted(target, self.tries(target))
+                if when_running_idle and not self.runtime.idle():
                     self.record("update", f"work started during {reason}, returning to current")
                     self.start_child(current)
                     return None
+                starting = True
                 self.start_child(target)
                 return True
             except Exception as error:
-                self.record("update", f"{reason} to {target['revision']} failed ({type(error).__name__}), returning to current")
+                transient = type(error).__name__ in TRANSIENT_ERRORS
+                if transient:
+                    self.record("update", f"{reason} to {target['revision']} deferred ({error}), returning to current")
+                else:
+                    self.record("update", f"{reason} to {target['revision']} failed ({_format_error(error)}), returning to current")
+                    if updating and starting:
+                        self.attempted(target, self.tries(target) + 1)
                 if self.stop_child("activation-failed"):
                     self.start_child(current)
-                return False
+                return None if transient else False
         except Exception as error:
-            self.record("error", f"{reason} could not start the backend ({type(error).__name__})")
+            self.record("error", f"{reason} could not start the backend ({_format_error(error)})")
             self.next_start = self.clock() + self.cfg.restart_backoff
-            return False
+            return None if type(error).__name__ in TRANSIENT_ERRORS else False
         finally:
             with self.lock:
                 self.busy = None
 
     def commit(self, previous, release, quarantine=None):
+        if quarantine is not None:
+            # First, so an interrupted rollback can't leave the bad release free to be installed again.
+            self.write("failed", quarantine)
         self.write("previous", previous)
         self.write("current", release)
         # Only an update sets updatedAt, so a release that a rollback returned to is never undone itself.
-        self.write("activated", release if quarantine else dict(release, updatedAt=_ms(self.clock())))
-        if quarantine is not None:
-            self.write("failed", quarantine)
+        # Supervisors from before updatedAt go by rolledBack and the file's age instead.
+        self.write("activated", dict(release, rolledBack=True) if quarantine else dict(release, updatedAt=_ms(self.clock())))
         with self.lock:
             # The failures so far were the replaced release's.
             self.crashes.clear()
@@ -351,7 +410,7 @@ class Supervisor:
         try:
             self.runtime.prune({release["revision"], previous["revision"]})
         except OSError as error:
-            self.record("error", f"release cleanup failed ({type(error).__name__})")
+            self.record("error", f"release cleanup failed ({_format_error(error)})")
 
     # Startup handoff. A first activation behaves as in host.py's run().
     def handoff(self):
@@ -373,11 +432,9 @@ class Supervisor:
                 (self.root / "armed").unlink(missing_ok=True)
                 self.record("error", "initial start failed, restoring desktop")
                 self.runtime.restore_desktop()
-            # After a timeout the process that wouldn't start or stop is still there. launchd clears it once this one exits.
-            if first or isinstance(error, subprocess.TimeoutExpired):
                 raise
             # step() retries, and rolls back a recent update. Exiting would lose its count every time.
-            self.record("error", f"backend didn't start with the supervisor ({type(error).__name__}), retrying")
+            self.record("error", f"backend didn't start with the supervisor ({_format_error(error)}), retrying")
         else:
             # Rewriting the record would lose when an update activated this release.
             if revision(self.optional("activated")) != current["revision"]:
@@ -403,12 +460,12 @@ class Supervisor:
             try:
                 hook()
             except Exception as error:
-                self.report_once(("hook", type(error).__name__), "error", f"maintenance hook failed ({type(error).__name__})")
+                self.report_once(("hook", type(error).__name__), "error", f"maintenance hook failed ({_format_error(error)})")
         try:
             self._step()
         except Exception as error:
             # The backend keeps running; a bad tick must not take the supervisor down with it.
-            self.report_once(("step", type(error).__name__), "error", f"supervisor tick failed ({type(error).__name__})")
+            self.report_once(("step", type(error).__name__), "error", f"supervisor tick failed ({_format_error(error)})")
         finally:
             self.publish()
 
@@ -443,6 +500,9 @@ class Supervisor:
                 self.record("crash", f"{why}, waiting for a manual restart")
         with self.lock:
             immediate, self.immediate = self.immediate, None
+            # Taken here, so a cancel can't be accepted for a restart that then runs. A rollback goes first.
+            if immediate is None and self.child is None and now >= self.next_start and not self.rollback_request:
+                immediate, self.restart_request = self.restart_request, None
         if immediate is not None:
             self.record("restart", f"restarting now ({immediate['by']})")
             with self.lock:
@@ -453,9 +513,18 @@ class Supervisor:
             self.replace(current, current, "restart now", force=True)
             return
         if self.child is None:
-            if self.crash_loop or now < self.next_start:
+            if now < self.next_start:
                 return
-            if not self.replace(current, current, "restart after exit"):
+            if self.rollback_request:
+                return self.rollback(current)
+            # A staged release may be the fix for one that keeps failing. Undoing a recent update goes first.
+            failing = self.crash_loop or self.failed_starts >= self.cfg.crash_limit
+            if failing and self.exists("pending") and not self.exists("hold"):
+                self.activate_pending(current)
+            if self.child is not None or self.crash_loop or now < self.next_start:
+                return
+            # None: the port was taken or the profile changed, which the release isn't to blame for.
+            if self.replace(current, current, "restart after exit") is False:
                 # These retries never end, so a new release that crashes while starting is undone here.
                 self.failed_starts += 1
                 if self.failed_starts >= self.cfg.crash_limit:
@@ -494,12 +563,15 @@ class Supervisor:
         if self.restart_request:
             with self.lock:
                 request, self.restart_request = self.restart_request, None
-            self.record("restart", f"idle, restarting ({request['by']})")
-            if self.replace(current, current, "restart when idle", when_idle=True) is None:
-                with self.lock:
-                    self.restart_request = self.restart_request or request
-            return
-        self.activate_pending(current)
+            if request is not None:
+                self.record("restart", f"idle, restarting ({request['by']})")
+                if self.replace(current, current, "restart when idle", when_idle=True) is None:
+                    with self.lock:
+                        self.restart_request = self.restart_request or request
+                return
+        # The restart that brought us here may have been cancelled meanwhile.
+        if updating:
+            self.activate_pending(current)
 
     def answers_late(self, current):
         """One patient check before a restart ends live turns. An answer starts the hang limits over."""
@@ -539,6 +611,9 @@ class Supervisor:
                 self.immediate = self.restart_request = None
 
     def activate_pending(self, current):
+        now = self.clock()
+        if now < self.next_activate_at:
+            return
         nxt = self.optional("pending")
         if nxt is UNREADABLE:
             # host.py's check job won't overwrite an existing pending file, so say so once.
@@ -553,19 +628,29 @@ class Supervisor:
         try:
             self.runtime.verify(nxt)
         except Exception as error:
-            self.record("update", f"quarantined pending release ({type(error).__name__})")
+            self.record("update", f"quarantined pending release ({_format_error(error)})")
             self.write("failed", nxt)
             (self.root / "pending").unlink()
             return
-        self.record("update", f"idle, activating {nxt['revision']}")
+        self.record("update", f"{'no backend' if self.child is None else 'idle'}, activating {nxt['revision']}")
         outcome = self.replace(current, nxt, "update", when_idle=True)
-        if outcome is None:
-            self.record("update", f"activation of {nxt['revision']} deferred, pending release kept")
+        # If the current release didn't start either, the cause may lie outside both. Not for ever, though:
+        # host.py stages no newer release while this one is pending.
+        if outcome is None or (self.child is None and self.tries(nxt) < self.cfg.update_tries):
+            self.next_activate_at = now + self.cfg.defer_backoff
+            self.report_once(
+                f"defer-{nxt['revision']}",
+                "update",
+                f"activation of {nxt['revision']} deferred, pending release kept (backing off {int(self.cfg.defer_backoff)}s)",
+            )
             return
-        if outcome and self.child is not None:
+        self.next_activate_at = 0.0
+        self.reported.discard(f"defer-{nxt['revision']}")
+        if outcome:
             self.commit(current, nxt)
             self.record("update", f"updated to {nxt['revision']}")
         else:
+            self.record("update", f"quarantined {nxt['revision']}")
             self.write("failed", nxt)
         (self.root / "pending").unlink(missing_ok=True)
 
@@ -586,8 +671,9 @@ class Supervisor:
         if target is None or target["revision"] != request["target"]:
             self.record("rollback", "rollback target changed before it ran, skipped")
             return
-        self.record("rollback", f"idle, rolling back to {target['revision']} ({request['by']})")
-        outcome = self.replace(current, target, "rollback", when_idle=True)
+        running = self.child is not None
+        self.record("rollback", f"{'idle' if running else 'no backend'}, rolling back to {target['revision']} ({request['by']})")
+        outcome = self.replace(current, target, "rollback", when_idle=running)
         if outcome is None:
             with self.lock:
                 self.rollback_request = self.rollback_request or request
@@ -615,11 +701,14 @@ class Supervisor:
             return False
         why = f"{why}, {int(age // 60)} min after updating to {current['revision']}"
         target, refusal = self.rollback_target(current)
+        if target is not None and target["revision"] == revision(self.optional("failed")):
+            target, refusal = None, "target-quarantined"
         if target is None:
             self.report_once(("undo", current["revision"]), "rollback", f"{why}, which can't be rolled back ({refusal})")
             return False
         # Dropping updatedAt before trying keeps this to one attempt, even if the supervisor restarts.
-        self.write("activated", current)
+        # Without rolledBack, an older supervisor would take the rewritten file for a new update.
+        self.write("activated", dict(current, rolledBack=True))
         self.record("rollback", f"{why}, returning to {target['revision']}")
         if self.replace(current, target, "automatic rollback", force=True):
             self.finish_rollback(current, target)
@@ -633,7 +722,7 @@ class Supervisor:
             control.private_dir(Path(directory))
             control.private_write(Path(directory) / "supervisor-status.json", self.status())
         except Exception as error:
-            print("status publish failed", type(error).__name__, flush=True)
+            print("status publish failed", scrub(_format_error(error)), flush=True)
 
     # Maintenance API, called from transport threads.
     def status(self):
