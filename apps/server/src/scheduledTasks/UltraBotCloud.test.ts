@@ -25,6 +25,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -3282,4 +3283,75 @@ it.effect(
         expect(recorder.polls.at(-1)?.eventReports).toEqual([]);
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("every edit to a cloud Bot or its triggers syncs without waiting for the next tick", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+    const syncs = yield* Queue.unbounded<UltraBotCloud.CloudSyncRequest>();
+    const cloud = makeMockCloud({
+      syncs: [],
+      polls: [],
+      acks: [],
+      nacks: [],
+      nextDispatches: [],
+      failSync: false,
+      failAckOnce: false,
+      onSync: (payload) => Queue.offer(syncs, payload).pipe(Effect.asVoid),
+    });
+    const { deps } = yield* makeHarness({ cloud });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const bot = yield* decodeBot({
+        id: "bot:wake",
+        name: "Wake",
+        description: "",
+        instructions: "Report.",
+        enabled: true,
+        projectId: "project:1",
+        modelSelection: { instanceId: "codex", model: "default" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+        cloudMode: "pinned",
+      });
+      const id = ScheduledTaskId.make("task:wake");
+      const trigger = yield* decodeUpsertInput({
+        ...bot,
+        id,
+        botId: bot.id,
+        title: "Hook",
+        prompt: "Report",
+        schedule: { type: "webhook" },
+        workspaceStrategy: { type: "root" },
+      });
+
+      yield* service.botCommand({ type: "save", bot, create: true });
+      expect((yield* Queue.take(syncs)).bots).toMatchObject([{ botId: bot.id, name: "Wake" }]);
+      yield* service.upsert(trigger);
+      expect((yield* Queue.take(syncs)).triggers).toMatchObject([{ taskId: id, enabled: true }]);
+      yield* service.setEnabled({ id, enabled: false });
+      expect((yield* Queue.take(syncs)).triggers).toMatchObject([{ taskId: id, enabled: false }]);
+      yield* service.rotateWebhookToken({ id });
+      expect((yield* Queue.take(syncs)).triggers).toMatchObject([{ taskId: id }]);
+      yield* service.patchBot(
+        {
+          operationId: "op:rename",
+          botId: bot.id,
+          expectedRevision: 1,
+          requestDigest: "digest:rename",
+          clear: [],
+          links: [],
+        },
+        () => Effect.succeed({ name: "Renamed" }),
+      );
+      expect((yield* Queue.take(syncs)).bots).toMatchObject([{ name: "Renamed" }]);
+      yield* service.delete({ id });
+      expect((yield* Queue.take(syncs)).deletedTaskIds).toEqual([id]);
+      yield* service.botCommand({ type: "delete", id: bot.id });
+      expect((yield* Queue.take(syncs)).deletedBotIds).toEqual([bot.id]);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
