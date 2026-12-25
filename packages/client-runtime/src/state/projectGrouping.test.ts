@@ -236,6 +236,85 @@ describe("load balancing shared project machines", () => {
     expect(await pick(own, spare)).toBeNull();
   });
 
+  const codex = (email: string, usedPercent?: number, id = "codex", minute = 0) =>
+    ({
+      ...config.providers[0],
+      instanceId: ProviderInstanceId.make(id),
+      auth: { status: "authenticated", email },
+      ...(usedPercent !== undefined && {
+        usageLimits: {
+          checkedAt: `1970-01-01T00:0${minute}:00.000Z`,
+          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent }],
+        },
+      }),
+    }) as ServerProvider;
+
+  it.each([
+    {
+      name: "passes over a used-up account while another machine can run the model",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 40)],
+      picks: ["small", "codex"],
+    },
+    {
+      name: "would rather queue on a busy machine than be refused by a used-up account",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 40)],
+      smallCpu: 0.97,
+      picks: ["small", "codex"],
+    },
+    {
+      name: "does not hold unknown usage against a machine",
+      big: [codex("a@x.test")],
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "goes by load alone when every account is used up",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 100)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "goes by load alone when both use one account, however old a reading is",
+      big: [codex("a@x.test", 100, "codex", 1)],
+      small: [codex("a@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "switches to an instance with usage left on the same machine",
+      big: [codex("a@x.test", 100), codex("c@x.test", 40, "codex_2")],
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex_2"],
+    },
+  ])("$name", async ({ big, small, smallCpu = 0.2, picks }) => {
+    const providers = new Map([
+      [EnvironmentId.make("big"), big],
+      [EnvironmentId.make("small"), small],
+    ]);
+    const projects = [...providers.keys()].map((id) => makeProject(id, "/", { environmentId: id }));
+    const selection = { instanceId, model: "model" };
+    const picked = await pickBalancedProject({
+      now: () => now,
+      project: projects[0]!,
+      projects,
+      selection,
+      connected: new Set(providers.keys()),
+      excluded: new Set(),
+      config: (id) => ({ ...config, providers: providers.get(id)! }),
+      read: async (id) =>
+        id === "big" ? { ...resources, cpuCount: 16 } : { ...resources, cpuUtilization: smallCpu },
+    });
+    const { instanceId: runsOn } = resolveBalancedModelSelection({
+      selection,
+      sourceProviders: big,
+      targetProviders: providers.get(picked!.environmentId)!,
+      targetProjectId: null,
+      targetUsage: { sources: [], now },
+    });
+    expect([picked?.environmentId, runsOn]).toEqual(picks);
+  });
+
   it("tries the next machine when the best cannot open its scratch folder, and opens no other", async () => {
     const excluded = EnvironmentId.make("excluded");
     const cpuCounts = new Map([
@@ -308,6 +387,7 @@ describe("load balancing shared project machines", () => {
       sourceProviders: miniProviders,
       targetProviders: airProviders,
       targetProjectId: null,
+      targetUsage: { sources: [], now },
     });
     expect(remapped).toEqual({
       instanceId: ProviderInstanceId.make("antigravity_easyproxy"),

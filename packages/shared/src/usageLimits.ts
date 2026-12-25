@@ -1136,6 +1136,9 @@ function accountQuota(provider: ServerProvider, model: string, now: number): Mod
   return null;
 }
 
+const isProxied = ({ auth }: ServerProvider) =>
+  auth.endpoint !== undefined || auth.type === "customEndpoint";
+
 /**
  * The quota behind a model on an instance, or null when it cannot be told. The instance spends its own
  * login, or accounts its hub picks from: several of those count only once all of them are used up.
@@ -1146,8 +1149,7 @@ export function modelQuota(
   model: string,
   now: number,
 ): ModelQuota | null {
-  const proxied = provider.auth.endpoint !== undefined || provider.auth.type === "customEndpoint";
-  if (!proxied) return accountQuota(provider, model, now);
+  if (!isProxied(provider)) return accountQuota(provider, model, now);
   const hubs = instanceHubs(provider, sources);
   if (hubs.some((hub) => hub.error !== undefined || hub.unreadProviders?.length)) return null;
   const accounts = hubs
@@ -1161,6 +1163,34 @@ export function modelQuota(
     if (!first || reopens(quota) < reopens(first)) first = quota;
   }
   return first;
+}
+
+export interface ModelRun {
+  readonly provider: ServerProvider;
+  readonly sources: UsageLimitSourceSnapshots;
+  readonly model: string;
+}
+
+/**
+ * `modelQuota` of each run. Instances signed in to one account share its newest reading, because
+ * machines read it minutes apart.
+ */
+export function modelQuotas(
+  runs: ReadonlyArray<ModelRun>,
+  now: number,
+): ReadonlyArray<ModelQuota | null> {
+  const resolveKey = accountKeyResolver(runs.map(({ provider }) => nativeReport(provider)));
+  const newest = new Map<string, ModelQuota>();
+  const accounts = runs.map(({ provider, sources, model }, index) => {
+    const login = isProxied(provider) ? null : resolveKey(nativeReport(provider));
+    const key = login === null ? `${index}` : `${login}\0${model}`;
+    const quota = modelQuota(provider, sources, model, now);
+    const known = newest.get(key);
+    if (quota && (!known || Date.parse(quota.checkedAt) > Date.parse(known.checkedAt)))
+      newest.set(key, quota);
+    return key;
+  });
+  return accounts.map((key) => newest.get(key) ?? null);
 }
 
 export function collectProviderUsageLimits(

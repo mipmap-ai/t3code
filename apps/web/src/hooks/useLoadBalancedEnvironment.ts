@@ -11,6 +11,7 @@ import { Atom } from "effect/reactivity";
 import { useContext } from "react";
 
 import { serverEnvironment } from "../state/server";
+import { useStableCallback } from "./useStableCallback";
 
 // Read again every 15 seconds, when a reading stops counting as fresh, and after a failure too.
 const hostLoadQuery = (environmentId: EnvironmentId) =>
@@ -40,9 +41,16 @@ const hostResourcesAtom = Atom.family((environmentIdsKey: string) =>
   }),
 );
 
-/** Only mounted for unresolved automatic drafts, so idle clients do not poll hosts. */
-export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentId[]) {
+/**
+ * Only mounted for unresolved automatic drafts, so idle clients do not poll hosts. `findUsedUp`
+ * names the hosts whose account has nothing left for the draft's models.
+ */
+export function useLoadBalancedEnvironment(
+  environmentIds: readonly EnvironmentId[],
+  findUsedUp: (environmentIds: readonly EnvironmentId[], now: number) => ReadonlySet<string>,
+) {
   const registry = useContext(RegistryContext);
+  const findUsedUpStable = useStableCallback(findUsedUp);
   const refresh = (ids: readonly EnvironmentId[]) => {
     for (const environmentId of ids) {
       registry.refresh(hostLoadQuery(environmentId));
@@ -50,8 +58,9 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
   };
   /** `stayOn` keeps its machine while that can start work, so attachments there upload only once. */
   const refreshSelection = async (ids: readonly EnvironmentId[], stayOn?: EnvironmentId) => {
+    const usedUp = findUsedUpStable(ids, Date.now());
     const canStart = (load: LoadBalancingCandidate) =>
-      chooseLoadBalancedEnvironment([load], Date.now()) !== null;
+      !usedUp.has(load.environmentId) && chooseLoadBalancedEnvironment([load], Date.now()) !== null;
     const loads = await readHostLoads({
       environmentIds: ids,
       read: async (environmentId, signal) => {
@@ -70,13 +79,14 @@ export function useLoadBalancedEnvironment(environmentIds: readonly EnvironmentI
     });
     const staying = loads.find(({ environmentId }) => environmentId === stayOn);
     if (staying && canStart(staying)) return staying.environmentId;
-    return chooseFallbackLoadBalancedEnvironment(loads, Date.now()) as EnvironmentId | null;
+    return chooseFallbackLoadBalancedEnvironment(loads, Date.now(), usedUp) as EnvironmentId | null;
   };
   const { evaluatedAt, resources } = useAtomValue(hostResourcesAtom(environmentIds.join("\n")));
   const pending = resources.some((resource) => resource.pending);
   const environmentId = chooseLoadBalancedEnvironment(
     resources,
     evaluatedAt,
+    findUsedUp(environmentIds, evaluatedAt),
   ) as EnvironmentId | null;
   return {
     refresh,

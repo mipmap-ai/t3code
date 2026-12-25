@@ -916,15 +916,17 @@ export function NewTaskFlowProvider(
         ? options.autoTarget
         : undefined;
     const destination = autoTarget?.project ?? selectedProject;
+    const destinationConfig = serverConfigs.get(destination.environmentId);
     const modelSelection =
-      autoTarget === undefined
+      options?.autoTarget === undefined
         ? draftModelSelection
         : resolveBalancedModelSelection({
             selection: draftModelSelection,
             sourceProviders: serverConfigs.get(selectedProject.environmentId)?.providers ?? [],
-            targetProviders: serverConfigs.get(destination.environmentId)?.providers ?? [],
-            targetSettings: serverConfigs.get(destination.environmentId)?.settings,
+            targetProviders: destinationConfig?.providers ?? [],
+            targetSettings: destinationConfig?.settings,
             targetProjectId: destination.id,
+            targetUsage: { sources: destinationConfig?.usageLimitSources ?? [], now: Date.now() },
           });
     if (
       threadContextsOutsideEnvironment({
