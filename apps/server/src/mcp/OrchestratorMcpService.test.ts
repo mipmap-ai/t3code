@@ -3298,7 +3298,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             dispatchMode: { type: "start_immediately" },
           });
           const request = {
-            threads: [{ target: { driverKind: driver, model } }],
+            threads: [
+              { target: { driverKind: driver, model, environmentId: scope.environmentId } },
+            ],
             clientRequestId: "create-retry",
           };
           const first = yield* service.createThreads(scope, request);
@@ -3392,6 +3394,21 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 .title,
               "Auth review",
             );
+
+            // One request for another environment refuses the batch before any of it starts.
+            const elsewhere = yield* service
+              .createThreads(scope, {
+                threads: [
+                  { ...request.threads[0]!, title: "Split batch" },
+                  { target: { environmentId: EnvironmentId.make("environment:another") } },
+                ],
+                clientRequestId: "split-batch",
+              })
+              .pipe(Effect.flip);
+            assert.equal(elsewhere.code, "invalid_request");
+            assert.include(elsewhere.message, "t3_thread_launch");
+            const split = yield* service.listThreads(scope, { titleContains: "Split batch" });
+            assert.equal(split.total, 0);
           }
 
           yield* settings.updateSettings({
