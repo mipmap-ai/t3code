@@ -41,6 +41,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as UltraBotCloud from "./UltraBotCloud.ts";
 import { formatBotWakeText } from "../bots/BotConversation.ts";
@@ -189,6 +190,7 @@ function makeMockCloud(
 function makeHarness(options?: {
   readonly cloud?: UltraBotCloud.UltraBotCloudClient | null;
   readonly policy?: ManagedPolicyDocument;
+  readonly neverAuto?: Ref.Ref<boolean | null>;
   readonly onLaunch?: () => Effect.Effect<void>;
   readonly onReadOrigin?: Effect.Effect<void>;
   readonly threadManagement?: Partial<ThreadManagementService.ThreadManagementService["Service"]>;
@@ -202,6 +204,15 @@ function makeHarness(options?: {
     const deps = Layer.mergeAll(
       NodeCrypto.layer,
       ManagedPolicy.layerTest(options?.policy),
+      ...(options?.neverAuto === undefined
+        ? []
+        : [
+            Layer.succeed(ServerSettings.ServerSettingsService, {
+              getSettings: Ref.get(options.neverAuto).pipe(
+                Effect.map((neverAuto) => ({ neverAuto })),
+              ),
+            } as unknown as ServerSettings.ServerSettingsService["Service"]),
+          ]),
       Layer.succeed(
         ScheduledTaskService.ScheduledTaskWebhookOrigin,
         (options?.onReadOrigin ?? Effect.void).pipe(
@@ -3352,6 +3363,66 @@ it.effect("every edit to a cloud Bot or its triggers syncs without waiting for t
       expect((yield* Queue.take(syncs)).deletedTaskIds).toEqual([id]);
       yield* service.botCommand({ type: "delete", id: bot.id });
       expect((yield* Queue.take(syncs)).deletedBotIds).toEqual([bot.id]);
+    }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("cloud Bot polls hold back while Never auto is set on this host", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-07-01T12:00:00.000Z"));
+    const neverAuto = yield* Ref.make<boolean | null>(false);
+    const recorder: MockCloudRecorder = {
+      syncs: [],
+      polls: [],
+      acks: [],
+      nacks: [],
+      nextDispatches: [],
+      failSync: false,
+      failAckOnce: false,
+    };
+    const { deps, runCloudTick } = yield* makeHarness({
+      cloud: makeMockCloud(recorder),
+      neverAuto,
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const bot = yield* decodeBot({
+        id: "bot:never-auto",
+        name: "Pool",
+        description: "",
+        instructions: "Report.",
+        enabled: true,
+        projectId: "project:1",
+        modelSelection: { instanceId: "codex", model: "default" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        threadMode: "new_thread",
+        scheduling: "disabled",
+        limitMinutes: null,
+        cloudMode: "any",
+      });
+      yield* service.botCommand({ type: "save", bot, create: true });
+      yield* service.upsert(
+        yield* decodeUpsertInput({
+          ...bot,
+          id: ScheduledTaskId.make("task:never-auto"),
+          botId: bot.id,
+          title: "Hourly",
+          prompt: "Report",
+          schedule: { type: "interval", everyMs: 3_600_000 },
+          workspaceStrategy: { type: "root" },
+        }),
+      );
+
+      yield* runCloudTick;
+      expect(recorder.polls).toHaveLength(1);
+      expect(recorder.polls[0]?.underPressure).toBeUndefined();
+
+      yield* Ref.set(neverAuto, true);
+      yield* TestClock.adjust("10 seconds");
+      yield* runCloudTick;
+      expect(recorder.polls).toHaveLength(2);
+      expect(recorder.polls[1]?.underPressure).toBe(true);
     }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(deps))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
