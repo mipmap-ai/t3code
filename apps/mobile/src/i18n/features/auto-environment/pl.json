@@ -6,6 +6,7 @@
   "51415343a90d21d6": "Uruchamia się na najmniej obciążonej maszynie w chwili wysłania",
   "5681ca2c56f1ce6d": "Wybierz środowisko, Auto",
   "59d417619d8c80f0": "Nie udało się sprawdzić gałęzi bazowej",
+  "86b5a6a00543a19c": "Auto nigdy nie wybiera tego środowiska na żadnym z Twoich urządzeń. Nadal możesz wybrać je samodzielnie.",
   "9ba3ae2fc727da60": [
     "Wątek może uruchomić się na maszynie ",
     ["machine"],

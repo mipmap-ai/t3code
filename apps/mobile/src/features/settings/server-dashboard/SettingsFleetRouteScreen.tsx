@@ -2,6 +2,7 @@ import { usePressureLabel } from "./ServerHistoryChart";
 import { useAtomValue } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
+import { isNeverAuto } from "@t3tools/client-runtime/never-auto";
 import {
   ULTRA_LIVE_MS,
   ultraFleetRow,
@@ -82,9 +83,11 @@ function FleetRow(props: {
     environmentId,
     label: entry.target.label,
     connected,
-    excluded:
+    excluded: isNeverAuto(
+      props.presentation.serverConfig,
       AsyncResult.isSuccess(preferences) &&
-      preferences.value.newThreadAutoExcludedEnvironments?.includes(environmentId) === true,
+        preferences.value.newThreadAutoExcludedEnvironments?.includes(environmentId) === true,
+    ),
     snapshot: snapshot?.value ?? null,
     resources: fallback?.value ?? null,
     receivedAt,
