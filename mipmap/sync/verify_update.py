@@ -147,6 +147,7 @@ def verify(root: Path) -> None:
         "-B",
         "-m",
         "unittest",
+        "mipmap.sync.test_migration_numbers",
         "mipmap.sync.test_prepare_update",
         "mipmap.play.release_test",
         "mipmap.testflight.desktop.host_test",
