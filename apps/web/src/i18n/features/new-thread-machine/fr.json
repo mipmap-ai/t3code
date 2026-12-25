@@ -1,12 +1,19 @@
 {
   "009ebac69530e544": "Connectez-vous à cet environnement pour modifier « Jamais automatique ».",
   "295650e65c5773dc": "Les nouveaux fils démarrent sur",
+  "3d751f9276328598": "Les tâches avec un script de porte s'exécutent toujours sur cette machine.",
   "3e1a3a62ec89be47": "Jamais automatique",
+  "54e66b99a5fece84": "Seules les tâches qui démarrent un nouveau fil à chaque exécution peuvent tourner sur une autre machine.",
   "57d8044d716d2202": "Dernière utilisée",
   "59d417619d8c80f0": "Impossible de vérifier la branche de base",
   "67518bedbd841f59": [["environment"], " jamais automatique"],
+  "6edc144b71da6de9": "Démarrer les exécutions sur",
+  "6f9af3f4a60c7a9b": "Les déclencheurs de bots gèrent leur emplacement dans les paramètres des Bots.",
   "74eeeb5701ee6d81": "Machine des nouveaux fils",
   "77e62c2b3174e084": "répartition de charge équilibrage automatique dernière utilisée mémoriser défaut machine environnement ressources cpu mémoire capacité historique projets partagés",
+  "7812a7001cddb7d3": ["Démarrage sur ", ["label"]],
+  "782a0d6996d0bfad": "Démarre chaque exécution sur la machine liée la plus disponible, en ignorant celles définies sur Jamais auto.",
+  "8640907318778be2": ["Dernière exécution sur ", ["label"]],
   "95ca797463a47c57": "Machine du projet",
   "9ba3ae2fc727da60": [
     "Le fil ne peut démarrer sur ",
@@ -15,7 +22,10 @@
     ["branch"],
     " » y existe."
   ],
+  "9dafabfa20cfc9a0": "Démarre chaque exécution sur cette machine.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], " équilibrage automatique"],
+  "aae65ba24fc0040c": "Cette machine",
   "b460b7ab11af75a7": "Jamais automatique empêche Équilibrage automatique de choisir une machine, sur tous vos appareils.",
   "cbb7ff4a503c6de0": "Équilibrage automatique démarre les nouveaux fils des projets partagés sur la machine qui a le plus de processeur et de mémoire libres, d’après sa mesure actuelle et sa charge de la dernière heure. Dernière utilisée les démarre sur la machine que vous avez choisie en dernier. Le choix propre à une machine s’applique quand elle était votre dernier choix.",
   "d7e4ad7fa0701897": "Jamais automatique s’applique uniquement sur cet appareil.",
@@ -27,6 +37,8 @@
     ["branch"],
     " » y existe. Réessayez ou choisissez une machine."
   ],
+  "ef42a12d1dd00357": "Seules les tâches utilisant un nouveau worktree depuis origin peuvent s'exécuter sur une autre machine.",
+  "f599bcbe15603dab": "Machine la plus disponible",
   "faf2bcca0dacb180": [["environment"], " : machine des nouveaux fils"],
   "ff0f2bf8576869f9": "Par défaut"
 }

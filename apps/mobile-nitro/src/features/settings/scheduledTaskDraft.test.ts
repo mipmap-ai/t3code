@@ -349,4 +349,21 @@ describe("scheduledTaskDraft", () => {
     };
     expect(toSave(typed, webhook)).toMatchObject({ filters, dedupe });
   });
+
+  it("rebases runsOn when untouched and keeps local edits", () => {
+    const opened = editorSession(task);
+    expect(opened.draft.runsOn).toBe("here");
+    const fromServer = rebaseScheduledTaskEditorSession(opened, { ...task, runsOn: "auto" });
+    expect(fromServer.draft.runsOn).toBe("auto");
+    expect(hasScheduledTaskDraftChanges(fromServer.initialDraft, fromServer.draft)).toBe(false);
+
+    const edited = { ...opened, draft: { ...opened.draft, runsOn: "auto" as const } };
+    const afterOtherUpdate = rebaseScheduledTaskEditorSession(edited, {
+      ...task,
+      title: "Updated title",
+      runsOn: "here",
+    });
+    expect(afterOtherUpdate.draft.title).toBe("Updated title");
+    expect(afterOtherUpdate.draft.runsOn).toBe("auto");
+  });
 });

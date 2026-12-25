@@ -30,6 +30,8 @@ import type {
   ProjectId,
   ScheduledTask,
   ScheduledTaskId,
+  ScheduledTaskRunElsewhere,
+  ScheduledTaskRunsOn,
   ScheduledTaskThreadMode,
   ScheduledTaskSendMode,
   ScheduledTaskUpsertInput,
@@ -55,12 +57,21 @@ import {
   SCHEDULED_TASK_SEND_MODES,
 } from "@t3tools/client-runtime/scheduled-task-send-mode";
 import {
+  effectiveScheduledTaskRunsOn,
+  SCHEDULED_TASK_RUNS_ON_COPY,
+  SCHEDULED_TASK_RUNS_ON_OPTIONS,
+  SCHEDULED_TASK_STAYS_HERE_REASON,
+  scheduledTaskLastRunElsewhereMessage,
+  scheduledTaskRunsOnUpsertValue,
+} from "@t3tools/client-runtime/scheduled-task-runs-on";
+import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   ProviderInstanceId,
   reportedScheduledRunStatus,
   resolveEnvironmentMachineKind,
+  scheduledTaskStaysHere,
   scheduledTaskThreadMode,
   trimAsciiWhitespace,
 } from "@t3tools/contracts";
@@ -230,6 +241,7 @@ const EMPTY_DRAFT: DraftState = {
   savedThreadId: "",
   threadMode: "new_thread",
   sendMode: "queue",
+  runsOn: "here",
   workspaceMode: "worktree",
   baseRef: "",
   startFromOrigin: true,
@@ -1042,6 +1054,14 @@ function ScheduledTaskRow({
               {messages(RUN_STATUS_LABELS[runStatus])}
             </Badge>
           ) : null}
+          {task.runsOn === "auto" ? (
+            <Badge variant="outline">
+              {gt({ context: "where a scheduled task starts runs" })`Auto`}
+            </Badge>
+          ) : null}
+          {task.lastRunElsewhere ? (
+            <ScheduledTaskElsewhereStatus elsewhere={task.lastRunElsewhere} task={task} />
+          ) : null}
           {task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread" ? (
             <ScheduledTaskThreadLink environmentId={environmentId} threadId={task.threadId} />
           ) : null}
@@ -1130,6 +1150,77 @@ function ScheduledTaskThreadLink({
     >
       {title || gt`Open thread`}
     </Link>
+  );
+}
+
+function ScheduledTaskElsewhereStatus({
+  elsewhere,
+  task,
+}: {
+  readonly elsewhere: ScheduledTaskRunElsewhere;
+  readonly task: Pick<ScheduledTask, "lastRunElsewhere" | "lastRunStatus" | "lastRunInProgress">;
+}) {
+  const messages = useMessages();
+  const elsewhereEnvironment = useEnvironment(elsewhere.environmentId);
+  const message = scheduledTaskLastRunElsewhereMessage(task);
+  if (message === null) return null;
+  const text = messages(message);
+  if (elsewhere.threadId !== null && elsewhereEnvironment !== undefined) {
+    return (
+      <Link
+        to="/$environmentId/$threadId"
+        params={buildThreadRouteParams(scopeThreadRef(elsewhere.environmentId, elsewhere.threadId))}
+        className="max-w-64 truncate underline underline-offset-2 hover:text-foreground"
+      >
+        {text}
+      </Link>
+    );
+  }
+  return <span className="max-w-64 truncate">{text}</span>;
+}
+
+function ScheduledTaskRunsOnField({
+  runsOn,
+  staysHereReason,
+  disabled,
+  onChange,
+}: {
+  readonly runsOn: ScheduledTaskRunsOn;
+  readonly staysHereReason: ReturnType<typeof scheduledTaskStaysHere>;
+  readonly disabled: boolean;
+  readonly onChange: (runsOn: ScheduledTaskRunsOn) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const effectiveRunsOn = effectiveScheduledTaskRunsOn(runsOn, staysHereReason);
+  return (
+    <Field label={gt`Start runs on`} htmlFor="scheduled-task-runs-on">
+      <Select
+        value={effectiveRunsOn}
+        disabled={disabled || staysHereReason !== undefined}
+        onValueChange={(value) => onChange(value as ScheduledTaskRunsOn)}
+      >
+        <SelectTrigger size="sm" id="scheduled-task-runs-on">
+          <SelectValue>{messages(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].label)}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {SCHEDULED_TASK_RUNS_ON_OPTIONS.map((option) => (
+            <SelectItem
+              key={option}
+              value={option}
+              label={messages(SCHEDULED_TASK_RUNS_ON_COPY[option].label)}
+            >
+              {messages(SCHEDULED_TASK_RUNS_ON_COPY[option].label)}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      <p className="text-xs text-muted-foreground">
+        {staysHereReason !== undefined
+          ? messages(SCHEDULED_TASK_STAYS_HERE_REASON[staysHereReason])
+          : messages(SCHEDULED_TASK_RUNS_ON_COPY[effectiveRunsOn].description)}
+      </p>
+    </Field>
   );
 }
 
@@ -1687,6 +1778,8 @@ function ScheduledTaskEditorForm({
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts =
     environment?.serverConfig?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersRunsOn =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskRunsOn === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   const tasksQuery = useEnvironmentQuery(
@@ -1876,6 +1969,18 @@ function ScheduledTaskEditorForm({
               baseRef: worktreeBaseRef,
               startFromOrigin: draft.startFromOrigin,
             };
+    const staysHereReason = scheduledTaskStaysHere({
+      threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
+      threadMode: draft.threadMode,
+      gateScript: offersGateScripts ? draft.gateScript.trim() || null : null,
+      workspaceStrategy,
+    });
+    const runsOn = scheduledTaskRunsOnUpsertValue({
+      offersRunsOn,
+      runsOn: draft.runsOn,
+      savedRunsOn: task?.runsOn,
+      staysHereReason,
+    });
     const input: ScheduledTaskUpsertInput = {
       ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
       title: draft.title.trim(),
@@ -1888,6 +1993,7 @@ function ScheduledTaskEditorForm({
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
       // Only an edited mode is sent, so a stale form keeps a mode changed elsewhere.
       ...(draft.sendMode === (task?.sendMode ?? "queue") ? {} : { sendMode: draft.sendMode }),
+      ...(runsOn !== undefined ? { runsOn } : {}),
       workspaceStrategy,
       modelSelection: selection,
       // Tasks have no mode picker; a mode above the administrator's ceiling would fail every run.
@@ -2171,6 +2277,32 @@ function ScheduledTaskEditorForm({
                 }
               />
             </Field>
+          ) : null}
+
+          {offersRunsOn ? (
+            <ScheduledTaskRunsOnField
+              runsOn={draft.runsOn}
+              staysHereReason={scheduledTaskStaysHere({
+                threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
+                threadMode: draft.threadMode,
+                gateScript: offersGateScripts ? draft.gateScript.trim() || null : null,
+                workspaceStrategy:
+                  draft.workspaceMode === "root"
+                    ? { type: "root" }
+                    : draft.workspaceMode === "existing_worktree"
+                      ? {
+                          type: "existing_worktree",
+                          worktreePath: draft.existingWorktreePath.trim(),
+                        }
+                      : {
+                          type: "worktree",
+                          baseRef: worktreeBaseRef,
+                          startFromOrigin: draft.startFromOrigin,
+                        },
+              })}
+              disabled={saving}
+              onChange={(runsOn) => setDraft((current) => ({ ...current, runsOn }))}
+            />
           ) : null}
 
           <Field label={gt`Prompt`} htmlFor="scheduled-task-prompt">

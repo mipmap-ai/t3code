@@ -1,12 +1,19 @@
 {
   "009ebac69530e544": "Połącz się z tym środowiskiem, aby zmienić ustawienie „Nigdy automatycznie”.",
   "295650e65c5773dc": "Nowe wątki zaczynają się na",
+  "3d751f9276328598": "Zadania ze skryptem bramkującym zawsze uruchamiają się na tej maszynie.",
   "3e1a3a62ec89be47": "Nigdy automatycznie",
+  "54e66b99a5fece84": "Tylko zadania rozpoczynające nowy wątek przy każdym uruchomieniu mogą działać na innej maszynie.",
   "57d8044d716d2202": "Ostatnio używana",
   "59d417619d8c80f0": "Nie udało się sprawdzić gałęzi bazowej",
   "67518bedbd841f59": [["environment"], ": nigdy automatycznie"],
+  "6edc144b71da6de9": "Uruchamiaj na",
+  "6f9af3f4a60c7a9b": "Wyzwalacze botów zarządzają miejscem uruchamiania w ustawieniach Botów.",
   "74eeeb5701ee6d81": "Maszyna dla nowych wątków",
   "77e62c2b3174e084": "równoważenie obciążenia automatyczne ostatnio używana zapamiętaj domyślne maszyna środowisko zasoby cpu pamięć pojemność historia wspólne projekty",
+  "7812a7001cddb7d3": ["Uruchamianie na ", ["label"]],
+  "782a0d6996d0bfad": "Uruchamia każde zadanie na połączonej maszynie z największą ilością wolnych zasobów, pomijając maszyny z opcją Nigdy automatycznie.",
+  "8640907318778be2": ["Ostatnie uruchomienie na ", ["label"]],
   "95ca797463a47c57": "Maszyna projektu",
   "9ba3ae2fc727da60": [
     "Wątek może uruchomić się na maszynie ",
@@ -15,7 +22,10 @@
     ["branch"],
     "”."
   ],
+  "9dafabfa20cfc9a0": "Uruchamia każde wykonanie na tej maszynie.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], ": automatyczne równoważenie"],
+  "aae65ba24fc0040c": "Ta maszyna",
   "b460b7ab11af75a7": "„Nigdy automatycznie” sprawia, że Automatyczne równoważenie nie wybiera danej maszyny na żadnym z Twoich urządzeń.",
   "cbb7ff4a503c6de0": "Automatyczne równoważenie uruchamia nowe wątki we wspólnych projektach na maszynie z największą ilością wolnego CPU i pamięci, ocenianą na podstawie bieżącego odczytu i obciążenia z ostatniej godziny. Ostatnio używana uruchamia je na maszynie wybranej ostatnio. Własne ustawienie maszyny obowiązuje, gdy była ona ostatnim wyborem.",
   "d7e4ad7fa0701897": "„Nigdy automatycznie” działa tylko na tym urządzeniu.",
@@ -27,6 +37,8 @@
     ["branch"],
     "”. Spróbuj ponownie lub wybierz maszynę."
   ],
+  "ef42a12d1dd00357": "Tylko zadania korzystające z nowego worktree z origin mogą działać na innej maszynie.",
+  "f599bcbe15603dab": "Maszyna z największą ilością zasobów",
   "faf2bcca0dacb180": [["environment"], ": maszyna dla nowych wątków"],
   "ff0f2bf8576869f9": "Domyślne"
 }

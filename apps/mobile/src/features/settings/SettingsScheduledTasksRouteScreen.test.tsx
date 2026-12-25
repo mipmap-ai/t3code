@@ -17,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     upsert: vi.fn(),
     alert: vi.fn(),
     tasks: [] as ScheduledTask[],
+    runsOnCapability: false,
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -87,12 +88,14 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
   SegmentedControl: ({
     options,
     onSelect,
+    disabled,
   }: {
     options: readonly { value: string; label: string }[];
     onSelect: (value: string) => void;
+    disabled?: boolean;
   }) =>
     options.map(({ value, label }) => (
-      <button key={value} onClick={() => onSelect(value)}>
+      <button key={value} disabled={disabled} onClick={() => onSelect(value)}>
         {label}
       </button>
     )),
@@ -112,7 +115,15 @@ vi.mock("../../state/entities", () => ({
     { environmentId: "target", id: "target-project", title: "Target project" },
   ],
   useServerConfigs: () => new Map(),
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: () =>
+    mocks.runsOnCapability
+      ? {
+          environment: {
+            platform: { os: "darwin", machine: "laptop" },
+            capabilities: { scheduledTaskRunsOn: true },
+          },
+        }
+      : null,
   useQuietThreadShell: () => null,
 }));
 vi.mock("./settings-environment-filter", () => ({
@@ -165,6 +176,7 @@ beforeEach(() => {
   root = createRoot(container);
   mocks.alert.mockReset();
   mocks.upsert.mockReset();
+  mocks.runsOnCapability = false;
   mocks.timePicker = null;
   mocks.upsert.mockResolvedValue({ _tag: "Success" });
   const task: ScheduledTask = {
@@ -281,5 +293,70 @@ describe("scheduled task batched edits", () => {
       if (previousZone === undefined) delete process.env.TZ;
       else process.env.TZ = previousZone;
     }
+  });
+  it("saves runsOn=auto when supported and eligible", async () => {
+    mocks.runsOnCapability = true;
+    const eligibleTask: ScheduledTask = {
+      ...mocks.tasks[0]!,
+      workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
+    };
+    mocks.tasks = [eligibleTask];
+    act(() => {
+      startScheduledTaskEditor({
+        environmentId: EnvironmentId.make("environment"),
+        environmentLabel: "Environment",
+        draft: editDraft(eligibleTask),
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+    await act(async () => {
+      button("Select Machine with most room").click();
+      button("Save changes").click();
+    });
+    expect(mocks.upsert).toHaveBeenLastCalledWith({
+      environmentId: "environment",
+      input: expect.objectContaining({ runsOn: "auto" }),
+    });
+  });
+
+  it("clears runsOn to here when an auto task switches to an ineligible workspace", async () => {
+    mocks.runsOnCapability = true;
+    const autoTask: ScheduledTask = {
+      ...mocks.tasks[0]!,
+      runsOn: "auto",
+      workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
+    };
+    mocks.tasks = [autoTask];
+    act(() => {
+      startScheduledTaskEditor({
+        environmentId: EnvironmentId.make("environment"),
+        environmentLabel: "Environment",
+        draft: editDraft(autoTask),
+      });
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <SettingsScheduledTaskEditRouteScreen />
+        </RegistryContext.Provider>,
+      );
+    });
+    await act(async () => {
+      button("Select Project checkout").click();
+    });
+    expect(
+      Array.from(container.querySelectorAll("button")).some(
+        (element) => element.textContent === "Select Machine with most room",
+      ),
+    ).toBe(false);
+    await act(async () => {
+      button("Save changes").click();
+    });
+    expect(mocks.upsert).toHaveBeenLastCalledWith({
+      environmentId: "environment",
+      input: expect.objectContaining({ runsOn: "here" }),
+    });
   });
 });

@@ -1,12 +1,19 @@
 {
   "009ebac69530e544": "Connect to this environment to change Never auto.",
   "295650e65c5773dc": "New threads start on",
+  "3d751f9276328598": "Tasks with a gate script always run on this machine.",
   "3e1a3a62ec89be47": "Never auto",
+  "54e66b99a5fece84": "Only tasks that start a new thread each run can run on another machine.",
   "57d8044d716d2202": "Last used",
   "59d417619d8c80f0": "Could not check base branch",
   "67518bedbd841f59": [["environment"], " never auto"],
+  "6edc144b71da6de9": "Start runs on",
+  "6f9af3f4a60c7a9b": "Bot triggers manage where they run in Bots settings.",
   "74eeeb5701ee6d81": "New thread machine",
   "77e62c2b3174e084": "load balancing auto balance last used remember default automatic machine environment resources cpu memory capacity history shared projects",
+  "7812a7001cddb7d3": ["Starting on ", ["label"]],
+  "782a0d6996d0bfad": "Starts each run on whichever linked machine has the most room, skipping machines set to Never auto.",
+  "8640907318778be2": ["Last run on ", ["label"]],
   "95ca797463a47c57": "Project's machine",
   "9ba3ae2fc727da60": [
     "The thread can only start on ",
@@ -15,7 +22,10 @@
     ["branch"],
     "\"."
   ],
+  "9dafabfa20cfc9a0": "Starts every run on this machine.",
+  "a21e141b38c76b09": "Auto",
   "a2f64d906fbbdbb7": [["environment"], " auto balance"],
+  "aae65ba24fc0040c": "This machine",
   "b460b7ab11af75a7": "Never auto keeps Auto balance from choosing a machine, on all your devices.",
   "cbb7ff4a503c6de0": "Auto balance starts new threads in shared projects on the machine with the most free CPU and memory, judged by its live reading and its load over the last hour. Last used starts them on the machine you picked last. A machine's own choice applies when it was your last pick.",
   "d7e4ad7fa0701897": "Never auto applies on this device only.",
@@ -27,6 +37,8 @@
     ["branch"],
     "\". Try again, or choose a machine."
   ],
+  "ef42a12d1dd00357": "Only tasks using a new worktree from origin can run on another machine.",
+  "f599bcbe15603dab": "Machine with most room",
   "faf2bcca0dacb180": [["environment"], " new thread machine"],
   "ff0f2bf8576869f9": "Default"
 }
