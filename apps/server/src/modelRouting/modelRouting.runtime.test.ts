@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   MODEL_ROUTING_SCHEMA_VERSION,
   ProviderDriverKind,
@@ -984,6 +984,53 @@ describe("solver", () => {
       { candidates: routes(19, () => ({})), evals },
     );
     expect(undecided.status).toBe("invalid");
+  });
+
+  it("bounds its work when every trade-off of score for cost between slots has to be weighed", () => {
+    // Each slot can give up its own share of score for as much cost, so no combination beats another.
+    const weigh = (count: number) => {
+      const own = Array.from({ length: count }, (_, index) => `e${String(index).padStart(2, "0")}`);
+      const route = (model: string, given: (index: number) => number) => {
+        const perSlot = (base: number) =>
+          Object.fromEntries(own.map((evalId, index) => [evalId, base - given(index)]));
+        return candidate("codex", model, "openai", {
+          evalScores: perSlot(0.9),
+          evalCosts: perSlot(0.02),
+        });
+      };
+      let work = 0;
+      const counted = (compute: (...values: Array<number>) => number) => ({
+        value: (...values: Array<number>) => {
+          work += 1;
+          if (work > 5_000_000) throw new Error("The solver kept working past its limit.");
+          return compute(...values);
+        },
+      });
+      vi.stubGlobal(
+        "Math",
+        Object.create(Math, { abs: counted(Math.abs), min: counted(Math.min) }),
+      );
+      try {
+        const result = solve(
+          { slots: own.map((evalId) => slot(evalId, { requiresEvals: [evalId] })) },
+          {
+            candidates: [route("best", () => 0), route("cheap", (index) => 2 ** index * 1e-9)],
+            evals: own.map((evalId) => evalDef(evalId)),
+          },
+        );
+        return { result, work };
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+
+    const { result, work } = weigh(14);
+    expect(
+      result.status === "ok" && [result.provenOptimal, new Set(Object.values(picked(result)))],
+    ).toEqual([undefined, new Set(["cheap"])]);
+    // Every combination has to be looked at here, so a lower count means the calls went uncounted.
+    expect(work).toBeGreaterThan(2 ** 14);
+    expect(weigh(24).result).toMatchObject({ status: "ok", provenOptimal: false });
   });
 
   it("validates proposed assignments", () => {

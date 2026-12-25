@@ -47,8 +47,11 @@ export interface SolverContext {
 }
 
 const WEIGHTS = { heavy: 3, normal: 2, conditional: 1 } as const;
-/** Routes one `solve` may try over all its passes. It runs on the event loop; this holds it for ~50 ms. */
-const MAX_SEARCH_STEPS = 200_000;
+/**
+ * Search steps one `solve` may take over all its passes. It runs on the event loop, where this many take 20
+ * to 65 ms on an M4 Pro. Charge whatever repeats, such as comparing list entries, or this bounds nothing.
+ */
+const MAX_SEARCH_STEPS = 1_500_000;
 
 export const optionsHashOf = (options: ModelRoutingCandidateRef["options"]): Sha256Hex =>
   sha256Hex(canonicalJson(options));
@@ -345,6 +348,7 @@ interface Problem {
   /** Per slot, its routes in tie-break order. */
   readonly choices: ReadonlyArray<ReadonlyArray<Choice>>;
   readonly weightTotal: number;
+  readonly budget: Budget;
   /** Whether the pick for slot `index` satisfies every constraint with the picks before it. */
   readonly holds: (picks: ReadonlyArray<Choice>, index: number) => boolean;
   /** Names what the picks before slot `index` still ask of it and later slots. */
@@ -355,6 +359,7 @@ function problemOf(
   active: ReadonlyArray<ActiveSlot>,
   constraints: ReadonlyArray<ModelRoutingConstraint>,
   historicalFamilies: ReadonlySet<string>,
+  budget: Budget,
 ): Problem {
   const familyId = numbering();
   const poolId = numbering();
@@ -366,12 +371,13 @@ function problemOf(
       ? []
       : [{ constraint, first: Math.min(left, right), last: Math.max(left, right) }];
   });
+  const opening = active.map((_, index) => placed.filter((entry) => entry.first === index));
   const closing = active.map((_, index) => placed.filter((entry) => entry.last === index));
   // Earlier slots that constrain the same later slots in the same way are interchangeable.
   const open = active.map((_, index) => {
     const alike = new Map<string, Array<number>>();
     for (let slot = 0; slot < index; slot += 1) {
-      const ahead = placed.filter((entry) => entry.first === slot && entry.last >= index);
+      const ahead = (opening[slot] ?? []).filter((entry) => entry.last >= index);
       if (ahead.length === 0) continue;
       const name = [...new Set(ahead.map((entry) => `${entry.last}${entry.constraint.kind}`))]
         .sort()
@@ -383,8 +389,10 @@ function problemOf(
   return {
     choices: active.map((entry) => choicesOf(entry, historicalFamilies, familyId, poolId)),
     weightTotal: active.reduce((sum, entry) => sum + WEIGHTS[entry.slot.weight], 0),
+    budget,
     holds: (picks, index) =>
       (closing[index] ?? []).every(({ constraint, first }) => {
+        budget.steps -= 1;
         const left = picks[first];
         const right = picks[index];
         return (
@@ -396,6 +404,7 @@ function problemOf(
     demands: (picks, index) => {
       let name = "";
       for (const slots of open[index] ?? []) {
+        budget.steps -= 1 + slots.length;
         const families = slots.map((slot) => picks[slot]?.family ?? -1);
         name += `${(families.length > 1 ? families.sort((a, b) => a - b) : families).join()};`;
       }
@@ -409,10 +418,12 @@ function problemOf(
  * families, so of the picks that leave the same demands just the best-scoring matter. Scores add up in
  * slot order to round exactly as `evaluate` does.
  */
-function topScoring(
-  { choices, holds, demands }: Problem,
-  budget: Budget,
-): { readonly score: number; readonly picks: ReadonlyArray<Choice> } | undefined {
+function topScoring({
+  choices,
+  budget,
+  holds,
+  demands,
+}: Problem): { readonly score: number; readonly picks: ReadonlyArray<Choice> } | undefined {
   const bestOfFamilies = choices.map((slotChoices) => {
     const best = new Map<number, Choice>();
     for (const choice of slotChoices) {
@@ -464,29 +475,36 @@ interface Rest {
 const DONE: Rest = { penalty: 0, any: [NOTHING], priced: [NOTHING], unpriced: [] };
 
 /** Drops ways that another one beats, whatever the picks before them add. */
-function undominated(ways: Array<Totals>, tie: number): ReadonlyArray<Totals> {
-  ways.sort(
-    (left, right) =>
+function undominated(ways: Array<Totals>, tie: number, budget: Budget): ReadonlyArray<Totals> {
+  ways.sort((left, right) => {
+    budget.steps -= 1;
+    if (budget.steps < 0) return 0;
+    return (
       left.cost - right.cost ||
       right.score - left.score ||
       right.preferred - left.preferred ||
-      (right.headroom === left.headroom ? 0 : right.headroom - left.headroom),
-  );
+      (right.headroom === left.headroom ? 0 : right.headroom - left.headroom)
+    );
+  });
+  const beats = (other: Totals, way: Totals): boolean =>
+    Math.abs(other.score - way.score) > tie
+      ? other.score > way.score
+      : other.cost < way.cost - tie ||
+        (other.headroom >= way.headroom && other.preferred >= way.preferred);
   const kept: Array<Totals> = [];
   for (const way of ways) {
-    const beaten = kept.some((other) =>
-      Math.abs(other.score - way.score) > tie
-        ? other.score > way.score
-        : other.cost < way.cost - tie ||
-          (other.headroom >= way.headroom && other.preferred >= way.preferred),
-    );
-    if (!beaten) kept.push(way);
+    // Kept ways rise in score, give or take a tie, so one well below `way` has no rival of it before it.
+    const nearest = kept.findLast((other) => {
+      budget.steps -= 1;
+      return budget.steps < 0 || other.score < way.score - 3 * tie || beats(other, way);
+    });
+    if (nearest === undefined || !beats(nearest, way)) kept.push(way);
   }
   return kept;
 }
 
 /** Drops routes that an interchangeable one matches or beats in every respect, likeliest picks first. */
-function distinctChoices(choices: ReadonlyArray<Choice>): ReadonlyArray<Choice> {
+function distinctChoices(choices: ReadonlyArray<Choice>, budget: Budget): ReadonlyArray<Choice> {
   const kept: Array<Choice> = [];
   const likeliestFirst = choices.toSorted(
     (left, right) =>
@@ -495,16 +513,19 @@ function distinctChoices(choices: ReadonlyArray<Choice>): ReadonlyArray<Choice> 
       right.score - left.score,
   );
   for (const choice of likeliestFirst) {
-    const covered = kept.some(
-      (other) =>
-        other.family === choice.family &&
-        other.degraded === choice.degraded &&
-        other.lowPool === choice.lowPool &&
-        other.headroom >= choice.headroom &&
-        other.preferred >= choice.preferred &&
-        other.cost <= choice.cost &&
-        Number.isFinite(other.cost) === Number.isFinite(choice.cost),
-    );
+    const covered = kept.some((other) => {
+      budget.steps -= 1;
+      return (
+        budget.steps < 0 ||
+        (other.family === choice.family &&
+          other.degraded === choice.degraded &&
+          other.lowPool === choice.lowPool &&
+          other.headroom >= choice.headroom &&
+          other.preferred >= choice.preferred &&
+          other.cost <= choice.cost &&
+          Number.isFinite(other.cost) === Number.isFinite(choice.cost))
+      );
+    });
     if (!covered) kept.push(choice);
   }
   return kept;
@@ -522,9 +543,9 @@ interface SearchOutcome {
  * band, skipping a branch only when no way to finish it could change the choice so far. Keep the order:
  * `betterWithinCostBand` is not transitive when some routes are unpriced, so it decides the result.
  */
-function search(problem: Problem, budget: Budget): SearchOutcome {
-  const { choices, weightTotal, holds, demands } = problem;
-  const top = topScoring(problem, budget);
+function search(problem: Problem): SearchOutcome {
+  const { choices, weightTotal, budget, holds, demands } = problem;
+  const top = topScoring(problem);
   if (top === undefined) {
     return { best: undefined, bestWeightedScore: 0, proven: budget.steps >= 0 };
   }
@@ -558,8 +579,13 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
     };
   };
 
+  const evaluatePicks = (): Evaluated => {
+    budget.steps -= picks.length;
+    return evaluate([...picks], weightTotal);
+  };
+
   let fallback = evaluate(top.picks, weightTotal);
-  const distinct = choices.map(distinctChoices);
+  const distinct = choices.map((slotChoices) => distinctChoices(slotChoices, budget));
   const known = choices.map(() => new Map<string, Rest>());
   const later = choices.map((_, index) => {
     const ahead = distinct.slice(index).flat();
@@ -568,12 +594,19 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
       pools: [...new Set(ahead.flatMap((o) => (o.lowPool === null ? [] : [o.lowPool])))],
     };
   });
+  /** Adds `choice` followed by each of `rest` to `ways`. */
+  const extend = (ways: Array<Totals>, choice: Totals, rest: ReadonlyArray<Totals>): void => {
+    budget.steps -= rest.length;
+    if (budget.steps >= 0) for (const way of rest) ways.push(plus(choice, way));
+  };
   const restFrom = (index: number): Rest => {
     const seen = known[index];
     if (seen === undefined) return DONE;
     let key = demands(picks, index);
-    for (const family of later[index]?.families ?? []) key += (familyUse[family] ?? 0) > 0 ? 1 : 0;
-    for (const pool of later[index]?.pools ?? []) key += Math.min(poolUse[pool] ?? 0, 2);
+    const { families, pools } = later[index] ?? { families: [], pools: [] };
+    budget.steps -= families.length + pools.length;
+    for (const family of families) key += (familyUse[family] ?? 0) > 0 ? 1 : 0;
+    for (const pool of pools) key += Math.min(poolUse[pool] ?? 0, 2);
     const cached = seen.get(key);
     if (cached !== undefined) return cached;
     let least = Number.POSITIVE_INFINITY;
@@ -588,7 +621,7 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
       const added = penalty - before;
       const rest = added > least ? undefined : restFrom(index + 1);
       if (index === choices.length - 1) {
-        const leaf = evaluate([...picks], weightTotal);
+        const leaf = evaluatePicks();
         if (better(leaf, fallback)) fallback = leaf;
       }
       undo();
@@ -600,16 +633,15 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
         unpriced = [];
       }
       const free = { ...choice, cost: 0 };
-      for (const way of rest.any) any.push(plus(free, way));
+      extend(any, free, rest.any);
       if (Number.isFinite(choice.cost)) {
-        for (const way of rest.priced) priced.push(plus(choice, way));
-        for (const way of rest.unpriced) unpriced.push(plus(free, way));
+        extend(priced, choice, rest.priced);
+        extend(unpriced, free, rest.unpriced);
       } else {
-        for (const way of rest.any) unpriced.push(plus(free, way));
+        extend(unpriced, free, rest.any);
       }
-      budget.steps -= rest.any.length + rest.priced.length;
     }
-    const byQuality = undominated(any, tie);
+    const byQuality = undominated(any, tie, budget);
     // The cost band is measured from the best score, so ways further below it can never be chosen.
     const floor =
       (byQuality[0]?.score ?? 0) - MODEL_ROUTING_SCORE_COST_BAND * weightTotal - 2 * tie;
@@ -619,8 +651,9 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
       priced: undominated(
         priced.filter((way) => way.score >= floor),
         tie,
+        budget,
       ),
-      unpriced: undominated(unpriced, tie),
+      unpriced: undominated(unpriced, tie, budget),
     };
     seen.set(key, result);
     return result;
@@ -637,11 +670,21 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
     if (totals.headroom !== rival.headroom) return totals.headroom > rival.headroom;
     if (totals.preferred !== rival.preferred) return totals.preferred > rival.preferred;
     for (const [index, other] of rival.picks.entries()) {
+      budget.steps -= 1;
       const rank = index <= depth ? (picks[index]?.rank ?? 0) : 0;
       if (rank !== other.rank) return rank < other.rank;
     }
     return rival.picks.length === 0;
   };
+  const someTotal = (
+    so: Totals,
+    rest: ReadonlyArray<Totals>,
+    test: (total: Totals) => boolean,
+  ): boolean =>
+    rest.some((way) => {
+      budget.steps -= 1;
+      return budget.steps >= 0 && test(plus(so, way));
+    });
   const highest = choices.map((slotChoices) =>
     slotChoices.reduce((most, choice) => Math.max(most, choice.score), 0),
   );
@@ -657,7 +700,7 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
     );
     const step = (index: number, so: Totals): void => {
       if (index === choices.length) {
-        visit(evaluate([...picks], weightTotal));
+        visit(evaluatePicks());
         return;
       }
       for (const choice of viable[index] ?? []) {
@@ -690,7 +733,7 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
     walk(
       goal.score,
       (so, rest, depth) =>
-        rest.any.some((way) => canBeat(plus(so, way), best ?? { ...goal, picks: [] }, depth)),
+        someTotal(so, rest.any, (total) => canBeat(total, best ?? { ...goal, picks: [] }, depth)),
       (leaf) => {
         if (best === undefined || better(leaf, best)) best = leaf;
       },
@@ -705,12 +748,11 @@ function search(problem: Problem, budget: Budget): SearchOutcome {
       floor,
       (so, rest, depth) => {
         if (!Number.isFinite(so.cost) || !Number.isFinite(chosen.cost)) {
-          return rest.any.some((way) => canBeat(plus(so, way), chosen, depth));
+          return someTotal(so, rest.any, (total) => canBeat(total, chosen, depth));
         }
         return (
-          rest.unpriced.some((way) => canBeat(plus(so, way), chosen, depth)) ||
-          rest.priced.some((way) => {
-            const total = plus(so, way);
+          someTotal(so, rest.unpriced, (total) => canBeat(total, chosen, depth)) ||
+          someTotal(so, rest.priced, (total) => {
             if (total.score < floor) return false;
             return Math.abs(total.cost - chosen.cost) > tie
               ? total.cost < chosen.cost
@@ -899,8 +941,9 @@ function earliestResetAt(
       buildActive(input.slots, constraints, simulated),
       constraints,
       new Set(),
+      budget,
     );
-    if (topScoring(problem, budget) !== undefined) return time;
+    if (topScoring(problem) !== undefined) return time;
   }
   return null;
 }
@@ -915,7 +958,7 @@ export function solve(
   const candidates = inKeyOrder(context.candidates);
   const active = buildActive(input.slots, constraints, candidates);
   const budget: Budget = { steps: MAX_SEARCH_STEPS };
-  const outcome = search(problemOf(active, constraints, historicalFamiliesOf(input)), budget);
+  const outcome = search(problemOf(active, constraints, historicalFamiliesOf(input), budget));
   if (outcome.best === undefined && !outcome.proven) {
     return {
       status: "invalid",
