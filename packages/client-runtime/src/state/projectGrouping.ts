@@ -247,11 +247,11 @@ export function resolveProjectCopies<TProject extends EnvironmentProject>(
   project: TProject,
   projects: ReadonlyArray<TProject>,
   settings: ProjectGroupingSettings,
-  preferred: ReadonlyMap<EnvironmentId, ProjectId> = new Map(),
+  preferred: Readonly<Record<EnvironmentId, ProjectId>> = {},
 ): ReadonlyArray<TProject> {
   const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
   const copies = new Map([[project.environmentId, project]]);
-  const chosen = projects.filter(({ environmentId, id }) => preferred.get(environmentId) === id);
+  const chosen = projects.filter(({ environmentId, id }) => preferred[environmentId] === id);
   for (const candidate of [...chosen, ...projects]) {
     if (candidate.archivedAt != null || copies.has(candidate.environmentId)) continue;
     if (deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey) {

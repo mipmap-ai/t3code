@@ -587,7 +587,7 @@ describe("buildProjectGroups", () => {
         project,
         [first, second, there, thereToo, other],
         settings("repository"),
-        new Map(preferred ? [[preferred.environmentId, preferred.id]] : []),
+        preferred && { [preferred.environmentId]: preferred.id },
       ).map(({ id }) => id);
     expect(copies(second)).toEqual(["second", "there"]);
     expect(copies(there, second)).toEqual(["there", "second"]);
@@ -596,12 +596,9 @@ describe("buildProjectGroups", () => {
 
     const archived = { ...there, archivedAt: "2026-07-02T00:00:00.000Z" };
     const withArchived = (project: EnvironmentProject, projects: EnvironmentProject[]) =>
-      resolveProjectCopies(
-        project,
-        projects,
-        settings("repository"),
-        new Map([[remote, archived.id]]),
-      ).map(({ id }) => id);
+      resolveProjectCopies(project, projects, settings("repository"), {
+        [remote]: archived.id,
+      }).map(({ id }) => id);
     expect(withArchived(first, [first, archived, thereToo])).toEqual(["first", "there-too"]);
     expect(withArchived(first, [first, archived])).toEqual(["first"]);
     expect(withArchived(archived, [first, archived])).toEqual(["there", "first"]);

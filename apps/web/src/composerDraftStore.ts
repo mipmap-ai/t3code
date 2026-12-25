@@ -469,6 +469,9 @@ type LegacyPersistedComposerDraftStoreState = PersistedComposerDraftStoreState &
   LegacyStickyModelFields &
   LegacyV2StoreFields;
 
+const DraftProjectCopies = Schema.Record(EnvironmentId, ProjectId);
+const isDraftProjectCopies = Schema.is(DraftProjectCopies);
+
 const PersistedDraftThreadState = Schema.Struct({
   threadId: ThreadId,
   environmentId: Schema.String,
@@ -476,6 +479,7 @@ const PersistedDraftThreadState = Schema.Struct({
   logicalProjectKey: Schema.optionalKey(Schema.String),
   environmentSelection: Schema.optionalKey(Schema.Literals(["auto", "explicit-auto", "manual"])),
   loadBalancedEnvironmentId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  projectCopies: Schema.optionalKey(DraftProjectCopies),
   createdAt: Schema.String,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -589,6 +593,8 @@ export interface DraftSessionState {
   logicalProjectKey: string;
   environmentSelection?: DraftEnvironmentSelection;
   loadBalancedEnvironmentId?: EnvironmentId | null;
+  /** The copy of its project the draft had on each machine it left, so it returns to that clone. */
+  projectCopies?: typeof DraftProjectCopies.Type;
   createdAt: string;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
@@ -1869,6 +1875,7 @@ function createDraftThreadState(
     projectChanged,
   );
   const group = options?.group === undefined ? existingThread?.group : options.group;
+  const projectCopies = projectCopiesOnMove(existingThread, projectRef.environmentId);
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1884,6 +1891,7 @@ function createDraftThreadState(
               : existingThread.loadBalancedEnvironmentId,
           }
         : {}),
+    ...(projectCopies ? { projectCopies } : {}),
     createdAt: options?.createdAt ?? existingThread?.createdAt ?? new Date().toISOString(),
     runtimeMode: options?.runtimeMode ?? existingThread?.runtimeMode ?? DEFAULT_RUNTIME_MODE,
     interactionMode:
@@ -1903,6 +1911,14 @@ function createDraftThreadState(
     ...(group ? { group } : {}),
     promotedTo: null,
   };
+}
+
+function projectCopiesOnMove(
+  existing: DraftThreadState | undefined,
+  environmentId: EnvironmentId,
+): DraftThreadState["projectCopies"] {
+  if (!existing || existing.environmentId === environmentId) return existing?.projectCopies;
+  return { ...existing.projectCopies, [existing.environmentId]: existing.projectId };
 }
 
 function worktreeRepositoriesEqual(
@@ -2152,6 +2168,9 @@ function normalizePersistedDraftThreads(
           : candidateDraftThread.loadBalancedEnvironmentId === null
             ? { loadBalancedEnvironmentId: null }
             : {}),
+        ...(isDraftProjectCopies(candidateDraftThread.projectCopies)
+          ? { projectCopies: candidateDraftThread.projectCopies }
+          : {}),
         ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
         ...(Array.isArray(candidateDraftThread.worktreeRepositories)
           ? {
@@ -3012,6 +3031,9 @@ function toHydratedDraftThreadState(
             persistedDraftThread.loadBalancedEnvironmentId as EnvironmentId | null,
         }
       : {}),
+    ...(persistedDraftThread.projectCopies
+      ? { projectCopies: persistedDraftThread.projectCopies }
+      : {}),
     ...(persistedDraftThread.checkoutPullRequest
       ? { checkoutPullRequest: persistedDraftThread.checkoutPullRequest }
       : {}),
@@ -3292,6 +3314,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.worktreeRepositories
                 : (options.worktreeRepositories ?? undefined);
+            const projectCopies = projectCopiesOnMove(existing, nextProjectRef.environmentId);
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3304,6 +3327,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     ? null
                     : (existing.loadBalancedEnvironmentId ?? null)
                   : options.loadBalancedEnvironmentId,
+              ...(projectCopies ? { projectCopies } : {}),
               createdAt:
                 options.createdAt === undefined
                   ? existing.createdAt
