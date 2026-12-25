@@ -27,8 +27,10 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
+  runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { readWorktreeBase } from "@t3tools/client-runtime/state/vcs";
 import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -139,6 +141,34 @@ function changesProject(draft: DraftSessionState, projectRef: ScopedProjectRef) 
   );
 }
 
+// Auto moves a draft before that machine says whether it has the base, so having moved at any time
+// leaves the base to be checked.
+function carriesBase(draft: DraftSessionState, projectRef: ScopedProjectRef) {
+  return changesProject(draft, projectRef) || draft.projectCopies !== undefined;
+}
+
+/**
+ * The base a new worktree starts from in this project: `name` if it exists there, else the default.
+ * `branch` is null when neither does. Null when the machine did not say whether it has `name`.
+ */
+async function readBaseOn(projectRef: ScopedProjectRef, name: string | null) {
+  const { environmentId } = projectRef;
+  const cwd = readProject(projectRef)?.workspaceRoot;
+  if (!cwd) return { branch: null };
+  if (name !== null)
+    return readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, { environmentId, cwd, name });
+  const listing = await runAtomCommand(
+    appAtomRegistry,
+    vcsEnvironment.readRefs,
+    { environmentId, input: { cwd, limit: 2 } },
+    { signal: AbortSignal.timeout(5_000), reportFailure: false },
+  );
+  return {
+    branch:
+      listing._tag === "Success" ? resolveDefaultWorktreeBaseBranch(listing.value.refs) : null,
+  };
+}
+
 /**
  * Which machine an unsent draft runs on: automatic load balancing across the
  * project's machines, or a manual switch, which may first open a scratch
@@ -177,7 +207,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     (store) => store.setLogicalProjectDraftThreadId,
   );
   const allProjects = useProjects();
-  const readRefs = useAtomCommand(vcsEnvironment.readRefs, { reportFailure: false });
   const { openScratchProject, tryOpenScratchProject } = useScratchProject();
   const draftModels = useComposerDraftModelState(draftId ?? NO_DRAFT);
   // The model the composer shows and a send uses, also when the draft saved none of its own.
@@ -379,37 +408,6 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     };
   }, [draftId, activeProjectKey]);
   const readRouting = useStableCallback(() => ({ input, loadBalancingCandidates }));
-  const readWorktreeBase = async (projectRef: ScopedProjectRef, branch: string | null) => {
-    const cwd = readProject(projectRef)?.workspaceRoot;
-    if (!cwd) return null;
-    const { environmentId } = projectRef;
-    const call = { signal: AbortSignal.timeout(5_000) };
-    if (branch) {
-      let cursor: number | undefined;
-      do {
-        const matching = await readRefs(
-          {
-            environmentId,
-            input: {
-              cwd,
-              query: branch.slice(0, 256),
-              cursor,
-              includeMatchingRemoteRefs: true,
-              // Only a refresh confirms a base created outside T3 Code since the last listing.
-              refresh: cursor === undefined,
-            },
-          },
-          call,
-        );
-        if (matching._tag !== "Success") break;
-        if (matching.value.refs.some((ref) => ref.name === branch)) return branch;
-        cursor = matching.value.nextCursor ?? undefined;
-      } while (cursor !== undefined && !call.signal.aborted);
-    }
-    const result = await readRefs({ environmentId, input: { cwd, limit: 2 } }, call);
-    return result._tag === "Success" ? resolveDefaultWorktreeBaseBranch(result.value.refs) : null;
-  };
-  const readWorktreeBaseStable = useStableCallback(readWorktreeBase);
   /** True sends, "changed" leaves telling the user to the caller, and false has told them why. */
   const refreshBeforeSend = (isGitRepo = true) => {
     if (!draftId || !draftThread || draftThread.promotedTo) return null;
@@ -585,16 +583,32 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const moved = changesProject(originalDraft, projectRef);
       const workspace = moved ? await readDestinationWorkspace(originalDraft, projectRef) : {};
       const isWorktree = (workspace.envMode ?? originalDraft.envMode) === "worktree";
-      const branch =
-        isWorktree && (moved || originalDraft.branch === null)
-          ? await readWorktreeBase(projectRef, originalDraft.branch)
-          : moved
-            ? null
-            : originalDraft.branch;
+      const carried = carriesBase(originalDraft, projectRef);
+      const base =
+        isWorktree && (carried || originalDraft.branch === null)
+          ? await readBaseOn(projectRef, originalDraft.branch)
+          : { branch: carried ? null : originalDraft.branch };
       const latest = readCurrentRouting();
       if (!latest) return "changed";
       if (findEligible(latest, target.environmentId)?.projectId !== target.projectId)
         return pickMachine(attemptsLeft - 1);
+      if (base === null) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Could not check base branch")),
+            description: m(
+              msg`Auto picked ${{ machine: target.label }}, but could not check whether it has the branch "${{ branch: originalDraft.branch }}". Try again, or choose a machine.`,
+            ),
+          }),
+        );
+        return false;
+      }
+      // The project's folder there has no usable repository, so Auto goes on to the next machine.
+      if (isWorktree && originalDraft.branch !== null && base.branch === null) {
+        passedOver.set(target.environmentId, null);
+        return pickMachine(attemptsLeft);
+      }
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
@@ -604,7 +618,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           environmentSelection: originalDraft.environmentSelection ?? "auto",
           loadBalancedEnvironmentId: target.environmentId,
           ...workspace,
-          branch,
+          ...base,
         });
         remapBalancedModelSelectionStable(
           draftId,
@@ -663,10 +677,13 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       );
       if (base !== null) {
         // The base stays only while the destination keeps the draft a worktree and has the branch.
-        void Promise.all([workspace, readWorktreeBaseStable(projectRef, base)]).then(
+        void Promise.all([workspace, readBaseOn(projectRef, base)]).then(
           ([resolvedWorkspace, resolvedBase]) => {
             const latest = getDraftSession(draftId);
             if (
+              // A send checks the base itself, and would take this write for an edit. The flag is
+              // kept per machine, so this reads the one for where the draft is now.
+              readRouting().input.sendInFlightRef.current ||
               latest?.environmentId !== projectRef.environmentId ||
               latest.projectId !== projectRef.projectId ||
               latest.environmentSelection !== (draft.environmentSelection ?? "auto") ||
@@ -677,7 +694,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             const branch =
               (resolvedWorkspace.envMode ?? draft.envMode) !== "worktree"
                 ? null
-                : (resolvedBase ?? base);
+                : (resolvedBase?.branch ?? base);
             if (branch !== base)
               setDraftThreadContext(draftId, {
                 environmentSelection: latest.environmentSelection,
@@ -697,7 +714,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     sendInFlightRef,
     getDraftSession,
     setDraftThreadContext,
-    readWorktreeBaseStable,
+    readRouting,
     remapBalancedModelSelectionStable,
   ]);
   // A change in flight belongs to the draft and project it started on.
@@ -839,7 +856,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       const base = worktreeBase(draft);
       const [defaultWorkspace, resolvedBase] = await Promise.all([
         workspaceRead.finally(unsubscribe),
-        base === null ? null : readWorktreeBase(projectRef, base),
+        base === null ? null : readBaseOn(projectRef, base),
       ]);
       const currentDraft = readSwitchingDraft();
       if (!currentDraft) return;
@@ -867,14 +884,12 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         const nextPrompt = replaceTriagePlaybookLink(prompt, triagePrompt);
         if (nextPrompt !== prompt) setPrompt(draftId, nextPrompt);
       }
-      const moved = changesProject(currentDraft, projectRef);
-      const keptBase =
-        moved &&
-        resolvedBase !== null &&
+      const keepsBase =
+        base !== null &&
+        carriesBase(currentDraft, projectRef) &&
         (workspace.envMode ?? currentDraft.envMode) === "worktree" &&
-        worktreeBase(currentDraft) === base
-          ? { branch: resolvedBase }
-          : {};
+        worktreeBase(currentDraft) === base;
+      const keptBase = keepsBase ? (resolvedBase ?? { branch: base }) : {};
       carryFanoutSelections(currentDraft, target.environmentId);
       if (activeProjectIsScratch) {
         setLogicalProjectDraftThreadId(
@@ -897,7 +912,18 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           ...keptBase,
         });
       }
-      if (moved) seedDraftModelSelection(draftId, projectRef);
+      if (changesProject(currentDraft, projectRef)) seedDraftModelSelection(draftId, projectRef);
+      if (keepsBase && resolvedBase === null) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: m(msg("Could not check base branch")),
+            description: m(
+              msg`The thread can only start on ${{ machine: target.label }} if it has the branch "${{ branch: base }}".`,
+            ),
+          }),
+        );
+      }
     };
     const finish = () => {
       if (environmentChangeRef.current === request) environmentChangeRef.current = null;

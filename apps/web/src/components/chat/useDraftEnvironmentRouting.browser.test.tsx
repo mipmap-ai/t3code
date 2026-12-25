@@ -875,6 +875,7 @@ it("refreshes and assigns a machine on send even when loadBalancedEnvironmentId 
 function balancedSetup() {
   const routing = fanoutSetup();
   const { a, draftId, input, store } = routing;
+  resources.refs = [{ name: "main", current: true, isDefault: true, worktreePath: null }];
   appAtomRegistry.set(routing.selectionsOn(a), null);
   store.setDraftThreadContext(draftId, {
     environmentSelection: "auto",
@@ -966,6 +967,18 @@ it.each<{
   expect(store.getDraftSession(draftId)?.environmentId).toBe(row.machine);
   // A send that ends here has said why.
   expect(toast).toHaveBeenCalledTimes(row.ready === false ? 1 : 0);
+});
+
+it("holds a send when the picked machine cannot say whether it has the base branch", async () => {
+  const { a, draftId, input, store } = balancedSetup();
+  resources.beforeRefs.mockRejectedValue(new Error("Git did not answer"));
+  using toast = vi.spyOn(toastManager, "add");
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={input} onPrepared={prepared} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(false));
+  expect(toast).toHaveBeenCalledOnce();
+  expect(store.getDraftSession(draftId)).toMatchObject({ environmentId: a, branch: "main" });
 });
 
 it.each<{
