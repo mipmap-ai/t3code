@@ -2,13 +2,28 @@
   "295650e65c5773dc": "Neue Threads starten auf",
   "3e1a3a62ec89be47": "Nie automatisch",
   "57d8044d716d2202": "Zuletzt verwendet",
+  "59d417619d8c80f0": "Basis-Branch konnte nicht geprüft werden",
   "67518bedbd841f59": [["environment"], " nie automatisch"],
   "74eeeb5701ee6d81": "Rechner für neue Threads",
   "77e62c2b3174e084": "lastverteilung automatisch ausgleichen zuletzt verwendet merken standard rechner umgebung ressourcen cpu speicher kapazität verlauf gemeinsame projekte",
   "95ca797463a47c57": "Rechner des Projekts",
+  "9ba3ae2fc727da60": [
+    "Der Thread kann auf ",
+    ["machine"],
+    " nur starten, wenn es dort den Branch „",
+    ["branch"],
+    "“ gibt."
+  ],
   "a2f64d906fbbdbb7": [["environment"], " automatisch ausgleichen"],
   "cbb7ff4a503c6de0": "Automatisch ausgleichen startet neue Threads in gemeinsamen Projekten auf dem Rechner mit der meisten freien CPU und dem meisten freien Speicher, gemessen an seinem aktuellen Wert und seiner Auslastung in der letzten Stunde. Zuletzt verwendet startet sie auf dem Rechner, den du zuletzt gewählt hast. Die Einstellung eines Rechners gilt, wenn er deine letzte Wahl war.",
   "db6a81ac6d091489": [["environment"], " zuletzt verwendet"],
+  "eb4e9d6290a7faaf": [
+    "Auto hat ",
+    ["machine"],
+    " ausgewählt, konnte aber nicht prüfen, ob es dort den Branch „",
+    ["branch"],
+    "“ gibt. Versuche es erneut oder wähle einen Rechner."
+  ],
   "faf2bcca0dacb180": [["environment"], ": Rechner für neue Threads"],
   "ff0f2bf8576869f9": "Standard"
 }

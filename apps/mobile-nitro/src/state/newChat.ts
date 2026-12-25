@@ -335,7 +335,7 @@ export async function startNewChat(input: {
   readonly isGitRepo: boolean | null;
   /** A non-Git project folder whose tracked Git repositories can still get a worktree. */
   readonly tracksGitRepositories: boolean;
-  /** The machine Auto picked, when it is not the draft's own, with the model to run there. */
+  /** The machine Auto picked, which can be the draft's own, with the model to run there. */
   readonly autoTarget?: {
     readonly project: EnvironmentProject;
     readonly modelSelection: ModelSelection;

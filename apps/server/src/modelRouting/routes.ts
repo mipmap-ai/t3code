@@ -7,6 +7,7 @@ import {
   type ModelRoutingRouteAttestationEntry,
   type ModelRoutingRouteId,
 } from "@t3tools/contracts";
+import type { ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -30,6 +31,8 @@ export interface RouteCandidate {
   readonly ecpa?: { readonly endpointName?: string };
   readonly reportsRequestEvidence: boolean;
   readonly optionsModified?: boolean;
+  /** What the server itself knows about the account this route spends, if anything. */
+  readonly quota?: ModelQuota;
 }
 
 export function resolveAccountPoolId(candidate: RouteCandidate): string {

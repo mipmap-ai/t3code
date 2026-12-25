@@ -14,6 +14,7 @@ import { Text, View } from "nitro-ui-renderer";
 import { type MessageResolver, useMessages } from "../../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../../routes.ts";
 import { environmentPresentations } from "../../../state/environments.ts";
+import { preferencesAtom } from "../../../state/preferences.ts";
 import { useNowAfter } from "../../../state/threadList.ts";
 import { GroupedSection } from "../../../ui/Grouped.tsx";
 import { Pressable } from "../../../ui/Pressable.tsx";
@@ -67,6 +68,9 @@ function FleetRow(props: {
   const { entry, connection } = props.presentation;
   const environmentId = entry.target.environmentId;
   const connected = entry.enabled && connection.phase === "connected";
+  const excluded = useAtomValue(preferencesAtom, (p) =>
+    p.newThreadAutoExcludedEnvironments.includes(environmentId),
+  );
   const data = useServerDashboardData(environmentId, props.focused && connected);
   const snapshot = data.snapshot.state === "ready" ? data.snapshot : null;
   const fallback = data.fallback.state === "ready" ? data.fallback : null;
@@ -77,6 +81,7 @@ function FleetRow(props: {
     environmentId,
     label: entry.target.label,
     connected,
+    excluded,
     snapshot: snapshot?.value ?? null,
     resources: fallback?.value ?? null,
     receivedAt,
@@ -92,7 +97,10 @@ function FleetRow(props: {
     row.uptimeMs === null ? null : m(msg`Up ${{ duration: formatDuration(row.uptimeMs) }}`),
     row.version,
   ].filter((part) => part !== null);
-  const routingWarns = row.autoEligible !== true && row.autoIneligibleReason !== "offline";
+  const routingWarns =
+    row.autoEligible !== true &&
+    row.autoIneligibleReason !== "offline" &&
+    row.autoIneligibleReason !== "excluded";
   return (
     <Pressable onPress={() => navigation.push("Server", { environmentId })}>
       <View
@@ -171,10 +179,14 @@ function routingText(m: MessageResolver, row: UltraFleetRow): string {
   switch (row.autoIneligibleReason) {
     case "offline":
       return m(msg("Not routed while offline"));
+    case "excluded":
+      return m(msg("Never auto"));
     case "stale":
       return m(msg("Queues if all busy: reading delayed"));
     case "autopilot-off":
       return m(msg("Not routed: Autopilot is off"));
+    case "disk-low":
+      return m(msg("Picked last: disk almost full"));
     case "overloaded":
       return m(msg("Queues if all busy: under heavy load"));
     case "unsupported":

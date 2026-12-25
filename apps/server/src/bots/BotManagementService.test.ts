@@ -15,6 +15,7 @@ import {
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadStreamItem,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   type ScheduledTaskError,
@@ -29,6 +30,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
   type ScheduledTaskUpsertInput,
+  type ServerProvider,
   type UltraBot,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -44,9 +46,12 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 import { McpSchema, McpServer } from "effect/ai";
 
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
+import { ModelRoutingService } from "../modelRouting/service.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -183,6 +188,7 @@ function makeBot(id: string, name: string, overrides: Partial<UltraBot> = {}): U
 
 function createHarness(options?: {
   readonly extraProject?: boolean;
+  readonly providers?: ReadonlyArray<ServerProvider>;
   readonly environmentId?: EnvironmentId;
   readonly environmentLabel?: string;
   readonly managedPolicy?: {
@@ -295,7 +301,7 @@ function createHarness(options?: {
         Effect.succeed(id === PROJECT_ID ? Option.some(project) : Option.none()),
     } as unknown as ProjectService.ProjectService["Service"]),
     Layer.succeed(ProviderRegistry.ProviderRegistry, {
-      getProviders: Effect.succeed([]),
+      getProviders: Effect.succeed(options?.providers ?? []),
     } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
@@ -947,6 +953,62 @@ it.effect(
     }).pipe(Effect.provide(fullLayer));
   },
 );
+
+it.effect("puts no Bot to work on a banned or unlisted model, but can edit or pause it", () => {
+  const { fullLayer, callTool } = createHarness({
+    providers: [
+      {
+        instanceId: PROVIDER_ID,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-07T00:00:00.000Z",
+        models: [{ slug: DEFAULT_MODEL.model, name: "Test", isCustom: false, capabilities: null }],
+        slashCommands: [],
+        skills: [],
+      },
+    ],
+  });
+  return Effect.gen(function* () {
+    const manage = (args: Record<string, unknown>) =>
+      callTool<BotManageResult>(makeThreadScope(USER_THREAD_ID), "t3_bots_manage", args);
+    const created = yield* manage({ action: "create", name: "Watcher", instructions: "Watch." });
+    const botId = created.ok ? created.value.botId : undefined;
+    const modelSelection = { ...DEFAULT_MODEL, model: "made-up" };
+    expect(yield* manage({ action: "update", botId, modelSelection })).toMatchObject({
+      ok: false,
+      error: { code: "model_unavailable" },
+    });
+    const routing = yield* ModelRoutingService;
+    yield* TestClock.setTime(Date.UTC(2026, 11, 7));
+    yield* routing.addBan({ canonicalModel: DEFAULT_MODEL.model, reason: "too slow" });
+    const schedule = { type: "interval", everyMs: 3_600_000 };
+    for (const args of [
+      { action: "create", name: "Second", instructions: "Watch." },
+      { action: "run", botId },
+      { action: "set_enabled", botId, enabled: true },
+      { action: "update", botId, enabled: true },
+      { action: "upsert_trigger", botId, triggerTitle: "Hourly", schedule },
+    ]) {
+      expect([args.action, yield* manage(args)]).toMatchObject([
+        args.action,
+        {
+          ok: false,
+          error: {
+            code: "model_unavailable",
+            message:
+              'The user banned gpt-test on 2026-12-07 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
+          },
+        },
+      ]);
+    }
+    expect((yield* manage({ action: "update", botId, name: "Renamed" })).ok).toBe(true);
+    expect((yield* manage({ action: "set_enabled", botId, enabled: false })).ok).toBe(true);
+  }).pipe(Effect.provide(fullLayer.pipe(Layer.provideMerge(ModelRoutingInMemory.layer()))));
+});
 
 it.effect(
   "refuses cloudMode when host does not advertise cloud support without breaking local Bots",

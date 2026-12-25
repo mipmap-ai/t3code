@@ -513,7 +513,7 @@ function AutopilotSection(props: {
           </Text>
           {load.critical ? (
             <Text className="text-sm text-danger-foreground">
-              {gt`New turns wait until the machine recovers.`}
+              {gt`New turns start slowly until the machine recovers.`}
             </Text>
           ) : load.constrained ? (
             <Text className="text-sm text-warning-foreground">

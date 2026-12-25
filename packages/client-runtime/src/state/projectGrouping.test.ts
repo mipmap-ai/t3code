@@ -4,10 +4,14 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   SourceControlProviderKind,
+  UsageLimitSourceId,
+  type ServerConfig,
   type ServerProvider,
+  type ServerProviderAuth,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { mSource, type M } from "gt-i18n";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
 import {
@@ -15,6 +19,7 @@ import {
   chooseLoadBalancedEnvironment,
   findMatchingBalancedProvider,
   hasSharedRepository,
+  pickBalancedProject,
   resolveBalancedModelSelection,
 } from "../load-balancing.ts";
 import {
@@ -40,11 +45,14 @@ describe("load balancing shared project machines", () => {
   it("offers Auto only for a live repository copy on another machine", () => {
     const here = makeProject("one", "/one");
     const there = makeProject("two", "/two", { environmentId: EnvironmentId.make("other") });
-    expect(hasSharedRepository(here, [here])).toBe(false);
-    expect(hasSharedRepository(here, [here, { ...there, repositoryIdentity: null }])).toBe(false);
-    expect(hasSharedRepository(here, [here, there])).toBe(true);
+    const unidentified = { ...there, repositoryIdentity: null };
+    const none = new Set<EnvironmentId>();
+    expect(hasSharedRepository(here, [here], none)).toBe(false);
+    expect(hasSharedRepository(here, [here, unidentified], none)).toBe(false);
+    expect(hasSharedRepository(here, [here, there], none)).toBe(true);
+    expect(hasSharedRepository(here, [here, there], new Set([there.environmentId]))).toBe(false);
   });
-  it("compares three machines by measured free capacity alone", () => {
+  it("compares machines by free capacity, favoring one that stays online until it is saturated", () => {
     const candidates = [
       { environmentId: "busy", resources: { ...resources, cpuUtilization: 0.9 } },
       { environmentId: "idle", resources },
@@ -52,6 +60,16 @@ describe("load balancing shared project machines", () => {
     ];
     expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("idle");
     expect(chooseLoadBalancedEnvironment([candidates[0]!, candidates[2]!], now)).toBe("smaller");
+    const laptop = {
+      environmentId: "laptop",
+      resources: { ...resources, cpuUtilization: 0.05, availableMemoryBytes: 15_000 },
+      alwaysOn: false,
+    };
+    const halfBusy = { ...resources, cpuUtilization: 0.5 };
+    const saturated = { ...resources, cpuUtilization: 0.94, availableMemoryBytes: 1_000 };
+    const mini = (load: typeof resources) => ({ environmentId: "mini", resources: load });
+    expect(chooseLoadBalancedEnvironment([laptop, mini(halfBusy)], now)).toBe("mini");
+    expect(chooseLoadBalancedEnvironment([mini(saturated), laptop], now)).toBe("laptop");
   });
 
   it("weighs a machine's recent history against a momentary lull", () => {
@@ -94,7 +112,7 @@ describe("load balancing shared project machines", () => {
     ).toBe("ready");
   });
 
-  it("rejects stale, unknown and saturated machines", () => {
+  it("rejects stale, unknown, saturated and full machines", () => {
     expect(
       chooseLoadBalancedEnvironment(
         [
@@ -114,6 +132,10 @@ describe("load balancing shared project machines", () => {
           {
             environmentId: "memory-full",
             resources: { ...resources, availableMemoryBytes: 100 },
+          },
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
           },
         ],
         now,
@@ -142,6 +164,19 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("busy");
+    // A run waits on a critical host, but fails once the disk is full.
+    expect(
+      chooseFallbackLoadBalancedEnvironment(
+        [
+          {
+            environmentId: "disk-full",
+            resources: { ...resources, diskFreeBytes: 0, diskTotalBytes: 460_000 },
+          },
+          { environmentId: "critical", resources: critical },
+        ],
+        now,
+      ),
+    ).toBe("critical");
     // When every host is critical, prefers the one with the shorter queue.
     expect(
       chooseFallbackLoadBalancedEnvironment(
@@ -162,6 +197,255 @@ describe("load balancing shared project machines", () => {
         now,
       ),
     ).toBe("mini");
+  });
+
+  const instanceId = ProviderInstanceId.make("codex");
+  const config = {
+    scratchWorkspaceRoot: "/scratch",
+    environment: {},
+    providers: [
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        availability: "available",
+        models: [{ slug: "model" }],
+      },
+    ],
+  } as unknown as ServerConfig;
+
+  it("never picks a machine excluded from Auto, even the draft's own", async () => {
+    const own = EnvironmentId.make("own");
+    const spare = EnvironmentId.make("spare");
+    const here = makeProject("here", "/here", { environmentId: own });
+    const there = makeProject("there", "/there", { environmentId: spare });
+    const pick = (...excluded: ReadonlyArray<EnvironmentId>) =>
+      pickBalancedProject({
+        now: () => now,
+        project: here,
+        projects: [here, there],
+        selection: { instanceId, model: "model" },
+        connected: new Set([own, spare]),
+        excluded: new Set(excluded),
+        config: () => config,
+        read: async (id) => ({ ...resources, cpuCount: id === own ? 16 : 4 }),
+      });
+    expect(await pick()).toBe(here);
+    expect(await pick(own)).toBe(there);
+    expect(await pick(own, spare)).toBeNull();
+  });
+
+  it("does not wait out a machine that hangs once another one has answered", async () => {
+    vi.useFakeTimers();
+    try {
+      const projects = ["hanging", "ready"].map((id) =>
+        makeProject(id, "/", { environmentId: EnvironmentId.make(id) }),
+      );
+      const picked = vi.fn();
+      void pickBalancedProject({
+        now: () => now,
+        project: projects[0]!,
+        projects,
+        selection: { instanceId, model: "model" },
+        connected: new Set(projects.map((project) => project.environmentId)),
+        excluded: new Set(),
+        config: () => config,
+        read: (id) => (id === "hanging" ? new Promise(() => {}) : Promise.resolve(resources)),
+      }).then(picked);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(picked).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(picked).toHaveBeenCalledExactlyOnceWith(projects[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const signedIn = (
+    auth: Omit<ServerProviderAuth, "status">,
+    usedPercent?: number,
+    id = "codex",
+    minute = 0,
+  ) =>
+    ({
+      ...config.providers[0],
+      instanceId: ProviderInstanceId.make(id),
+      auth: { status: "authenticated", ...auth },
+      ...(usedPercent !== undefined && {
+        usageLimits: {
+          checkedAt: `1970-01-01T00:0${minute}:00.000Z`,
+          windows: [{ id: "primary", kind: "session", label: "Session", usedPercent }],
+        },
+      }),
+    }) as ServerProvider;
+  const codex = (email: string, usedPercent?: number, id?: string, minute?: number) =>
+    signedIn({ type: "chatgpt", email }, usedPercent, id, minute);
+  const apiKey = (id?: string) => signedIn({ type: "apiKey" }, undefined, id);
+  const claude = (plan: string, usedPercent: number) => ({
+    ...signedIn({ type: plan }, usedPercent),
+    driver: ProviderDriverKind.make("claudeAgent"),
+  });
+  const hub: UsageLimitSourceSnapshots[number] = {
+    id: UsageLimitSourceId.make("hub"),
+    kind: "cliproxy",
+    label: "Hub",
+    origin: "http://hub:8317",
+    checkedAt: "1970-01-01T00:00:00.000Z",
+    accounts: [
+      {
+        id: "account",
+        driver: ProviderDriverKind.make("codex"),
+        usageLimits: { checkedAt: "1970-01-01T00:00:00.000Z", windows: [] },
+      },
+    ],
+  };
+  const usageLimitSources = [
+    hub,
+    { ...hub, origin: "http://mixed-hub:8317", unreadProviders: ["vertex"] },
+  ];
+
+  it.each([
+    {
+      name: "passes over a used-up account while another machine can run the model",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 40)],
+      picks: ["small", "codex"],
+    },
+    {
+      name: "would rather queue on a busy machine than be refused by a used-up account",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 40)],
+      smallCpu: 0.97,
+      picks: ["small", "codex"],
+    },
+    {
+      name: "does not hold unknown usage against a machine",
+      big: [codex("a@x.test")],
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "goes by load alone when every account is used up",
+      big: [codex("a@x.test", 100)],
+      small: [codex("b@x.test", 100)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "goes by load alone when both use one account, however old a reading is",
+      big: [codex("a@x.test", 100, "codex", 1)],
+      small: [codex("a@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "switches to an instance with usage left on the same machine",
+      big: [codex("a@x.test", 100), codex("c@x.test", 40, "codex_2")],
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex_2"],
+    },
+    {
+      name: "keeps a used-up subscription rather than an API key or an address of unknown billing",
+      big: [codex("a@x.test", 100), apiKey("codex_2")],
+      small: [
+        signedIn({ type: "chatgpt", endpoint: "http://elsewhere:8317" }),
+        signedIn({ type: "chatgpt", endpoint: "http://mixed-hub:8317" }, undefined, "codex_2"),
+      ],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps a subscription on a busy machine when the idle one has an API key",
+      big: [codex("a@x.test")],
+      bigCpu: 0.97,
+      small: [apiKey("codex_2")],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps an API key on a busy machine when the idle one has a subscription",
+      big: [apiKey()],
+      bigCpu: 0.97,
+      small: [codex("b@x.test", 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "keeps unknown billing on a busy machine when the idle one has an API key",
+      big: [signedIn({})],
+      bigCpu: 0.97,
+      small: [apiKey()],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "does not leave a used-up account for unknown billing",
+      big: [signedIn({}, 100)],
+      small: [signedIn({}, 40)],
+      picks: ["big", "codex"],
+    },
+    {
+      name: "leaves a used-up Claude plan for another one",
+      big: [claude("max", 100)],
+      small: [claude("team", 40)],
+      picks: ["small", "codex"],
+    },
+    {
+      name: "leaves a used-up subscription for the accounts behind a hub",
+      big: [codex("a@x.test", 100)],
+      small: [signedIn({ type: "apiKey", endpoint: "http://hub:8317" })],
+      picks: ["small", "codex"],
+    },
+  ])("$name", async ({ big, bigCpu = 0.2, small, smallCpu = 0.2, picks }) => {
+    const providers = new Map([
+      [EnvironmentId.make("big"), big],
+      [EnvironmentId.make("small"), small],
+    ]);
+    const projects = [...providers.keys()].map((id) => makeProject(id, "/", { environmentId: id }));
+    const selection = { instanceId, model: "model" };
+    const picked = await pickBalancedProject({
+      now: () => now,
+      project: projects[0]!,
+      projects,
+      selection,
+      connected: new Set(providers.keys()),
+      excluded: new Set(),
+      config: (id) => ({ ...config, providers: providers.get(id)!, usageLimitSources }),
+      read: async (id) =>
+        id === "big"
+          ? { ...resources, cpuCount: 16, cpuUtilization: bigCpu }
+          : { ...resources, cpuUtilization: smallCpu },
+    });
+    const { instanceId: runsOn } = resolveBalancedModelSelection({
+      selection,
+      source: { providers: big, usageLimitSources },
+      targetProviders: providers.get(picked!.environmentId)!,
+      targetProjectId: null,
+      targetUsage: { sources: usageLimitSources, now },
+    });
+    expect([picked?.environmentId, runsOn]).toEqual(picks);
+  });
+
+  it("tries the next machine when the best cannot open its scratch folder", async () => {
+    const cpuCounts = new Map([
+      [EnvironmentId.make("smallest"), 4],
+      [EnvironmentId.make("best"), 16],
+      [EnvironmentId.make("second"), 8],
+    ]);
+    const opened: Array<string> = [];
+    const picked = await pickBalancedProject({
+      now: () => now,
+      project: makeProject("draft", "/draft", { isScratch: true }),
+      projects: [],
+      selection: { instanceId, model: "model" },
+      connected: new Set(cpuCounts.keys()),
+      excluded: new Set(),
+      config: () => config,
+      read: async (id) => ({ ...resources, cpuCount: cpuCounts.get(id)! }),
+      openScratch: async (id) => {
+        opened.push(id);
+        return id === "best" ? null : makeProject("scratch", "/scratch", { environmentId: id });
+      },
+    });
+    expect(picked?.environmentId).toBe("second");
+    expect(opened).toEqual(["best", "second"]);
   });
 
   it("matches an enabled same-driver provider instance across hosts and remaps modelSelection", () => {
@@ -192,11 +476,13 @@ describe("load balancing shared project machines", () => {
       makeProvider("antigravity_easyproxy", "antigravity"),
     ];
     const matchedOnAir = findMatchingBalancedProvider({
+      source: { providers: miniProviders },
       providers: airProviders,
       projectId: null,
       preferredInstanceId: ProviderInstanceId.make("antigravity"),
       driver: ProviderDriverKind.make("antigravity"),
       model: "gemini-4-neon",
+      usage: { sources: [] },
     });
     expect(matchedOnAir?.instanceId).toBe("antigravity_easyproxy");
 
@@ -206,15 +492,44 @@ describe("load balancing shared project machines", () => {
         model: "gemini-4-neon",
         options: [{ id: "thought_level", value: "medium" }],
       },
-      sourceProviders: miniProviders,
+      source: { providers: miniProviders },
       targetProviders: airProviders,
       targetProjectId: null,
+      targetUsage: { sources: [], now },
     });
     expect(remapped).toEqual({
       instanceId: ProviderInstanceId.make("antigravity_easyproxy"),
       model: "gemini-4-neon",
       options: [{ id: "thought_level", value: "medium" }],
     });
+
+    // A list still loading cannot rule the model out, but never beats a provider that has it.
+    const checking = makeProvider("antigravity", "antigravity", {
+      installed: false,
+      status: "warning",
+      auth: { status: "unknown" },
+      models: [],
+    });
+    const withoutModel = makeProvider("antigravity", "antigravity", {
+      models: [{ slug: "gemini-3", name: "Gemini 3", isCustom: false, capabilities: null }],
+    });
+    const match = (providers: ServerProvider[], keepPreferred = false) =>
+      findMatchingBalancedProvider({
+        source: { providers: miniProviders },
+        providers,
+        projectId: null,
+        preferredInstanceId: ProviderInstanceId.make("antigravity"),
+        driver: ProviderDriverKind.make("antigravity"),
+        model: "gemini-4-neon",
+        keepPreferred,
+        usage: { sources: [] },
+      })?.instanceId ?? null;
+    expect(match([checking])).toBe("antigravity");
+    expect(match([checking, airProviders[1]!])).toBe("antigravity_easyproxy");
+    // On the draft's own host that would swap the account the user picked.
+    expect(match([checking, airProviders[1]!], true)).toBe("antigravity");
+    expect(match([withoutModel, airProviders[1]!], true)).toBe("antigravity_easyproxy");
+    expect(match([withoutModel])).toBeNull();
   });
 });
 const repositoryIdentity = {

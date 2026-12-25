@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   MODEL_ROUTING_SCHEMA_VERSION,
   ProviderDriverKind,
@@ -9,6 +9,7 @@ import {
   type ModelRoutingEffectiveHealth,
   type ModelRoutingEvalDefinition,
   type ModelRoutingEvalsFile,
+  type ModelRoutingHealthReport,
   type ModelRoutingLedgerStatus,
   type ModelRoutingPolicySnapshot,
   type ModelRoutingRecord,
@@ -20,6 +21,7 @@ import {
   type ProviderOptionDescriptor,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,6 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Struct from "effect/Struct";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   BUILTIN_CANONICAL_CATALOG_ENTRIES,
@@ -57,6 +60,7 @@ import {
   type SolverCandidate,
   type StoredHealth,
 } from "./index.ts";
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { harnessProfileVersionFor } from "./harnessProfiles.ts";
 import { offeredModelsFromProviders, routeCandidatesFromProviders } from "./service.ts";
@@ -922,6 +926,174 @@ describe("solver", () => {
     ]);
   });
 
+  it("solves large requests, rules out contradictions, and never calls an undecided one infeasible", () => {
+    const names = (count: number) =>
+      Array.from({ length: count }, (_, index) => `s${String(index).padStart(2, "0")}`);
+    const routes = (count: number, overrides: (index: number) => Partial<SolverCandidate>) =>
+      names(count).map((name, index) =>
+        candidate(name, `m-${name}`, `f${index}`, overrides(index)),
+      );
+    const outcome = (result: ReturnType<typeof solve>) => [
+      result.status,
+      result.status === "ok" ? result.provenOptimal : undefined,
+    ];
+    const allDifferent = (slots: ReadonlyArray<string>) =>
+      slots.flatMap((left, index) =>
+        slots
+          .slice(index + 1)
+          .map((right) => ({ slots: [left, right] as const, kind: "different_family" as const })),
+      );
+
+    const equal = routes(15, () => ({ family: "openai" }));
+    const solved = solve(
+      { slots: names(5).map((name) => slot(name)) },
+      { candidates: equal, evals },
+    );
+    expect([outcome(solved), picked(solved)]).toEqual([
+      ["ok", undefined],
+      { s00: "m-s00", s01: "m-s00", s02: "m-s00", s03: "m-s00", s04: "m-s00" },
+    ]);
+
+    const contradiction = solve(
+      {
+        slots: names(12).map((name) => slot(name)),
+        constraints: [
+          { slots: ["s10", "s11"], kind: "same_family" },
+          { slots: ["s10", "s11"], kind: "different_family" },
+        ],
+      },
+      { candidates: equal, evals },
+    );
+    expect(contradiction).toEqual({
+      status: "infeasible",
+      reason: "No assignment satisfies every constraint.",
+      earliestResetAt: null,
+    });
+
+    const lowPools = routes(12, (index) => ({
+      health: { ...HEALTHY, headroomPercent: 20 + index },
+    }));
+    const heavy = names(10).map((name) => slot(name, { weight: "heavy" }));
+    const cutShort = solve({ slots: heavy }, { candidates: lowPools, evals });
+    expect([outcome(cutShort), picked(cutShort)]).toEqual([
+      ["ok", false],
+      Object.fromEntries(names(10).map((name) => [name, "m-s06"])),
+    ]);
+    expect(
+      cutShort.status === "ok" &&
+        validateAssignment(
+          { slots: heavy, assignments: [...cutShort.assignments] },
+          { candidates: lowPools, evals },
+        ),
+    ).toEqual({ valid: true, violations: [] });
+
+    const crowded = {
+      slots: names(20).map((name) => slot(name)),
+      constraints: allDifferent(names(20)),
+    };
+    const undecided = solve(crowded, { candidates: routes(19, () => ({})), evals });
+    expect(undecided).toEqual({
+      status: "invalid",
+      errors: [
+        "The search reached its work limit before it found or ruled out an assignment. Resolve fewer slots or constraints at a time.",
+      ],
+    });
+
+    // The first reset fills the gate but leaves the rest undecided; the second frees a route for all.
+    const usedUpUntil = (at: number) => ({
+      health: {
+        tier: "exhausted" as const,
+        usable: false,
+        headroomPercent: 0,
+        recoversAt: iso(at),
+        quotaRecovery: true,
+      },
+    });
+    const gate = candidate("gate", "m-gate", "gate", {
+      ...usedUpUntil(T0 + 3_600_000),
+      evalScores: { e2: 0.9 },
+    });
+    const lastFree = (index: number) => (index === 19 ? usedUpUntil(T0 + 7_200_000) : {});
+    expect(
+      solve(
+        {
+          ...crowded,
+          slots: [
+            slot("gate", { access: "worktree_write", requiresEvals: ["e2"] }),
+            ...crowded.slots,
+          ],
+        },
+        { candidates: [gate, ...routes(20, lastFree)], evals },
+      ),
+    ).toEqual({
+      status: "infeasible",
+      reason: "No usable qualified route for slot(s): gate.",
+      earliestResetAt: iso(T0 + 7_200_000),
+    });
+  });
+
+  it("bounds its work when every trade-off of score for cost between slots has to be weighed", () => {
+    // Each slot can give up its own share of score for as much cost, so no combination beats another.
+    const weigh = (count: number) => {
+      const own = Array.from({ length: count }, (_, index) => `e${String(index).padStart(2, "0")}`);
+      const route = (model: string, given: (index: number) => number) => {
+        const perSlot = (base: number) =>
+          Object.fromEntries(own.map((evalId, index) => [evalId, base - given(index)]));
+        return candidate("codex", model, "openai", {
+          evalScores: perSlot(0.9),
+          evalCosts: perSlot(0.02),
+        });
+      };
+      let work = 0;
+      const counted = (compute: (...values: Array<number>) => number) => ({
+        value: (...values: Array<number>) => {
+          work += 1;
+          if (work > 5_000_000) throw new Error("The solver kept working past its limit.");
+          return compute(...values);
+        },
+      });
+      vi.stubGlobal(
+        "Math",
+        Object.create(Math, { abs: counted(Math.abs), min: counted(Math.min) }),
+      );
+      try {
+        const result = solve(
+          { slots: own.map((evalId) => slot(evalId, { requiresEvals: [evalId] })) },
+          {
+            candidates: [route("best", () => 0), route("cheap", (index) => 2 ** index * 1e-9)],
+            evals: own.map((evalId) => evalDef(evalId)),
+          },
+        );
+        return { result, work };
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+
+    const summary = ({ result, work }: ReturnType<typeof weigh>) => ({
+      status: result.status,
+      provenOptimal: result.status === "ok" ? result.provenOptimal : null,
+      picks: picked(result),
+      work,
+    });
+    const everySlot = (count: number, model: string) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [`e${String(index).padStart(2, "0")}`, model]),
+      );
+    expect(summary(weigh(14))).toEqual({
+      status: "ok",
+      provenOptimal: undefined,
+      picks: everySlot(14, "cheap"),
+      work: 99_108,
+    });
+    expect(summary(weigh(24))).toEqual({
+      status: "ok",
+      provenOptimal: false,
+      picks: everySlot(24, "best"),
+      work: 1_048_732,
+    });
+  });
+
   it("validates proposed assignments", () => {
     expect([
       validateAssignment(
@@ -1019,6 +1191,32 @@ describe("solver", () => {
       ]);
     }
   });
+
+  it("bounds how much one request can ask for and get back", () => {
+    const routes = Array.from({ length: 8 }, (_, index) =>
+      candidate(`codex-${index}`, "gpt-6.1-sol", "openai"),
+    );
+    const slots = Array.from({ length: 101 }, (_, index) => slot(`s${index}`));
+    const sameFamily = Array.from({ length: 501 }, () => ({
+      kind: "same_family" as const,
+      slots: ["s0", "s1"] as const,
+    }));
+    const resolve = (slotCount: number, constraintCount: number) =>
+      solve(
+        { slots: slots.slice(0, slotCount), constraints: sameFamily.slice(0, constraintCount) },
+        { candidates: routes, evals },
+      );
+
+    const most = resolve(100, 500);
+    expect(most.status === "ok" && most.assignments.map(({ backups }) => backups?.length)).toEqual(
+      slots.slice(0, 100).map(() => 5),
+    );
+    const refused = {
+      status: "invalid",
+      errors: ["At most 100 slots and 500 constraints can be resolved at a time."],
+    };
+    expect([resolve(101, 0), resolve(2, 501)]).toMatchObject([refused, refused]);
+  });
 });
 
 const prng = (seed: number) => {
@@ -1027,6 +1225,86 @@ const prng = (seed: number) => {
     state = (state * 1664525 + 1013904223) >>> 0;
     return state / 2 ** 32;
   };
+};
+
+/** Picks by scanning every assignment of `e1` slots, in slot and route order: what `solve` must match. */
+const scanEverything = (
+  { slots, constraints = [], historicalFamilies = [] }: ModelRoutingResolveInput,
+  candidates: ReadonlyArray<SolverCandidate>,
+) => {
+  const weights = { heavy: 3, normal: 2, conditional: 1 };
+  const constrained = new Set(constraints.flatMap((constraint) => constraint.slots));
+  const all = slots.reduce<ReadonlyArray<ReadonlyArray<SolverCandidate>>>(
+    (partial, { slot: name }) =>
+      partial.flatMap((picks) =>
+        candidates
+          .filter(
+            (c) =>
+              c.evalScores.e1 !== undefined &&
+              (!constrained.has(name) || (c.attestation === "attested" && c.family !== "unknown")),
+          )
+          .map((c) => [...picks, c]),
+      ),
+    [[]],
+  );
+  const total = slots.reduce((sum, { weight }) => sum + weights[weight], 0);
+  const judged = all.flatMap((picks) => {
+    const pickOf = (name: string) => picks[slots.findIndex((entry) => entry.slot === name)];
+    const valid = constraints.every(
+      ({ slots: [left, right], kind }) =>
+        (pickOf(left)?.family === pickOf(right)?.family) === (kind === "same_family"),
+    );
+    if (!valid) return [];
+    const sum = (of: (pick: SolverCandidate, entry: ModelRoutingSlot) => number) =>
+      picks.reduce((so, pick, index) => so + of(pick, slots[index] as ModelRoutingSlot), 0);
+    const heavy = picks.filter((_, index) => slots[index]?.weight === "heavy");
+    const lowPools = heavy
+      .filter(({ health }) => health.headroomPercent !== null && health.headroomPercent < 50)
+      .map(({ ref: r }) => `${r.providerInstanceId}/${r.accountPoolId}`);
+    const cost = sum((pick, { weight }) => weights[weight] * (pick.evalCosts?.e1 ?? Infinity));
+    return [
+      {
+        picks,
+        cost: cost / total,
+        terms: [
+          new Set(picks.map((p) => p.family).filter((f) => !historicalFamilies.includes(f))).size,
+          heavy.filter(({ health }) => health.tier === "degraded").length,
+          lowPools.filter((pool) => lowPools.filter((other) => other === pool).length > 1).length,
+          -sum((pick, { weight }) => weights[weight] * (pick.evalScores.e1 ?? 0)) / total,
+          heavy.length === 0 ? 0 : -Math.min(...heavy.map(({ health }) => headroomRank(health))),
+          -sum((pick, entry) => (entry.preferredRoute?.model === pick.ref.model ? 1 : 0)),
+        ],
+      },
+    ];
+  });
+  type Judged = (typeof judged)[number];
+  const beats = (left: Judged, right: Judged) => {
+    const term = left.terms.findIndex(
+      (a, index) => Math.abs(a - (right.terms[index] ?? 0)) > 1e-12,
+    );
+    return term >= 0 && (left.terms[term] ?? 0) < (right.terms[term] ?? 0);
+  };
+  const best = judged.reduce<Judged | undefined>(
+    (so, entry) => (so === undefined || beats(entry, so) ? entry : so),
+    undefined,
+  );
+  if (best === undefined || best.cost === Infinity) return best;
+  const inBand = judged.filter(
+    ({ terms }) =>
+      terms.slice(0, 3).join() === best.terms.slice(0, 3).join() &&
+      (terms[3] ?? 0) <= (best.terms[3] ?? 0) + 0.02 + 1e-12,
+  );
+  return inBand.reduce(
+    (so, entry) =>
+      Math.max(entry.cost, so.cost) < Infinity && Math.abs(entry.cost - so.cost) > 1e-12
+        ? entry.cost < so.cost
+          ? entry
+          : so
+        : beats(entry, so)
+          ? entry
+          : so,
+    best,
+  );
 };
 
 describe("properties", () => {
@@ -1076,31 +1354,23 @@ describe("properties", () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("solver is order-independent, stays in domain and satisfies every constraint", () => {
-    const families = ["anthropic", "openai", "google", "unknown"];
+  it("solver matches an exhaustive scan, is order-independent and satisfies every constraint", () => {
+    const plainTiers = [HEALTHY, UNKNOWN, degraded(10), degraded(25)];
     const tiers: ReadonlyArray<ModelRoutingEffectiveHealth> = [
-      HEALTHY,
-      UNKNOWN,
-      degraded(10),
-      degraded(25),
+      ...plainTiers,
+      { ...HEALTHY, headroomPercent: 40 },
+      // The same room, but one reading was worked out from what is used and differs by rounding.
+      degraded(25.1),
+      degraded(100 - 74.9),
     ];
-    const failures: Array<unknown> = [];
-    for (let seed = 1; seed <= 150; seed += 1) {
+    const allFamilies = ["anthropic", "openai", "google", "unknown"];
+    const routeOrder = ({ ref: r }: SolverCandidate) =>
+      [r.providerInstanceId, r.accountPoolId, r.model].join();
+    const drawing = (seed: number) => {
       const random = prng(seed);
       const pick = <T>(items: ReadonlyArray<T>): T =>
         items[Math.floor(random() * items.length)] as T;
-      const candidates = Array.from({ length: 2 + Math.floor(random() * 5) }, (_, index) =>
-        candidate(`p${index}`, `m${index}`, pick(families), {
-          attestation: random() < 0.75 ? "attested" : "unattested",
-          health: pick(tiers),
-          evalScores: random() < 0.85 ? { e1: Math.round(random() * 100) / 100 } : {},
-          ref: ref(`p${index}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
-        }),
-      );
-      const slots = Array.from({ length: 1 + Math.floor(random() * 3) }, (_, index) =>
-        slot(`s${index}`, { weight: pick(["heavy", "normal", "conditional"] as const) }),
-      );
-      const constraints =
+      const constrain = (slots: ReadonlyArray<ModelRoutingSlot>) =>
         slots.length >= 2 && random() < 0.6
           ? [
               {
@@ -1109,24 +1379,85 @@ describe("properties", () => {
               },
             ]
           : [];
-      const input = { slots, constraints, historicalFamilies: random() < 0.5 ? ["anthropic"] : [] };
+      return { random, pick, constrain };
+    };
+    /** Up to six routes, each on its own provider, scored anywhere from 0 to 1. */
+    const spreadOut = (seed: number) => {
+      const { random, pick, constrain } = drawing(seed);
+      const candidates = Array.from({ length: 2 + Math.floor(random() * 5) }, (_, index) =>
+        candidate(`p${index}`, `m${index}`, pick(allFamilies), {
+          attestation: random() < 0.75 ? "attested" : "unattested",
+          health: pick(plainTiers),
+          evalScores: random() < 0.85 ? { e1: Math.round(random() * 100) / 100 } : {},
+          ref: ref(`p${index}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
+        }),
+      );
+      const slots = Array.from({ length: 1 + Math.floor(random() * 3) }, (_, index) =>
+        slot(`s${index}`, { weight: pick(["heavy", "normal", "conditional"] as const) }),
+      );
+      const constraints = constrain(slots);
+      return {
+        candidates,
+        input: { slots, constraints, historicalFamilies: random() < 0.5 ? ["anthropic"] : [] },
+      };
+    };
+    /** Few providers, families, scores and costs, so many assignments tie or nearly do. */
+    const closelyMatched = (seed: number) => {
+      const { random, pick, constrain } = drawing(seed);
+      const families = allFamilies.slice(0, 1 + Math.floor(random() * 4));
+      const candidates = Array.from({ length: 2 + Math.floor(random() * 3) }, (_, index) =>
+        candidate(`p${index % 2}`, `m${index}`, pick(families), {
+          attestation: random() < 0.85 ? "attested" : "unattested",
+          health: pick(tiers),
+          evalScores: random() < 0.85 ? { e1: pick([0.8, 0.9, 0.9, 0.91, 0.92]) } : {},
+          ...(random() < 0.6 ? { evalCosts: { e1: pick([0.01, 0.01, 0.02]) } } : {}),
+          ref: ref(`p${index % 2}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
+        }),
+      ).sort((left, right) => (routeOrder(left) < routeOrder(right) ? -1 : 1));
+      const slots = Array.from({ length: 1 + Math.floor(random() * 4) }, (_, index) =>
+        slot(`s${index}`, {
+          weight: pick(["heavy", "normal", "conditional"] as const),
+          ...(random() < 0.4 ? { preferredRoute: pick(candidates).ref } : {}),
+        }),
+      );
+      const constraints = constrain(slots);
+      return {
+        candidates,
+        input: {
+          slots,
+          constraints,
+          historicalFamilies: families.filter(() => random() < 0.5),
+        },
+      };
+    };
+    const configurations = [
+      ...Array.from({ length: 150 }, (_, index) => ({ seed: index + 1, draw: spreadOut })),
+      ...Array.from({ length: 4_000 }, (_, index) => ({ seed: index + 1, draw: closelyMatched })),
+    ];
+    const failures: Array<unknown> = [];
+    for (const { seed, draw } of configurations) {
+      const { candidates, input } = draw(seed);
       const first = solve(input, { candidates, evals: [evalDef("e1")] });
       const second = solve(input, {
         candidates: [...candidates].reverse(),
         evals: [evalDef("e1")],
       });
       if (JSON.stringify(first) !== JSON.stringify(second)) failures.push({ seed, kind: "order" });
+      const scanned = scanEverything(input, candidates)?.picks.map((entry) => entry.ref);
+      const solved =
+        first.status === "ok" ? first.assignments.map((entry) => entry.candidate) : undefined;
+      if (JSON.stringify(solved) !== JSON.stringify(scanned)) {
+        failures.push({ seed, kind: "exhaustive", solved, scanned });
+      }
       if (first.status !== "ok") continue;
       const byKey = new Map(first.assignments.map((entry) => [entry.slot, entry]));
       for (const entry of first.assignments) {
-        const source = candidates.find(
-          (c) => c.ref.providerInstanceId === entry.candidate.providerInstanceId,
-        );
+        const source = candidates.find((c) => c.ref.model === entry.candidate.model);
         if (source === undefined || !source.health.usable || source.evalScores.e1 === undefined) {
           failures.push({ seed, kind: "domain", entry });
         }
       }
-      for (const constraint of constraints) {
+      for (const constraint of input.constraints) {
         const left = byKey.get(constraint.slots[0]);
         const right = byKey.get(constraint.slots[1]);
         const ok =
@@ -1171,8 +1502,12 @@ describe("service", () => {
     failClosedOnSnapshotDrift: false,
   };
 
-  const makeLayer = (ledgerDir: string, written: Array<ModelRoutingRecord>) => {
-    const snapshot = snapshotWith([], {
+  const makeLayer = (
+    ledgerDir: string,
+    written: Array<ModelRoutingRecord>,
+    records: ReadonlyArray<ModelRoutingRecord> = [],
+  ) => {
+    const snapshot = snapshotWith(records, {
       defaultOptionTargets: [],
       evals: [evalDef("e1", { command: ["./run.sh"], inputs: ["run.sh"] })],
     });
@@ -1221,6 +1556,7 @@ describe("service", () => {
     });
     const source = Layer.succeed(ModelRoutingRouteSource, {
       environmentId: Effect.succeed("env-1"),
+      providers: Effect.succeed([]),
       routeCandidates: Effect.succeed([
         {
           environmentId: "env-1",
@@ -1314,6 +1650,7 @@ describe("service", () => {
       const { ledger } = makeLayer(dir, written);
       const source = Layer.succeed(ModelRoutingRouteSource, {
         environmentId: Effect.succeed("env-1"),
+        providers: Effect.succeed([]),
         routeCandidates: Effect.succeed([
           {
             environmentId: "env-1",
@@ -1413,6 +1750,298 @@ describe("service", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("keeps trips and exhaustion through a restart until they end or are cleared", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const { ledger, source } = makeLayer(dir, [], [record()]);
+      const executor = Layer.succeed(ModelRoutingEvalExecutor, {
+        run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
+      });
+      /** Each call builds the service anew over the same folder, as a server restart does. */
+      const restarted = <A, E>(use: (routing: ModelRoutingServiceShape) => Effect.Effect<A, E>) =>
+        ModelRoutingService.pipe(
+          Effect.flatMap(use),
+          Effect.provide(
+            layerModelRoutingService.pipe(
+              Layer.provide(Layer.mergeAll(ledger, source, executor, NodeServices.layer)),
+            ),
+          ),
+        );
+      const route = (accountPoolId: string) => ({
+        environmentId: "env-1",
+        providerInstanceId: "claude",
+        driverKind: "claudeAgent",
+        model: "claude-opus-5-5",
+        accountPoolId,
+      });
+      const window = (remainingPercent: number, resetsAt: string | null = null) => ({
+        remainingPercent,
+        resetsAt,
+      });
+      const pools = [
+        "tripped",
+        "open-ended",
+        "exhausted",
+        "weekly",
+        "no-reset",
+        "measured",
+        "expired",
+      ];
+      /** Whether each pool is admitted, or every reason it is not. */
+      const admissions = restarted((routing) =>
+        Effect.gen(function* () {
+          const seen: Record<string, true | ReadonlyArray<string>> = {};
+          for (const pool of pools) {
+            const result = yield* routing.admit({
+              grant: { kind: "production" },
+              route: { ...ROUTE, accountPoolId: pool },
+              options: record().options,
+              requestedAccess: "read_only",
+              requiresEvals: ["e1"],
+            });
+            seen[pool] = result.admitted || result.reasons;
+          }
+          return seen;
+        }),
+      );
+      const everyPool = Object.fromEntries(pools.map((pool) => [pool, true]));
+
+      yield* TestClock.setTime(T0);
+      yield* restarted((routing) =>
+        Effect.gen(function* () {
+          const report = (pool: string, health: ModelRoutingHealthReport) =>
+            routing.reportRouteHealth({ ...route(pool), report: health });
+          yield* report("tripped", {
+            state: "tripped",
+            errorClass: "auth_failed",
+            until: iso(T0 + 7_200_000),
+            reason: "401 with key sk-ant-secret",
+          });
+          yield* report("exhausted", {
+            state: "measured",
+            window5h: window(1, iso(T0 + 3_600_000)),
+            windowWeekly: window(80),
+          });
+          yield* report("open-ended", {
+            state: "tripped",
+            errorClass: "provider_error",
+            until: null,
+            reason: "503",
+          });
+          yield* report("weekly", {
+            state: "measured",
+            window5h: window(80),
+            windowWeekly: window(1, iso(T0 + 120 * 3_600_000)),
+          });
+          yield* report("no-reset", {
+            state: "measured",
+            window5h: window(1),
+            windowWeekly: window(80),
+          });
+          yield* report("measured", {
+            state: "measured",
+            window5h: window(60),
+            windowWeekly: window(80),
+          });
+          yield* report("expired", {
+            state: "tripped",
+            errorClass: "rate_limited",
+            until: iso(T0 + 60_000),
+            reason: "429",
+          });
+        }),
+      );
+
+      yield* TestClock.setTime(T0 + 120_000);
+      const exhausted = ["Route health is exhausted."];
+      const openEnded = [
+        "Route health is tripped: provider_error, reported before the server restarted.",
+      ];
+      expect(yield* admissions).toEqual({
+        ...everyPool,
+        tripped: ["Route health is tripped: auth_failed, reported before the server restarted."],
+        "open-ended": openEnded,
+        exhausted,
+        weekly: exhausted,
+      });
+      const saved = yield* fs.readFileString(path.join(dir, "route-health.json"));
+      expect(saved).not.toContain("sk-ant-secret");
+      yield* fs.writeFileString(
+        path.join(dir, "route-health.json"),
+        saved.replace(iso(T0 + 7_200_000), "soon"),
+      );
+      expect(yield* admissions).toEqual({
+        ...everyPool,
+        "open-ended": openEnded,
+        exhausted,
+        weekly: exhausted,
+      });
+      yield* fs.writeFileString(path.join(dir, "route-health.json"), saved);
+
+      yield* TestClock.setTime(T0 + 3_600_001);
+      const clear = (pool: string) =>
+        restarted((routing) =>
+          routing.clearRouteTrip({ ...route(pool), canonicalModel: "claude-opus-5-5" }),
+        );
+      expect([yield* clear("tripped"), yield* clear("weekly"), yield* clear("exhausted")]).toEqual([
+        { cleared: true },
+        { cleared: true },
+        { cleared: false },
+      ]);
+      expect(yield* admissions).toEqual({ ...everyPool, "open-ended": openEnded });
+
+      // An outage reported without an end lasts six hours, unless it is reported again.
+      yield* TestClock.setTime(T0 + 6 * 3_600_000);
+      expect(yield* admissions).toEqual(everyPool);
+
+      yield* fs.writeFileString(path.join(dir, "route-health.json"), "{ not json");
+      expect(yield* admissions).toEqual(everyPool);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
+  );
+
+  it.effect(
+    "routes around accounts the server knows are used up, unless an agent says otherwise",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        yield* TestClock.setTime(T0);
+        const { ledger } = makeLayer(
+          dir,
+          [],
+          [
+            record({ score: 0.95 }),
+            record({
+              driverKind: "codex",
+              harnessProfileVersion: "codex:v1",
+              canonicalModel: "gpt-6.1-sol",
+              family: "openai",
+              score: 0.8,
+            }),
+          ],
+        );
+        const provider = (
+          driver: string,
+          slug: string,
+          usedPercent: number,
+          resetsAt: string,
+          readAt = T0,
+        ): ServerProvider => ({
+          instanceId: ProviderInstanceId.make(driver),
+          driver: ProviderDriverKind.make(driver),
+          enabled: true,
+          installed: true,
+          version: null,
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: iso(T0),
+          models: [{ slug, name: slug, isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: iso(readAt),
+            windows: [
+              { id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt },
+            ],
+          },
+        });
+        const providers = [
+          provider("claudeAgent", "claude-opus-5-5", 100, iso(T0 + 3_600_000)),
+          provider("codex", "gpt-6.1-sol", 75, iso(T0 + 7_200_000)),
+        ];
+        const source = Layer.succeed(ModelRoutingRouteSource, {
+          environmentId: Effect.succeed("env-1"),
+          providers: Effect.succeed([]),
+          routeCandidates: Effect.map(Clock.currentTimeMillis, (now) =>
+            routeCandidatesFromProviders("env-1", providers, { sources: [], now }),
+          ),
+          offeredModels: Effect.succeed([]),
+          modelManifest: Effect.succeed(BUNDLED_MODEL_MANIFEST),
+        });
+        const executor = Layer.succeed(ModelRoutingEvalExecutor, {
+          run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
+        });
+
+        yield* Effect.gen(function* () {
+          const routing = yield* ModelRoutingService;
+          const pickOne = Effect.map(routing.resolveModels({ slots: [slot("a")] }), picked);
+          const tiers = Effect.map(routing.getSettings, ({ routes }) =>
+            routes.map(({ health }) => [health.tier, health.headroomPercent, health.recoversAt]),
+          );
+          const report = (driverKind: string, model: string, health: ModelRoutingHealthReport) =>
+            routing.reportRouteHealth({
+              environmentId: "env-1",
+              providerInstanceId: driverKind,
+              accountPoolId: "default",
+              driverKind,
+              model,
+              report: health,
+            });
+
+          expect(yield* tiers).toEqual([
+            ["exhausted", 0, iso(T0 + 3_600_000)],
+            ["degraded", 25, null],
+          ]);
+          expect(yield* pickOne).toEqual({ a: "gpt-6.1-sol" });
+
+          yield* report("codex", "gpt-6.1-sol", {
+            state: "tripped",
+            errorClass: "auth_failed",
+            until: null,
+            reason: "401",
+          });
+          expect(yield* pickOne).toMatchObject({
+            status: "infeasible",
+            earliestResetAt: iso(T0 + 3_600_000),
+          });
+
+          yield* TestClock.setTime(T0 + 60_000);
+          const roomy = { remainingPercent: 60, resetsAt: null };
+          yield* report("claudeAgent", "claude-opus-5-5", {
+            state: "measured",
+            window5h: roomy,
+            windowWeekly: roomy,
+          });
+          expect(yield* pickOne).toEqual({ a: "claude-opus-5-5" });
+
+          // The report has gone stale, but the server's reading is older still until it reads again.
+          yield* TestClock.setTime(T0 + 180_000);
+          expect(yield* pickOne).toEqual({ a: "claude-opus-5-5" });
+          const reread = [100, iso(T0 + 3_600_000), T0 + 180_000] as const;
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...reread);
+          expect((yield* tiers)[0]).toEqual(["exhausted", 0, iso(T0 + 3_600_000)]);
+
+          // The reset has passed and the reading is old, so neither account is known any more.
+          yield* TestClock.setTime(T0 + 3_600_001);
+          expect(yield* tiers).toEqual([
+            ["unknown", null, null],
+            ["tripped", null, null],
+          ]);
+
+          // An account an agent found used up is open again once the server reads that it has room.
+          yield* report("claudeAgent", "claude-opus-5-5", {
+            state: "measured",
+            window5h: { remainingPercent: 1, resetsAt: iso(T0 + 7_200_000) },
+            windowWeekly: roomy,
+          });
+          const refilled = [40, iso(T0 + 7_200_000)] as const;
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 3_600_000);
+          expect((yield* tiers)[0]).toEqual(["exhausted", 1, iso(T0 + 7_200_000)]);
+          yield* TestClock.setTime(T0 + 3_660_000);
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 3_660_000);
+          expect((yield* tiers)[0]).toEqual(["healthy", 60, null]);
+        }).pipe(
+          Effect.provide(
+            layerModelRoutingService.pipe(
+              Layer.provide(Layer.mergeAll(ledger, source, executor, NodeServices.layer)),
+            ),
+          ),
+        );
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
+  );
+
   it.effect("evaluates a model the fetched manifest offers before this build bundles it", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1421,6 +2050,7 @@ describe("service", () => {
       const slug = "claude-newer-than-build";
       const source = Layer.succeed(ModelRoutingRouteSource, {
         environmentId: Effect.succeed("env-1"),
+        providers: Effect.succeed([]),
         routeCandidates: Effect.succeed([
           {
             environmentId: "env-1",
@@ -1669,6 +2299,7 @@ describe("service", () => {
         });
         const multiSource = Layer.succeed(ModelRoutingRouteSource, {
           environmentId: Effect.succeed("env-1"),
+          providers: Effect.succeed([]),
           routeCandidates: Effect.succeed([
             {
               environmentId: "env-1",
@@ -2049,6 +2680,59 @@ describe("provider filtering for discovery and routes", () => {
     capabilities: null,
   });
 
+  it.effect("holds a ban however the model or the ban is spelled", () =>
+    Effect.gen(function* () {
+      const routing = yield* ModelRoutingService;
+      yield* TestClock.setTime(Date.UTC(2026, 11, 24, 12));
+      const refusal = (model: string, instanceId = "claude") =>
+        routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model });
+      const opusRefusal =
+        'The user banned claude-opus-5-5 on 2026-12-24 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.';
+      const opus = [
+        "opus",
+        "claude-opus-5.5",
+        "claude-opus-5-5[1m]",
+        "claude-5.5-opus-high-thinking",
+        "openrouter/anthropic/claude-opus-5.5",
+        "google-vertex-anthropic/claude-opus-5-5@20260921",
+        "amazon-bedrock/us.anthropic.claude-opus-5-5-20260921-v1:0",
+      ];
+      const others = ["claude-opus-4-5", "claude-5-opus", "claude-sonnet-5", "gpt-5.1-codex"];
+      for (const canonicalModel of ["claude-opus-5-5", ...opus]) {
+        yield* routing.addBan({ canonicalModel, reason: "too slow" });
+        for (const model of ["claude-opus-5-5", ...opus])
+          expect([model, yield* refusal(model)]).toEqual([model, opusRefusal]);
+        for (const model of others) expect([model, yield* refusal(model)]).toEqual([model, null]);
+        yield* routing.removeBan({ canonicalModel });
+        for (const model of ["claude-opus-5-5", ...opus])
+          expect([model, yield* refusal(model)]).toEqual([model, null]);
+      }
+
+      // Nobody lists this instance, so its driver is unknown and a ban on one driver counts too.
+      yield* routing.addBan({
+        canonicalModel: "gpt-5.1-codex-max",
+        driverKind: "codex",
+        reason: "too slow",
+      });
+      expect(yield* refusal("gpt-5.1-codex-max", "removed")).toBe(
+        'The user banned gpt-5.1-codex-max on codex on 2026-12-24 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false and driverKind "codex" if they ask you to.',
+      );
+      expect(yield* refusal("gpt-5.1-codex", "removed")).toBe(null);
+      // On an instance that is listed, another driver's ban does not count.
+      expect(yield* refusal("gpt-5.1-codex-max")).toBe(null);
+    }).pipe(
+      Effect.provide(
+        ModelRoutingInMemory.layer([
+          makeProvider({
+            instanceId: "claude",
+            driver: "claudeAgent",
+            models: [{ ...modelEntry("claude-opus-5-5"), aliases: ["opus"] }],
+          }),
+        ]),
+      ),
+    ),
+  );
+
   it("excludes disabled, uninstalled, unavailable, error, and unauthenticated providers", () => {
     const providers: ReadonlyArray<ServerProvider> = [
       makeProvider({
@@ -2091,7 +2775,7 @@ describe("provider filtering for discovery and routes", () => {
     ];
 
     const offered = offeredModelsFromProviders(providers);
-    const routes = routeCandidatesFromProviders("env-1", providers);
+    const routes = routeCandidatesFromProviders("env-1", providers, { sources: [], now: T0 });
     const discovery = computeDiscovery({
       catalog,
       offeredModels: offered,

@@ -4,6 +4,7 @@ import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { createEnvironmentSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthFilesystemReadScope,
+  AuthOrchestrationOperateScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
@@ -26,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   refs: vi.fn(),
   readFile: vi.fn(),
   session: vi.fn(),
+  readScope: vi.fn(),
   presentation: vi.fn(),
   registry: vi.fn(),
   drafts: vi.fn(),
@@ -73,7 +75,7 @@ vi.mock("@t3tools/client-runtime/load-balancing", async (importOriginal) => ({
   pickBalancedProject: mocks.pickBalancedProject,
 }));
 vi.mock("../../state/vcs", () => ({
-  vcsEnvironment: { status: mocks.status, listRefs: mocks.refs },
+  vcsEnvironment: { status: mocks.status, listRefs: mocks.refs, readRefs: {} },
 }));
 vi.mock("../../state/filesystem", () => ({ filesystemEnvironment: {} }));
 vi.mock("../../state/projects", () => ({
@@ -81,6 +83,7 @@ vi.mock("../../state/projects", () => ({
 }));
 vi.mock("../../state/session", () => ({
   environmentSession: { sessionStateAtom: mocks.session },
+  readEnvironmentScope: mocks.readScope,
 }));
 vi.mock("../../state/presentation", () => ({
   useEnvironmentConnection: mocks.presentation,
@@ -96,8 +99,18 @@ vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.openScratch }));
 vi.mock("../triage/usePrepareTriage", () => ({ usePrepareTriage: () => mocks.prepareTriage }));
 vi.mock("../../state/use-remote-environment-registry", () => ({
-  useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
-  useRemoteConnectionStatus: () => ({ connectedEnvironments: [] }),
+  useSavedRemoteConnections: () => ({
+    savedConnectionsById: {
+      one: { environmentLabel: "Laptop" },
+      two: { environmentLabel: "Mini" },
+    },
+  }),
+  useRemoteConnectionStatus: () => ({
+    connectedEnvironments: ["one", "two"].map((environmentId) => ({
+      environmentId,
+      connectionState: "connected",
+    })),
+  }),
   setPendingConnectionError: vi.fn(),
 }));
 vi.mock("../../state/use-model-option-memory", () => ({
@@ -148,6 +161,7 @@ import { NewTaskFlowProvider, useNewTaskFlow } from "./new-task-flow-provider";
 
 interface SavedPreferences {
   readonly newThreadAutoEnvironment?: boolean;
+  readonly newThreadAutoExcludedEnvironments?: ReadonlyArray<EnvironmentId>;
 }
 const preferencesAtom = Atom.make<AsyncResult.AsyncResult<SavedPreferences>>(
   AsyncResult.success({}),
@@ -243,6 +257,7 @@ function setup() {
     AsyncResult.success({ authenticated: true, scopes: [AuthFilesystemReadScope] }),
   );
   mocks.session.mockReturnValue(session);
+  mocks.readScope.mockReturnValue(true);
   const file = Atom.make(AsyncResult.success({ exists: true, contents: "{}" }));
   mocks.readFile.mockReturnValue(file);
 
@@ -538,7 +553,11 @@ const codexConfig = {
 const sharedRepository = {
   canonicalKey: "github.com/acme/repo",
   rootPath: "/b",
-  locator: { remoteUrl: "https://github.com/acme/repo.git" },
+  locator: {
+    source: "git-remote" as const,
+    remoteName: "origin",
+    remoteUrl: "https://github.com/acme/repo.git",
+  },
 };
 const autoMetadata = {
   commandId: "command-1",
@@ -590,6 +609,98 @@ it("keeps a draft on Auto, remembering it, until a machine is picked by hand", a
   expect(savedAuto(screen)).toBe(false);
 });
 
+it("offers and picks only open checkouts when a machine is chosen by hand", async () => {
+  using screen = setup();
+  const [, own, open] = await renderSharedDraft(screen, {});
+  const archivedAt = "2026-12-01T00:00:00.000Z";
+  const offered = async (...projects: ReadonlyArray<EnvironmentProject>) => {
+    mocks.projects.mockReturnValue(projects);
+    await screen.render(true, undefined, screen.current.draftKey!);
+    return screen.current.environments.map((environment) => environment.environmentId);
+  };
+  expect(await offered(own!, { ...open!, archivedAt })).toEqual(["one"]);
+  // A draft opened on an archived project keeps its own machine.
+  expect(await offered({ ...own!, archivedAt }, open!)).toEqual(["one", "two"]);
+
+  await offered(own!, { ...open!, id: ProjectId.make("old"), archivedAt }, open!);
+  await act(async () => void (await screen.current.chooseEnvironment(open!.environmentId)));
+  expect(screen.current.selectedProject).toBe(open);
+});
+
+it("offers Auto only while another machine is left to it", async () => {
+  using screen = setup();
+  const [one, two] = [EnvironmentId.make("one"), EnvironmentId.make("two")];
+  await renderSharedDraft(screen, {
+    newThreadAutoEnvironment: true,
+    newThreadAutoExcludedEnvironments: [two],
+  });
+  expect(screen.current.pickAutoEnvironment).toBeNull();
+  expect(screen.current.autoEnvironmentSelected).toBe(false);
+
+  act(() =>
+    screen.registry.set(
+      preferencesAtom,
+      AsyncResult.success({
+        newThreadAutoEnvironment: true,
+        newThreadAutoExcludedEnvironments: [one],
+      }),
+    ),
+  );
+  expect(screen.current.autoEnvironmentSelected).toBe(true);
+});
+
+it("never offers Auto a machine this phone may only view", async () => {
+  using screen = setup();
+  await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
+  mocks.readScope.mockImplementation(
+    (id: string, scope: string) => scope === AuthOrchestrationOperateScope && id !== "two",
+  );
+  mocks.pickBalancedProject.mockResolvedValue(null);
+  await act(() => screen.current.resolveAutoTarget());
+  expect(mocks.pickBalancedProject.mock.calls.map(([input]) => input.connected)).toEqual([
+    new Set(["one"]),
+  ]);
+});
+
+it("sends an Auto worktree only from a base branch its machine confirmed", async () => {
+  using screen = setup();
+  const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
+  act(() =>
+    mocks.writeSettings(screen.current.draftKey, {
+      workspaceSelection: { mode: "worktree", branch: "feature", worktreePath: null },
+    }),
+  );
+  mocks.pickBalancedProject.mockResolvedValue(projects[2]);
+  const resolve = () => act(() => screen.current.resolveAutoTarget());
+  const listing = (...names: ReadonlyArray<string>) =>
+    AsyncResult.success({
+      refs: names.map((name) => ({ name, current: name === "wip", isDefault: name === "main" })),
+      nextCursor: null,
+    });
+
+  mocks.runAtomCommand.mockResolvedValueOnce(AsyncResult.initial());
+  expect.soft(await resolve()).toEqual({ project: projects[2], unconfirmedBranch: "feature" });
+
+  mocks.runAtomCommand.mockResolvedValueOnce(listing("feature"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "feature" });
+
+  // It lacks the branch, so its default branch stands in, or its checkout when none is marked.
+  mocks.runAtomCommand
+    .mockResolvedValueOnce(listing())
+    .mockResolvedValueOnce(listing("wip", "main"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "main" });
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing("wip"));
+  expect.soft(await resolve()).toEqual({ project: projects[2], branch: "wip" });
+
+  // Its project folder is gone, so Auto goes on to the next machine.
+  mocks.pickBalancedProject.mockImplementation(
+    async ({ excluded }: { excluded: ReadonlySet<EnvironmentId> }) =>
+      [projects[2]!, projects[1]!].find((copy) => !excluded.has(copy.environmentId)) ?? null,
+  );
+  mocks.runAtomCommand.mockResolvedValueOnce(listing()).mockResolvedValueOnce(listing());
+  expect.soft(await resolve()).toEqual({ project: projects[1], branch: "feature" });
+});
+
 it("starts a new draft on Auto and sends it to the machine Auto picks, staying on Auto", async () => {
   using screen = setup();
   const projects = await renderSharedDraft(screen, { newThreadAutoEnvironment: true });
@@ -602,9 +713,10 @@ it("starts a new draft on Auto and sends it to the machine Auto picks, staying o
   });
   // The other machine takes its own checkout, not this one's branch.
   expect(target).toEqual({ project: projects[2], branch: null });
+  if (target === null || !("branch" in target)) throw new Error("No confirmed target");
   const message = screen.current.buildPendingTaskMessage(autoMetadata, {
     currentCheckoutBranch: "main",
-    autoTarget: target!,
+    autoTarget: target,
   });
   expect(message?.environmentId).toBe("two");
   expect(message?.creation).toMatchObject({ projectId: "b", projectCwd: "/b", branch: null });

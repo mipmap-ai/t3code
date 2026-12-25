@@ -61,11 +61,13 @@
   "28173df37ce13878": "Kolejkuje, gdy wszystkie zajęte: obciążony procesor",
   "2ad90d37365616fe": "Wyłącz",
   "2b284ad5c0e0817c": "Nie udało się połączyć z usługą odzyskiwania hosta.",
+  "2cb5bf4af76be995": "Kolejkuje, gdy wszystkie zajęte: brak odczytu procesora",
   "2d259bf7066dddca": "Pozwala temu urządzeniu restartować serwer i zarządzać aktualizacjami przez usługę odzyskiwania hosta, nawet gdy serwer się zawiesi.",
   "2fd0bbfd41c2cc0c": ["Próbkowanie co ", ["interval"]],
   "307f27b38c222a75": "Usługa odzyskiwania wciąż się uruchamia.",
   "30f321097a7fe5bf": "Awaria",
   "32472d280bff73f9": "Usługa odzyskiwania hosta restartuje ten serwer. Czekanie na bezczynność chroni trwające tury.",
+  "34538fc2e379b3e5": "Wybierana na końcu: dysk prawie pełny",
   "35bb7134002fc27d": [
     "Host czeka, aż żadna tura nie będzie trwać, a potem instaluje ",
     ["revision"],

@@ -1,8 +1,25 @@
 {
+  "3e1a3a62ec89be47": "Aldrig automatiskt",
   "43679dd7aa6c6db3": "Ingen dator tillgänglig",
   "443839b22b95ac98": "Auto",
+  "4af72966c68d04ed": "Auto väljer aldrig den här miljön för trådar som du startar på den här enheten. Du kan fortfarande välja den själv.",
   "51415343a90d21d6": "Körs på den minst belastade datorn när du skickar",
   "5681ca2c56f1ce6d": "Välj miljö, Auto",
+  "59d417619d8c80f0": "Kunde inte kontrollera basgrenen",
+  "9ba3ae2fc727da60": [
+    "Tråden kan bara starta på ",
+    ["machine"],
+    " om grenen ”",
+    ["branch"],
+    "” finns där."
+  ],
   "c9d64f6d351683dc": "Auto",
-  "e40335ebee776c17": "Auto hittade ingen ansluten dator som kan köra den här tråden just nu. Försök igen eller välj en dator."
+  "e40335ebee776c17": "Auto hittade ingen ansluten dator som kan köra den här tråden just nu. Försök igen eller välj en dator.",
+  "eb4e9d6290a7faaf": [
+    "Auto valde ",
+    ["machine"],
+    " men kunde inte kontrollera om grenen ”",
+    ["branch"],
+    "” finns där. Försök igen eller välj en dator."
+  ]
 }

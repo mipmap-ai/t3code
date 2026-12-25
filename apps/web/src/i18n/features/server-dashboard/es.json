@@ -56,11 +56,13 @@
   "28173df37ce13878": "En cola si todos están ocupados: CPU saturada",
   "2ad90d37365616fe": "Desactivar",
   "2b284ad5c0e0817c": "No se pudo contactar con el servicio de recuperación del host.",
+  "2cb5bf4af76be995": "En cola si todos están ocupados: sin lectura de CPU",
   "2d259bf7066dddca": "Permite que este dispositivo reinicie el servidor y gestione actualizaciones mediante el servicio de recuperación del host, incluso si el servidor se bloquea.",
   "2fd0bbfd41c2cc0c": ["Muestras cada ", ["interval"]],
   "307f27b38c222a75": "El servicio de recuperación todavía se está iniciando.",
   "30f321097a7fe5bf": "Fallo",
   "32472d280bff73f9": "El servicio de recuperación del host reinicia este servidor. Esperar a que esté inactivo protege los turnos activos.",
+  "34538fc2e379b3e5": "Última opción: disco casi lleno",
   "35bb7134002fc27d": [
     "El host espera hasta que no haya turnos en curso, luego instala ",
     ["revision"],

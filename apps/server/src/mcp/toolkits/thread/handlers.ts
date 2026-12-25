@@ -19,6 +19,8 @@ import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { bannedModelRefusal } from "../../bannedModels.ts";
+import { requireSelectableModel } from "../../OrchestratorMcpService.ts";
 import {
   dispatchFailure,
   newCommandId,
@@ -201,12 +203,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      const { tasks, bots } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
+      const requested = tasks.find((task) => task.id === input.taskId);
+      if (requested === undefined)
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",
         });
+      const refuseBanned = yield* bannedModelRefusal;
+      const owner = bots?.find((bot) => bot.id === requested.botId);
+      yield* refuseBanned((owner ?? requested).modelSelection);
       const { task, threadId } = yield* scheduler
         .runNow({ id: input.taskId })
         .pipe(
@@ -292,6 +298,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
           }
+          const refuseBanned = yield* bannedModelRefusal;
+          yield* refuseBanned(projection.thread.modelSelection);
           const targetThreadId = ThreadId.make(`${commandId}:fork`);
           const title = firstLineTitle(input.title);
           const result = yield* threads
@@ -328,17 +336,20 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const modelSelection = yield* required(input.modelSelection, "modelSelection");
+        const refuseBanned = yield* bannedModelRefusal;
+        yield* refuseBanned(modelSelection);
         const {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        const provider = (yield* (yield* ProviderRegistry.ProviderRegistry).getProviders).find(
+          (candidate) => candidate.instanceId === modelSelection.instanceId,
+        );
+        yield* requireSelectableModel(provider, modelSelection, thread.modelSelection);
         yield* refuseAgentModePick({
           callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
           picked: modelSelection.options,
-          descriptors: providerOptionDescriptors(
-            providers.find((provider) => provider.instanceId === modelSelection.instanceId),
-          ),
+          descriptors: providerOptionDescriptors(provider),
           held:
             thread.modelSelection.instanceId === modelSelection.instanceId
               ? thread.modelSelection.options

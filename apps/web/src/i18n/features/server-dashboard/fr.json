@@ -57,11 +57,13 @@
   "28173df37ce13878": "En file si tous sont occupés : CPU saturé",
   "2ad90d37365616fe": "Désactiver",
   "2b284ad5c0e0817c": "Impossible de joindre le service de récupération de l'hôte.",
+  "2cb5bf4af76be995": "En file si tous sont occupés : aucune mesure du CPU",
   "2d259bf7066dddca": "Permet à cet appareil de redémarrer le serveur et de gérer les mises à jour via le service de récupération de l'hôte, même si le serveur est bloqué.",
   "2fd0bbfd41c2cc0c": ["Échantillon toutes les ", ["interval"]],
   "307f27b38c222a75": "Le service de récupération est encore en cours de démarrage.",
   "30f321097a7fe5bf": "Plantage",
   "32472d280bff73f9": "Le service de récupération de l'hôte redémarre ce serveur. Attendre l'inactivité protège les tours actifs.",
+  "34538fc2e379b3e5": "En dernier recours : disque presque plein",
   "35bb7134002fc27d": [
     "L'hôte attend qu'aucun tour ne soit en cours, puis installe ",
     ["revision"],

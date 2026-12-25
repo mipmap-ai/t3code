@@ -128,6 +128,10 @@
       "types": "./src/worktreeSetup.ts",
       "default": "./src/worktreeSetup.ts"
     },
+    "./host-loads": {
+      "types": "./src/hostLoads.ts",
+      "default": "./src/hostLoads.ts"
+    },
     "./load-balancing": {
       "types": "./src/load-balancing.ts",
       "default": "./src/load-balancing.ts"

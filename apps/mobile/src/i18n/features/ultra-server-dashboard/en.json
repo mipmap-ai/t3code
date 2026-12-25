@@ -32,6 +32,7 @@
     ["time"],
     ", when the server started. Peak of each one-minute sample."
   ],
+  "34538fc2e379b3e5": "Picked last: disk almost full",
   "36d22ae18f6aab3e": "Uptime",
   "36e37f01c3b15507": "Not routed: Autopilot is off",
   "370509d182c99dc9": "Remote recovery",
@@ -47,7 +48,6 @@
   "488894c9b68517b1": "Automatic updates",
   "490cb86f422df68e": "Autopilot",
   "4ad1e7bc68520e69": "Pausing and rolling back go through the host's recovery service. Turn on remote recovery to use them.",
-  "4b93b06b3799c1f4": "New turns wait until the machine recovers.",
   "4c73d0715f80865e": "Holding new turns while the machine is busy.",
   "4ed4066f2ff5f709": "Turn off remote recovery?",
   "4fc9afc826810e19": "This server doesn't report active and parked turns.",
@@ -106,6 +106,7 @@
   "974ed39443dfef5a": "Recovery isn't set up on this host.",
   "980e3d2647d94cdd": "Eligible for automatic routing",
   "9849c03c1f4e1374": "Recovery needs a direct or Tailscale connection to this host.",
+  "9885736d3a61ddfc": "New turns start slowly until the machine recovers.",
   "98e62a666045c5b0": "This device won't be able to restart the server when it stops responding.",
   "9a7160012020a576": "Memory",
   "9bfc582c94067974": "Under heavy load",

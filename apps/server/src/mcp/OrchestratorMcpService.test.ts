@@ -41,6 +41,7 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  type OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -62,10 +63,12 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ModelRoutingService } from "../modelRouting/service.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -3142,6 +3145,106 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect("refuses new work on a banned model, but not replays or messages to its threads", () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("codex");
+      const cwd = yield* checkpointWorkspace("mcp-banned-model");
+      const layerTest = layerIsolatedMcpEnvironment({
+        name: "mcp-banned-model",
+        runtimePolicyOverride: { cwd },
+        adapters: [makeStubAdapter(codexInstanceId, driver)],
+        providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+      }).pipe(Layer.provideMerge(ModelRoutingInMemory.layer()));
+      yield* Effect.gen(function* () {
+        const routing = yield* ModelRoutingService;
+        const projects = yield* ProjectService.ProjectService;
+        yield* projects.create({
+          commandId: CommandId.make("project:create"),
+          projectId,
+          title: "MCP project",
+          workspaceRoot: cwd,
+        });
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("parent:create"),
+          threadId: parentThreadId,
+          projectId,
+          title: "MCP parent",
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("parent:start"),
+          threadId: parentThreadId,
+          messageId: MessageId.make("parent:message"),
+          text: "Create a thread.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        const create = (clientRequestId: string) =>
+          service.createThreads(scope, { threads: [{ title: "Worker" }], clientRequestId });
+        const schedule = { type: "interval", everyMs: 3_600_000 } as const;
+
+        const worker = (yield* create("before-ban")).threads[0]!.threadId;
+        const paused = yield* service.scheduleTask(scope, {
+          prompt: "Check.",
+          schedule,
+          enabled: false,
+        });
+
+        const ban = { canonicalModel: "gpt-5.4", reason: "too slow" };
+        yield* routing.addBan(ban);
+        const attempts = {
+          create: create("after-ban"),
+          delegate: service.delegateTask(scope, { task: "Check.", mode: "async" }),
+          schedule: service.scheduleTask(scope, { prompt: "Check.", schedule }),
+          enable: service.updateScheduledTask(scope, {
+            scheduledTaskId: paused.scheduledTaskId,
+            enabled: true,
+          }),
+        };
+        for (const [name, attempt] of Object.entries(attempts)) {
+          const outcome = yield* (attempt as Effect.Effect<unknown, OrchestratorMcpFailure>).pipe(
+            Effect.match({
+              onSuccess: () => "started",
+              onFailure: ({ code, message }) => ({ code, message }),
+            }),
+          );
+          assert.deepEqual(
+            outcome,
+            {
+              code: "model_unavailable",
+              message:
+                'The user banned gpt-5.4 on 1970-01-01 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
+            },
+            name,
+          );
+        }
+        assert.equal((yield* create("before-ban")).threads[0]?.threadId, worker);
+        // A person may have chosen the model of a thread that exists, so replies still reach it.
+        yield* service.sendToThread(scope, { threadId: worker, message: "Continue." });
+        // Pausing and renaming start nothing.
+        yield* service.updateScheduledTask(scope, {
+          scheduledTaskId: paused.scheduledTaskId,
+          title: "Later",
+        });
+
+        yield* routing.removeBan(ban);
+        yield* create("after-ban");
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
   it.effect.each([
     { name: "parent instance", parentEnabled: true, model: "gpt-5.4" },
     { name: "alternate instance", parentEnabled: false, model: "gpt-5.5" },
@@ -3202,7 +3305,9 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             dispatchMode: { type: "start_immediately" },
           });
           const request = {
-            threads: [{ target: { driverKind: driver, model } }],
+            threads: [
+              { target: { driverKind: driver, model, environmentId: scope.environmentId } },
+            ],
             clientRequestId: "create-retry",
           };
           const first = yield* service.createThreads(scope, request);
@@ -3296,6 +3401,21 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
                 .title,
               "Auth review",
             );
+
+            // One request for another environment refuses the batch before any of it starts.
+            const elsewhere = yield* service
+              .createThreads(scope, {
+                threads: [
+                  { ...request.threads[0]!, title: "Split batch" },
+                  { target: { environmentId: EnvironmentId.make("environment:another") } },
+                ],
+                clientRequestId: "split-batch",
+              })
+              .pipe(Effect.flip);
+            assert.equal(elsewhere.code, "invalid_request");
+            assert.include(elsewhere.message, "t3_thread_launch");
+            const split = yield* service.listThreads(scope, { titleContains: "Split batch" });
+            assert.equal(split.total, 0);
           }
 
           yield* settings.updateSettings({

@@ -506,7 +506,7 @@ export * as VcsStatuses from "./vcsStatuses.ts";
  * Whether a ref with exactly this name exists in the checkout, for a base branch a draft carries
  * to another machine. Null when the machine could not answer.
  */
-export async function readRefExists<E>(
+async function readRefExists<E>(
   registry: AtomRegistry.AtomRegistry,
   readRefs: AtomCommand<
     { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput },
@@ -539,4 +539,70 @@ export async function readRefExists<E>(
     cursor = page.value.nextCursor ?? undefined;
   } while (cursor !== undefined);
   return false;
+}
+
+interface WorktreeBaseTarget {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly name: string;
+}
+interface WorktreeBase {
+  readonly branch: string | null;
+}
+type ReadRefs<E> = AtomCommand<
+  { readonly environmentId: EnvironmentId; readonly input: VcsListRefsInput },
+  VcsListRefsResult,
+  E
+>;
+
+/**
+ * The base branch a worktree draft starts from on another machine: its own when that machine has
+ * it, else the machine's default branch, or its current checkout when none is marked as default.
+ * `branch` is null when the machine answered but has none of these, as when the folder is gone.
+ * Null without an answer, so the caller can hold the draft instead of sending an unconfirmed name.
+ */
+export async function readWorktreeBase<E>(
+  registry: AtomRegistry.AtomRegistry,
+  readRefs: ReadRefs<E>,
+  target: WorktreeBaseTarget,
+): Promise<WorktreeBase | null> {
+  const exists = await readRefExists(registry, readRefs, target);
+  if (exists !== false) return exists ? { branch: target.name } : null;
+  // The server lists the current checkout first and the default branch next.
+  const listing = await runAtomCommand(
+    registry,
+    readRefs,
+    { environmentId: target.environmentId, input: { cwd: target.cwd, limit: 2 } },
+    { signal: AbortSignal.timeout(5_000), reportFailure: false },
+  );
+  if (listing._tag !== "Success") return null;
+  const { refs } = listing.value;
+  const base = refs.find((ref) => ref.isDefault) ?? refs.find((ref) => ref.current);
+  return { branch: base?.name ?? null };
+}
+
+const worktreeBaseChecks = new Map<string, Promise<WorktreeBase | null>>();
+const worktreeBaseCheckKey = (draftId: string, { environmentId, cwd, name }: WorktreeBaseTarget) =>
+  JSON.stringify([draftId, environmentId, cwd, name]);
+
+/** `readWorktreeBase` for a draft moved by hand, kept while it runs so that a send can wait for it. */
+export function startWorktreeBaseCheck<E>(
+  draftId: string,
+  registry: AtomRegistry.AtomRegistry,
+  readRefs: ReadRefs<E>,
+  target: WorktreeBaseTarget,
+): Promise<WorktreeBase | null> {
+  const key = worktreeBaseCheckKey(draftId, target);
+  const check: Promise<WorktreeBase | null> = readWorktreeBase(registry, readRefs, target).finally(
+    () => {
+      if (worktreeBaseChecks.get(key) === check) worktreeBaseChecks.delete(key);
+    },
+  );
+  worktreeBaseChecks.set(key, check);
+  return check;
+}
+
+/** The check still running for this draft on exactly this machine, folder and base branch, if any. */
+export function pendingWorktreeBaseCheck(draftId: string, target: WorktreeBaseTarget) {
+  return worktreeBaseChecks.get(worktreeBaseCheckKey(draftId, target));
 }

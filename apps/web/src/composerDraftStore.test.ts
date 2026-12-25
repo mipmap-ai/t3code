@@ -1036,7 +1036,8 @@ describe("composerDraftStore project draft thread mapping", () => {
       otherDraftId,
     );
 
-    // The empty group draft keeps its group when it moves machine and when the app reloads.
+    // The empty group draft keeps its group, and the clone it left, when it moves machine and when
+    // the app reloads.
     next.setDraftThreadContext(otherDraftId, { projectRef: remoteProjectRef });
     const state = useComposerDraftStore.getState();
     const hydrated = useComposerDraftStore.persist.getOptions().merge!(
@@ -1045,6 +1046,7 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
     expect(hydrated.draftThreadsByThreadKey[otherDraftId]).toMatchObject({
       environmentId: OTHER_TEST_ENVIRONMENT_ID,
+      projectCopies: { [TEST_ENVIRONMENT_ID]: projectRef.projectId },
       logicalProjectKey: logicalKey,
       group,
     });

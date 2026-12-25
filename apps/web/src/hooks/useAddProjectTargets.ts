@@ -1,8 +1,13 @@
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { AuthSourceControlWriteScope, resolveEnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  AuthSourceControlWriteScope,
+  repositoryGroupingKeyOf,
+  resolveEnvironmentMachineKind,
+} from "@t3tools/contracts";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
+import { useProjects } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 import { useEnvironmentsWithScope } from "../state/session";
 
@@ -19,10 +24,20 @@ export function useAddProjectTargets(
 ): readonly AddProjectTarget[] {
   const { environments } = useEnvironments();
   const canClone = useEnvironmentsWithScope(environments, AuthSourceControlWriteScope);
+  const projects = useProjects();
   if (!project?.repositoryIdentity?.locator.remoteUrl) return [];
+  const repositoryKey = repositoryGroupingKeyOf(project.repositoryIdentity);
+  // `projectEnvironments` leaves archived copies out, but one still owns its folder, so cloning
+  // there again would fail.
+  const archivedCopies = projects.filter(
+    ({ archivedAt, repositoryIdentity }) =>
+      archivedAt != null &&
+      repositoryIdentity != null &&
+      repositoryGroupingKeyOf(repositoryIdentity) === repositoryKey,
+  );
   const hasProject = new Set([
     project.environmentId,
-    ...(projectEnvironments ?? []).map((env) => env.environmentId),
+    ...[...(projectEnvironments ?? []), ...archivedCopies].map((env) => env.environmentId),
   ]);
   return environments
     .filter(

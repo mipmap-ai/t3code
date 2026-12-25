@@ -14,7 +14,11 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 import { mSource, msg } from "gt-react";
 
-import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import {
+  type ComposerFileAttachment,
+  composerFileNeedsReattach,
+  type ComposerImageAttachment,
+} from "../../composerDraftStore";
 import type { MessageResolver } from "../../i18n/messages";
 import { isHeicImageFile } from "../../lib/imageCompression";
 import { isVideoAttachment, videoMimeType } from "../../types";
@@ -203,6 +207,23 @@ function isFileUploadedTo(
   environmentId: EnvironmentId,
 ): boolean {
   return file.uploadedAttachmentId !== undefined && file.uploadEnvironmentId === environmentId;
+}
+
+/**
+ * Whether a draft moved to this environment can still send the file: it is stored there, or its
+ * local bytes can upload there. After a reload an upload is the only copy, so it ties the draft
+ * to its machine. A file that must be attached again is lost already and ties it to none.
+ */
+export function canSendFileFrom(
+  file: ComposerFileAttachment,
+  maxFileAttachmentBytes: number | null,
+  environmentId: EnvironmentId,
+): boolean {
+  if (composerFileNeedsReattach(file)) return true;
+  return (
+    (file.file !== null || isFileUploadedTo(file, environmentId)) &&
+    fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId)
+  );
 }
 
 export function isPreviewableComposerVideo(

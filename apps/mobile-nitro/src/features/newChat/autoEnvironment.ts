@@ -5,8 +5,12 @@ import {
 } from "@t3tools/client-runtime/load-balancing";
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { readRefExists } from "@t3tools/client-runtime/state/vcs";
-import type { EnvironmentId, ModelSelection } from "@t3tools/contracts";
+import { readWorktreeBase } from "@t3tools/client-runtime/state/vcs";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ModelSelection,
+} from "@t3tools/contracts";
 import { isTriagePrompt } from "@t3tools/shared/triagePrompt";
 
 import { readComposerDraft } from "../../state/composerDrafts.ts";
@@ -14,7 +18,7 @@ import { defaultNewThreadModel, type NewChatDraft, updateNewChat } from "../../s
 import { readPreferences, savePreferences } from "../../state/preferences.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { composerSettingsAtom } from "../../state/threads.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 
@@ -30,6 +34,7 @@ interface AutoEnvironmentSource {
     readonly environmentId: EnvironmentId;
     readonly connected: boolean;
   }>;
+  readonly autoExcludedEnvironments: ReadonlyArray<EnvironmentId>;
 }
 
 /**
@@ -46,9 +51,15 @@ export function autoEnvironmentEligible(
   if (source.draft.pullRequestReference || attachmentCount > 0 || composer.records.length > 0) {
     return false;
   }
-  if (!source.isScratchDraft) return hasSharedRepository(source.project, source.allProjects);
+  const excluded = new Set(source.autoExcludedEnvironments);
+  if (!source.isScratchDraft) {
+    return hasSharedRepository(source.project, source.allProjects, excluded);
+  }
   const scratchHosts = source.targets.filter(
-    (target) => target.connected && configOf(target.environmentId)?.scratchWorkspaceRoot,
+    ({ connected, environmentId }) =>
+      connected &&
+      configOf(environmentId)?.scratchWorkspaceRoot &&
+      (environmentId === source.environmentId || !excluded.has(environmentId)),
   );
   return scratchHosts.length > 1 && !isTriagePrompt(composer.text);
 }
@@ -61,17 +72,25 @@ export function setNewChatAutoEnvironment(auto: boolean): void {
   }
 }
 
-/** Where Auto sends a draft: the least-loaded machine with the project, the model to run there, and its base branch. */
+/**
+ * Where Auto sends a draft: the least-loaded machine with the project, the model to run there, and
+ * its base branch. A machine that did not say whether it has the draft's base branch comes back
+ * with that name as `unconfirmedBranch`, and the draft must not be sent.
+ */
 export async function resolveAutoEnvironmentTarget(
   source: AutoEnvironmentSource & {
     readonly workspaceMode: "local" | "worktree";
     readonly baseBranch: string | null;
   },
-): Promise<{
-  readonly project: EnvironmentProject;
-  readonly modelSelection: ModelSelection;
-  readonly baseBranch: string | null;
-} | null> {
+): Promise<
+  | {
+      readonly project: EnvironmentProject;
+      readonly modelSelection: ModelSelection;
+      readonly baseBranch: string | null;
+    }
+  | { readonly project: EnvironmentProject; readonly unconfirmedBranch: string }
+  | null
+> {
   const { environmentId, project } = source;
   if (environmentId === null || project === null) return null;
   const selection =
@@ -84,12 +103,12 @@ export async function resolveAutoEnvironmentTarget(
     projects: source.allProjects,
     ...(source.isScratchDraft
       ? {
-          openScratch: async (id: EnvironmentId) => {
+          openScratch: async (id: EnvironmentId, signal: AbortSignal) => {
             const result = await runAtomCommand(
               appAtomRegistry,
               projectEnvironment.openScratch,
               { environmentId: id, input: {} },
-              { reportFailure: false },
+              { reportFailure: false, signal },
             );
             return result._tag === "Success" ? result.value : null;
           },
@@ -97,7 +116,15 @@ export async function resolveAutoEnvironmentTarget(
       : {}),
     selection,
     config: configOf,
-    connected: new Set(source.targets.filter((t) => t.connected).map((t) => t.environmentId)),
+    connected: new Set(
+      source.targets
+        .filter(
+          (t) =>
+            t.connected && readEnvironmentScope(t.environmentId, AuthOrchestrationOperateScope),
+        )
+        .map((t) => t.environmentId),
+    ),
+    excluded: new Set(source.autoExcludedEnvironments),
     read: async (id, signal) => {
       const result = await executeAtomQuery(
         appAtomRegistry,
@@ -108,27 +135,32 @@ export async function resolveAutoEnvironmentTarget(
     },
   });
   if (target === null) return null;
-  if (target.environmentId === environmentId) {
-    return { project: target, modelSelection: selection, baseBranch: source.baseBranch };
-  }
+  const targetConfig = configOf(target.environmentId);
   const modelSelection = resolveBalancedModelSelection({
     selection,
-    sourceProviders: configOf(environmentId)?.providers ?? [],
-    targetProviders: configOf(target.environmentId)?.providers ?? [],
-    targetSettings: configOf(target.environmentId)?.settings,
+    source: configOf(environmentId),
+    targetProviders: targetConfig?.providers ?? [],
+    targetSettings: targetConfig?.settings,
     targetProjectId: target.id,
+    targetUsage: { sources: targetConfig?.usageLimitSources ?? [], now: Date.now() },
+    keepPreferred: target.environmentId === environmentId,
   });
-  // A local thread takes that machine's own checkout; a worktree base it lacks falls back to its default.
+  if (target.environmentId === environmentId) {
+    return { project: target, modelSelection, baseBranch: source.baseBranch };
+  }
+  // A local thread takes that machine's own checkout.
   if (source.workspaceMode === "local" || source.baseBranch === null || target.workspaceRoot === "")
     return { project: target, modelSelection, baseBranch: null };
-  const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+  const base = await readWorktreeBase(appAtomRegistry, vcsEnvironment.readRefs, {
     environmentId: target.environmentId,
     cwd: target.workspaceRoot,
     name: source.baseBranch,
   });
-  return {
-    project: target,
-    modelSelection,
-    baseBranch: exists === false ? null : source.baseBranch,
-  };
+  if (base === null) return { project: target, unconfirmedBranch: source.baseBranch };
+  if (base.branch !== null) return { project: target, modelSelection, baseBranch: base.branch };
+  // The project's folder there has no usable repository, so Auto goes on to the next machine.
+  return resolveAutoEnvironmentTarget({
+    ...source,
+    autoExcludedEnvironments: [...source.autoExcludedEnvironments, target.environmentId],
+  });
 }

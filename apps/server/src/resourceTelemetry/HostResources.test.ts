@@ -180,13 +180,23 @@ const read = Effect.gen(function* () {
 });
 
 describe("HostResources.layer", () => {
-  it.effect("reports the CPU quota and usage of the server's cgroup", () =>
+  it.effect("reports the CPU quota and usage of the server's cgroup since the last sample", () =>
     Effect.gen(function* () {
       const snapshot = yield* read;
 
       // One CPU of quota, 150 ms of it used during the 200 ms sample.
       assert.strictEqual(snapshot.cpuCount, 1);
       assert.strictEqual(snapshot.cpuUtilization, 0.75);
+
+      // 2 s of it used in the next 10 s, however busy the moment it is read.
+      yield* TestClock.adjust("10 seconds");
+      assert.strictEqual((yield* read).cpuUtilization, 1 - (1 - 2 / 10));
+      // Then all of it: a machine that stays busy shows it on the next sample.
+      yield* TestClock.adjust("6 seconds");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
+      // Counters from before a long gap would average the new load away.
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual((yield* read).cpuUtilization, 1);
     }).pipe(
       Effect.provide(
         linuxHost({
@@ -195,6 +205,10 @@ describe("HostResources.layer", () => {
           [`${cgroup}/cpu.stat`]: [
             "usage_usec 5000000\nuser_usec 4000000\nsystem_usec 1000000\n",
             "usage_usec 5150000\nuser_usec 4100000\nsystem_usec 1050000\n",
+            "usage_usec 7150000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13350000\n",
+            "usage_usec 13550000\n",
           ],
         }),
       ),
@@ -1008,27 +1022,30 @@ describe("Autopilot", () => {
     id: RunId.make(name),
     threadId: ThreadId.make(name),
     kind: predictWork(text),
-    parentThreadId: null,
+    ancestors: [],
     background,
     since,
+    queuedAt: since,
   });
   it("admits nested dependencies without admitting a competing sibling at capacity one", () => {
     const pilot = new Autopilot();
     pilot.sample({ ...snapshot, cpuCount: 2 }, CALM_HOST_PRESSURE, "balanced", 0);
     const root = work("root", "cargo build");
-    const child = { ...work("child", "cargo build"), parentThreadId: root.threadId };
-    const sibling = { ...work("sibling", "cargo build"), parentThreadId: root.threadId };
-    const leaf = { ...work("leaf", "cargo build"), parentThreadId: child.threadId };
+    const child = { ...work("child", "cargo build"), ancestors: [root.threadId] };
+    const sibling = { ...work("sibling", "cargo build"), ancestors: [root.threadId] };
+    const leaf = { ...work("leaf", "cargo build"), ancestors: [child.threadId, root.threadId] };
     for (const job of [root, child, sibling, leaf]) pilot.enqueue(job);
     expect(pilot.admit(root.id, 0)).toBe(true);
     expect(pilot.admit(child.id, 0)).toBe(true);
     expect(pilot.admit(sibling.id, 0)).toBe(false);
     expect(pilot.admit(leaf.id, 0)).toBe(true);
-    pilot.release(leaf.id);
     pilot.release(child.id);
+    pilot.enqueue(root);
+    expect(pilot.admit(root.id, 0)).toBe(true);
+    pilot.release(leaf.id);
     expect(pilot.admit(sibling.id, 5000)).toBe(true);
   });
-  it("reserves build and test work for package manager commands", () => {
+  it("reserves jobs for commands and requests, not for messages that only mention one", () => {
     for (const tool of ["vp", "pnpm", "bun", "yarn"]) {
       for (const action of ["build", "test"]) {
         expect(predictWork(`${tool} ${action}`)).toBe(action);
@@ -1037,6 +1054,27 @@ describe("Autopilot", () => {
     }
     expect(predictWork("npm run build")).toBe("build");
     expect(predictWork("npm run test")).toBe("test");
+    expect(predictWork("run npm install")).toBe("install");
+    expect(predictWork("Can you please run `cargo build`?")).toBe("build");
+    expect(predictWork("Run the tests and fix what fails")).toBe("test");
+    expect(predictWork("npm install lodash")).toBe("install");
+    expect(predictWork("cd ios && pod install")).toBe("install");
+    expect(predictWork("npm run build && npm test")).toBe("build");
+    expect(predictWork("pytest tests/test_x.py -k login")).toBe("test");
+    expect(predictWork("Looks good. Run the tests.")).toBe("test");
+    for (const mention of [
+      "Explain why npm install is slow, don't run it",
+      "Do not run the tests; just read the file",
+      "What does cargo build do?",
+      "cargo build --release fails with a linker error",
+      "Fix the login redirect, then run the tests",
+      "Run the tests only if you change code",
+      "npm install hangs",
+      "> run the tests\nWhy did that fail?",
+      "```\nrun npm install\n```\nWhat does this step do?",
+    ]) {
+      expect([mention, predictWork(mention)]).toEqual([mention, "general"]);
+    }
   });
   it("admits a delegated child and its wake-up without a fixed delay under low disk", () => {
     const pilot = new Autopilot();
@@ -1047,7 +1085,7 @@ describe("Autopilot", () => {
       0,
     );
     const parent = work("parent");
-    const child = { ...work("child", "", true), parentThreadId: parent.threadId };
+    const child = { ...work("child", "", true), ancestors: [parent.threadId] };
     pilot.enqueue(parent);
     expect(pilot.admit(parent.id, 0)).toBe(true);
     pilot.enqueue(child);
@@ -1093,8 +1131,8 @@ describe("Autopilot", () => {
   });
   it("parks under critical pressure, drains gradually and forgets cancelled work", () => {
     const pilot = new Autopilot();
-    const [a, b, c] = [work("a"), work("b"), work("c")] as const;
-    for (const job of [a, b, c]) pilot.enqueue(job);
+    const [a, b, c, d] = [work("a"), work("b"), work("c"), work("d")] as const;
+    for (const job of [a, b, c, d]) pilot.enqueue(job);
     pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, memory: "severe" }, "balanced", 0);
     expect(pilot.admit(a.id, 0)).toBe(false);
     pilot.release(a.id);
@@ -1102,7 +1140,95 @@ describe("Autopilot", () => {
     expect(pilot.admit(b.id, 16000)).toBe(true);
     expect(pilot.admit(c.id, 16000)).toBe(false);
     expect(pilot.admit(c.id, 21000)).toBe(true);
-    expect(pilot.snapshot).toMatchObject({ running: 2, parked: 0 });
+    expect(pilot.admit(d.id, 21000)).toBe(false);
+    expect(pilot.admit(d.id, 26000)).toBe(true);
+    expect(pilot.snapshot).toMatchObject({ running: 3, parked: 0 });
+  });
+  it("starts parked work slowly, users first, while pressure never ends", () => {
+    const starts = (
+      jobs: ReadonlyArray<Work>,
+      running: ReadonlyArray<Work> = [],
+      {
+        io = "severe",
+        freeGiB = 8,
+        endsAt = Infinity,
+      }: { io?: "none" | "elevated" | "severe"; freeGiB?: number; endsAt?: number } = {},
+    ) => {
+      const pilot = new Autopilot();
+      const host = { ...snapshot, availableMemoryBytes: freeGiB * 2 ** 30 };
+      pilot.sample(host, CALM_HOST_PRESSURE, "balanced", 0);
+      for (const job of running) {
+        pilot.enqueue(job);
+        pilot.admit(job.id, 0);
+      }
+      for (const job of jobs) pilot.enqueue(job);
+      const started: Array<string> = [];
+      for (let now = 0; now <= 600_000; now += 5_000) {
+        const pressure = { ...CALM_HOST_PRESSURE, io };
+        pilot.sample({ ...host, sampledAt: now }, pressure, "balanced", now);
+        if (now === endsAt) for (const job of running) pilot.release(job.id);
+        for (const job of jobs) {
+          if (pilot.admit(job.id, now)) started.push(`${job.id} ${now / 1000}s`);
+        }
+      }
+      return started;
+    };
+    const parent = work("parent");
+    const child = { ...work("child", "", true), ancestors: [parent.threadId] };
+    const sibling = { ...work("sibling", "", true), ancestors: [parent.threadId] };
+    const bot = work("bot", "", true);
+    const build = work("build", "cargo build");
+    expect(starts([work("chat")])).toEqual(["chat 15s"]);
+    expect(starts([bot, work("chat"), work("later", "", false, 5_000)])).toEqual([
+      "chat 15s",
+      "later 75s",
+      "bot 195s",
+    ]);
+    expect(starts([child, sibling], [parent])).toEqual(["child 15s", "sibling 75s"]);
+    // A chat waits for the delegate that a user's thread asked for first, not for all of them.
+    const [first, second] = [child, sibling].map((delegate) => ({
+      ...delegate,
+      background: false,
+    }));
+    expect(starts([first!, second!, work("chat", "", false, 5_000)], [parent])).toEqual([
+      "child 15s",
+      "chat 135s",
+      "sibling 255s",
+    ]);
+    // Bots wait for each other to end, but not for chats, which can go on for hours.
+    const four = (background: boolean) =>
+      ["one", "two", "three", "four"].map((name) => work(name, "", background));
+    expect(starts([bot], four(false))).toEqual(["bot 240s"]);
+    expect(starts([bot], four(true), { endsAt: 400_000 })).toEqual(["bot 400s"]);
+    // A build that a person asked for waits a minute for each run beside it, on a calm host too.
+    // Another build holds it for up to ten, counted from when it got here. Then one goes at a time.
+    const next = work("next", "cargo build");
+    const followUp = { ...work("followUp", "cargo build", false, -3_600_000), queuedAt: 0 };
+    for (const io of ["none", "elevated", "severe"] as const) {
+      expect(starts([build, next], four(false), { io })).toEqual(["build 240s", "next 600s"]);
+      expect(starts([followUp, next], [build], { io })).toEqual(["followUp 600s"]);
+    }
+    // A build without memory waits as long for the run beside it, but holds up no chat.
+    for (const io of ["severe", "elevated"] as const) {
+      expect(starts([build, work("chat")], [work("long")], { io, freeGiB: 1.5 })).toEqual([
+        "chat 60s",
+        "build 600s",
+      ]);
+    }
+    // Long runs fill both slots that elevated pressure leaves, so whatever someone waits for goes at
+    // the pace of severe pressure. A bot keeps to the slots. It gets one once it is free, which does
+    // not set the next chat back.
+    const full = [[work("one"), work("two")], { io: "elevated", endsAt: 400_000 }] as const;
+    const chats = ["a", "b", "c"].map((name) => work(name, "", false, 40_000));
+    expect(starts([build, bot, ...chats], ...full)).toEqual([
+      "build 120s",
+      "a 300s",
+      "bot 400s",
+      "b 420s",
+      "c 600s",
+    ]);
+    // A delegate's build waits for the other one, however long that takes.
+    expect(starts([build, { ...child, kind: "build" }], ...full)).toEqual(["build 120s"]);
   });
   it("reopens multiple slots on recovery and keeps pressure limits on a busy host", () => {
     const pilot = new Autopilot();
@@ -1123,7 +1249,7 @@ describe("Autopilot", () => {
     pilot.sample({ ...snapshot, cpuUtilization: 0.96 }, CALM_HOST_PRESSURE, "balanced", 0);
     const first = work("first", "", true);
     const next = work("next", "", true);
-    const child = { ...work("child", "", true), parentThreadId: first.threadId };
+    const child = { ...work("child", "", true), ancestors: [first.threadId] };
     for (const job of [first, next, child]) pilot.enqueue(job);
     expect(pilot.admit(first.id, 0)).toBe(true);
     expect(pilot.admit(next.id, 0)).toBe(false);
@@ -1250,17 +1376,21 @@ describe("Autopilot", () => {
         "balanced",
         0,
       );
-      const first = work("first"),
+      const parent = work("parent", "", true, 5000),
         build = work("build", "cargo build"),
         later = work("later", "", true, 5000);
-      const child = { ...work("child", "", true, 5000), parentThreadId: first.threadId };
-      for (const job of [first, build, later, child]) pilot.enqueue(job);
+      const first = { ...work("first"), ancestors: [parent.threadId] };
+      const child = {
+        ...work("child", "", true, 5000),
+        ancestors: [first.threadId, parent.threadId],
+      };
+      for (const job of [first, build, later, child, parent]) pilot.enqueue(job);
       expect(pilot.admit(first.id, 0)).toBe(true);
       expect(pilot.admit(build.id, 0)).toBe(false);
       expect(pilot.admit(later.id, 5000)).toBe(false);
       expect(pilot.admit(child.id, 5000)).toBe(true);
-      pilot.release(child.id);
-      pilot.release(first.id);
+      expect(pilot.admit(parent.id, 5000)).toBe(true);
+      for (const job of [child, first, parent]) pilot.release(job.id);
       expect(pilot.admit(build.id, 6000)).toBe(true);
       pilot.release(build.id);
       expect(pilot.admit(later.id, 7000)).toBe(true);
@@ -1332,7 +1462,7 @@ describe("Autopilot", () => {
     pilot.release(a.id);
     expect(pilot.admit(b.id, 31000)).toBe(true);
   });
-  it("reserves more capacity for a previously costly class and bypasses limits when off", () => {
+  it("reserves more for a previously costly class, and when off reports pressure without acting on it", () => {
     const pilot = new Autopilot();
     const a = work("a", "vp test"),
       b = work("b", "vp test");
@@ -1352,5 +1482,7 @@ describe("Autopilot", () => {
     expect(pilot.admit(b.id, 5000)).toBe(false);
     pilot.sample(snapshot, { ...CALM_HOST_PRESSURE, cpu: "severe" }, "off", 5001);
     expect(pilot.admit(b.id, 5001)).toBe(true);
+    expect(pilot.reclaimIdle).toBe(false);
+    expect(pilot.snapshot).toMatchObject({ critical: true, constrained: true, capacity: 4 });
   });
 });

@@ -2,13 +2,28 @@
   "295650e65c5773dc": "Nowe wątki zaczynają się na",
   "3e1a3a62ec89be47": "Nigdy automatycznie",
   "57d8044d716d2202": "Ostatnio używana",
+  "59d417619d8c80f0": "Nie udało się sprawdzić gałęzi bazowej",
   "67518bedbd841f59": [["environment"], ": nigdy automatycznie"],
   "74eeeb5701ee6d81": "Maszyna dla nowych wątków",
   "77e62c2b3174e084": "równoważenie obciążenia automatyczne ostatnio używana zapamiętaj domyślne maszyna środowisko zasoby cpu pamięć pojemność historia wspólne projekty",
   "95ca797463a47c57": "Maszyna projektu",
+  "9ba3ae2fc727da60": [
+    "Wątek może uruchomić się na maszynie ",
+    ["machine"],
+    " tylko wtedy, gdy jest na niej gałąź „",
+    ["branch"],
+    "”."
+  ],
   "a2f64d906fbbdbb7": [["environment"], ": automatyczne równoważenie"],
   "cbb7ff4a503c6de0": "Automatyczne równoważenie uruchamia nowe wątki we wspólnych projektach na maszynie z największą ilością wolnego CPU i pamięci, ocenianą na podstawie bieżącego odczytu i obciążenia z ostatniej godziny. Ostatnio używana uruchamia je na maszynie wybranej ostatnio. Własne ustawienie maszyny obowiązuje, gdy była ona ostatnim wyborem.",
   "db6a81ac6d091489": [["environment"], ": ostatnio używana"],
+  "eb4e9d6290a7faaf": [
+    "Auto wybrało maszynę ",
+    ["machine"],
+    ", ale nie udało się sprawdzić, czy jest na niej gałąź „",
+    ["branch"],
+    "”. Spróbuj ponownie lub wybierz maszynę."
+  ],
   "faf2bcca0dacb180": [["environment"], ": maszyna dla nowych wątków"],
   "ff0f2bf8576869f9": "Domyślne"
 }

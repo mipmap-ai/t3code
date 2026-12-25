@@ -169,6 +169,7 @@ import {
   runtimeModeRank,
   taskPrompt,
 } from "./delegatedTaskModes.ts";
+import { bannedModelRefusal } from "./bannedModels.ts";
 import {
   assertSendableThread,
   DEFAULT_WAIT_TIMEOUT_MS,
@@ -622,6 +623,36 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
         : `Model ${model} needs provider ${provider.instanceId} at ${withV(updateRequired.minVersion)} or newer, but the detected CLI is ${detectedVersion === null ? "an unknown version" : withV(detectedVersion)}. Ask the user to update it or point the provider's binary path at a newer install.`,
     ),
   );
+};
+
+/**
+ * `requireAdvertisedModel` for work that exists already. The model it holds stays allowed, as does one that
+ * only some folder's own provider config adds, since these callers do not know which folder it will run in.
+ */
+export const requireSelectableModel = (
+  provider: ServerProvider | undefined,
+  { model, options }: ModelSelection,
+  held: ModelSelection | undefined,
+) => {
+  if (
+    provider === undefined ||
+    // Some providers list only `default` until their models have loaded.
+    provider.models.every(({ slug }) => slug === "default") ||
+    (held?.instanceId === provider.instanceId && held.model === model)
+  ) {
+    return Effect.void;
+  }
+  const everywhere = {
+    ...provider,
+    models: [
+      ...provider.models,
+      ...(provider.workspaceSnapshots ?? []).flatMap((snapshot) => snapshot.models ?? []),
+    ],
+  };
+  return antigravitySuffixedModel(everywhere, model) !== undefined ||
+    modelCatalogSwitchedByOptions(everywhere, model, options) !== undefined
+    ? Effect.void
+    : requireAdvertisedModel(everywhere, model);
 };
 
 function providerConstraints(
@@ -1684,6 +1715,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const refuseBanned = yield* bannedModelRefusal;
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
 
   const requireProject = (projectId: ProjectId) =>
@@ -2009,11 +2041,13 @@ const make = Effect.gen(function* () {
       (input.target?.driverKind === undefined
         ? input.parent.thread.modelSelection.instanceId
         : undefined);
+    const refuseBannedTarget = (target: ResolvedTarget) =>
+      input.skipAgentModeRefusal === true ? Effect.void : refuseBanned(target.modelSelection);
     const resolved = resolveTarget({
       ...input,
       providers: withWorkspaceModels(input.providers, input.cwd),
     });
-    if (instanceId === undefined) return resolved;
+    if (instanceId === undefined) return resolved.pipe(Effect.tap(refuseBannedTarget));
     return resolved.pipe(
       Effect.catchIf(
         (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
@@ -2029,6 +2063,7 @@ const make = Effect.gen(function* () {
             ),
           ),
       ),
+      Effect.tap(refuseBannedTarget),
     );
   };
 
@@ -2882,6 +2917,7 @@ const make = Effect.gen(function* () {
       }
       const modelSelection =
         parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+      if (input.enabled !== false) yield* refuseBanned(modelSelection);
       const derivedTitle = promptTitle(input.prompt);
       const title =
         firstLineTitle(input.title) ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
@@ -3012,6 +3048,7 @@ const make = Effect.gen(function* () {
           limits,
         );
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        if (input.enabled === true) yield* refuseBanned((ownerBot ?? existing).modelSelection);
         const bot = yield* botAuthority(scope, existing, parent);
         const grant = scheduledTaskCallerGrant(limits, bot);
         if (existing.botId !== undefined) {
@@ -3946,6 +3983,16 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        if (
+          input.threads.some(
+            ({ target }) => PeerForwarding.remoteTarget(scope, target?.environmentId) !== undefined,
+          )
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "create_threads only creates threads on this machine, and this call created none. To start one on another machine, call t3_thread_launch with that environmentId and a projectId there (t3_project_list with that environmentId lists them).",
+          );
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||

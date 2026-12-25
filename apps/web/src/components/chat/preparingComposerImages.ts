@@ -164,7 +164,7 @@ const heldSends = new Map<string, (result: HeldComposerSendResult) => void>();
 const useHeldSendStore = create<{ readonly targetKeys: Readonly<Record<string, true>> }>(() => ({
   targetKeys: {},
 }));
-let preparedImagesJoiningDraft = false;
+let appChangingDraft = false;
 
 export function composerAttachmentCancelGeneration(targetKey: string) {
   return cancelGenerations.get(targetKey) ?? 0;
@@ -184,13 +184,13 @@ export function cancelHeldComposerSend(targetKey: string): void {
   heldSends.get(targetKey)?.({ status: "cancelled" });
 }
 
-/** Inserts finished images into the draft without counting as an edit to a held send. */
-export function joinPreparedImagesToDraft<T>(insert: () => T): T {
-  preparedImagesJoiningDraft = true;
+/** Applies the app's own change to the draft without counting as an edit to a waiting send. */
+export function changeDraftDuringSend<T>(change: () => T): T {
+  appChangingDraft = true;
   try {
-    return insert();
+    return change();
   } finally {
-    preparedImagesJoiningDraft = false;
+    appChangingDraft = false;
   }
 }
 
@@ -210,10 +210,13 @@ function composerSendSettingsChanged(
   );
 }
 
-/** Watches for edits and attachment invalidation while a send waits for routing. */
+/**
+ * Watches for edits and attachment invalidation while a send waits for routing. Reading the
+ * result ends the watch unless `keepWatching` is set.
+ */
 export function watchComposerSendEdits(
   draftTarget: ComposerThreadTarget,
-): () => "ready" | "edited" | "attachments-cancelled" {
+): (options?: { readonly keepWatching: boolean }) => "ready" | "edited" | "attachments-cancelled" {
   const targetKey = composerTargetKey(draftTarget);
   const submittedImages = new Set(getPreparingComposerImages(targetKey));
   const cancelGeneration = cancelGenerations.get(targetKey);
@@ -221,7 +224,7 @@ export function watchComposerSendEdits(
   let changed = false;
   const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {
     const next = state.getComposerDraft(draftTarget);
-    if (!preparedImagesJoiningDraft) {
+    if (!appChangingDraft) {
       changed ||=
         composerSendSettingsChanged(draft, next) ||
         (draft && next
@@ -235,9 +238,11 @@ export function watchComposerSendEdits(
       changed = true;
     }
   });
-  return () => {
-    stopWatchingDraft();
-    stopWatchingImages();
+  return (options) => {
+    if (!options?.keepWatching) {
+      stopWatchingDraft();
+      stopWatchingImages();
+    }
     if (cancelGenerations.get(targetKey) !== cancelGeneration) return "attachments-cancelled";
     return changed ? "edited" : "ready";
   };
@@ -271,13 +276,13 @@ export function holdComposerSend(
     heldSends.set(targetKey, settle);
     const stopWatchingImages = usePreparingComposerImageStore.subscribe((state) => {
       if (state.byTargetKey[targetKey]) return;
-      // Let joinPreparedImagesToDraft finish inserting compressed images in this tick first.
+      // Let changeDraftDuringSend finish inserting compressed images in this tick first.
       queueMicrotask(() => settle({ status: "ready" }));
     });
     const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {
       const next = state.getComposerDraft(draftTarget);
       if (
-        !preparedImagesJoiningDraft &&
+        !appChangingDraft &&
         (composerDraftContentChanged(draft, next) || composerSendSettingsChanged(draft, next))
       ) {
         settle({ status: "cancelled" });

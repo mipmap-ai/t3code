@@ -1,8 +1,25 @@
 {
+  "3e1a3a62ec89be47": "Nie automatisch",
   "43679dd7aa6c6db3": "Kein Rechner verfügbar",
   "443839b22b95ac98": "Auto",
+  "4af72966c68d04ed": "Auto wählt diese Umgebung nie für Threads, die du auf diesem Gerät startest. Du kannst sie weiterhin selbst wählen.",
   "51415343a90d21d6": "Läuft beim Senden auf dem am wenigsten ausgelasteten Rechner",
   "5681ca2c56f1ce6d": "Umgebung wählen, Auto",
+  "59d417619d8c80f0": "Basis-Branch konnte nicht geprüft werden",
+  "9ba3ae2fc727da60": [
+    "Der Thread kann auf ",
+    ["machine"],
+    " nur starten, wenn es dort den Branch „",
+    ["branch"],
+    "“ gibt."
+  ],
   "c9d64f6d351683dc": "Auto",
-  "e40335ebee776c17": "Auto hat gerade keinen verbundenen Rechner gefunden, der diesen Thread ausführen kann. Versuche es erneut oder wähle einen Rechner."
+  "e40335ebee776c17": "Auto hat gerade keinen verbundenen Rechner gefunden, der diesen Thread ausführen kann. Versuche es erneut oder wähle einen Rechner.",
+  "eb4e9d6290a7faaf": [
+    "Auto hat ",
+    ["machine"],
+    " ausgewählt, konnte aber nicht prüfen, ob es dort den Branch „",
+    ["branch"],
+    "“ gibt. Versuche es erneut oder wähle einen Rechner."
+  ]
 }

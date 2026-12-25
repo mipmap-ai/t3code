@@ -4,14 +4,13 @@ import {
   type HostPressureLevel,
   type HostResourcesSnapshot,
 } from "@t3tools/contracts";
-import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
+import { notReadyReason, type NotReadyReason } from "@t3tools/client-runtime/load-balancing";
 import { ultraFreshness } from "@t3tools/client-runtime/state/ultra-server-dashboard";
 
 /** Same threshold as `ultraHealthSummary`, so every client calls the same server slow. */
 const EVENT_LOOP_SLOW_MS = 500;
-// The load balancer's sample window; `resolveRoutingEligibility` only names the reason.
+// The load balancer's sample window.
 const ROUTING_SAMPLE_MAX_AGE_MS = 15_000;
-const ROUTING_SAMPLE_MAX_FUTURE_MS = 5_000;
 
 export type Freshness = "live" | "stale" | "none";
 
@@ -139,21 +138,13 @@ export function pressureLevel(
   return null;
 }
 
-export type RoutingIneligibleReason =
-  | "balancing-off"
-  | "offline"
-  | "no-reading"
-  | "stale"
-  | "excluded"
-  | "critical"
-  | "cpu-saturated"
-  | "memory-low";
+export type RoutingIneligibleReason = "balancing-off" | "offline" | "excluded" | NotReadyReason;
 
 export type RoutingEligibility =
   | { readonly eligible: true }
   | { readonly eligible: false; readonly reason: RoutingIneligibleReason };
 
-/** Asks the real chooser about this machine alone, then names the first rule that excluded it. */
+/** Why Auto balance skips this machine: the user's settings first, then the balancer's own reason. */
 export function resolveRoutingEligibility(input: {
   readonly balancingEnabled: boolean;
   readonly connected: boolean;
@@ -165,30 +156,11 @@ export function resolveRoutingEligibility(input: {
 }): RoutingEligibility {
   if (!input.balancingEnabled) return { eligible: false, reason: "balancing-off" };
   if (!input.connected) return { eligible: false, reason: "offline" };
-  const { resources } = input;
-  if (resources === null || input.receivedAt === null)
-    return { eligible: false, reason: "no-reading" };
   if (input.excluded) return { eligible: false, reason: "excluded" };
-  const candidate = {
-    environmentId: "candidate",
-    resources,
-    receivedAt: input.receivedAt,
-  };
-  if (chooseLoadBalancedEnvironment([candidate], input.now) !== null) return { eligible: true };
-  if (
-    input.now - input.receivedAt > ROUTING_SAMPLE_MAX_AGE_MS ||
-    input.receivedAt > input.now + ROUTING_SAMPLE_MAX_FUTURE_MS
-  ) {
-    return { eligible: false, reason: "stale" };
-  }
-  if (resources.autopilot?.critical) return { eligible: false, reason: "critical" };
-  if (
-    resources.totalMemoryBytes > 0 &&
-    resources.availableMemoryBytes / resources.totalMemoryBytes <= 0.05
-  ) {
-    return { eligible: false, reason: "memory-low" };
-  }
-  return { eligible: false, reason: "cpu-saturated" };
+  const { resources, receivedAt } = input;
+  if (resources === null || receivedAt === null) return { eligible: false, reason: "no-reading" };
+  const reason = notReadyReason({ environmentId: "candidate", resources, receivedAt }, input.now);
+  return reason === null ? { eligible: true } : { eligible: false, reason };
 }
 
 export function durationParts(ms: number): {

@@ -21,6 +21,7 @@ import {
   type ModelRoutingResolveResult,
   type ModelRoutingRoute,
   type ModelRoutingRouteAttestationEntry,
+  type ModelRoutingRouteId,
   type ModelRoutingRouteTrustRequest,
   type ModelRoutingRunLogEntry,
   type ModelRoutingRunRecord,
@@ -39,8 +40,13 @@ import {
   type ModelRoutingUpdateConfigRequest,
   type ModelRoutingValidateInput,
   type ModelRoutingValidateResult,
+  type ModelSelection,
   type ServerProvider,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
+import { modelQuota, type ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -66,6 +72,7 @@ import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { loopbackUrlHostForAddress } from "../startupAccess.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   EMPTY_PRICING_TABLES,
   estimateRouteEvalCostUsd,
@@ -75,10 +82,16 @@ import {
 } from "./pricing.ts";
 import {
   admitResolvedRoute,
+  describeBan,
+  findBan,
   type AdmissionResult,
   type ResolvedRouteAdmission,
 } from "./admission.ts";
-import { createCanonicalCatalog, type CanonicalCatalog } from "./canonicalCatalog.ts";
+import {
+  canonicalModelsNamed,
+  createCanonicalCatalog,
+  type CanonicalCatalog,
+} from "./canonicalCatalog.ts";
 import { computeEvalDigest } from "./evals.ts";
 import {
   computeDiscovery,
@@ -89,7 +102,14 @@ import {
   type EvalTarget,
   type OfferedModel,
 } from "./evalRunner.ts";
-import { makeRouteHealthStore, type RouteHealthStore } from "./health.ts";
+import {
+  ROUTE_HEALTH_FILE_NAME,
+  encodeHolds,
+  loadHolds,
+  makeRouteHealthStore,
+  quotaHealth,
+  type RouteHealthStore,
+} from "./health.ts";
 import { harnessProfileVersionFor, lookupHarnessProfile } from "./harnessProfiles.ts";
 import * as LedgerLayer from "./ledgerService.ts";
 import { ModelRoutingLedgerService } from "./ledgerService.ts";
@@ -99,6 +119,7 @@ import {
   buildRouteInventory,
   loadRoutesFile,
   routeIdOf,
+  routeKey,
   saveRoutesFile,
   type RouteCandidate,
 } from "./routes.ts";
@@ -116,6 +137,7 @@ export class ModelRoutingRouteSource extends Context.Service<
   ModelRoutingRouteSource,
   {
     readonly environmentId: Effect.Effect<string>;
+    readonly providers: Effect.Effect<ReadonlyArray<ServerProvider>>;
     readonly routeCandidates: Effect.Effect<ReadonlyArray<RouteCandidate>>;
     readonly offeredModels: Effect.Effect<ReadonlyArray<OfferedModel>>;
     readonly modelManifest: Effect.Effect<ModelManifest.ModelManifestData>;
@@ -150,6 +172,8 @@ export interface ModelRoutingServiceShape {
     input: ModelRoutingValidateInput,
   ) => Effect.Effect<ModelRoutingValidateResult>;
   readonly admit: (input: ResolvedRouteAdmission) => Effect.Effect<AdmissionResult>;
+  /** Why agents may not use a model, under whatever name they give it; null when it is not banned. */
+  readonly banRefusal: (selection: ModelSelection) => Effect.Effect<string | null>;
   /** Records a finished turn's request evidence; an eval target's run counts toward its eval. */
   readonly captureRun: (
     targetToken: string | null,
@@ -342,11 +366,7 @@ function solverCandidates(
       byOptions.set(record.optionsHash, entry);
     }
     const fallbackCostUsd = estimateRouteEvalCostUsd(pricingTables, route, {});
-    const banned = snapshot.overrides.bans.some(
-      (ban) =>
-        ban.canonicalModel === route.canonicalModel &&
-        (ban.driverKind === undefined || ban.driverKind === route.driverKind),
-    );
+    const banned = findBan(snapshot, route.driverKind, route.canonicalModel) !== undefined;
     for (const [optionsHash, entry] of byOptions) {
       candidates.push({
         ref: {
@@ -440,25 +460,70 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
+  const healthFilePath = path.join(ledger.rootDir, ROUTE_HEALTH_FILE_NAME);
+  health.restore(yield* provideFs(loadHolds(healthFilePath)));
+  let savedHolds = encodeHolds(health.holds(yield* Clock.currentTimeMillis));
+  const healthWrites = yield* Semaphore.make(1);
+  /** Reads the store only once it holds the permit, so the last save always has the latest state. */
+  const saveHolds = healthWrites.withPermits(1)(
+    Effect.gen(function* () {
+      const holds = encodeHolds(health.holds(yield* Clock.currentTimeMillis));
+      if (holds === savedHolds) return;
+      yield* provideFs(writeFileStringAtomically({ filePath: healthFilePath, contents: holds }));
+      savedHolds = holds;
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Route holds could not be saved; a restart would forget them.", {
+          cause,
+        }),
+      ),
+    ),
+  );
+
   const context = Effect.gen(function* () {
     const snapshot = yield* ledger.getActiveSnapshot;
     const catalog = catalogFor(snapshot, yield* source.modelManifest);
     health.setCatalog(catalog);
     const routesFile = yield* provideFs(loadRoutesFile(routesFilePath));
-    const routes = buildRouteInventory(yield* source.routeCandidates, routesFile, catalog);
-    return { snapshot, catalog, routes };
+    const candidates = yield* source.routeCandidates;
+    const routes = buildRouteInventory(candidates, routesFile, catalog);
+    const quotas = new Map(
+      candidates.map((candidate) => [routeKey(routeIdOf(candidate)), candidate.quota]),
+    );
+    const healthOf = (route: ModelRoutingRouteId & { canonicalModel: string }, now: number) =>
+      healthOfRoute(route, quotas.get(routeKey(route)), catalog, now);
+    return { snapshot, catalog, routes, healthOf };
   });
 
-  const healthOfRoute = (route: ModelRoutingRoute, now: number) =>
-    health.effective(
-      {
-        environmentId: route.environmentId,
-        providerInstanceId: route.providerInstanceId,
-        canonicalModel: route.canonicalModel,
-        accountPoolId: route.accountPoolId,
-      },
-      now,
-    );
+  /** What an agent reported about the route comes first; the server knows only the account. */
+  const healthOfRoute = (
+    route: ModelRoutingRouteId & { readonly canonicalModel: string },
+    quota: ModelQuota | undefined,
+    catalog: CanonicalCatalog,
+    now: number,
+  ): ModelRoutingEffectiveHealth => {
+    const reported = health.effective(route, now);
+    if (quota === undefined) return reported;
+    const last = health.get(route);
+    const readAt = Date.parse(quota.checkedAt);
+    if (reported.tier === "unknown") {
+      // A report that has gone stale is still newer than a reading taken before it.
+      return last?.state === "measured" && last.measuredAt > readAt
+        ? reported
+        : quotaHealth(quota, now, catalog);
+    }
+    const usedUpAt =
+      last?.state === "measured" && reported.tier === "exhausted"
+        ? last.measuredAt
+        : // With an end, the report may be about a limit the server's reading doesn't cover.
+          last?.state === "tripped" && last.errorClass === "quota_exhausted" && last.until === null
+          ? last.reportedAt
+          : undefined;
+    if (usedUpAt === undefined || readAt <= usedUpAt) return reported;
+    // The account has been read since it was reported used up, and has room again.
+    const read = quotaHealth(quota, now, catalog);
+    return read.usable && read.tier !== "unknown" ? read : reported;
+  };
 
   const loadPricing = Effect.gen(function* () {
     const overrides = Option.isSome(serverSettingsOption)
@@ -471,14 +536,14 @@ const make = Effect.gen(function* () {
   });
 
   const solverContext = Effect.gen(function* () {
-    const { snapshot, routes } = yield* context;
+    const { snapshot, routes, healthOf } = yield* context;
     const now = yield* Clock.currentTimeMillis;
     const pricingTables = yield* loadPricing;
     const solverCtx: SolverContext = {
       candidates: solverCandidates(
         routes,
         snapshot,
-        (route) => healthOfRoute(route, now),
+        (route) => healthOf(route, now),
         pricingTables,
       ),
       evals: snapshot?.evals.evals ?? [],
@@ -489,32 +554,65 @@ const make = Effect.gen(function* () {
   const reportRouteHealth = Effect.fn("ModelRoutingService.reportRouteHealth")(function* (
     input: ModelRoutingReportHealthInput,
   ) {
-    yield* context;
+    const { healthOf } = yield* context;
     const now = yield* Clock.currentTimeMillis;
     const { report, driverKind, ...route } = input;
     const stored = health.report({ ...route, driverKind }, report, now);
+    yield* saveHolds;
     return {
       key: stored.key,
       canonicalModel: stored.canonicalModel,
-      health: health.effective(
-        {
-          environmentId: route.environmentId,
-          providerInstanceId: route.providerInstanceId,
-          canonicalModel: stored.canonicalModel,
-          accountPoolId: route.accountPoolId,
-        },
-        now,
-      ),
+      health: healthOf({ ...route, canonicalModel: stored.canonicalModel }, now),
     };
   });
 
   const admit = Effect.fn("ModelRoutingService.admit")(function* (input: ResolvedRouteAdmission) {
-    const { snapshot } = yield* context;
+    const { snapshot, healthOf } = yield* context;
     return admitResolvedRoute(input, {
-      health: healthOfRoute(input.route, yield* Clock.currentTimeMillis),
+      health: healthOf(input.route, yield* Clock.currentTimeMillis),
       snapshot,
       lookupGrant: grants.lookup,
     });
+  });
+
+  const banRefusal = Effect.fn("ModelRoutingService.banRefusal")(function* ({
+    instanceId,
+    model,
+  }: ModelSelection) {
+    const snapshot = yield* ledger.getActiveSnapshot;
+    if (snapshot === null || snapshot.overrides.bans.length === 0) return null;
+    const providers = yield* source.providers;
+    const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+    const catalog = catalogFor(snapshot, yield* source.modelManifest);
+    // What an instance nobody lists would run is unknown, so any reading of the name counts against it.
+    const names = (provider === undefined ? [undefined, ...providers] : [provider]).flatMap(
+      (candidate) => canonicalModelsNamed(catalog, candidate, model),
+    );
+    // A ban on a model outside the catalog keeps the name it was given.
+    const ban = snapshot.overrides.bans.find(
+      ({ canonicalModel, driverKind }) =>
+        [model, ...names].includes(canonicalModel) &&
+        (driverKind === undefined || provider === undefined || driverKind === provider.driver),
+    );
+    return ban === undefined ? null : describeBan(ban);
+  });
+
+  /** The catalog's name for a model to ban, which may be given as an alias; else the name as given. */
+  const bannedName = Effect.fn("ModelRoutingService.bannedName")(function* (
+    name: string,
+    driverKind: string | undefined,
+  ) {
+    const { catalog } = yield* context;
+    const known = new Set(catalog.entries.map((entry) => entry.canonicalModel));
+    if (known.has(name)) return name;
+    const providers = (yield* source.providers).filter(
+      ({ driver }) => driverKind === undefined || driver === driverKind,
+    );
+    return (
+      [undefined, ...providers]
+        .flatMap((provider) => canonicalModelsNamed(catalog, provider, name))
+        .find((canonicalModel) => known.has(canonicalModel)) ?? name
+    );
   });
 
   const captureRun = Effect.fn("ModelRoutingService.captureRun")(function* (
@@ -1219,7 +1317,7 @@ const make = Effect.gen(function* () {
       );
       return {
         ...route,
-        health: healthOfRoute(route, now),
+        health: healthOfRoute(route, candidate?.quota, catalog, now),
         reportsRequestEvidence: candidate?.reportsRequestEvidence === true,
         isDirect,
         ...(attestationEntry !== undefined ? { attestationEntry } : {}),
@@ -1280,7 +1378,7 @@ const make = Effect.gen(function* () {
     const since = DateTime.formatIso(yield* DateTime.now);
     yield* ledger
       .setBan({
-        canonicalModel: input.canonicalModel,
+        canonicalModel: yield* bannedName(input.canonicalModel, input.driverKind),
         ...(input.driverKind !== undefined ? { driverKind: input.driverKind } : {}),
         reason: input.reason,
         since,
@@ -1292,8 +1390,16 @@ const make = Effect.gen(function* () {
   const removeBan = Effect.fn("ModelRoutingService.removeBan")(function* (
     input: ModelRoutingUnbanRequest,
   ): Effect.fn.Return<{ readonly ok: true }, string> {
+    const snapshot = yield* ledger.getActiveSnapshot;
+    const asGiven = snapshot?.overrides.bans.some(
+      ({ canonicalModel, driverKind }) =>
+        canonicalModel === input.canonicalModel && driverKind === input.driverKind,
+    );
+    const canonicalModel = asGiven
+      ? input.canonicalModel
+      : yield* bannedName(input.canonicalModel, input.driverKind);
     yield* ledger
-      .removeBan(input.canonicalModel, input.driverKind)
+      .removeBan(canonicalModel, input.driverKind)
       .pipe(Effect.mapError((error) => error.message));
     return { ok: true as const };
   });
@@ -1376,16 +1482,21 @@ const make = Effect.gen(function* () {
     return { ok: true as const };
   });
 
-  const clearRouteTrip = (input: ModelRoutingClearTripRequest) =>
-    Effect.sync(() => {
-      const cleared = health.clearTrip({
+  const clearRouteTrip = Effect.fn("ModelRoutingService.clearRouteTrip")(function* (
+    input: ModelRoutingClearTripRequest,
+  ) {
+    const cleared = health.clearHold(
+      {
         environmentId: input.environmentId,
         providerInstanceId: input.providerInstanceId,
         canonicalModel: input.canonicalModel,
         accountPoolId: input.accountPoolId,
-      });
-      return { cleared };
-    });
+      },
+      yield* Clock.currentTimeMillis,
+    );
+    yield* saveHolds;
+    return { cleared };
+  });
 
   const syncNow = ledger.sync.pipe(Effect.andThen(getSettings));
 
@@ -1516,6 +1627,7 @@ const make = Effect.gen(function* () {
       return validateAssignment(input, yield* solverContext);
     }),
     admit,
+    banRefusal,
     captureRun,
     executeEvalTurn,
     getStatus,
@@ -1636,11 +1748,16 @@ const layerRouteSource = Layer.effect(
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const manifest = yield* ModelManifest.ModelManifest;
+    const usage = yield* UsageLimitSources.UsageLimitSources;
     const environmentId = Effect.map(environment.getEnvironmentId, String);
     return ModelRoutingRouteSource.of({
       environmentId,
+      providers: registry.getProviders,
       routeCandidates: Effect.gen(function* () {
-        return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders);
+        return routeCandidatesFromProviders(yield* environmentId, yield* registry.getProviders, {
+          sources: yield* usage.current,
+          now: yield* Clock.currentTimeMillis,
+        });
       }),
       offeredModels: Effect.map(registry.getProviders, offeredModelsFromProviders),
       modelManifest: manifest.current,
@@ -1670,19 +1787,30 @@ function isActiveRoutingProvider(provider: ServerProvider): boolean {
 export function routeCandidatesFromProviders(
   environmentId: string,
   providers: ReadonlyArray<ServerProvider>,
+  usage: { readonly sources: UsageLimitSourceSnapshots; readonly now: number },
 ): ReadonlyArray<RouteCandidate> {
   return providers.filter(isActiveRoutingProvider).flatMap((provider) => {
     const profile = lookupHarnessProfile(harnessProfileVersionFor(provider.driver));
-    return provider.models.map((model) => ({
-      environmentId,
-      providerInstanceId: provider.instanceId,
-      driverKind: provider.driver,
-      model: model.slug,
-      ...(model.isCustom || model.subProvider !== undefined
-        ? { baseUrl: model.subProvider ?? "custom" }
-        : {}),
-      reportsRequestEvidence: profile?.evidenceComplete === true,
-    }));
+    // A running session moves the displayed time forward without the limits having been read.
+    const readAt = usageProbeTime(provider);
+    const read =
+      provider.usageLimits === undefined || readAt === undefined
+        ? provider
+        : { ...provider, usageLimits: { ...provider.usageLimits, checkedAt: readAt } };
+    return provider.models.map((model) => {
+      const quota = modelQuota(read, usage.sources, model.slug, usage.now);
+      return {
+        environmentId,
+        providerInstanceId: provider.instanceId,
+        driverKind: provider.driver,
+        model: model.slug,
+        ...(model.isCustom || model.subProvider !== undefined
+          ? { baseUrl: model.subProvider ?? "custom" }
+          : {}),
+        reportsRequestEvidence: profile?.evidenceComplete === true,
+        ...(quota === null ? {} : { quota }),
+      };
+    });
   });
 }
 

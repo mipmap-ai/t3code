@@ -1,8 +1,25 @@
 {
+  "3e1a3a62ec89be47": "Jamais automatique",
   "43679dd7aa6c6db3": "Aucune machine disponible",
   "443839b22b95ac98": "Auto",
+  "4af72966c68d04ed": "Auto ne choisit jamais cet environnement pour les fils que vous démarrez sur cet appareil. Vous pouvez toujours le choisir vous-même.",
   "51415343a90d21d6": "S’exécute sur la machine la moins occupée à l’envoi",
   "5681ca2c56f1ce6d": "Choisir l’environnement, Auto",
+  "59d417619d8c80f0": "Impossible de vérifier la branche de base",
+  "9ba3ae2fc727da60": [
+    "Le fil ne peut démarrer sur ",
+    ["machine"],
+    " que si la branche « ",
+    ["branch"],
+    " » y existe."
+  ],
   "c9d64f6d351683dc": "Auto",
-  "e40335ebee776c17": "Auto n’a trouvé aucune machine connectée capable d’exécuter ce fil pour le moment. Réessayez ou choisissez une machine."
+  "e40335ebee776c17": "Auto n’a trouvé aucune machine connectée capable d’exécuter ce fil pour le moment. Réessayez ou choisissez une machine.",
+  "eb4e9d6290a7faaf": [
+    "Auto a choisi ",
+    ["machine"],
+    ", mais n’a pas pu vérifier si la branche « ",
+    ["branch"],
+    " » y existe. Réessayez ou choisissez une machine."
+  ]
 }

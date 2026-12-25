@@ -1078,10 +1078,9 @@ export function instanceHubs(
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
 }
 
-/** The hub accounts that serve a model: those that list it, else every account of the driver. */
-export function hubRoutes(
+/** The hub accounts that list a model, under the id the hub routes it by. */
+function hubLists(
   sources: UsageLimitSourceSnapshots,
-  driver: ServerProvider["driver"],
   model: string | null,
 ): (account: UsageLimitSourceAccount) => boolean {
   // Claude Code's 1M-context suffix is not part of the model id a hub routes.
@@ -1091,8 +1090,16 @@ export function hubRoutes(
   const lists = (id: string | undefined) =>
     sources.some((source) => source.accounts.some((account) => account.models?.includes(id ?? "")));
   const slug = lists(base) ? base : full;
-  const listed = (account: UsageLimitSourceAccount) =>
-    slug !== undefined && account.models?.includes(slug) === true;
+  return (account) => slug !== undefined && account.models?.includes(slug) === true;
+}
+
+/** The hub accounts that serve a model: those that list it, else every account of the driver. */
+export function hubRoutes(
+  sources: UsageLimitSourceSnapshots,
+  driver: ServerProvider["driver"],
+  model: string | null,
+): (account: UsageLimitSourceAccount) => boolean {
+  const listed = hubLists(sources, model);
   const serving = new Set(
     sources.flatMap((source) => source.accounts.filter(listed).map((account) => account.driver)),
   );
@@ -1102,6 +1109,98 @@ export function hubRoutes(
   // An account whose model list was unreadable may serve the model too.
   return (account) =>
     account.models ? listed(account) : serving.has(account.driver) || account.driver === driver;
+}
+
+export interface ModelQuota {
+  /** Room left in the fullest limit on the model, 0 to 100. */
+  readonly remainingPercent: number;
+  /** When the model has more room again; null when its limits do not say. */
+  readonly resetsAt: string | null;
+  readonly checkedAt: string;
+}
+
+/** Finds the fill level at which `exhaustedUsageWindow` would stop the model, so both agree on what counts. */
+function accountQuota(provider: ServerProvider, model: string, now: number): ModelQuota | null {
+  const limits = provider.usageLimits;
+  if (!limits) return null;
+  const levels = [...new Set(limits.windows.map((window) => window.usedPercent))];
+  for (const level of levels.sort((left, right) => right - left)) {
+    const windows = limits.windows.map((window) => ({
+      ...window,
+      usedPercent: window.usedPercent >= level ? 100 : 0,
+    }));
+    const filled = { ...provider, usageLimits: { ...limits, windows } };
+    if (!exhaustedUsageWindow(filled, now, model)) continue;
+    // After a failed read only limits that a running session mentioned are known; others may be fuller.
+    if (limits.unavailable && level < 100) return null;
+    const resets = windows
+      .flatMap(({ resetsAt }) => (resetsAt && Date.parse(resetsAt) > now ? [resetsAt] : []))
+      .sort((left, right) => Date.parse(left) - Date.parse(right));
+    const resetsAt =
+      resets.find((reset) => !exhaustedUsageWindow(filled, Date.parse(reset), model)) ?? null;
+    return { remainingPercent: 100 - level, resetsAt, checkedAt: limits.checkedAt };
+  }
+  return null;
+}
+
+const isProxied = ({ auth }: ServerProvider) =>
+  auth.endpoint !== undefined || auth.type === "customEndpoint";
+
+/**
+ * The quota behind a model on an instance, or null when it cannot be told. The instance spends its own
+ * login, or accounts its hub picks from: several of those count only once all of them are used up.
+ */
+export function modelQuota(
+  provider: ServerProvider,
+  sources: UsageLimitSourceSnapshots,
+  model: string,
+  now: number,
+): ModelQuota | null {
+  if (!isProxied(provider)) return accountQuota(provider, model, now);
+  const hubs = instanceHubs(provider, sources);
+  if (hubs.some((hub) => hub.error !== undefined || hub.unreadProviders?.length)) return null;
+  // Unlike `hubRoutes` this must not guess: the wrong account's limits would block a route that works.
+  const listed = hubLists(hubs, model);
+  const accounts = hubs
+    .flatMap((hub) => hub.accounts)
+    .filter((account) => account.models === undefined || listed(account));
+  if (!accounts.some(listed)) return null;
+  const reopens = (quota: ModelQuota) => Date.parse(quota.resetsAt ?? "") || Infinity;
+  let first: ModelQuota | null = null;
+  for (const { driver, usageLimits } of accounts) {
+    const quota = accountQuota({ ...provider, driver, usageLimits }, model, now);
+    if (!quota || (accounts.length > 1 && quota.remainingPercent > 0)) return null;
+    if (!first || reopens(quota) < reopens(first)) first = quota;
+  }
+  return first;
+}
+
+export interface ModelRun {
+  readonly provider: ServerProvider;
+  readonly sources: UsageLimitSourceSnapshots;
+  readonly model: string;
+}
+
+/**
+ * `modelQuota` of each run. Instances signed in to one account share its newest reading, because
+ * machines read it minutes apart.
+ */
+export function modelQuotas(
+  runs: ReadonlyArray<ModelRun>,
+  now: number,
+): ReadonlyArray<ModelQuota | null> {
+  const resolveKey = accountKeyResolver(runs.map(({ provider }) => nativeReport(provider)));
+  const newest = new Map<string, ModelQuota>();
+  const accounts = runs.map(({ provider, sources, model }, index) => {
+    const login = isProxied(provider) ? null : resolveKey(nativeReport(provider));
+    const key = login === null ? `${index}` : `${login}\0${model}`;
+    const quota = modelQuota(provider, sources, model, now);
+    const known = newest.get(key);
+    if (quota && (!known || Date.parse(quota.checkedAt) > Date.parse(known.checkedAt)))
+      newest.set(key, quota);
+    return key;
+  });
+  return accounts.map((key) => newest.get(key) ?? null);
 }
 
 export function collectProviderUsageLimits(

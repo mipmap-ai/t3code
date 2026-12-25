@@ -41,6 +41,7 @@ describe("ultraFleetRow", () => {
       environmentId: "env",
       label: "Host",
       connected: true,
+      excluded: false,
       snapshot: null,
       resources: resources(),
       receivedAt: now,
@@ -53,6 +54,10 @@ describe("ultraFleetRow", () => {
     expect(row({ connected: false })).toMatchObject({
       autoEligible: false,
       autoIneligibleReason: "offline",
+    });
+    expect(row({ excluded: true })).toMatchObject({
+      autoEligible: false,
+      autoIneligibleReason: "excluded",
     });
     expect(row({ resources: null })).toMatchObject({
       autoEligible: false,

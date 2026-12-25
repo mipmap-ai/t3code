@@ -1,8 +1,25 @@
 {
+  "3e1a3a62ec89be47": "Nunca automático",
   "43679dd7aa6c6db3": "No hay ninguna máquina disponible",
   "443839b22b95ac98": "Automático",
+  "4af72966c68d04ed": "El modo automático nunca elige este entorno para los hilos que inicias en este dispositivo. Aún puedes elegirlo tú.",
   "51415343a90d21d6": "Se ejecuta en la máquina menos ocupada al enviar",
   "5681ca2c56f1ce6d": "Elegir entorno, Automático",
+  "59d417619d8c80f0": "No se pudo comprobar la rama base",
+  "9ba3ae2fc727da60": [
+    "El hilo solo puede iniciarse en ",
+    ["machine"],
+    " si allí existe la rama \"",
+    ["branch"],
+    "\"."
+  ],
   "c9d64f6d351683dc": "Automático",
-  "e40335ebee776c17": "El modo automático no encontró ninguna máquina conectada que pueda ejecutar este hilo ahora mismo. Inténtalo de nuevo o elige una máquina."
+  "e40335ebee776c17": "El modo automático no encontró ninguna máquina conectada que pueda ejecutar este hilo ahora mismo. Inténtalo de nuevo o elige una máquina.",
+  "eb4e9d6290a7faaf": [
+    "El modo automático eligió ",
+    ["machine"],
+    ", pero no pudo comprobar si allí existe la rama \"",
+    ["branch"],
+    "\". Inténtalo de nuevo o elige una máquina."
+  ]
 }

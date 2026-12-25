@@ -28,6 +28,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import { ModelRoutingService } from "../../../modelRouting/service.ts";
 import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
@@ -37,6 +38,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
+import * as ModelRoutingInMemory from "../../../../testkit/ModelRoutingInMemory.ts";
 
 const modelSelection = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -129,6 +131,7 @@ function makeHarnessLayer(taskAnnouncements: { count: number }) {
     // Tool handlers read the task service from their caller, so the test's own context needs it too.
     Layer.provideMerge(layerCountedTasks),
     Layer.provideMerge(layerBase),
+    Layer.provideMerge(ModelRoutingInMemory.layer()),
   );
 }
 
@@ -284,13 +287,14 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
     yield* seedScheduledTask({ taskId: "task-1", threadId: thread1, projectId: projAlpha });
     yield* seedScheduledTask({ taskId: "task-2", threadId: thread2, projectId: projAlpha });
 
-    const callMove = (args: Record<string, unknown>) =>
+    const callTool = (name: string, args: Record<string, unknown>) =>
       mcp
-        .callTool({ name: "t3_thread_move", arguments: args })
+        .callTool({ name, arguments: args })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
+    const callMove = (args: Record<string, unknown>) => callTool("t3_thread_move", args);
 
     const moved = yield* callMove({ threadId: thread1, projectId: projBeta });
     expect(moved.isError).toBe(false);
@@ -433,6 +437,21 @@ it.effect("t3_thread_move enforces move, preservation, workspace, noop, and erro
       messages: ["Set up a worktree"],
       workspaceRoot: `${workspaces}/beta`,
     });
+
+    // A ban on its model keeps an agent from copying a thread into a new one, not from moving it.
+    const routing = yield* ModelRoutingService;
+    const fork = callTool("t3_thread_transfer", {
+      threadId: preparingThread,
+      action: "fork",
+      sourcePoint: { type: "run", runId: preparingRunId },
+    });
+    const ban = { canonicalModel: modelSelection.model, reason: "too slow" };
+    yield* routing.addBan(ban);
+    expect(JSON.stringify(yield* fork)).toContain("The user banned gpt-5.4");
+    const movedBack = yield* callMove({ threadId: preparingThread, projectId: projAlpha });
+    expect(movedBack.isError).toBe(false);
+    yield* routing.removeBan(ban);
+    expect((yield* fork).isError).toBe(false);
 
     // Preparation that finishes after a move cannot bind the old project's worktree.
     const orchestrator = yield* Orchestrator.OrchestratorV2;

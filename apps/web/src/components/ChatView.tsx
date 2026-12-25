@@ -337,7 +337,7 @@ import { useKnownTerminalSessions, useThreadRunningTerminalIds } from "../state/
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { filesystemEnvironment } from "../state/filesystem";
 import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
-import { useEnvironmentScope } from "~/state/session";
+import { useEnvironmentScope, useEnvironmentsWithScope } from "~/state/session";
 import {
   primaryServerKeybindingsAtom,
   providersIgnoringCheckedAtAtom,
@@ -1583,6 +1583,7 @@ export default function ChatView(props: ChatViewProps) {
   const logicalProjectEnvironments = useLogicalProjectEnvironments(
     activeProject,
     activeProjectIsScratch && draftId !== null,
+    draftThread?.projectCopies,
   );
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const canAutoBalanceEnvironments = hasMultipleEnvironments;
@@ -1691,8 +1692,14 @@ export default function ChatView(props: ChatViewProps) {
     newThreadLastEnvironment: settings.newThreadLastEnvironment,
   }));
   const newThreadStart = resolveNewThreadStart(newThreadSettings);
+  const operableEnvironments = useEnvironmentsWithScope(
+    logicalProjectEnvironments,
+    AuthOrchestrationOperateScope,
+  );
   const excludedEnvironmentIds = logicalProjectEnvironments.flatMap(({ environmentId }) =>
-    isExcludedFromAuto(newThreadSettings, environmentId) ? [environmentId] : [],
+    isExcludedFromAuto(newThreadSettings, environmentId) || !operableEnvironments.has(environmentId)
+      ? [environmentId]
+      : [],
   );
   // Scratch drafts open a folder only on the machine chosen at send time, so they use Auto instead.
   const rememberedEnvironmentId =
@@ -1721,12 +1728,11 @@ export default function ChatView(props: ChatViewProps) {
     clientSettingsHydrated &&
     canAutoBalanceDraft &&
     shouldBalanceDraft(startsOnAuto, draftThread?.environmentSelection, draftThread?.branch) &&
-    (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     !draftThread?.worktreePath,
   );
   const referencedThreadContexts = useComposerDraftStore(
     useShallow((store) => {
-      if (!automaticEnvironment) return EMPTY_THREAD_CONTEXTS;
+      if (!draftId) return EMPTY_THREAD_CONTEXTS;
       const draft = store.getComposerDraft(composerDraftTarget);
       if (!draft?.threadContexts.length) return EMPTY_THREAD_CONTEXTS;
       // Linked prompts can replace text without pruning stored context records.
@@ -1756,7 +1762,11 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
-  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
+  const {
+    selectedProviderEntry,
+    requestedDriverKind,
+    requestedInstanceId: requestedProviderInstanceId,
+  } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
       selectedProviderByThreadId,
@@ -2348,6 +2358,13 @@ export default function ChatView(props: ChatViewProps) {
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,
+    modelSources: {
+      providers: providerStatuses,
+      requestedInstanceId: requestedProviderInstanceId,
+      threadModelSelection: composerThreadModelSelection,
+      projectModelSelection: activeProjectDefaultModelSelection,
+      settings,
+    },
     composerHasAttachments,
     activeProjectKey,
     activeProjectIsScratch,

@@ -46,6 +46,10 @@ export function diskWarningBytes(total: number) {
   return Math.min(20 * 1024 ** 3, total * 0.15);
 }
 
+export function diskSevereBytes(total: number) {
+  return Math.min(5 * 1024 ** 3, total * 0.05);
+}
+
 /** Whether work on the machine is stalling, by cause. Busy is not stalling. */
 export const HostPressure = Schema.Struct({
   /** Additional bytes needed on the affected volume to leave elevated pressure. */
@@ -146,7 +150,7 @@ export const HostPlacementHistory = Schema.Struct({
   memoryAvailableShare: Schema.NullOr(Share),
   /** Share of recent time Autopilot spent constrained. */
   constrainedShare: Share,
-  /** How much history the averages hold, in ms, capped at a few half-lives. */
+  /** How much history the averages hold, in ms, capped at one half-life. Time nobody measured shrinks it. */
   coveredMs: NonNegativeInt,
 });
 export type HostPlacementHistory = typeof HostPlacementHistory.Type;

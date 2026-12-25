@@ -18,6 +18,8 @@ const threadKey = (data) =>
   NodeCrypto.createHash("sha256")
     .update(JSON.stringify([data.environmentId, data.threadId]))
     .digest("hex");
+// Thread titles are private, so storage keeps only the fields watchState reads.
+const watchFields = ["active", "attention", "done", "rows", "threadId", "phase", "title", "tag"];
 const oauthUrl = "https://oauth2.googleapis.com/token";
 
 function result(status) {
@@ -431,7 +433,6 @@ export class PushEvents {
   constructor(ctx, env) {
     this.env = env;
     this.storage = ctx.storage;
-    this.watches = new Map();
     this.watchQueues = new Map();
     this.inflight = new Map();
     this.auth = new Map();
@@ -439,6 +440,12 @@ export class PushEvents {
       "CREATE TABLE IF NOT EXISTS delivered (id TEXT PRIMARY KEY, expires INTEGER NOT NULL)",
     );
     this.storage.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON delivered(expires)");
+    this.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS watches (device TEXT, host TEXT, time INTEGER NOT NULL, state TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY (device, host)) WITHOUT ROWID",
+    );
+    this.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS activities (device TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL) WITHOUT ROWID",
+    );
   }
 
   async fetch(request) {
@@ -465,9 +472,37 @@ export class PushEvents {
   }
 
   async alarm() {
-    this.storage.sql.exec("DELETE FROM delivered WHERE expires <= ?", Date.now());
-    const [next] = this.storage.sql.exec("SELECT expires FROM delivered ORDER BY expires LIMIT 1");
-    if (next) await this.storage.setAlarm(next.expires);
+    const now = Date.now();
+    this.storage.sql.exec("DELETE FROM delivered WHERE expires <= ?", now);
+    this.storage.sql.exec("DELETE FROM watches WHERE time + 300000 <= ?", now);
+    this.storage.sql.exec(
+      "DELETE FROM activities WHERE device NOT IN (SELECT device FROM watches)",
+    );
+    await this.schedule(null);
+  }
+
+  recorded(id) {
+    return (
+      this.storage.sql
+        .exec("SELECT id FROM delivered WHERE id = ? AND expires > ?", id, Date.now())
+        .toArray().length > 0
+    );
+  }
+
+  record(id, lifetime) {
+    this.storage.sql.exec(
+      "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",
+      id,
+      Date.now() + lifetime,
+    );
+  }
+
+  // Takes the pending alarm so nothing awaits between finding the earliest expiry and setting it.
+  async schedule(alarm) {
+    const [next] = this.storage.sql.exec(
+      "SELECT expires FROM delivered UNION ALL SELECT time + 300000 FROM watches ORDER BY expires LIMIT 1",
+    );
+    if (next && (alarm === null || alarm > next.expires)) await this.storage.setAlarm(next.expires);
   }
 
   async credentials(platform) {
@@ -529,12 +564,8 @@ export class PushEvents {
 
   async deliver({ platform, token, releasePlatform, releaseBuild, ...data }) {
     const { eventId, kind } = data;
-    if (
-      this.storage.sql
-        .exec("SELECT id FROM delivered WHERE id = ? AND expires > ?", eventId, Date.now())
-        .toArray().length
-    )
-      return 204;
+    const holdsToken = data.mode === "update";
+    if (this.recorded(eventId)) return 204;
     const { bearer, project } = await this.credentials(platform);
 
     const watch = kind === "tagWatch";
@@ -549,27 +580,53 @@ export class PushEvents {
     }
     if (watch) {
       const now = Date.now();
-      for (const [id, hosts] of this.watches) {
-        if (Array.from(hosts.values()).every((entry) => entry.time + 300000 <= now))
-          this.watches.delete(id);
-      }
-      const hosts = this.watches.get(data.deviceId) ?? new Map();
-      if (hosts.get(data.environmentId)?.time > Number(data.time)) return 204;
-      hosts.set(data.environmentId, { time: Number(data.time), state: JSON.parse(data.body) });
-      this.watches.set(data.deviceId, hosts);
+      const time = Number(data.time);
+      const hosts = new Map(
+        this.storage.sql
+          .exec("SELECT host, time, state, token FROM watches WHERE device = ?", data.deviceId)
+          .toArray()
+          .map((row) => [
+            row.host,
+            { time: row.time, state: JSON.parse(row.state), token: row.token },
+          ]),
+      );
+      const last = hosts.get(data.environmentId);
+      if (last?.time > time) return 204;
+      const reported = JSON.stringify(JSON.parse(data.body), watchFields);
+      hosts.set(data.environmentId, { time, state: JSON.parse(reported) });
+      this.storage.sql.exec(
+        "INSERT OR REPLACE INTO watches(device,host,time,state,token) VALUES (?,?,?,?,?)",
+        data.deviceId,
+        data.environmentId,
+        time,
+        reported,
+        holdsToken ? token : "",
+      );
+      // Before the send, so a failed delivery cannot leave titles stored past their expiry.
+      await this.schedule(await this.storage.getAlarm());
       const state = watchState(hosts, now);
-      if (
-        data.mode === "start" &&
-        (!state.activeCount ||
-          this.storage.sql
-            .exec(
-              "SELECT id FROM delivered WHERE id = ? AND expires > ?",
-              "start:" + data.deviceId,
-              now,
-            )
-            .toArray().length)
-      )
-        return 204;
+      if (!holdsToken) {
+        // This host had the card's token and now has none: the phone told it the card is gone.
+        this.storage.sql.exec(
+          "DELETE FROM activities WHERE device = ? AND (host = ? OR token = ?)",
+          data.deviceId,
+          data.environmentId,
+          last?.token ?? "",
+        );
+        const [activity] = this.storage.sql.exec(
+          "SELECT token FROM activities WHERE device = ?",
+          data.deviceId,
+        );
+        if (activity) {
+          token = activity.token;
+          data.mode = "update";
+        } else if (
+          data.mode === "report" ||
+          !state.activeCount ||
+          this.recorded("start:" + data.deviceId)
+        )
+          return 204;
+      }
       do {
         message = watchMessage(state, platform, data.mode, now);
         if (encoder.encode(JSON.stringify(message)).length < 3800) break;
@@ -643,8 +700,15 @@ export class PushEvents {
         apple &&
         (response.status === 410 ||
           (response.status === 400 && failure?.reason === "BadDeviceToken"))
-      )
+      ) {
+        if (watch)
+          this.storage.sql.exec(
+            "DELETE FROM activities WHERE device = ? AND token = ?",
+            data.deviceId,
+            token,
+          );
         return 410;
+      }
       if (
         !apple &&
         response.status === 404 &&
@@ -669,21 +733,27 @@ export class PushEvents {
         this.auth.delete(platform);
       return 503;
     }
-    if (watch && data.mode === "start")
-      this.storage.sql.exec(
-        "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",
-        "start:" + data.deviceId,
-        Date.now() + 300000,
-      );
-    if (watch && message.aps?.event === "end")
+    const event = watch && message.aps?.event;
+    if (event === "start") this.record("start:" + data.deviceId, 300000);
+    if (event === "end") {
       this.storage.sql.exec("DELETE FROM delivered WHERE id = ?", "start:" + data.deviceId);
-    const expires = Date.now() + retention;
-    this.storage.sql.exec(
-      "INSERT OR REPLACE INTO delivered(id,expires) VALUES (?,?)",
-      eventId,
-      expires,
-    );
-    if ((await this.storage.getAlarm()) === null) await this.storage.setAlarm(expires);
+      this.storage.sql.exec(
+        "DELETE FROM activities WHERE device = ? AND token = ?",
+        data.deviceId,
+        token,
+      );
+      this.record("end:" + token, retention);
+    }
+    // APNs may still accept an ended card's token, which would then swallow the next start.
+    if (event === "update" && holdsToken && !this.recorded("end:" + token))
+      this.storage.sql.exec(
+        "INSERT INTO activities(device,host,token) VALUES (?,?,?) ON CONFLICT(device) DO UPDATE SET host = excluded.host, token = excluded.token WHERE host <> excluded.host OR token <> excluded.token",
+        data.deviceId,
+        data.environmentId,
+        token,
+      );
+    this.record(eventId, retention);
+    await this.schedule(await this.storage.getAlarm());
     return 204;
   }
 }

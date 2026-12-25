@@ -8,6 +8,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 HOST = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOST))
@@ -28,7 +29,7 @@ signal.signal(signal.SIGUSR1, wedge)
 signal.signal(signal.SIGUSR2, lambda *_: signal.signal(signal.SIGTERM, signal.SIG_IGN))
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        self.send_response(200 if self.path == "/.well-known/t3/environment" else 404); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 """
@@ -104,7 +105,10 @@ class FakeRuntime:
     def __init__(self, test_dir):
         self.dir = test_dir
         self.port = free_port()
+        self.h = SimpleNamespace(port=self.port)
         self.busy = False
+        self.hung = None  # A child whose checks fail at once instead of waiting out the timeout.
+        self.slow = None  # The same, but it still answers the patient check.
         self.fail_revisions = set()
         self.started = []
         self.snapshots = 0
@@ -117,7 +121,7 @@ class FakeRuntime:
         if release["revision"] in self.fail_revisions:
             raise RuntimeError("readiness failed")
         child = subprocess.Popen(
-            [sys.executable, "-I", "-c", FAKE_SERVER, str(self.port), json.dumps(release)],
+            [sys.executable, "-I", "-c", FAKE_SERVER, str(self.port), json.dumps(dict(release, environmentId=ENV_ID))],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -131,15 +135,18 @@ class FakeRuntime:
         raise RuntimeError("readiness failed")
 
     def probe(self, child, release):
-        if child.poll() is not None:
+        if child in (self.hung, self.slow) or child.poll() is not None:
             return False
         try:
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-                f"http://127.0.0.1:{self.port}/", timeout=0.5
+                f"http://127.0.0.1:{self.port}/.well-known/t3/environment", timeout=0.5
             ) as r:
                 return json.load(r)["revision"] == release["revision"]
         except (OSError, ValueError):
             return False
+
+    def descriptor(self, timeout):
+        return None if self.hung else sup.HostRuntime.descriptor(self, timeout)
 
     def idle(self):
         return not self.busy

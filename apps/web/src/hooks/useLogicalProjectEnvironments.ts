@@ -9,9 +9,10 @@ import {
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
-  deriveLogicalProjectKeyFromSettings,
+  resolveProjectCopies,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import type { DraftSessionState } from "../composerDraftStore";
 import { useProjects } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useClientSettings } from "./useSettings";
@@ -19,6 +20,7 @@ import { useClientSettings } from "./useSettings";
 export function useLogicalProjectEnvironments(
   activeProject: EnvironmentProject | null,
   scratchDraft: boolean,
+  projectCopies?: DraftSessionState["projectCopies"],
 ): readonly EnvironmentOption[] {
   const { environments } = useEnvironments();
   const allProjects = useProjects();
@@ -59,13 +61,13 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
-    const seen = new Set<string>();
-    for (const p of allProjects) {
-      if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
-      seen.add(p.environmentId);
-      pushEnvironment(p.environmentId, p.id);
+    for (const copy of resolveProjectCopies(
+      activeProject,
+      allProjects,
+      projectGroupingSettings,
+      projectCopies,
+    )) {
+      pushEnvironment(copy.environmentId, copy.id);
     }
   }
   envs.sort((a, b) => {
