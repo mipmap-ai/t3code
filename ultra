@@ -241,6 +241,9 @@ def main():
         # Before the private umask below, so merged source files keep ordinary permissions.
         from mipmap.sync.prepare_update import main as updates
         return updates(ROOT, sys.argv[2:])
+    if sys.argv[1:2] == ["migrations"]:
+        from mipmap.sync.migration_numbers import main as migrations
+        return migrations(ROOT, sys.argv[2:])
     os.umask(0o077)
     os.chdir(ROOT)
     if len(sys.argv) == 6 and sys.argv[1] in ("_apply", "_restart") and sys.argv[2] in ("install", "rollback"):
@@ -257,7 +260,7 @@ def main():
         from mipmap.dev.dogfood import launch
         return launch(ROOT, sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["dogfood","updates","plan","build","verify","status","install","rollback"])
+    parser.add_argument("action", choices=["dogfood","updates","migrations","plan","build","verify","status","install","rollback"])
     action = parser.parse_args().action
     version = read_upstream_base(ROOT).version
     if action in ("install", "rollback"):
