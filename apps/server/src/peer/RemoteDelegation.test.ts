@@ -8,6 +8,7 @@ import {
   type AuthMcpClientAccess,
   CommandId,
   EventId,
+  GitRefName,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -26,6 +27,7 @@ import {
   type RepositoryIdentity,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   type ServerProvider,
   ThreadId,
   TurnItemId,
@@ -35,6 +37,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -43,6 +46,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -50,6 +54,10 @@ import { McpSchema, McpServer } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  makeScheduledTaskServiceLayer,
+  makeStubLaunchResult,
+} from "../../testkit/ScheduledTaskHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -80,6 +88,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as UltraScheduledTaskPlacement from "../scheduledTasks/UltraScheduledTaskPlacement.ts";
 import * as AutoLaunch from "./AutoLaunch.ts";
 import * as AutoPlacement from "./AutoPlacement.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -1064,7 +1074,7 @@ const makeLaptop = (
           ...real,
           checkWorktreeBase: () => Effect.void,
           launch: ({ commandId, projectId, title, runtimeMode, interactionMode, ...input }) => {
-            const threadId = input.threadId!;
+            const threadId = input.threadId ?? ThreadId.make(`${commandId}:thread`);
             return threads
               .dispatch({
                 type: "thread.create",
@@ -1145,6 +1155,8 @@ const makeLaptop = (
     return {
       codex,
       launchedHere,
+      autoLaunch: Context.get(here, AutoLaunch.AutoLaunch),
+      environment: Context.get(linking, ServerEnvironment.ServerEnvironment),
       links: Context.get(linking, PeerLinks.PeerLinks),
       orchestrator: Context.get(here, Orchestrator.OrchestratorV2),
       remote: Context.get(here, RemoteDelegation.RemoteDelegation),
@@ -1949,6 +1961,137 @@ it.effect("an auto launch that no other machine can do right starts here", () =>
       expect(yield* Ref.get(thread.launched)).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a scheduled task with runsOn auto runs on the linked machine with room, follows its outcome, and honors Never auto",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { thread, a } = yield* setupDelegation();
+        const sql = yield* SqlitePersistence.layerMemory.pipe(
+          Layer.build,
+          Effect.map((ctx) => Context.get(ctx, SqlClient.SqlClient)),
+        );
+        const localLaunches = yield* Ref.make<Array<string>>([]);
+        const remotePlacementLayer = UltraScheduledTaskPlacement.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(AutoLaunch.AutoLaunch, a.autoLaunch),
+              Layer.succeed(PeerForwarding.PeerForwarding, a.forwarding),
+              Layer.succeed(PeerLinks.PeerLinks, a.links),
+              Layer.succeed(ServerEnvironment.ServerEnvironment, a.environment),
+              Layer.succeed(
+                UltraScheduledTaskPlacement.RemoteFollowRetrySchedule,
+                Schedule.recurs(1),
+              ),
+            ),
+          ),
+        );
+        const layer = makeScheduledTaskServiceLayer({
+          sql,
+          remotePlacementLayer,
+          scheduler: { register: () => Effect.void },
+          decorateLaunch: (real) => ({
+            ...real,
+            isNonGitProject: () => Effect.succeed(false),
+            launch: (input) =>
+              Ref.update(localLaunches, (all) => [...all, input.title]).pipe(
+                Effect.as(
+                  makeStubLaunchResult(
+                    ThreadId.make(`thread:local-sched:${input.commandId}`),
+                    input,
+                  ),
+                ),
+              ),
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* ScheduledTaskService.ScheduledTaskService;
+          const id = ScheduledTaskId.make("task:two-machine-auto");
+          yield* service.upsert({
+            id,
+            title: "Nightly audit",
+            prompt: "Run the nightly audit.",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            projectId: ProjectId.make("project:laptop"),
+            threadMode: "new_thread",
+            runsOn: "auto",
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: GitRefName.make("origin/main"),
+              startFromOrigin: true,
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          });
+
+          // 1. Box has room -> runs on Box, records lastRunElsewhere, clears lastRunInProgress when Box ends.
+          const done = yield* Stream.runCollect(
+            service
+              .subscribeList()
+              .pipe(
+                Stream.takeUntil((list) =>
+                  list.tasks.some(
+                    (task) =>
+                      task.id === id && task.runCount === 1 && task.lastRunInProgress !== true,
+                  ),
+                ),
+              ),
+          ).pipe(Effect.forkChild);
+          const first = yield* service.runNow({ id });
+          const boxThreadId = yield* Ref.get(thread.launched);
+          expect(boxThreadId).not.toBeNull();
+          expect(first.threadId).toBe(boxThreadId);
+          expect(first.task.lastRunInProgress).toBe(true);
+          expect(first.task.lastRunElsewhere).toEqual({
+            environmentId: box.environmentId,
+            label: "Box",
+            threadId: boxThreadId,
+          });
+          expect(yield* Ref.get(localLaunches)).toEqual([]);
+
+          yield* Ref.set(thread.reply, "Audit passed.");
+          yield* Ref.set(thread.status, "completed");
+          yield* Deferred.succeed(thread.finished, undefined);
+          yield* Fiber.join(done);
+          const settled = yield* service.find(id);
+          expect(settled?.lastRunInProgress).toBeUndefined();
+          expect(settled?.lastRunStatus).toBe("succeeded");
+
+          // 2. Box sets Never auto -> stays on Laptop and clears lastRunElsewhere.
+          yield* a.forwarding.call(
+            parentScope,
+            EnvironmentToolkit.tools.t3_environment_preferences_update,
+            box.environmentId,
+            { neverAuto: true },
+          );
+          yield* TestClock.adjust("1 second");
+          const stayed = yield* service.runNow({ id });
+          expect(stayed.task.lastRunElsewhere).toBeUndefined();
+          expect(yield* Ref.get(localLaunches)).toEqual(["Nightly audit"]);
+
+          // 3. Box clears Never auto and Laptop sets Never auto -> outgoing run STILL goes to Box.
+          yield* a.forwarding.call(
+            parentScope,
+            EnvironmentToolkit.tools.t3_environment_preferences_update,
+            box.environmentId,
+            { neverAuto: false },
+          );
+          yield* a.settings.updateSettings({ neverAuto: true });
+          yield* TestClock.adjust("1 second");
+          const outgoing = yield* service.runNow({ id });
+          expect(outgoing.task.lastRunElsewhere).toMatchObject({
+            environmentId: box.environmentId,
+            label: "Box",
+          });
+          expect(yield* Ref.get(localLaunches)).toEqual(["Nightly audit"]);
+        }).pipe(Effect.provide(layer));
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("follows an open task again after the laptop restarts", () =>

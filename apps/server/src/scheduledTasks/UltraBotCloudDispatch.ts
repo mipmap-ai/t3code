@@ -24,6 +24,7 @@ import type * as SqlError from "effect/sql/SqlError";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   decodeRow,
   decodeScheduleJson,
@@ -135,6 +136,7 @@ export const register = Effect.fnUntraced(function* (host: Host) {
   const scheduler = yield* Scheduler.Scheduler;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const resources = yield* Effect.serviceOption(HostResources);
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
   const serviceScope = yield* Effect.scope;
 
@@ -1138,17 +1140,24 @@ export const register = Effect.fnUntraced(function* (host: Host) {
       }
     }
     const pressure = Option.isSome(resources) ? yield* resources.value.readPressure : undefined;
+    const neverAuto = Option.isSome(serverSettings)
+      ? yield* serverSettings.value.getSettings.pipe(
+          Effect.map((current) => current.neverAuto === true),
+          Effect.orElseSucceed(() => false),
+        )
+      : false;
+    const holdBack =
+      neverAuto ||
+      (pressure !== undefined &&
+        [pressure.cpu, pressure.memory, pressure.io, pressure.disk].some(
+          (level) => level !== "none",
+        ));
     const polled = yield* cloud
       .poll({
         environmentId: cloud.environmentId,
         timeZone: pollTimeZone,
         eligibleBotIds: [...eligibleBotSet],
-        ...(pressure &&
-        [pressure.cpu, pressure.memory, pressure.io, pressure.disk].some(
-          (level) => level !== "none",
-        )
-          ? { underPressure: true }
-          : {}),
+        ...(holdBack ? { underPressure: true } : {}),
         eventReports: reports.map(({ report }) => report),
         eligibleTaskIds,
         maxClaims: 1,

@@ -112,6 +112,42 @@ const checkRevisions = Effect.gen(function* () {
   Effect.catchTags({ RollBack: ({ problem }) => Effect.succeed(problem) }),
 );
 
+/** A `runs_on` change is a revision of a standalone task, and never of a Bot's. */
+const checkRunsOnRevisions = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const nonDefault = yield* count(
+    "SELECT COUNT(*) AS count FROM scheduled_tasks WHERE runs_on <> 'here'",
+  );
+  if (nonDefault > 0) {
+    return yield* new RollBack({ problem: "Scheduled tasks did not default runs_on to here" });
+  }
+  const moved = yield* Effect.forEach(["IS NULL", "IS NOT NULL"], (owner) =>
+    Effect.gen(function* () {
+      const [task] = yield* sql.unsafe<{ readonly task_id: string }>(
+        `SELECT task_id FROM scheduled_tasks JOIN scheduled_task_revisions USING (task_id)
+         WHERE bot_id ${owner} ORDER BY task_id LIMIT 1`,
+      );
+      if (task === undefined) return undefined;
+      const revision = sql<{ readonly revision: number }>`
+        SELECT revision FROM scheduled_task_revisions WHERE task_id = ${task.task_id}
+      `.pipe(Effect.map((rows) => rows[0]?.revision ?? 0));
+      const before = yield* revision;
+      yield* sql`
+        UPDATE scheduled_tasks SET runs_on = CASE runs_on WHEN 'auto' THEN 'here' ELSE 'auto' END
+        WHERE task_id = ${task.task_id}
+      `;
+      return (yield* revision) - before;
+    }),
+  );
+  const follows = (moved[0] ?? 1) === 1 && (moved[1] ?? 0) === 0;
+  return yield* new RollBack(
+    follows ? {} : { problem: "Task revisions do not follow runs_on changes" },
+  );
+}).pipe(
+  (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect)),
+  Effect.catchTags({ RollBack: ({ problem }) => Effect.succeed(problem) }),
+);
+
 /**
  * Keyed by name, because a number can change until it ships. A rule applies only when the upgrade
  * runs its migration: a database that starts after it may have been changed by its user since.
@@ -151,4 +187,5 @@ export const MIGRATION_RULES: {
     ),
   },
   UltraTaskRevisionSendMode: { check: checkRevisions },
+  UltraScheduledTaskRunsOn: { check: checkRunsOnRevisions },
 };
