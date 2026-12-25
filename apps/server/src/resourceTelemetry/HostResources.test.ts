@@ -1130,8 +1130,16 @@ describe("Autopilot", () => {
     expect(pilot.admit(c.id, 21000)).toBe(true);
     expect(pilot.snapshot).toMatchObject({ running: 2, parked: 0 });
   });
-  it("starts parked work slowly, users first, while severe pressure never ends", () => {
-    const starts = (jobs: ReadonlyArray<Work>, running: ReadonlyArray<Work> = [], freeGiB = 8) => {
+  it("starts parked work slowly, users first, while pressure never ends", () => {
+    const starts = (
+      jobs: ReadonlyArray<Work>,
+      running: ReadonlyArray<Work> = [],
+      {
+        io = "severe",
+        freeGiB = 8,
+        endsAt = Infinity,
+      }: { io?: "elevated" | "severe"; freeGiB?: number; endsAt?: number } = {},
+    ) => {
       const pilot = new Autopilot();
       const host = { ...snapshot, availableMemoryBytes: freeGiB * 2 ** 30 };
       pilot.sample(host, CALM_HOST_PRESSURE, "balanced", 0);
@@ -1142,8 +1150,9 @@ describe("Autopilot", () => {
       for (const job of jobs) pilot.enqueue(job);
       const started: Array<string> = [];
       for (let now = 0; now <= 600_000; now += 5_000) {
-        const pressure = { ...CALM_HOST_PRESSURE, io: "severe" } as const;
+        const pressure = { ...CALM_HOST_PRESSURE, io };
         pilot.sample({ ...host, sampledAt: now }, pressure, "balanced", now);
+        if (now === endsAt) for (const job of running) pilot.release(job.id);
         for (const job of jobs) {
           if (pilot.admit(job.id, now)) started.push(`${job.id} ${now / 1000}s`);
         }
@@ -1153,17 +1162,35 @@ describe("Autopilot", () => {
     const parent = work("parent");
     const child = { ...work("child", "", true), parentThreadId: parent.threadId };
     const sibling = { ...work("sibling", "", true), parentThreadId: parent.threadId };
+    const bot = work("bot", "", true);
+    const build = work("build", "cargo build");
     expect(starts([work("chat")])).toEqual(["chat 15s"]);
-    expect(starts([work("bot", "", true), work("chat"), work("later", "", false, 5_000)])).toEqual([
+    expect(starts([bot, work("chat"), work("later", "", false, 5_000)])).toEqual([
       "chat 15s",
       "later 75s",
       "bot 195s",
     ]);
     expect(starts([child, sibling], [parent])).toEqual(["child 15s", "sibling 75s"]);
     // A build without memory still waits for the run beside it, but holds up no chat.
-    expect(starts([work("build", "cargo build"), work("chat")], [work("long")], 1.5)).toEqual([
-      "chat 60s",
+    for (const io of ["severe", "elevated"] as const) {
+      expect(starts([build, work("chat")], [work("long")], { io, freeGiB: 1.5 })).toEqual([
+        "chat 60s",
+      ]);
+    }
+    // Long runs fill both slots that elevated pressure leaves, so chats and awaited children go at
+    // the pace of severe pressure. Older work keeps to the slots. It gets them once they are free,
+    // which does not set the last chat back.
+    const full = [[work("one"), work("two")], { io: "elevated", endsAt: 400_000 }] as const;
+    const chats = ["a", "b", "c"].map((name) => work(name, "", false, 40_000));
+    expect(starts([build, bot, ...chats], ...full)).toEqual([
+      "a 160s",
+      "b 340s",
+      "build 400s",
+      "bot 400s",
+      "c 520s",
     ]);
+    // Two builds never run at once.
+    expect(starts([build, { ...child, kind: "build" }], ...full)).toEqual(["child 120s"]);
   });
   it("reopens multiple slots on recovery and keeps pressure limits on a busy host", () => {
     const pilot = new Autopilot();

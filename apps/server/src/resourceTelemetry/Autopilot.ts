@@ -83,10 +83,22 @@ const severePauseMs = (work: Work, peers: number) =>
     ? 15_000
     : 60_000 * Math.max(1, peers);
 
+/** A user's chat, or a child whose parent waits for it. */
+const isAwaited = (work: Work) =>
+  work.parentThreadId !== null || (work.kind === "general" && !work.background);
+
+interface Entry extends Work {
+  /** Orders arrivals and starts, to tell whether a run started while another was waiting. */
+  readonly turn: number;
+  /** Started past the limits for elevated pressure. */
+  readonly extra: boolean;
+}
+
 export class Autopilot {
-  private readonly pending = new Map<RunId, Work>();
-  private readonly running = new Map<RunId, Work>();
+  private readonly pending = new Map<RunId, Entry>();
+  private readonly running = new Map<RunId, Entry>();
   private readonly waiting = new Set<RunId>();
+  private turn = 0;
   private baseline: HostResourcesSnapshot | undefined;
   private readonly history = new Map<WorkKind, number>();
   private readonly childStarts: number[] = [];
@@ -100,6 +112,8 @@ export class Autopilot {
   private probeRun: RunId | undefined;
   private lastDiskStart = -Infinity;
   private lastStart = -Infinity;
+  /** Not `lastStart`: starts within the elevated limits must not keep pushing back a waiting chat. */
+  private lastExtra = -Infinity;
   private lastPressure = -Infinity;
   private lastSample = -Infinity;
   private capacity = 0;
@@ -124,7 +138,7 @@ export class Autopilot {
   enqueue(work: Work) {
     // Restart replaces the old reservation under the same run id.
     this.release(work.id);
-    this.pending.set(work.id, work);
+    this.pending.set(work.id, { ...work, turn: this.turn++, extra: false });
   }
 
   observeStatus(id: RunId, status: string) {
@@ -233,13 +247,14 @@ export class Autopilot {
   admit(id: RunId, now: number) {
     const work = this.pending.get(id);
     if (!work) return false;
+    let extra = false;
     if (this.mode !== "off") {
       if (now < this.probeUntil && this.probeRun && !this.waiting.has(this.probeRun)) return false;
       const estimate = (job: Work) => this.memoryGiB.get(job.kind) ?? initialMemoryGiB[job.kind];
       const available = (this.baseline?.availableMemoryBytes ?? Infinity) / GiB;
       const running = Array.from(this.running.values()).filter((r) => !this.waiting.has(r.id));
       const cost = (item: Work) => Math.round(this.history.get(item.kind) ?? 1);
-      let byThread: Map<ThreadId, Work> | undefined;
+      let byThread: Map<ThreadId, Entry> | undefined;
       let pendingParents: Set<ThreadId | null> | undefined;
       while (this.childStarts.length && this.childStarts[0]! <= now - 5000)
         this.childStarts.shift();
@@ -263,9 +278,23 @@ export class Autopilot {
             (peer.parentThreadId === parentId || !parents.has(peer.threadId)),
         );
       };
-      const eligibility = (item: Work) => {
+      // Under severe pressure a user's run always goes before background work.
+      const priority = (item: Work, severe: boolean) =>
+        item.since + (item.background ? (severe ? 86_400_000 : 30_000) : 0);
+      const elevated = this.constrained && !this.critical;
+      const eligibility = (item: Entry, severe: boolean) => {
         if (item.parentThreadId && this.childStarts.length >= 2) return false;
-        const peers = peersFor(item.parentThreadId);
+        // Under elevated pressure a run can start ahead of one that waits: past the limits, or
+        // within them because it needs less. It takes no slot from the run it passed and adds
+        // nothing to its pause. Only the checks between two heavy jobs still count it.
+        const passed = (peer: Entry) =>
+          elevated &&
+          (severe || peer.extra) &&
+          peer.turn > item.turn &&
+          priority(peer, severe) > priority(item, severe);
+        const peers = peersFor(item.parentThreadId).filter(
+          (peer) => (item.kind !== "general" && peer.kind !== "general") || !passed(peer),
+        );
         if (this.diskLow && writesHeavily(item.kind) && now - this.lastDiskStart < 5000)
           return false;
         if (
@@ -279,12 +308,12 @@ export class Autopilot {
           if (item.kind !== "general" && peers.some((peer) => peer.kind !== "general"))
             return false;
         }
+        const last = this.critical ? this.lastStart : this.lastExtra;
         const due =
-          !this.critical ||
-          now - Math.max(item.since, this.lastStart) >= severePauseMs(item, peers.length);
+          !severe || now - Math.max(item.since, last) >= severePauseMs(item, peers.length);
         // Later chats may pass on a calm or severe host, but cannot extend an older job's wait forever.
         if (
-          (!this.constrained || this.critical) &&
+          (!this.constrained || severe) &&
           item.kind !== "general" &&
           now - item.since >= 30_000 &&
           peers.every((peer) => peer.kind === "general" && peer.since > item.since)
@@ -293,10 +322,10 @@ export class Autopilot {
         // Draining must also work when peers occupy every slot on a small host. Severe pressure
         // already spaces chats out, so there they do not also wait for a job that does not fit.
         if (peers.length && item.kind !== "general" && estimate(item) > available)
-          return this.critical ? false : "drain";
-        const used = peers.reduce((sum, peer) => sum + cost(peer), 0);
+          return severe ? false : "drain";
+        const used = peers.reduce((sum, peer) => sum + (passed(peer) ? 0 : cost(peer)), 0);
         if (
-          !this.critical &&
+          !severe &&
           (this.constrained || item.kind !== "general") &&
           used > 0 &&
           used + cost(item) > this.capacity
@@ -315,37 +344,43 @@ export class Autopilot {
         // Work that is not due yet keeps its place in line.
         return due ? "ready" : "drain";
       };
-      // Under severe pressure a user's run always goes before background work.
-      const priority = (item: Work) =>
-        item.since + (item.background ? (this.critical ? 86_400_000 : 30_000) : 0);
-      // Most polls are for blocked work. Only a runnable request needs to check its place.
-      if (eligibility(work) !== "ready") return false;
-      const canPassDrain =
-        !this.critical &&
-        (work.parentThreadId !== null ||
-          (!this.constrained && work.kind === "general" && !work.background));
-      const rankOfWork = priority(work);
-      let best = Infinity;
-      let first = work;
-      let draining = false;
-      for (const item of this.pending.values()) {
-        const rank = priority(item);
-        if (rank >= best || rank > rankOfWork) continue;
-        const state = item === work ? "ready" : eligibility(item);
-        if (!state) continue;
-        first = item;
-        best = rank;
-        draining = state === "drain";
-        if (item !== work && rank < rankOfWork && !canPassDrain) return false;
-      }
-      if (first !== work && !(draining && canPassDrain)) return false;
+      const goesNext = (severe: boolean) => {
+        // Most polls are for blocked work. Only a runnable request needs to check its place.
+        if (eligibility(work, severe) !== "ready") return false;
+        const canPassDrain =
+          !severe &&
+          (work.parentThreadId !== null ||
+            (!this.constrained && work.kind === "general" && !work.background));
+        const rankOfWork = priority(work, severe);
+        let best = Infinity;
+        let first = work;
+        let draining = false;
+        for (const item of this.pending.values()) {
+          // Work that must stay within the limits has no place in the line of those going past them.
+          if (severe !== this.critical && !isAwaited(item)) continue;
+          const rank = priority(item, severe);
+          if (rank >= best || rank > rankOfWork) continue;
+          const state = item === work ? "ready" : eligibility(item, severe);
+          if (!state) continue;
+          first = item;
+          best = rank;
+          draining = state === "drain";
+          if (item !== work && rank < rankOfWork && !canPassDrain) return false;
+        }
+        return first === work || (draining && canPassDrain);
+      };
+      // The limits for elevated pressure can stay full for hours. A run that someone waits for then
+      // goes at the pace and in the order of severe pressure: the milder state must not hold it longer.
+      extra = !goesNext(this.critical);
+      if (extra && !(elevated && isAwaited(work) && goesNext(true))) return false;
+      if (extra || this.critical) this.lastExtra = now;
       if (now < this.probeUntil) this.probeRun = id;
       if (work.parentThreadId) this.childStarts.push(now);
       if (writesHeavily(work.kind)) this.lastDiskStart = now;
     }
     this.lastStart = now;
     this.pending.delete(id);
-    this.running.set(id, work);
+    this.running.set(id, { ...work, turn: this.turn++, extra });
     this.reservations.set(id, {
       until: now + 60_000,
       availableBytes: this.baseline?.availableMemoryBytes ?? 0,

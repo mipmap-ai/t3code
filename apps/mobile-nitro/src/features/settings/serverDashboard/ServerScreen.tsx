@@ -556,7 +556,7 @@ function AutopilotSection(props: {
           )}
           lines={[
             load.critical
-              ? m(msg("New turns wait until the machine recovers."))
+              ? m(msg("New turns start slowly until the machine recovers."))
               : load.constrained
                 ? m(msg("Holding new turns while the machine is busy."))
                 : null,
