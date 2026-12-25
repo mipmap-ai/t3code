@@ -190,7 +190,7 @@ describe("HostResources.layer", () => {
 
       // 2 s of it used in the next 10 s, however busy the moment it is read.
       yield* TestClock.adjust("10 seconds");
-      assert.closeTo((yield* read).cpuUtilization ?? Number.NaN, 0.2, 1e-9);
+      assert.strictEqual((yield* read).cpuUtilization, 1 - (1 - 2 / 10));
       // Then all of it: a machine that stays busy shows it on the next sample.
       yield* TestClock.adjust("6 seconds");
       assert.strictEqual((yield* read).cpuUtilization, 1);

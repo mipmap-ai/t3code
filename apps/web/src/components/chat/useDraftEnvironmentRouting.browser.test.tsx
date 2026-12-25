@@ -838,6 +838,7 @@ it("goes on to the next machine when a scratch folder will not open", async () =
   await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(true));
   expect(resources.openScratchProject).toHaveBeenCalledExactlyOnceWith(b);
   expect(resources.reportScratchFailure).not.toHaveBeenCalled();
+  expect(resources.refreshSelection.mock.calls).toEqual([[[a, b]], [[a]]]);
   expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
 });
 
@@ -887,6 +888,7 @@ it.each<{
   readonly neverAuto: readonly EnvironmentId[];
   readonly after: (input: RoutingInput) => RoutingInput;
   readonly ready: boolean;
+  readonly warnings: ReadonlyArray<readonly [object]>;
 }>([
   {
     change: "machine-b drops",
@@ -894,6 +896,7 @@ it.each<{
     neverAuto: [],
     after: (input) => withOfflineMachine(input, B),
     ready: true,
+    warnings: [],
   },
   {
     change: "only machine-a is left, which is set to Never auto",
@@ -908,6 +911,16 @@ it.each<{
       ),
     }),
     ready: false,
+    warnings: [
+      [
+        {
+          type: "warning",
+          title: "Choose a machine to continue",
+          description:
+            "No eligible machine has available resources. Choose a machine in the composer to override.",
+        },
+      ],
+    ],
   },
 ])("prepares a send as $ready when $change while the $reading is read", async (row) => {
   const { a, draftId, input: automatic, store } = balancedSetup();
@@ -929,8 +942,7 @@ it.each<{
   await act(async () => read.resolve());
   await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(row.ready));
   expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-  // A send that ends here has said why.
-  expect(toast).toHaveBeenCalledTimes(row.ready ? 0 : 1);
+  expect(toast.mock.calls).toEqual(row.warnings);
 });
 
 it("holds a send when the picked machine cannot say whether it has the base branch", async () => {
@@ -941,7 +953,17 @@ it("holds a send when the picked machine cannot say whether it has the base bran
   await using screen = await render(<Harness input={input} onPrepared={prepared} />);
   await screen.getByRole("button", { name: "Send" }).click();
   await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(false));
-  expect(toast).toHaveBeenCalledOnce();
+  expect(toast.mock.calls).toEqual([
+    [
+      {
+        type: "warning",
+        title: "Could not check base branch",
+        description:
+          'Auto picked machine-b, but could not check whether it has the branch "main". Try again, or choose a machine.',
+        data: { actionLayout: "stacked-end" },
+      },
+    ],
+  ]);
   expect(store.getDraftSession(draftId)).toMatchObject({ environmentId: a, branch: "main" });
 });
 

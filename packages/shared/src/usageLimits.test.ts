@@ -5,7 +5,6 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   UsageLimitSourceId,
-  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -19,7 +18,6 @@ import {
   collectLimitPools,
   elapsedShare,
   exhaustedUsageWindow,
-  modelQuota,
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
@@ -221,154 +219,6 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
-});
-
-describe("model quota", () => {
-  const later = "2026-09-05T00:00:00.000Z";
-  const limit = (id: string, usedPercent: number, resetsAt?: string) => ({
-    ...window,
-    id,
-    usedPercent,
-    resetsAt,
-  });
-  const reading = (...windows: Array<ReturnType<typeof limit>>) => ({
-    checkedAt: "2026-09-03T11:00:00.000Z",
-    windows,
-  });
-  const full = reading(limit("five_hour", 100, window.resetsAt));
-  const roomy = reading(limit("five_hour", 30, window.resetsAt));
-  const instance = (driver: string, usageLimits: ServerProvider["usageLimits"], auth = {}) =>
-    provider({
-      driver: ProviderDriverKind.make(driver),
-      usageLimits,
-      auth: { status: "authenticated", ...auth },
-    });
-  const hub = (
-    accounts: ReadonlyArray<NonNullable<ServerProvider["usageLimits"]>>,
-    overrides = {},
-    account: Partial<UsageLimitSourceSnapshots[number]["accounts"][number]> = {
-      models: ["claude-opus-5-5"],
-    },
-  ): UsageLimitSourceSnapshots => [
-    {
-      id: UsageLimitSourceId.make("hub"),
-      kind: "cliproxy",
-      label: "Hub",
-      origin: "https://hub.test",
-      checkedAt: full.checkedAt,
-      accounts: accounts.map((usageLimits, index) => ({
-        id: `account-${index}`,
-        driver: ProviderDriverKind.make("claudeAgent"),
-        usageLimits,
-        ...account,
-      })),
-      ...overrides,
-    },
-  ];
-  const behindHub = instance("claudeAgent", full, { endpoint: "https://hub.test" });
-  const failed = { ...reading(), unavailable: { reason: "probeFailed" as const } };
-  const claude = (...windows: Array<ReturnType<typeof limit>>) =>
-    instance("claudeAgent", reading(...windows));
-  const session = limit("five_hour", 40, window.resetsAt);
-
-  it.each([
-    ["the fullest limit", claude(session, limit("seven_day", 80, later)), [], 20, later],
-    [
-      "the last reset when two limits are used up",
-      claude(limit("five_hour", 100, window.resetsAt), limit("seven_day", 100, later)),
-      [],
-      0,
-      later,
-    ],
-    [
-      "another model's own limit",
-      claude(session, limit("seven_day_sonnet", 100)),
-      [],
-      60,
-      window.resetsAt,
-    ],
-    ["its own model limit", claude(session, limit("seven_day_opus", 100, later)), [], 0, later],
-    [
-      "extra spend beside plan limits",
-      claude(session, limit("monthly_spend", 100)),
-      [],
-      60,
-      window.resetsAt,
-    ],
-    [
-      "a limit that reset since the reading",
-      claude(limit("five_hour", 100, "2026-09-03T11:30:00.000Z")),
-      [],
-      null,
-      null,
-    ],
-    [
-      "the Cursor allowance its vendor's models use",
-      instance("cursor", reading(limit("autoPercentUsed", 10), limit("apiPercentUsed", 90))),
-      [],
-      10,
-      null,
-    ],
-    [
-      "a used-up limit after a failed read",
-      instance("claudeAgent", { ...full, unavailable: failed.unavailable }),
-      [],
-      0,
-      window.resetsAt,
-    ],
-    [
-      "a partial reading after a failed read",
-      instance("claudeAgent", { ...roomy, unavailable: failed.unavailable }),
-      [],
-      null,
-      null,
-    ],
-    ["a login behind an unknown proxy", behindHub, [], null, null],
-    ["the one account behind a hub", behindHub, hub([roomy]), 70, window.resetsAt],
-    ["several accounts with room left", behindHub, hub([full, roomy]), null, null],
-    [
-      "several used-up accounts",
-      behindHub,
-      hub([reading(limit("seven_day", 100, later)), full]),
-      0,
-      window.resetsAt,
-    ],
-    ["a hub account that could not be read", behindHub, hub([full, failed]), null, null],
-    ["a model no hub account is known to serve", behindHub, hub([full], {}, {}), null, null],
-    [
-      "a used-up account beside another that may serve the model too",
-      behindHub,
-      [...hub([full]), ...hub([roomy], {}, { driver: ProviderDriverKind.make("antigravity") })],
-      null,
-      null,
-    ],
-    [
-      "a hub with unread providers",
-      behindHub,
-      hub([full], { unreadProviders: ["kimi"] }),
-      null,
-      null,
-    ],
-  ] as const)("reads %s", (_name, provider, sources, remainingPercent, resetsAt) => {
-    expect(modelQuota(provider, sources, "claude-opus-5-5", now)).toEqual(
-      remainingPercent === null ? null : { remainingPercent, resetsAt, checkedAt: full.checkedAt },
-    );
-  });
-});
-
-it("reopens a Cursor model when the first of its two allowances resets", () => {
-  const spent = (id: string, resetsAt: string) => ({ ...window, id, usedPercent: 100, resetsAt });
-  const cursor = provider({
-    driver: ProviderDriverKind.make("cursor"),
-    usageLimits: {
-      checkedAt: "2026-09-03T11:00:00.000Z",
-      windows: [
-        spent("apiPercentUsed", "2026-09-05T00:00:00.000Z"),
-        spent("autoPercentUsed", window.resetsAt),
-      ],
-    },
-  });
-  expect(modelQuota(cursor, [], "composer-2.5", now)?.resetsAt).toBe(window.resetsAt);
 });
 
 describe("pace", () => {

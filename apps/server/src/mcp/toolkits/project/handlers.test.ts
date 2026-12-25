@@ -20,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as ModelRoutingInMemory from "../../../../testkit/ModelRoutingInMemory.ts";
@@ -639,6 +640,7 @@ it.effect("a launch with a model its provider does not advertise creates no thre
 it.effect("a banned model launches no thread, whether it is named or inherited", () =>
   Effect.scoped(
     Effect.gen(function* () {
+      yield* TestClock.setTime(Date.UTC(2026, 11, 7));
       const codex = ProviderInstanceId.make("codex");
       const launchAs = Effect.fn("launchAs")(function* (inherited: string, named?: string) {
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
@@ -658,9 +660,8 @@ it.effect("a banned model launches no thread, whether it is named or inherited",
       const refused = [
         {
           code: "model_unavailable",
-          message: expect.stringMatching(
-            /banned slow-model .*"too slow".*Unban in Settings → Model Routing/,
-          ),
+          message:
+            'The user banned slow-model on 2026-12-07 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
         },
         0,
       ];

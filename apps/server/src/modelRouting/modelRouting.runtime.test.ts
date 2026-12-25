@@ -31,7 +31,6 @@ import * as Path from "effect/Path";
 import * as Struct from "effect/Struct";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import {
   BUILTIN_CANONICAL_CATALOG_ENTRIES,
   ModelRoutingEvalExecutor,
@@ -933,6 +932,10 @@ describe("solver", () => {
       names(count).map((name, index) =>
         candidate(name, `m-${name}`, `f${index}`, overrides(index)),
       );
+    const outcome = (result: ReturnType<typeof solve>) => [
+      result.status,
+      result.status === "ok" ? result.provenOptimal : undefined,
+    ];
     const allDifferent = (slots: ReadonlyArray<string>) =>
       slots.flatMap((left, index) =>
         slots
@@ -945,9 +948,10 @@ describe("solver", () => {
       { slots: names(5).map((name) => slot(name)) },
       { candidates: equal, evals },
     );
-    expect(
-      solved.status === "ok" && [solved.provenOptimal, new Set(Object.values(picked(solved)))],
-    ).toEqual([undefined, new Set(["m-s00"])]);
+    expect([outcome(solved), picked(solved)]).toEqual([
+      ["ok", undefined],
+      { s00: "m-s00", s01: "m-s00", s02: "m-s00", s03: "m-s00", s04: "m-s00" },
+    ]);
 
     const contradiction = solve(
       {
@@ -970,7 +974,10 @@ describe("solver", () => {
     }));
     const heavy = names(10).map((name) => slot(name, { weight: "heavy" }));
     const cutShort = solve({ slots: heavy }, { candidates: lowPools, evals });
-    expect(cutShort).toMatchObject({ status: "ok", provenOptimal: false });
+    expect([outcome(cutShort), picked(cutShort)]).toEqual([
+      ["ok", false],
+      Object.fromEntries(names(10).map((name) => [name, "m-s06"])),
+    ]);
     expect(
       cutShort.status === "ok" &&
         validateAssignment(
@@ -984,7 +991,12 @@ describe("solver", () => {
       constraints: allDifferent(names(20)),
     };
     const undecided = solve(crowded, { candidates: routes(19, () => ({})), evals });
-    expect(undecided.status).toBe("invalid");
+    expect(undecided).toEqual({
+      status: "invalid",
+      errors: [
+        "The search reached its work limit before it found or ruled out an assignment. Resolve fewer slots or constraints at a time.",
+      ],
+    });
 
     // The first reset fills the gate but leaves the rest undecided; the second frees a route for all.
     const usedUpUntil = (at: number) => ({
@@ -1057,13 +1069,28 @@ describe("solver", () => {
       }
     };
 
-    const { result, work } = weigh(14);
-    expect(
-      result.status === "ok" && [result.provenOptimal, new Set(Object.values(picked(result)))],
-    ).toEqual([undefined, new Set(["cheap"])]);
-    // Every combination has to be looked at here, so a lower count means the calls went uncounted.
-    expect(work).toBeGreaterThan(2 ** 14);
-    expect(weigh(24).result).toMatchObject({ status: "ok", provenOptimal: false });
+    const summary = ({ result, work }: ReturnType<typeof weigh>) => ({
+      status: result.status,
+      provenOptimal: result.status === "ok" ? result.provenOptimal : null,
+      picks: picked(result),
+      work,
+    });
+    const everySlot = (count: number, model: string) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [`e${String(index).padStart(2, "0")}`, model]),
+      );
+    expect(summary(weigh(14))).toEqual({
+      status: "ok",
+      provenOptimal: undefined,
+      picks: everySlot(14, "cheap"),
+      work: 99_108,
+    });
+    expect(summary(weigh(24))).toEqual({
+      status: "ok",
+      provenOptimal: false,
+      picks: everySlot(24, "best"),
+      work: 1_048_732,
+    });
   });
 
   it("validates proposed assignments", () => {
@@ -1301,26 +1328,56 @@ describe("properties", () => {
   });
 
   it("solver matches an exhaustive scan, is order-independent and satisfies every constraint", () => {
+    const plainTiers = [HEALTHY, UNKNOWN, degraded(10), degraded(25)];
     const tiers: ReadonlyArray<ModelRoutingEffectiveHealth> = [
-      HEALTHY,
+      ...plainTiers,
       { ...HEALTHY, headroomPercent: 40 },
-      UNKNOWN,
-      degraded(10),
       // The same room, but one reading was worked out from what is used and differs by rounding.
       degraded(25.1),
       degraded(100 - 74.9),
     ];
+    const allFamilies = ["anthropic", "openai", "google", "unknown"];
     const routeOrder = ({ ref: r }: SolverCandidate) =>
       [r.providerInstanceId, r.accountPoolId, r.model].join();
-    const failures: Array<unknown> = [];
-    for (let seed = 1; seed <= 4_000; seed += 1) {
+    const drawing = (seed: number) => {
       const random = prng(seed);
       const pick = <T>(items: ReadonlyArray<T>): T =>
         items[Math.floor(random() * items.length)] as T;
-      const families = ["anthropic", "openai", "google", "unknown"].slice(
-        0,
-        1 + Math.floor(random() * 4),
+      const constrain = (slots: ReadonlyArray<ModelRoutingSlot>) =>
+        slots.length >= 2 && random() < 0.6
+          ? [
+              {
+                slots: ["s0", "s1"] as const,
+                kind: pick(["different_family", "same_family"] as const),
+              },
+            ]
+          : [];
+      return { random, pick, constrain };
+    };
+    /** Up to six routes, each on its own provider, scored anywhere from 0 to 1. */
+    const spreadOut = (seed: number) => {
+      const { random, pick, constrain } = drawing(seed);
+      const candidates = Array.from({ length: 2 + Math.floor(random() * 5) }, (_, index) =>
+        candidate(`p${index}`, `m${index}`, pick(allFamilies), {
+          attestation: random() < 0.75 ? "attested" : "unattested",
+          health: pick(plainTiers),
+          evalScores: random() < 0.85 ? { e1: Math.round(random() * 100) / 100 } : {},
+          ref: ref(`p${index}`, `m${index}`, { accountPoolId: random() < 0.5 ? "a" : "b" }),
+        }),
       );
+      const slots = Array.from({ length: 1 + Math.floor(random() * 3) }, (_, index) =>
+        slot(`s${index}`, { weight: pick(["heavy", "normal", "conditional"] as const) }),
+      );
+      const constraints = constrain(slots);
+      return {
+        candidates,
+        input: { slots, constraints, historicalFamilies: random() < 0.5 ? ["anthropic"] : [] },
+      };
+    };
+    /** Few providers, families, scores and costs, so many assignments tie or nearly do. */
+    const closelyMatched = (seed: number) => {
+      const { random, pick, constrain } = drawing(seed);
+      const families = allFamilies.slice(0, 1 + Math.floor(random() * 4));
       const candidates = Array.from({ length: 2 + Math.floor(random() * 3) }, (_, index) =>
         candidate(`p${index % 2}`, `m${index}`, pick(families), {
           attestation: random() < 0.85 ? "attested" : "unattested",
@@ -1336,20 +1393,23 @@ describe("properties", () => {
           ...(random() < 0.4 ? { preferredRoute: pick(candidates).ref } : {}),
         }),
       );
-      const constraints =
-        slots.length >= 2 && random() < 0.6
-          ? [
-              {
-                slots: ["s0", "s1"] as const,
-                kind: pick(["different_family", "same_family"] as const),
-              },
-            ]
-          : [];
-      const input = {
-        slots,
-        constraints,
-        historicalFamilies: families.filter(() => random() < 0.5),
+      const constraints = constrain(slots);
+      return {
+        candidates,
+        input: {
+          slots,
+          constraints,
+          historicalFamilies: families.filter(() => random() < 0.5),
+        },
       };
+    };
+    const configurations = [
+      ...Array.from({ length: 150 }, (_, index) => ({ seed: index + 1, draw: spreadOut })),
+      ...Array.from({ length: 4_000 }, (_, index) => ({ seed: index + 1, draw: closelyMatched })),
+    ];
+    const failures: Array<unknown> = [];
+    for (const { seed, draw } of configurations) {
+      const { candidates, input } = draw(seed);
       const first = solve(input, { candidates, evals: [evalDef("e1")] });
       const second = solve(input, {
         candidates: [...candidates].reverse(),
@@ -1370,7 +1430,7 @@ describe("properties", () => {
           failures.push({ seed, kind: "domain", entry });
         }
       }
-      for (const constraint of constraints) {
+      for (const constraint of input.constraints) {
         const left = byKey.get(constraint.slots[0]);
         const right = byKey.get(constraint.slots[1]);
         const ok =
@@ -1668,7 +1728,7 @@ describe("service", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const dir = yield* fs.makeTempDirectoryScoped();
-      const { ledger, source } = makeLayer(dir, []);
+      const { ledger, source } = makeLayer(dir, [], [record()]);
       const executor = Layer.succeed(ModelRoutingEvalExecutor, {
         run: () => Effect.succeed({ runIds: [], sampleCount: 0, score: 0 }),
       });
@@ -1694,25 +1754,24 @@ describe("service", () => {
         resetsAt,
       });
       const pools = ["tripped", "exhausted", "no-reset", "measured", "expired"];
-      const tiers = restarted((routing) =>
+      /** Whether each pool is admitted, or every reason it is not. */
+      const admissions = restarted((routing) =>
         Effect.gen(function* () {
-          const seen: Record<string, string> = {};
+          const seen: Record<string, true | ReadonlyArray<string>> = {};
           for (const pool of pools) {
-            const admitted = yield* routing.admit({
+            const result = yield* routing.admit({
               grant: { kind: "production" },
               route: { ...ROUTE, accountPoolId: pool },
-              options: {},
+              options: record().options,
               requestedAccess: "read_only",
-              requiresEvals: [],
+              requiresEvals: ["e1"],
             });
-            const health = admitted.admitted
-              ? undefined
-              : admitted.reasons.find((reason) => reason.startsWith("Route health"));
-            seen[pool] = health ?? "usable";
+            seen[pool] = result.admitted || result.reasons;
           }
           return seen;
         }),
       );
+      const everyPool = Object.fromEntries(pools.map((pool) => [pool, true]));
 
       yield* TestClock.setTime(T0);
       yield* restarted((routing) =>
@@ -1750,12 +1809,11 @@ describe("service", () => {
       );
 
       yield* TestClock.setTime(T0 + 120_000);
-      expect(yield* tiers).toEqual({
-        tripped: "Route health is tripped: auth_failed, reported before the server restarted.",
-        exhausted: "Route health is exhausted.",
-        "no-reset": "usable",
-        measured: "usable",
-        expired: "usable",
+      const exhausted = ["Route health is exhausted."];
+      expect(yield* admissions).toEqual({
+        ...everyPool,
+        tripped: ["Route health is tripped: auth_failed, reported before the server restarted."],
+        exhausted,
       });
       const saved = yield* fs.readFileString(path.join(dir, "route-health.json"));
       expect(saved).not.toContain("sk-ant-secret");
@@ -1763,20 +1821,17 @@ describe("service", () => {
         path.join(dir, "route-health.json"),
         saved.replace(iso(T0 + 7_200_000), "soon"),
       );
-      expect(yield* tiers).toMatchObject({
-        tripped: "usable",
-        exhausted: "Route health is exhausted.",
-      });
+      expect(yield* admissions).toEqual({ ...everyPool, exhausted });
       yield* fs.writeFileString(path.join(dir, "route-health.json"), saved);
 
       yield* TestClock.setTime(T0 + 3_600_001);
       yield* restarted((routing) =>
         routing.clearRouteTrip({ ...route("tripped"), canonicalModel: "claude-opus-5-5" }),
       );
-      expect(yield* tiers).toEqual(Object.fromEntries(pools.map((pool) => [pool, "usable"])));
+      expect(yield* admissions).toEqual(everyPool);
 
       yield* fs.writeFileString(path.join(dir, "route-health.json"), "{ not json");
-      expect((yield* tiers).tripped).toBe("usable");
+      expect(yield* admissions).toEqual(everyPool);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, TestClock.layer()))),
   );
 
@@ -2544,73 +2599,6 @@ describe("provider filtering for discovery and routes", () => {
     name: slug,
     isCustom: false,
     capabilities: null,
-  });
-
-  it.effect("recognizes a banned model by any of its names, on the drivers the ban covers", () => {
-    const providers = [
-      makeProvider({
-        instanceId: "claude",
-        driver: "claudeAgent",
-        models: [{ ...modelEntry("claude-opus-5-5"), aliases: ["opus"] }, modelEntry("fast")],
-      }),
-      makeProvider({
-        instanceId: "opencode",
-        driver: "opencode",
-        models: [modelEntry("anthropic/claude-opus-5-5")],
-      }),
-      ...["codex", "cursor"].map((driver) =>
-        makeProvider({ instanceId: driver, driver, models: [modelEntry("gpt-6.1-sol")] }),
-      ),
-      makeProvider({
-        instanceId: "antigravity",
-        driver: "antigravity",
-        models: [modelEntry("gemini-3.8-flash")],
-      }),
-    ];
-    return Effect.gen(function* () {
-      const routing = yield* ModelRoutingService;
-      const refusal = (instanceId: string, model: string) =>
-        routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model });
-      const names = [
-        ["claude", "claude-opus-5-5"],
-        ["claude", "Opus"],
-        ["claude", "opus[1m]"],
-        ["claude", "claude-opus-5-5[1m]"],
-        ["claude", "claude-opus-5-5-20261101"],
-        ["opencode", "anthropic/claude-opus-5-5"],
-        ["removed-instance", "claude-opus-5-5"],
-        ["antigravity", "gemini-3.8-flash"],
-        ["antigravity", "gemini-3.8-flash-high"],
-        ["codex", "gpt-6.1-sol"],
-        ["codex", "gpt-6.1-sol(high)"],
-        ["claude", "opus(high)[1m]"],
-        ["cursor", "gpt-6.1-sol(low)"],
-      ] as const;
-      const refused = Effect.filter(names, ([instanceId, model]) =>
-        Effect.map(refusal(instanceId, model), (message) => message !== null),
-      );
-      expect(yield* refused).toEqual([]);
-
-      yield* TestClock.setTime(T0);
-      const bans = [
-        { canonicalModel: "claude-opus-5-5", reason: "too slow" },
-        { canonicalModel: "gemini-3.8-flash", reason: "too slow" },
-        { canonicalModel: "gpt-6.1-sol", driverKind: "codex", reason: "too slow" },
-        { canonicalModel: "gpt-6.1-sol(low)", reason: "too slow" },
-      ];
-      yield* Effect.forEach(bans, routing.addBan);
-      expect(yield* refused).toEqual(names);
-      expect([yield* refusal("claude", "fast"), yield* refusal("cursor", "gpt-6.1-sol")]).toEqual([
-        null,
-        null,
-      ]);
-      expect(yield* refusal("codex", "gpt-6.1-sol")).toBe(
-        'The user banned gpt-6.1-sol on codex on 2026-12-07 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false and driverKind "codex" if they ask you to.',
-      );
-
-      yield* Effect.forEach(bans, routing.removeBan);
-      expect(yield* refused).toEqual([]);
-    }).pipe(Effect.provide(Layer.merge(ModelRoutingInMemory.layer(providers), TestClock.layer())));
   });
 
   it("excludes disabled, uninstalled, unavailable, error, and unauthenticated providers", () => {

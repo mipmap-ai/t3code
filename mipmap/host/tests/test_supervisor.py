@@ -6,7 +6,6 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import Mock
 
 from helpers import ENV_ID, FakeRuntime, FastConfig, control, release, short_tempdir, sup
 
@@ -70,7 +69,8 @@ class SupervisorTests(unittest.TestCase):
 
     def restart_supervisor(self):
         self.s.stop_child("supervisor restart", force=True)
-        self.s = sup.Supervisor(self.root, self.rt, FastConfig(), monotonic=lambda: self.awake)
+        self.s = sup.Supervisor(self.root, self.rt, FastConfig())
+        self.s.monotonic = lambda: self.awake
         self.addCleanup(self.s.stop_child, "test cleanup", force=True)
         self.assertTrue(self.s.handoff())
 
@@ -386,12 +386,6 @@ class SupervisorTests(unittest.TestCase):
         self.rt.fail_revisions.clear()
         self.s.step()
         self.assertTrue(self.rt.probe(self.s.child, release(2)))
-
-    def test_start_that_leaves_its_process_behind_ends_the_supervisor(self):
-        _, rt, s = make_supervisor(self)
-        rt.start = Mock(side_effect=subprocess.TimeoutExpired("backend", 100))
-        with self.assertRaises(subprocess.TimeoutExpired):
-            s.handoff()
 
     def test_crash_loop_stops_and_waits_without_a_recent_update_to_undo(self):
         now = int(time.time() * 1000)

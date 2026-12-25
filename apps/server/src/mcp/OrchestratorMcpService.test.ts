@@ -3215,9 +3215,20 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         };
         for (const [name, attempt] of Object.entries(attempts)) {
           const outcome = yield* (attempt as Effect.Effect<unknown, OrchestratorMcpFailure>).pipe(
-            Effect.match({ onSuccess: () => "started", onFailure: (error) => error.message }),
+            Effect.match({
+              onSuccess: () => "started",
+              onFailure: ({ code, message }) => ({ code, message }),
+            }),
           );
-          assert.include(outcome, "The user banned gpt-5.4", name);
+          assert.deepEqual(
+            outcome,
+            {
+              code: "model_unavailable",
+              message:
+                'The user banned gpt-5.4 on 1970-01-01 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
+            },
+            name,
+          );
         }
         assert.equal((yield* create("before-ban")).threads[0]?.threadId, worker);
         // A person may have chosen the model of a thread that exists, so replies still reach it.

@@ -44,6 +44,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 import { McpSchema, McpServer } from "effect/ai";
 
@@ -958,6 +959,7 @@ it.effect("puts no Bot to work on a banned model, but can still edit or pause it
     const created = yield* manage({ action: "create", name: "Watcher", instructions: "Watch." });
     const botId = created.ok ? created.value.botId : undefined;
     const routing = yield* ModelRoutingService;
+    yield* TestClock.setTime(Date.UTC(2026, 11, 7));
     yield* routing.addBan({ canonicalModel: DEFAULT_MODEL.model, reason: "too slow" });
     const schedule = { type: "interval", everyMs: 3_600_000 };
     for (const args of [
@@ -969,7 +971,14 @@ it.effect("puts no Bot to work on a banned model, but can still edit or pause it
     ]) {
       expect([args.action, yield* manage(args)]).toMatchObject([
         args.action,
-        { ok: false, error: { message: expect.stringContaining("The user banned") } },
+        {
+          ok: false,
+          error: {
+            code: "model_unavailable",
+            message:
+              'The user banned gpt-test on 2026-12-07 (reason: "too slow"), so agents cannot start work on it. Use another model. Lifting the ban is the user\'s call: Unban in Settings → Model Routing, or t3_model_routing_set_ban with banned:false if they ask you to.',
+          },
+        },
       ]);
     }
     expect((yield* manage({ action: "update", botId, name: "Renamed" })).ok).toBe(true);

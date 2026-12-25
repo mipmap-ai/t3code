@@ -1,5 +1,6 @@
 import type { HostResourcesSnapshot } from "@t3tools/contracts";
 
+import { deadlineAfter, deadlineStore } from "./clock.ts";
 import type { LoadBalancingCandidate } from "./load-balancing.ts";
 
 const READ_TIMEOUT_MS = 5_000;
@@ -60,18 +61,18 @@ export async function readHostLoads<Id extends string>(input: {
   if (environmentIds.length > 0) {
     await new Promise<void>((resolve) => {
       let finishAt = Infinity;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let forgetDeadline = () => {};
       const finish = () => {
         finishAt = -Infinity;
-        clearTimeout(timer);
+        forgetDeadline();
         resolve();
       };
       const finishWithin = (ms: number) => {
-        if (now() + ms >= finishAt) return;
-        finishAt = now() + ms;
-        clearTimeout(timer);
-        // oxlint-disable-next-line effecttsgo/global-timers -- Clients pick a machine from plain promises, outside an Effect runtime.
-        timer = setTimeout(finish, ms);
+        const deadline = deadlineAfter(ms);
+        if (deadline >= finishAt) return;
+        finishAt = deadline;
+        forgetDeadline();
+        forgetDeadline = deadlineStore(deadline).subscribe(finish);
       };
       const signal = AbortSignal.timeout(READ_TIMEOUT_MS);
       for (const environmentId of environmentIds) {

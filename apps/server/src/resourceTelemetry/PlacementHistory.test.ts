@@ -32,11 +32,11 @@ describe("PlacementHistory", () => {
     };
     record(0.95, 61);
     // Clients trust history in full from one half-life on.
-    expect(history.snapshot.coveredMs).toBeGreaterThanOrEqual(PLACEMENT_HISTORY_HALF_LIFE_MS);
+    expect(history.snapshot.coveredMs).toBe(PLACEMENT_HISTORY_HALF_LIFE_MS);
     // An hour asleep: the last reading held for five minutes, nothing is known of the other 55.
     minute += 59;
     record(0.95, 1);
-    expect(history.snapshot.cpuUtilization).toBeCloseTo(0.95, 5);
+    expect(history.snapshot.cpuUtilization).toBe(0.95);
     expect(history.snapshot.coveredMs).toBe(
       Math.round(PLACEMENT_HISTORY_HALF_LIFE_MS * 0.5 ** (55 / 20)),
     );
@@ -44,7 +44,8 @@ describe("PlacementHistory", () => {
     record(0.1, 1);
     expect(history.snapshot).toMatchObject({ coveredMs: 0 });
     record(0.1, 20);
-    expect(history.snapshot.cpuUtilization).toBeCloseTo(0.1, 5);
+    // Of the 0.85 difference, w / (1 + w) is left: w = (0.5^3 + 1 - 0.5^0.25) * 0.5^29.8.
+    expect(history.snapshot.cpuUtilization).toBe(0.10000000025834603);
     expect(history.snapshot.coveredMs).toBe(PLACEMENT_HISTORY_HALF_LIFE_MS);
   });
 

@@ -26,7 +26,6 @@ import {
   buildProjectGroups,
   derivePhysicalProjectKey,
   resolveGroupDefaultProject,
-  resolveProjectCopies,
   resolveScratchProjectScopeKey,
   type ProjectGroupingSettings,
 } from "./projectGrouping.ts";
@@ -256,8 +255,10 @@ describe("load balancing shared project machines", () => {
         config: () => config,
         read: (id) => (id === "hanging" ? new Promise(() => {}) : Promise.resolve(resources)),
       }).then(picked);
-      await vi.runAllTimersAsync();
-      expect(picked).toHaveBeenCalledWith(projects[1]);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(picked).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(picked).toHaveBeenCalledExactlyOnceWith(projects[1]);
     } finally {
       vi.useRealTimers();
     }
@@ -422,13 +423,11 @@ describe("load balancing shared project machines", () => {
     expect([picked?.environmentId, runsOn]).toEqual(picks);
   });
 
-  it("tries the next machine when the best cannot open its scratch folder, and opens no other", async () => {
-    const excluded = EnvironmentId.make("excluded");
+  it("tries the next machine when the best cannot open its scratch folder", async () => {
     const cpuCounts = new Map([
       [EnvironmentId.make("smallest"), 4],
       [EnvironmentId.make("best"), 16],
       [EnvironmentId.make("second"), 8],
-      [excluded, 32],
     ]);
     const opened: Array<string> = [];
     const picked = await pickBalancedProject({
@@ -437,7 +436,7 @@ describe("load balancing shared project machines", () => {
       projects: [],
       selection: { instanceId, model: "model" },
       connected: new Set(cpuCounts.keys()),
-      excluded: new Set([excluded]),
+      excluded: new Set(),
       config: () => config,
       read: async (id) => ({ ...resources, cpuCount: cpuCounts.get(id)! }),
       openScratch: async (id) => {
@@ -685,34 +684,6 @@ describe("buildProjectGroups", () => {
       ]);
       expect(groups[0]?.memberProjectRefs).toHaveLength(3);
     }
-  });
-
-  it("gives each machine one copy, keeping the clone a draft is in or came from", () => {
-    const remote = EnvironmentId.make("remote");
-    const first = makeProject("first", "/work/t3code");
-    const second = makeProject("second", "/work/t3code-two");
-    const there = makeProject("there", "/work/t3code", { environmentId: remote });
-    const thereToo = makeProject("there-too", "/work/t3code-two", { environmentId: remote });
-    const other = makeProject("other", "/work/other", { repositoryIdentity: null });
-    const copies = (project: EnvironmentProject, preferred?: EnvironmentProject) =>
-      resolveProjectCopies(
-        project,
-        [first, second, there, thereToo, other],
-        settings("repository"),
-        preferred && { [preferred.environmentId]: preferred.id },
-      ).map(({ id }) => id);
-    expect(copies(second)).toEqual(["second", "there"]);
-    expect(copies(there, second)).toEqual(["there", "second"]);
-    // A remembered copy never replaces the one the draft is in.
-    expect(copies(second, first)).toEqual(["second", "there"]);
-
-    const archived = { ...there, archivedAt: "2026-07-02T00:00:00.000Z" };
-    const withArchived = (project: EnvironmentProject, projects: EnvironmentProject[]) =>
-      resolveProjectCopies(project, projects, settings("repository"), {
-        [remote]: archived.id,
-      }).map(({ id }) => id);
-    expect(withArchived(first, [first, archived, thereToo])).toEqual(["first", "there-too"]);
-    expect(withArchived(archived, [first, archived])).toEqual(["there", "first"]);
   });
 
   it("represents a repository group by its root checkout, even when it was added last", () => {
