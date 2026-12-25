@@ -39,9 +39,15 @@ GitHub does not trigger push or PR CI for PRs created with `GITHUB_TOKEN`. A mai
 
 Run manually with `gh workflow run mipmap-upstream-sync.yml --repo mipmap-ai/t3code --ref main`.
 
-## Upgrading an Ultra database to 0.1.17
+## Database migration numbers
 
-Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps commit one by one, so a failure part way leaves a database that neither build opens. The script therefore upgrades a copy, checks it, and then replaces the database with it in one rename. Run it on macOS or Linux, with the server stopped, before starting the new build:
+A database runs only the migrations above its last recorded number, so a number that has shipped in Ultra never changes meaning. Upstream picks its numbers without knowing about Ultra's, so its new migrations get the next free Ultra numbers when they arrive. A migration's name stays the same and identifies it on both sides.
+
+`./ultra migrations` renumbers a feature branch's unshipped migrations to follow the last one on `origin/ultra`, including file names, imports, tests and the numbers pinned in `Migrations.ts`. It stages the result and commits nothing. Run it when Ultra ships a migration while your branch has its own. `./ultra migrations --check` only reports problems.
+
+## Upgrading an Ultra database
+
+The server's own migrations commit one by one, so a failure part way can leave a database that neither the old nor the new build opens. For a release with many or slow migrations, `migrate-ultra-db.ts` upgrades a copy instead, checks it, and then replaces the database with it in one rename. It starts from whatever migration the database is at and goes to the last one in the checkout. Run it on macOS or Linux, with the server stopped, before starting the new build:
 
 1. Stop the T3 server and close every Ultra app that uses the T3 home. The script stops nothing itself and refuses while either has the database open.
 2. In the new build's checkout, run `node apps/server/scripts/migrate-ultra-db.ts --base-dir <T3 home>`. This upgrades a copy, checks every original row and changes nothing.
@@ -50,6 +56,8 @@ Ultra on 0.1.16 ends at migration 145 and Ultra on 0.1.17 at 175. The steps comm
 
 The disk needs room for about three more copies of the database while this runs.
 
-Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `145-to-175-*` folder without `upgrade.json`, the database was not replaced from it.
+The script expects a migration to leave existing rows alone and new tables empty. One that rewrites or fills data needs a rule in `migrate-ultra-db-rules.ts`, or the check fails and names the tables. Add those rules in the PR that brings the migration in, and run the script on a database from the last shipped release before merging.
 
-To go back, stop the server and run the script with `--restore <backup folder>`, then start only the 0.1.16 build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.
+Backups are only ever deleted by hand. A run that was stopped can leave an `unfinished-*.sqlite` file in the backup folder, and the next run on the same database removes that one file. If a crash leaves a `<from>-to-<to>-*` folder without `upgrade.json`, the database was not replaced from it.
+
+To go back, stop the server and run the script with `--restore <backup folder>`, then start only the old build. Once T3 has written to the upgraded database, this refuses unless you add `--discard-later-writes`, because that work is not in the backup. The database it replaces is then kept beside the backup as `replaced-1.sqlite`.

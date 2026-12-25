@@ -10,10 +10,10 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { runMigrations } from "../src/persistence/Migrations.ts";
+import { BUILD_MIGRATION_HEAD, runMigrations } from "../src/persistence/Migrations.ts";
 import * as ServerOwnership from "../src/serverOwnership.ts";
+import { cjkIndexIsComplete } from "./migrate-ultra-db-rules.ts";
 import {
-  cjkIndexIsComplete,
   digestFile,
   partialBackup,
   ReadVolume,
@@ -140,6 +140,9 @@ const makeHome = Effect.gen(function* () {
   return target;
 });
 
+const migrateTo = (target: UltraUpgradeTarget, toMigrationInclusive: number) =>
+  withDatabase(target.database, runMigrations({ toMigrationInclusive }));
+
 const ultraRows = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   return {
@@ -252,7 +255,10 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       assert.deepStrictEqual(yield* fs.readDirectory(target.backupRoot), []);
 
       const run = yield* applied(target);
-      assert.deepStrictEqual(yield* inspect(target), { head: 175, rows: seededRows });
+      assert.deepStrictEqual(yield* inspect(target), {
+        head: BUILD_MIGRATION_HEAD,
+        rows: seededRows,
+      });
       assert.deepStrictEqual((yield* fs.readDirectory(run.runDir)).toSorted(), [
         "backup.sqlite",
         "upgrade.json",
@@ -276,6 +282,86 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       assert.deepStrictEqual(yield* apply(target), { outcome: "current" });
 
       yield* restoreUltraDatabase(target, { runDir: run.runDir });
+      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
+    }),
+  );
+
+  it.effect("upgrades from any shipped migration, and goes back to that one", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const target = yield* makeHome;
+      yield* migrateTo(target, 150);
+      const run = yield* applied(target);
+      assert.match(path.basename(run.runDir), new RegExp(`^150-to-${BUILD_MIGRATION_HEAD}-[^-]+$`));
+      assert.deepStrictEqual(yield* inspect(target), {
+        head: BUILD_MIGRATION_HEAD,
+        rows: seededRows,
+      });
+      assert.deepStrictEqual(yield* apply(target), { outcome: "current" });
+      yield* restoreUltraDatabase(target, { runDir: run.runDir });
+      assert.deepStrictEqual(yield* inspect(target), { head: 150, rows: seededRows });
+
+      // Between a run's two ends, a database cannot have come from that run.
+      yield* migrateTo(target, 151);
+      const discard = { runDir: run.runDir, discardLaterWrites: true };
+      assert.strictEqual(yield* reasonOf(restoreUltraDatabase(target, discard)), "history");
+    }),
+  );
+
+  it.effect("keeps what users changed since a migration that ran before the upgrade", () =>
+    Effect.gen(function* () {
+      const target = yield* makeHome;
+      yield* migrateTo(target, 160);
+      yield* edit(target, "UPDATE scheduled_tasks SET send_mode = 'auto', last_run_queued = 1");
+      yield* edit(
+        target,
+        "UPDATE orchestration_v2_projection_turn_items SET inline_work_output = 0",
+      );
+      yield* applied(target);
+      const kept = yield* withDatabase(
+        target.database,
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`
+            SELECT DISTINCT send_mode, last_run_queued, inline_work_output
+            FROM scheduled_tasks, orchestration_v2_projection_turn_items`,
+        ),
+      );
+      assert.deepStrictEqual(kept, [
+        { send_mode: "auto", last_run_queued: 1, inline_work_output: 0 },
+      ]);
+    }),
+  );
+
+  it.effect("asks for a rule when the upgrade changes rows that no rule covers", () =>
+    Effect.gen(function* () {
+      const target = yield* makeHome;
+      yield* edit(
+        target,
+        `CREATE TRIGGER unexpected AFTER UPDATE OF inline_work_output
+         ON orchestration_v2_projection_turn_items
+         BEGIN UPDATE ultra_bots SET definition = '{}'; END`,
+      );
+      const error = yield* Effect.flip(apply(target));
+      assert.deepInclude(error, { reason: "changed" });
+      assert.include(error.message, "ultra_bots)");
+      assert.include(error.message, "rule in migrate-ultra-db-rules.ts");
+      assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
+    }),
+  );
+
+  it.effect("restores a first-format backup after a later build added migrations", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const target = yield* makeHome;
+      const run = yield* applied(target);
+      const { from, ...first } = run.manifest;
+      assert.strictEqual(from, 145);
+      yield* fs.writeFileString(
+        `${run.runDir}/upgrade.json`,
+        JSON.stringify({ ...first, ledger: first.ledger.slice(0, -1) }),
+      );
+      yield* restoreUltraDatabase(target, { runDir: run.runDir, discardLaterWrites: true });
       assert.deepStrictEqual(yield* inspect(target), { head: 145, rows: seededRows });
     }),
   );
@@ -341,7 +427,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
           const sql = yield* SqlClient.SqlClient;
           yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBots' WHERE migration_id = 136`;
           yield* sql`UPDATE effect_sql_migrations SET name = 'UltraBotMutations' WHERE migration_id = 145`;
-          yield* runMigrations({ toMigrationInclusive: 150 });
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 140`;
         }),
       );
       assert.strictEqual(yield* reasonOf(apply(target)), "history");
@@ -431,7 +517,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         "UPDATE effect_sql_migrations SET name = 'Other' WHERE migration_id = 136",
       );
       assert.strictEqual(yield* reasonOf(discard), "history");
-      assert.strictEqual((yield* inspect(target)).head, 175);
+      assert.strictEqual((yield* inspect(target)).head, BUILD_MIGRATION_HEAD);
     }),
   );
 
@@ -467,7 +553,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
           "upgrade.json",
         ]);
       }
-      assert.strictEqual((yield* inspect(target)).head, 175);
+      assert.strictEqual((yield* inspect(target)).head, BUILD_MIGRATION_HEAD);
 
       // Once the database is replaced, the copy is the only one with the later work.
       let swapped = false;
@@ -581,7 +667,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         discardLaterWrites: true,
       });
       assert.strictEqual(yield* reasonOf(discard), "backup");
-      assert.strictEqual((yield* inspect(target)).head, 175);
+      assert.strictEqual((yield* inspect(target)).head, BUILD_MIGRATION_HEAD);
 
       // A record that was made to match the wrong file.
       const recordFile = `${run.runDir}/upgrade.json`;
@@ -613,7 +699,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
         const refused = yield* Effect.flip(discard);
         assert.deepInclude(refused, { reason: "backup" });
         assert.include(refused.message, detail);
-        assert.strictEqual((yield* inspect(target)).head, 175);
+        assert.strictEqual((yield* inspect(target)).head, BUILD_MIGRATION_HEAD);
       }
 
       yield* fs.writeFile(run.backup, good);
@@ -621,7 +707,7 @@ it.layer(Layer.merge(NodeServices.layer, Digest.layerWebCrypto))("migrate-ultra-
       const counted = (rows: number) => `"rows":${rows},"sha256":"${bots.sha256}"`;
       yield* fs.writeFileString(recordFile, record.replace(counted(1), counted(1_000_001)));
       assert.include((yield* Effect.flip(discard)).message, "rows are not the recorded ones");
-      assert.strictEqual((yield* inspect(target)).head, 175);
+      assert.strictEqual((yield* inspect(target)).head, BUILD_MIGRATION_HEAD);
 
       yield* fs.writeFileString(recordFile, record);
       const { kept } = yield* discard;
