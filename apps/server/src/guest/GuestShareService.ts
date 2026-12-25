@@ -651,10 +651,18 @@ const make = Effect.gen(function* () {
     const untilExpiry = Effect.sleep(
       Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
     );
+    // Bot ownership and trigger metadata belong to the host, outside the shared conversation.
+    const {
+      botId: _botId,
+      triggerId: _triggerId,
+      triggerType: _triggerType,
+      ...guestThread
+    } = snapshot.projection.thread;
     const bounded = buildBoundedThreadProjection({
       snapshotSequence: snapshot.snapshotSequence,
       projection: projectThreadProjectionForWire({
         ...snapshot.projection,
+        thread: guestThread,
         turnItems: snapshot.projection.turnItems.map(withoutFileText),
         visibleTurnItems: snapshot.projection.visibleTurnItems.map(rowWithoutFileText),
       }),

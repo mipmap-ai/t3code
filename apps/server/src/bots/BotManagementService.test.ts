@@ -182,6 +182,7 @@ function makeBot(id: string, name: string, overrides: Partial<UltraBot> = {}): U
 }
 
 function createHarness(options?: {
+  readonly extraProject?: boolean;
   readonly environmentId?: EnvironmentId;
   readonly environmentLabel?: string;
   readonly managedPolicy?: {
@@ -284,7 +285,12 @@ function createHarness(options?: {
       isScratchProject: () => Effect.succeed(false),
     } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
     Layer.succeed(ProjectService.ProjectService, {
-      listShells: () => Effect.succeed([project]),
+      listShells: () =>
+        Effect.succeed(
+          options?.extraProject
+            ? [project, { ...project, id: ProjectId.make("other") }]
+            : [project],
+        ),
       getById: (id: ProjectId) =>
         Effect.succeed(id === PROJECT_ID ? Option.some(project) : Option.none()),
     } as unknown as ProjectService.ProjectService["Service"]),
@@ -3191,7 +3197,6 @@ it.effect(
         action: "create",
         name: "Client A Bot",
         instructions: "From CLI A.",
-        projectId: PROJECT_ID,
         clientRequestId: "shared-bot-key",
       });
       const clientBotA2 = yield* callTool<BotManageResult>(outsideClientA, "t3_bots_manage", {
@@ -3208,7 +3213,7 @@ it.effect(
         projectId: PROJECT_ID,
         clientRequestId: "shared-bot-key",
       });
-      expect(clientBotA1.ok).toBe(true);
+      expect(clientBotA1.ok && clientBotA1.value.bot?.projectId).toBe(PROJECT_ID);
       expect(clientBotA2.ok).toBe(true);
       expect(clientBotB.ok).toBe(true);
       if (!clientBotA1.ok || !clientBotA2.ok || !clientBotB.ok) return;
@@ -4257,6 +4262,24 @@ it.effect(
     );
   },
 );
+
+it.effect("requires an explicit project for threadless creation when the host has several", () => {
+  const { fullLayer, callTool } = createHarness({ extraProject: true });
+  return Effect.gen(function* () {
+    const result = yield* callTool<BotManageResult>(
+      {
+        ...READ_ONLY_CLIENT_SCOPE,
+        client: { sessionId: "client", label: "Test", access: "full-access" },
+      },
+      "t3_bots_manage",
+      { action: "create", name: "Weather", instructions: "Check rain." },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "target_required", message: expect.stringContaining("t3_project_list") },
+    });
+  }).pipe(Effect.provide(fullLayer));
+});
 
 const decodeBotManageResult = Schema.decodeUnknownEffect(BotManageResult);
 

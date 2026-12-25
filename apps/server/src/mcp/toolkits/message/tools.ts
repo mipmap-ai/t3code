@@ -65,6 +65,7 @@ const BotNotifyTool = Tool.make("t3_bots_notify", {
   parameters: BotNotifyInput,
   success: Schema.Struct({
     delivered: Schema.Boolean,
+    errorCode: Schema.optional(Schema.String),
     reason: Schema.optional(Schema.String),
   }),
   failure: OrchestratorMcpFailure,

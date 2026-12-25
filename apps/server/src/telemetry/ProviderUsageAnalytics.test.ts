@@ -10,6 +10,9 @@ import {
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -106,6 +109,7 @@ describe("provider usage reporting", () => {
     () => {
       const recorded: Array<readonly [string, unknown]> = [];
       const layerTest = layer.pipe(
+        Layer.provideMerge(Sqlite.layerMemory),
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(
@@ -134,6 +138,13 @@ describe("provider usage reporting", () => {
       );
       return Effect.gen(function* () {
         const analytics = yield* ProviderTurnAnalytics;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,task_id,requested_at,mode)
+          VALUES ('m','private-bot','t','run-a','private assignment','private-trigger','2026-12-20T00:00:00Z','new_thread')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES ('run-a','t',1,'codex','completed','2026-12-20T00:00:00Z','{"userMessageId":"m"}')`;
+        yield* sql`INSERT INTO ultra_bot_telemetry_events(event_id,schema_version,kind,occurred_at,recorded_at,bot_id,logical_bot_id,payload_json)
+          VALUES ('bot.run.requested:m',1,'bot.run.requested','2026-12-20','2026-12-20','private-bot','private-bot','{"triggerType":"interval"}')`;
         const root = context("run-a", "initial");
         yield* analytics.runStarted({ runId: RunId.make("run-a"), driver: "codex", context: root });
         const first = { driver: "codex", context: root };
@@ -164,8 +175,39 @@ describe("provider usage reporting", () => {
         });
         yield* analytics.runSettled(settled("run-b"));
 
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES ('wake','t',2,'codex','completed','2026-12-20','{"userMessageId":"monitor"}'),
+                 ('follow-up','t',3,'codex','completed','2026-12-20','{"userMessageId":"user"}'),
+                 ('later','t',4,'codex','completed','2026-12-21','{"userMessageId":"new"}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+          VALUES ('monitor','t','wake','user',0,'2026-12-20','2026-12-20','{"notification":{"source":{"kind":"monitor","pullRequest":{}}}}'),
+                 ('user','t','follow-up','user',0,'2026-12-20','2026-12-20','{}')`;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,task_id,requested_at,mode)
+          VALUES ('new','private-bot','t','later','','later-trigger','2026-12-21','continue')`;
+        for (const id of ["wake", "follow-up"]) {
+          yield* analytics.turnCompleted({
+            driver: "codex",
+            context: context(id, "initial"),
+            providerTurn: turn(id, complete(10, 1)),
+          });
+        }
+        expect(recorded.at(-2)).toEqual([
+          "provider.turn.completed",
+          expect.objectContaining({
+            botId: hashTelemetryId("private-bot"),
+            triggerId: hashTelemetryId("private-trigger"),
+            triggerType: "interval",
+          }),
+        ]);
+        expect(recorded.at(-1)?.[1]).not.toHaveProperty("botId");
         const requests = recorded.filter(([event]) => event === "provider.request.completed");
-        expect(recorded.filter(([event]) => event === "provider.turn.completed")).toHaveLength(5);
+        expect(recorded.filter(([event]) => event === "provider.turn.completed")).toHaveLength(7);
+        expect(recorded[0]?.[1]).toMatchObject({
+          botId: hashTelemetryId("private-bot"),
+          triggerId: hashTelemetryId("private-trigger"),
+          triggerType: "interval",
+        });
+        expect(JSON.stringify(recorded)).not.toContain("private");
         expect(requests).toHaveLength(2);
         // The whole payload: no run, turn, or thread ids, prompts, or raw model names.
         expect(requests[0]?.[1]).toEqual({

@@ -1,3 +1,4 @@
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -259,6 +260,11 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
       createdBy: "user",
       creationSource: "web",
     });
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, task_id, requested_at, mode)
+      VALUES ('message:before', 'private-bot', ${threadId}, 'run', 'private', 'private-trigger', '2026-12-20', 'new_thread')`;
+    const owner = yield* orchestrator.getThreadSnapshotWindow(threadId, { rowLimit: 10 });
+    assert.equal(owner.projection.thread.botId, "private-bot");
     const [view, snapshot] = Array.from(
       yield* Stream.runCollect(Stream.take(yield* guestShares.stream(session), 2)),
     );
@@ -266,6 +272,9 @@ it.effect("starts a stream with the runs and items already in the thread", () =>
     if (snapshot?.type !== "thread" || snapshot.item.kind !== "snapshot") {
       return assert.fail("Expected the thread snapshot second.");
     }
+    assert.notProperty(snapshot.item.projection.thread, "botId");
+    assert.notProperty(snapshot.item.projection.thread, "triggerId");
+    assert.notProperty(snapshot.item.projection.thread, "triggerType");
     assert.equal(snapshot.item.projection.runs.length, 1);
     assert.include(
       snapshot.item.projection.visibleTurnItems.map((row) => row.item.type),

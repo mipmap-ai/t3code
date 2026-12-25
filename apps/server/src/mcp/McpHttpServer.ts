@@ -960,12 +960,16 @@ const imageToolFailure =
     const failures = cause.reasons.filter(Cause.isFailReason);
     const firstFailure = failures[0]?.error;
     const errorTag =
-      typeof firstFailure === "object" &&
-      firstFailure !== null &&
-      "_tag" in firstFailure &&
-      typeof firstFailure._tag === "string"
-        ? firstFailure._tag
-        : `${toolName}Error`;
+      toolName === "html_preview" && AiError.isAiError(firstFailure)
+        ? firstFailure.reason._tag === "ToolParameterValidationError"
+          ? "invalid_params"
+          : firstFailure.reason._tag
+        : typeof firstFailure === "object" &&
+            firstFailure !== null &&
+            "_tag" in firstFailure &&
+            typeof firstFailure._tag === "string"
+          ? firstFailure._tag
+          : `${toolName}Error`;
     const message =
       typeof failureText === "string" || failures[0] === undefined
         ? undefined
@@ -1124,10 +1128,13 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
       ),
     "preview",
 
-    (error) =>
-      isOrchestratorMcpFailure(error) || AiError.isAiError(error)
-        ? error.message
-        : "HTML preview failed.",
+    (error) => {
+      if (isOrchestratorMcpFailure(error)) return error.message;
+      const validation = parameterValidationMessage(error);
+      return validation === undefined
+        ? "HTML preview failed. Check the host browser and retry."
+        : `${validation} Pass one source (html up to 512000 characters or an absolute .html path in full access). Optional arguments are width in pixels and appearance (light or dark).`;
+    },
   );
 });
 
@@ -1267,7 +1274,7 @@ const withToolAnalytics =
             HANDOFF_TOOLS.has(tool) ||
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
-          const outcome = toolOutcome(result, declared);
+          const outcome = toolOutcome(result, declared, tool);
           // Client credentials (no calling thread) report an unknown caller.
           const invocation = Option.getOrUndefined(
             yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
@@ -1286,7 +1293,7 @@ const withToolAnalytics =
           }
           // Agents call status, read, and preview tools in tight loops, so an
           // event per successful call floods analytics. Only failures count there.
-          if (!handoff && outcome.outcome === "ok") return;
+          if (!handoff && tool !== "t3_bots_notify" && outcome.outcome === "ok") return;
           const providers = Option.isSome(registry) ? yield* registry.value.getProviders : [];
           // Only handoff tools pay for thread lookups; the rest report the
           // caller's provider from the credential.
