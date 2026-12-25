@@ -13,7 +13,6 @@ import { ActionRow, Note, SettingsPage, TextBlock } from "../controls.tsx";
 import { confirmBotRemoval } from "./BotChangeScreen.tsx";
 import { botInstallationRevision, botInstallationRunning } from "./botChanges.logic.ts";
 import { useBotChangeHosts } from "./botChanges.ts";
-import { BotInstallationActions } from "../ScheduledTasksScreen.tsx";
 import {
   CardBody,
   Dot,
@@ -37,6 +36,7 @@ import {
 } from "./botFleetPresentation.logic.ts";
 import { isBotConfigureSessionDirty, useBotConfigureSession } from "./botConfigureSession.ts";
 import { useBotFleet } from "./botFleetState.ts";
+import { BotInstallationActions } from "./BotInstallationActions.tsx";
 import type { BotsNavigation } from "./botNavigation.ts";
 
 /** One logical Bot: compact health, its run activity, then each host with the existing actions. */

@@ -1,4 +1,3 @@
-import type { BotTriggerDraft } from "@t3tools/client-runtime/bot-trigger-draft";
 import {
   DEFAULT_SERVER_SETTINGS,
   scheduledTaskThreadMode,
@@ -13,10 +12,7 @@ import {
   type ServerConfig,
   type ServerProviderModel,
   type ThreadId,
-  type UltraBot,
 } from "@t3tools/contracts";
-import { botTriggerDraftSignature, type RemovedBotTrigger } from "./botFormHelpers.ts";
-import type { BotPendingTriggerChange } from "./bots/botChanges.logic.ts";
 import { webhookFilterDraftsChanged } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import {
@@ -29,11 +25,12 @@ import { msg } from "gt-i18n";
 import type { MessageResolver } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { buildModelOptions, isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
+import { botDraftSignature, type BotDraftFields } from "./botDraftFields.ts";
 import { DEFAULT_SCHEDULE, scheduleDraftForTask, type ScheduleDraft } from "./scheduledTaskForm.ts";
 
 export type ScheduledTaskWorkspace = "worktree" | "root" | "existing_worktree";
 
-export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").BotEditorFields & {
+export type ScheduledTaskDraft = BotDraftFields & {
   readonly task: ScheduledTask | null;
   readonly title: string;
   readonly prompt: string;
@@ -51,17 +48,6 @@ export type ScheduledTaskDraft = import("@t3tools/client-runtime/bot-editor").Bo
   readonly startFromOrigin: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly gateScript: string;
-  readonly botDraftId?: string | undefined;
-  readonly botBaseline?: UltraBot | null | undefined;
-  readonly botTriggers?: ReadonlyArray<BotTriggerDraft> | undefined;
-  readonly botTriggerBaselines?: Readonly<Record<string, BotTriggerDraft>> | undefined;
-  readonly removedBotTriggerIds?: ReadonlyArray<RemovedBotTrigger> | undefined;
-  readonly botSaveFailure?: string | null | undefined;
-  readonly botTriggerErrors?: Readonly<Record<string, string>> | undefined;
-  /** Each loaded trigger's host revision, so a guarded save names the version this editor opened. */
-  readonly botTriggerRevisions?: Readonly<Record<string, number>> | undefined;
-  /** A reviewed trigger change still waiting for answers; Save retries it before planning more. */
-  readonly botPendingChange?: BotPendingTriggerChange | null | undefined;
 };
 
 export type ScheduledTaskEditorSession = {
@@ -241,19 +227,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.startFromOrigin,
     draft.runtimeMode,
     draft.gateScript,
-    draft.bot?.id,
-    draft.bot === null,
-    draft.triggerBotId,
-    draft.scheduling,
-    draft.limit,
-    draft.skills ?? [],
-    draft.cloudMode ?? null,
-    draft.mcpToolEnabled ?? null,
-    draft.mcpToolName?.trim() ?? "",
-    draft.mcpToolDescription?.trim() ?? "",
-    draft.avatarDescription?.trim() ?? "",
-    (draft.botTriggers ?? []).map(botTriggerDraftSignature),
-    (draft.removedBotTriggerIds ?? []).map((entry) => entry.id),
+    ...botDraftSignature(draft),
   ]);
 }
 
@@ -445,12 +419,11 @@ export function rebaseScheduledTaskEditorSession(
     remote,
   );
   const schedule = rebaseSchedule(session.base.schedule, session.draft.schedule, remote.schedule);
-  const base = { ...fields.base, task, schedule: schedule.base };
   return {
     ...session,
     // Unsaved changes are measured from here, so a live update alone is not one.
-    initialDraft: base,
-    base,
+    initialDraft: { ...fields.base, task, schedule: schedule.base },
+    base: { ...fields.base, task, schedule: schedule.base },
     draft: { ...fields.local, task, schedule: schedule.local },
   };
 }
