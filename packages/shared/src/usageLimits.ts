@@ -1078,10 +1078,9 @@ export function instanceHubs(
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
 }
 
-/** The hub accounts that serve a model: those that list it, else every account of the driver. */
-export function hubRoutes(
+/** The hub accounts that list a model, under the id the hub routes it by. */
+function hubLists(
   sources: UsageLimitSourceSnapshots,
-  driver: ServerProvider["driver"],
   model: string | null,
 ): (account: UsageLimitSourceAccount) => boolean {
   // Claude Code's 1M-context suffix is not part of the model id a hub routes.
@@ -1091,8 +1090,16 @@ export function hubRoutes(
   const lists = (id: string | undefined) =>
     sources.some((source) => source.accounts.some((account) => account.models?.includes(id ?? "")));
   const slug = lists(base) ? base : full;
-  const listed = (account: UsageLimitSourceAccount) =>
-    slug !== undefined && account.models?.includes(slug) === true;
+  return (account) => slug !== undefined && account.models?.includes(slug) === true;
+}
+
+/** The hub accounts that serve a model: those that list it, else every account of the driver. */
+export function hubRoutes(
+  sources: UsageLimitSourceSnapshots,
+  driver: ServerProvider["driver"],
+  model: string | null,
+): (account: UsageLimitSourceAccount) => boolean {
+  const listed = hubLists(sources, model);
   const serving = new Set(
     sources.flatMap((source) => source.accounts.filter(listed).map((account) => account.driver)),
   );
@@ -1152,9 +1159,12 @@ export function modelQuota(
   if (!isProxied(provider)) return accountQuota(provider, model, now);
   const hubs = instanceHubs(provider, sources);
   if (hubs.some((hub) => hub.error !== undefined || hub.unreadProviders?.length)) return null;
+  // Unlike `hubRoutes` this must not guess: the wrong account's limits would block a route that works.
+  const listed = hubLists(hubs, model);
   const accounts = hubs
     .flatMap((hub) => hub.accounts)
-    .filter(hubRoutes(hubs, provider.driver, model));
+    .filter((account) => account.models === undefined || listed(account));
+  if (!accounts.some(listed)) return null;
   const reopens = (quota: ModelQuota) => Date.parse(quota.resetsAt ?? "") || Infinity;
   let first: ModelQuota | null = null;
   for (const { driver, usageLimits } of accounts) {
