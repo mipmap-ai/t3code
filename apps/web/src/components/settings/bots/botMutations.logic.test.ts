@@ -58,6 +58,7 @@ const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
 const envC = EnvironmentId.make("env-c");
 const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-test" };
+const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "fallback" };
 const AT = "2026-12-20T12:00:00.000Z";
 
 const counterIds = (prefix: string): BotMutationIds => {
@@ -159,7 +160,7 @@ describe("buildCreateRequest", () => {
   it("gives each host its own project, model, paused Bot and triggers, copying nothing", () => {
     const draft = draftOf([
       { ...hostWith(envA, [intervalTrigger("a-1")]), modelSelection: null },
-      hostWith(envB),
+      { ...hostWith(envB), fallbackModelSelection: fallback },
     ]);
     const { built, planned } = plannedCreate(draft);
     expect(built.request.hosts.map((host) => host.kind)).toEqual(["create", "create"]);
@@ -174,7 +175,19 @@ describe("buildCreateRequest", () => {
       modelSelection: model,
     });
     const createB = b?.steps[0]?.step;
-    expect(createB?.type === "createBot" && createB.bot.projectId).toBe("project-env-b");
+    expect(createB?.type === "createBot" && createB.bot).toMatchObject({
+      projectId: "project-env-b",
+      fallbackModelSelection: fallback,
+    });
+    expect(createA).not.toHaveProperty("bot.fallbackModelSelection");
+    const restored = createContextOf({
+      progress: startBotMutationProgress(planned.plan),
+      context: undefined,
+    });
+    expect(restored?.draft.hosts.map((host) => host.fallbackModelSelection)).toEqual([
+      undefined,
+      fallback,
+    ]);
   });
 
   it("refuses a draft with a missing project, model or name before anything is planned", () => {

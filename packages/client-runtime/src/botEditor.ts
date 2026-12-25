@@ -10,6 +10,7 @@ import {
   type BotCommand,
   type BotRun,
   type EnvironmentId,
+  type ModelSelection,
   type ScheduledTask,
   type ScheduledTaskListResult,
   type ScheduledTaskUpsertInput,
@@ -30,6 +31,8 @@ export type BotNotificationPolicy = "attention" | "all" | "off";
 export interface BotFeatures {
   readonly skills: boolean;
   readonly cloud: boolean;
+  /** The host saves and uses a Bot's fallback model; older hosts drop it without an error. */
+  readonly fallbackModel?: boolean | undefined;
 }
 
 export type UltraBotExtension = {
@@ -54,6 +57,7 @@ export function readBotFeatures(
   return {
     skills: result?.botFeatures?.skills === true,
     cloud: result?.botFeatures?.cloud === true,
+    fallbackModel: result?.botFeatures?.fallbackModel === true,
   };
 }
 
@@ -123,6 +127,8 @@ export type BotEditorFields = {
   readonly mcpToolEnabled?: boolean | undefined;
   readonly mcpToolName?: string | undefined;
   readonly mcpToolDescription?: string | undefined;
+  /** Null for none. Left undefined by editors without the field; the saved one is kept. */
+  readonly fallbackModelSelection?: ModelSelection | null | undefined;
 };
 
 /** What the editor saves for the Bot's MCP tool. Off is sent explicitly so a save turns it off. */
@@ -298,6 +304,7 @@ export function botPreset(action: BotAction) {
       mcpToolEnabled: false,
       mcpToolName: "",
       mcpToolDescription: "",
+      fallbackModelSelection: null as ModelSelection | null,
     };
   const { bot } = action;
   const trigger = action.kind === "trigger";
@@ -325,6 +332,7 @@ export function botPreset(action: BotAction) {
     mcpToolEnabled: bot.mcpTool?.enabled === true,
     mcpToolName: bot.mcpTool?.name ?? "",
     mcpToolDescription: bot.mcpTool?.description ?? "",
+    fallbackModelSelection: bot.fallbackModelSelection ?? null,
   };
 }
 
@@ -350,6 +358,13 @@ export function saveBot(
         : undefined;
   const resolvedNotifications = fields.notifications ?? fields.bot?.notifications;
   const mcpTool = botMcpToolFromFields(fields);
+  const savedFallback = fields.bot?.fallbackModelSelection ?? undefined;
+  // A cleared fallback is sent as null, because the host keeps the saved one when it is left out.
+  const fallbackModelSelection =
+    fields.fallbackModelSelection === undefined
+      ? savedFallback
+      : (fields.fallbackModelSelection ??
+        (features?.fallbackModel || savedFallback ? null : undefined));
   const bot: UltraBotWithFeatures = {
     id: fields.bot?.id ?? uuid(),
     // Never derive name or description from standing instructions so private prompts stay out of catalogs.
@@ -376,6 +391,7 @@ export function saveBot(
       ? { notifications: resolvedNotifications }
       : {}),
     ...(mcpTool !== undefined ? { mcpTool } : {}),
+    ...(fallbackModelSelection !== undefined ? { fallbackModelSelection } : {}),
   };
   return { type: "save" as const, create: !fields.bot, bot };
 }

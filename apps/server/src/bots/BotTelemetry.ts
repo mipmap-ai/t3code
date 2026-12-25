@@ -2,6 +2,7 @@ import type { ScheduledTask, UltraBot } from "@t3tools/contracts";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import * as Option from "effect/Option";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
+import type { BotFallbackReason, BotModelRole } from "./BotModelSelection.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -116,7 +117,25 @@ interface BotAttribution {
   readonly botId: string;
   readonly triggerId: string | null;
   readonly triggerType: string | null;
+  /** `null` for runs requested before Bots had a secondary model. */
+  readonly botModelRole: BotModelRole | null;
+  readonly botFallbackReason: BotFallbackReason | null;
 }
+
+/** The model role an earlier attempt at this run recorded with its request. */
+export const readBotRunModelRole = Effect.fn("BotTelemetry.readBotRunModelRole")(function* (
+  sql: SqlClient.SqlClient,
+  messageId: string,
+) {
+  const [row] = yield* sql<{
+    role: BotModelRole | null;
+    fallbackReason: BotFallbackReason | null;
+  }>`
+    SELECT json_extract(payload_json, '$.botModelRole') AS role,
+      json_extract(payload_json, '$.botFallbackReason') AS fallbackReason
+    FROM ultra_bot_telemetry_events WHERE event_id = ${`bot.run.requested:${messageId}`}`;
+  return row?.role ? { role: row.role, fallbackReason: row.fallbackReason } : undefined;
+});
 
 // A trigger can change or be deleted before a turn ends. Use the request's captured schedule type.
 export const readBotAttribution = Effect.fn("BotTelemetry.readBotAttribution")(function* (
@@ -153,17 +172,27 @@ export const readBotAttribution = Effect.fn("BotTelemetry.readBotAttribution")(f
       )`;
   const [row] = yield* sql<BotAttribution>`
     SELECT b.bot_id AS botId, b.task_id AS triggerId,
-      json_extract(e.payload_json, '$.triggerType') AS triggerType
+      json_extract(e.payload_json, '$.triggerType') AS triggerType,
+      json_extract(e.payload_json, '$.botModelRole') AS botModelRole,
+      json_extract(e.payload_json, '$.botFallbackReason') AS botFallbackReason
     FROM ultra_bot_runs b
     LEFT JOIN ultra_bot_telemetry_events e ON e.event_id = 'bot.run.requested:' || b.message_id
     WHERE ${match} ORDER BY b.requested_at DESC LIMIT 1`;
   return row;
 });
 
-export const botAnalyticsProperties = ({ botId, triggerId, triggerType }: BotAttribution) => ({
+export const botAnalyticsProperties = ({
+  botId,
+  triggerId,
+  triggerType,
+  botModelRole,
+  botFallbackReason,
+}: BotAttribution) => ({
   botId: hashTelemetryId(botId),
   triggerId: triggerId === null ? null : hashTelemetryId(triggerId),
   triggerType,
+  botModelRole,
+  ...(botFallbackReason === null ? {} : { botFallbackReason }),
 });
 
 export const makeBotTelemetry = Effect.gen(function* () {
@@ -259,6 +288,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
       task_id: string | null;
       thread_id: string;
       trigger_type: string | null;
+      provider: string | null;
+      model: string | null;
+      model_role: BotModelRole | null;
+      fallback_reason: BotFallbackReason | null;
       invoker_thread_id: string | null;
       requested_at: string;
       timed_out: number;
@@ -272,6 +305,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
     }>`
       SELECT c.message_id, c.bot_id, c.logical_bot_id, c.config_revision, c.origin, c.task_id,
         c.thread_id, json_extract(request.payload_json, '$.triggerType') AS trigger_type,
+        json_extract(request.payload_json, '$.provider') AS provider,
+        json_extract(request.payload_json, '$.model') AS model,
+        json_extract(request.payload_json, '$.botModelRole') AS model_role,
+        json_extract(request.payload_json, '$.botFallbackReason') AS fallback_reason,
         c.invoker_thread_id, c.requested_at, c.timed_out, c.run_id, c.started_at,
         leaf.run_id AS answering_run_id, leaf.status, leaf.completed_at,
         json_extract(leaf.payload_json, '$.activeAttemptId') AS attempt_id,
@@ -346,6 +383,10 @@ export const makeBotTelemetry = Effect.gen(function* () {
               outcome,
               threadId: row.thread_id,
               triggerType: row.trigger_type,
+              provider: row.provider,
+              model: row.model,
+              botModelRole: row.model_role,
+              botFallbackReason: row.fallback_reason,
               // Runs from before origins were stored: MCP and trigger runs are still recognizable,
               // but a manual run and a composer run look the same.
               origin:
@@ -378,7 +419,11 @@ export const makeBotTelemetry = Effect.gen(function* () {
             botId: row.bot_id,
             triggerId: row.task_id,
             triggerType: row.trigger_type,
+            botModelRole: row.model_role,
+            botFallbackReason: row.fallback_reason,
           }),
+          provider: row.provider,
+          model: row.model,
           outcome,
         });
       }

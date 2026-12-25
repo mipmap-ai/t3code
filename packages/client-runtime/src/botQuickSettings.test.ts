@@ -79,6 +79,25 @@ describe("bot quick settings", () => {
     expect(saved.limitMinutes).toBe(30);
   });
 
+  it("sets, keeps and clears the fallback model", () => {
+    const fallback = { instanceId: replay, model: "opus" };
+    const saved = bot({ fallbackModelSelection: fallback });
+    expect(botQuickSettingsDirtyFields(bot(), { fallbackModelSelection: null })).toEqual([]);
+    expect(botQuickSettingsDirtyFields(saved, { fallbackModelSelection: null })).toEqual([
+      "fallbackModelSelection",
+    ]);
+    expect(
+      applyBotQuickSettings(bot(), { fallbackModelSelection: fallback }).fallbackModelSelection,
+    ).toEqual(fallback);
+    expect(applyBotQuickSettings(saved, { name: "Storm" }).fallbackModelSelection).toEqual(
+      fallback,
+    );
+    // Null, not a missing key: the host keeps the saved one when the key is left out.
+    expect(
+      applyBotQuickSettings(saved, { fallbackModelSelection: null }).fallbackModelSelection,
+    ).toBeNull();
+  });
+
   it("blocks a save the host would refuse", () => {
     expect(botQuickSettingsSaveBlock(botQuickSettingsDraft(bot(), { name: "  " }))).toBe(
       "name-required",

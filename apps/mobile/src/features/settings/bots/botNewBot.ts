@@ -35,6 +35,8 @@ export type NewBotHost = {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly modelSelection: ModelSelection | null;
+  /** Used when the Bot's own model can't run; absent for none. */
+  readonly fallbackModelSelection?: ModelSelection | undefined;
   readonly enabled: boolean;
 } & ({ readonly created: false } | { readonly created: true; readonly botRevision: number });
 
@@ -69,6 +71,8 @@ export interface NewBotHostContext {
   /** Why the host cannot take a new Bot through reviewed saves right now, or null. */
   readonly unavailable: "offline" | "denied" | "unsupported" | null;
   readonly cloud: boolean;
+  /** The host saves and uses a fallback model. */
+  readonly fallbackModel?: boolean | undefined;
   readonly offersOnce: boolean;
   readonly offersThreadModes: boolean;
   readonly webhookDenial: string | undefined;
@@ -350,6 +354,7 @@ function hostBot(
     enabled: host.enabled,
     projectId: host.projectId,
     modelSelection: host.modelSelection,
+    ...(host.fallbackModelSelection ? { fallbackModelSelection: host.fallbackModelSelection } : {}),
     runtimeMode: context.runtimeMode,
     interactionMode: "default",
     threadMode: NEW_BOT_THREAD_MODE,
@@ -624,6 +629,9 @@ export function newBotDraftFromProgress(
         environmentId: host.environmentId,
         projectId: bot.projectId,
         modelSelection: bot.modelSelection,
+        ...(bot.fallbackModelSelection
+          ? { fallbackModelSelection: bot.fallbackModelSelection }
+          : {}),
         enabled: bot.enabled,
       };
       if (result?.status === "applied") {

@@ -62,6 +62,8 @@ const destinations: BotMutationDestination[] = [envA, envB, envC].map((environme
 let sequence = 0;
 const nextId = (prefix: string) => `${prefix}-${++sequence}`;
 
+const fallback = { instanceId: ProviderInstanceId.make("claude"), model: "fallback" };
+
 function draftOn(cloudMode: NewBotCloudMode = "local"): NewBotDraft {
   let draft: NewBotDraft = {
     ...startNewBotDraft("logical-scout"),
@@ -78,6 +80,7 @@ function draftOn(cloudMode: NewBotCloudMode = "local"): NewBotDraft {
         instanceId: ProviderInstanceId.make(`codex-${environmentId}`),
         model: "gpt-test",
       },
+      ...(environmentId === envB ? { fallbackModelSelection: fallback } : {}),
     }));
   }
   const trigger = createEmptyBotTriggerDraft(() => "trigger-hourly", { nowMs: NOW });
@@ -137,7 +140,9 @@ describe("New Bot across environments", () => {
       type: "createBot",
       bot: { id: "logical-scout", projectId: "project-env-a" },
     });
+    expect(createdOn(envB)).toMatchObject({ bot: { fallbackModelSelection: fallback } });
     expect(createdOn(envC)).toMatchObject({ bot: { projectId: "project-env-c" } });
+    expect(createdOn(envC)).not.toHaveProperty("bot.fallbackModelSelection");
     // Local triggers get their own id on each host.
     const triggerIds = first.plan.hosts.map(
       (host) => (host.steps[1]!.step as { triggerId: string }).triggerId,

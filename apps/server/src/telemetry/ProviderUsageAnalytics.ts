@@ -411,26 +411,31 @@ export const layer = Layer.effect(
         (driver, model) =>
           modelLabel(providers, driver, model),
     );
+    const botProperties = (runId: RunId | undefined) =>
+      runId === undefined
+        ? Effect.succeed({})
+        : readBotAttribution(sql, { runId }).pipe(
+            Effect.map((bot) => (bot === undefined ? {} : botAnalyticsProperties(bot))),
+            Effect.orElseSucceed(() => ({})),
+          );
     return {
       runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")((input) =>
         Effect.sync(() => ledger.start(input.runId, input.driver, input.context)),
       ),
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
         ledger.add(report);
-        const runId = report.context?.runId;
-        const bot =
-          runId === undefined
-            ? undefined
-            : yield* readBotAttribution(sql, { runId }).pipe(Effect.orElseSucceed(() => undefined));
         yield* analytics.record("provider.turn.completed", {
           ...providerTurnProperties(report, yield* labeler),
-          ...(bot === undefined ? {} : botAnalyticsProperties(bot)),
+          ...(yield* botProperties(report.context?.runId)),
         });
       }),
       runSettled: Effect.fn("ProviderTurnAnalytics.runSettled")(function* (report) {
         const properties = ledger.settle(report, yield* labeler);
         if (properties !== undefined) {
-          yield* analytics.record("provider.request.completed", properties);
+          yield* analytics.record("provider.request.completed", {
+            ...properties,
+            ...(yield* botProperties(report.runId)),
+          });
         }
       }),
     };

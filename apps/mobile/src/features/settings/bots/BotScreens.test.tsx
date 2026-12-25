@@ -211,7 +211,12 @@ vi.mock("../../../components/ui/ThemedSwitch", () => ({
 const migrationAtom = Atom.make(136);
 const isFocusedAtom = Atom.make(true);
 const botFeaturesAtom = Atom.make<
-  | { readonly skills: boolean; readonly cloud: boolean; readonly mutationVersion?: number }
+  | {
+      readonly skills: boolean;
+      readonly cloud: boolean;
+      readonly fallbackModel?: boolean;
+      readonly mutationVersion?: number;
+    }
   | undefined
 >(undefined);
 vi.mock("../../../state/entities", () => ({
@@ -802,6 +807,42 @@ describe("scheduled task batched edits", () => {
         }),
       }),
     );
+
+    // The fallback model shows only where the host keeps it, and Clear saves it as none.
+    const runSettings = Array.from(container.querySelectorAll("button")).find((element) =>
+      element.textContent?.includes("Run settings"),
+    );
+    act(() => runSettings?.click());
+    expect(container.textContent).not.toContain("Fallback model");
+    mocks.botCommand.mockClear();
+    act(() => {
+      appAtomRegistry.set(botFeaturesAtom, { skills: true, cloud: true, fallbackModel: true });
+      updateScheduledTaskEditor(
+        (current) =>
+          current
+            ? {
+                ...current,
+                draft: {
+                  ...current.draft,
+                  fallbackModelSelection: {
+                    instanceId: ProviderInstanceId.make("claude"),
+                    model: "opus-fallback",
+                  },
+                },
+              }
+            : current,
+        null,
+      );
+    });
+    expect(container.textContent).toContain("opus-fallback");
+    act(() => button("Clear fallback model").click());
+    expect(container.textContent).not.toContain("opus-fallback");
+    await act(async () => {
+      button("Save Bot").click();
+    });
+    expect(mocks.botCommand.mock.lastCall?.[0]).toMatchObject({
+      input: { bot: { fallbackModelSelection: null } },
+    });
 
     // Fail-closed when cloud becomes unavailable on an enabled cloud Bot
     mocks.botCommand.mockClear();

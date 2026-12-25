@@ -446,6 +446,8 @@ export interface NewBotHostDraft {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId | null;
   readonly modelSelection: ModelSelection | null;
+  /** Used when the Bot's own model can't run; absent for none. */
+  readonly fallbackModelSelection?: ModelSelection | undefined;
   readonly runtimeMode: RuntimeMode;
   readonly cloudMode: NewBotCloudMode;
 }
@@ -940,6 +942,7 @@ function newBotInstallation(
     enabled: draft.enabled,
     projectId: host.projectId,
     modelSelection: host.modelSelection,
+    ...(host.fallbackModelSelection ? { fallbackModelSelection: host.fallbackModelSelection } : {}),
     runtimeMode: context.runtimeMode(host.runtimeMode),
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
     threadMode: "new_thread",
@@ -1147,7 +1150,10 @@ export function newBotDraftFromChange(
   for (const host of plan.hosts) {
     const first = host.steps[0]?.step;
     let cloudMode: NewBotCloudMode = host.cloudAny ? "any" : "local";
-    let settings: Pick<NewBotHostDraft, "projectId" | "modelSelection" | "runtimeMode"> = {
+    let settings: Pick<
+      NewBotHostDraft,
+      "projectId" | "modelSelection" | "fallbackModelSelection" | "runtimeMode"
+    > = {
       projectId: null,
       modelSelection: null,
       runtimeMode: "approval-required",
@@ -1158,6 +1164,9 @@ export function newBotDraftFromChange(
       settings = {
         projectId: first.bot.projectId,
         modelSelection: first.bot.modelSelection,
+        ...(first.bot.fallbackModelSelection
+          ? { fallbackModelSelection: first.bot.fallbackModelSelection }
+          : {}),
         runtimeMode: first.bot.runtimeMode,
       };
       const applied = answeredApplied(progress, host.steps[0]!.operationId);

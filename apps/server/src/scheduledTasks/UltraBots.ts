@@ -37,6 +37,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as RcMap from "effect/RcMap";
 import * as Semaphore from "effect/Semaphore";
@@ -60,7 +61,12 @@ import {
   botRunOccurrence,
   changedBotFields,
   makeBotTelemetry,
+  readBotRunModelRole,
 } from "../bots/BotTelemetry.ts";
+import { resolveBotRunModel } from "../bots/BotModelSelection.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { providerDimensions } from "../telemetry/ProviderDimensions.ts";
 import {
   nextBotAvatar,
   preserveAvatarFields,
@@ -104,6 +110,14 @@ function normalizeBot(bot: UltraBot): UltraBot {
   return { ...bot, skills: uniqueSkills };
 }
 
+/** Stores no fallback as an absent field, so clearing one restores the Bot's earlier definition. */
+function withFallbackModel(
+  { fallbackModelSelection: _, ...bot }: UltraBot,
+  fallback: UltraBot["fallbackModelSelection"],
+): UltraBot {
+  return fallback ? { ...bot, fallbackModelSelection: fallback } : bot;
+}
+
 function applyBotPatch(
   live: UltraBot,
   incoming: UltraBot,
@@ -117,7 +131,12 @@ function applyBotPatch(
         ? { ...incoming, mcpTool: live.mcpTool }
         : incoming;
     return preserveAvatarFields(live, {
-      ...withTool,
+      ...withFallbackModel(
+        withTool,
+        incoming.fallbackModelSelection === undefined
+          ? live.fallbackModelSelection
+          : incoming.fallbackModelSelection,
+      ),
       ...(incoming.avatarDescription === undefined && live.avatarDescription !== undefined
         ? { avatarDescription: live.avatarDescription }
         : {}),
@@ -130,6 +149,9 @@ function applyBotPatch(
   const nextNotifications = has("notifications") ? incoming.notifications : live.notifications;
   const nextAutoSettle = has("autoSettle") ? incoming.autoSettle : live.autoSettle;
   const nextMcpTool = has("mcpTool") ? incoming.mcpTool : live.mcpTool;
+  const nextFallback = has("fallbackModelSelection")
+    ? incoming.fallbackModelSelection
+    : live.fallbackModelSelection;
   return normalizeBot({
     id: live.id,
     ...(live.avatar ? { avatar: live.avatar } : {}),
@@ -144,6 +166,7 @@ function applyBotPatch(
     enabled: has("enabled") && !preserveEnabled ? incoming.enabled : live.enabled,
     projectId: has("projectId") ? incoming.projectId : live.projectId,
     modelSelection: has("modelSelection") ? incoming.modelSelection : live.modelSelection,
+    ...(nextFallback ? { fallbackModelSelection: nextFallback } : {}),
     runtimeMode: has("runtimeMode") ? incoming.runtimeMode : live.runtimeMode,
     interactionMode: has("interactionMode") ? incoming.interactionMode : live.interactionMode,
     threadMode: has("threadMode") ? incoming.threadMode : live.threadMode,
@@ -213,6 +236,8 @@ export interface BotCallerGrant {
   readonly allowElevatedScheduling?: boolean;
   /** For `run`: reject if the Bot is disabled when the execution lock is acquired. */
   readonly requireEnabled?: boolean;
+  /** For `run`: stay on the primary model, because the caller may not start the fallback one. */
+  readonly withholdFallbackModel?: boolean;
   /**
    * For `save` (`create: false`): preserve the live persisted `enabled` flag instead of
    * overwriting it with a stale snapshot when the caller omitted `enabled`.
@@ -367,6 +392,8 @@ export const makeBots = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
   const policy = yield* ManagedPolicy;
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
 
   /**
    * Scopes a composer's request id to the session, Bot and source thread that sent it, so a reused
@@ -651,6 +678,43 @@ export const makeBots = Effect.gen(function* () {
     return null;
   });
 
+  /** The model a run starts with, and what telemetry says about it. */
+  const chooseRunModel = Effect.fn("UltraBots.chooseRunModel")(function* (
+    bot: UltraBot,
+    retriedMessageId: MessageId | undefined,
+    withholdFallback: boolean,
+  ) {
+    const providers = Option.isSome(providerRegistry)
+      ? yield* providerRegistry.value.getProviders
+      : [];
+    const settings = Option.isSome(serverSettings)
+      ? yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+      : undefined;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    // A retry repeats a command that may already have been accepted, so it repeats its model too.
+    const captured =
+      retriedMessageId === undefined
+        ? undefined
+        : yield* readBotRunModelRole(sql, retriedMessageId);
+    const chosen = resolveBotRunModel({
+      bot: withholdFallback ? { ...bot, fallbackModelSelection: undefined } : bot,
+      providers,
+      settings,
+      now,
+      captured,
+    });
+    const { provider, model } = providerDimensions(providers, chosen.selection);
+    return {
+      selection: chosen.selection,
+      facts: {
+        provider,
+        model: model ?? null,
+        botModelRole: chosen.role,
+        botFallbackReason: chosen.fallbackReason,
+      },
+    };
+  });
+
   const wakeLocked = Effect.fn("UltraBots.wakeLocked")(function* (
     id: string,
     commandId: CommandId,
@@ -713,30 +777,13 @@ export const makeBots = Effect.gen(function* () {
         return { threadId: replayed.threadId, projectId: bot.projectId, runId: replayed.runId };
     }
     const requestedAt = DateTime.formatIso(yield* DateTime.now);
-    const executionFact = (kind: string, anchor: BotTelemetryIdentity, runId?: RunId) => ({
-      eventId: `${kind}:${messageId}`,
-      kind,
-      botId: id,
-      ...anchor,
-      triggerId: task?.id,
-      occurrenceId: occurrence?.occurrenceId,
-      executionId: messageId,
-      runId,
-      payload: {
-        origin,
-        triggerType: task?.schedule.type ?? null,
-        dispatch: occurrence?.dispatch ?? "local",
-        threadMode: bot.threadMode,
-        limitMinutes: bot.limitMinutes,
-      },
-    });
     const source = composer?.source;
     const sourceContext = source
       ? `Source thread: ${source.title} (${source.environmentId} / ${source.id})`
       : mcp
         ? `Requested by an agent through this Bot's MCP tool, from thread ${mcp.invokerTitle ? `${mcp.invokerTitle} ` : ""}(${mcp.invoker.threadId}). Your final answer is sent back to that thread.`
         : "";
-    const { projectId, modelSelection, runtimeMode, interactionMode } = bot;
+    const { projectId, runtimeMode, interactionMode } = bot;
     const message = {
       messageId,
       text: assignment.trim() ? assignment : (task?.title ?? `Run ${bot.name}`),
@@ -769,6 +816,29 @@ export const makeBots = Effect.gen(function* () {
       : identity;
     if (prior?.run_id)
       return { threadId: prior.thread_id, projectId, runId: RunId.make(prior.run_id) };
+    const { selection: modelSelection, facts: modelFacts } = yield* chooseRunModel(
+      bot,
+      prior ? messageId : undefined,
+      grant?.withholdFallbackModel === true,
+    );
+    const executionFact = (kind: string, anchor: BotTelemetryIdentity, runId?: RunId) => ({
+      eventId: `${kind}:${messageId}`,
+      kind,
+      botId: id,
+      ...anchor,
+      triggerId: task?.id,
+      occurrenceId: occurrence?.occurrenceId,
+      executionId: messageId,
+      runId,
+      payload: {
+        origin,
+        triggerType: task?.schedule.type ?? null,
+        dispatch: occurrence?.dispatch ?? "local",
+        threadMode: bot.threadMode,
+        limitMinutes: bot.limitMinutes,
+        ...modelFacts,
+      },
+    });
     const target =
       prior?.thread_id ??
       (reuse
@@ -1379,9 +1449,10 @@ export const makeBots = Effect.gen(function* () {
       return yield* error("Bot already exists.");
     if ((yield* sql`SELECT 1 FROM ultra_bot_runs WHERE bot_id=${bot.id} LIMIT 1`).length)
       return yield* error("Bot ID already used.");
-    const definition = yield* encodeBot(bot);
+    const stored = withFallbackModel(bot, bot.fallbackModelSelection);
+    const definition = yield* encodeBot(stored);
     yield* sql`INSERT INTO ultra_bots(id,definition) VALUES(${bot.id},${definition})`;
-    yield* telemetry.configChanged(undefined, bot);
+    yield* telemetry.configChanged(undefined, stored);
   }, Effect.mapError(wrap));
 
   /** A refusal (no cause) ends the step as rejected; anything else stays a failure. */

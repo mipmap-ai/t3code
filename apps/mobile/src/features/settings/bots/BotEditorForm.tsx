@@ -364,7 +364,17 @@ export function BotEditorForm({
       creationSource: "mobile",
     };
     const stableBotId = draft.bot?.id ?? draft.botDraftId ?? randomUUID();
-    const request = saveBot(draft, baseInput, () => stableBotId, botFeatures);
+    const request = saveBot(
+      {
+        ...draft,
+        fallbackModelSelection: fallbackSelection
+          ? withImplicitFastModeSelection(fallbackSelection, config?.providers ?? [])
+          : null,
+      },
+      baseInput,
+      () => stableBotId,
+      botFeatures,
+    );
     if (!request) {
       Dialog.alert(m(msg("Maximum run time (minutes)")), m(msg("Enter a positive whole number.")));
       return;
@@ -667,6 +677,15 @@ export function BotEditorForm({
     )?.label ??
     draft.modelSelection?.model ??
     (modelOptions.length ? gt`Choose model` : gt`No models available`);
+  const fallbackSelection = draft.fallbackModelSelection ?? null;
+  const fallbackLabel =
+    fallbackSelection === null
+      ? gt({ context: "no fallback model" })`None`
+      : (modelOptions.find(
+          (option) =>
+            option.selection.instanceId === fallbackSelection.instanceId &&
+            option.selection.model === fallbackSelection.model,
+        )?.label ?? fallbackSelection.model);
   const runtimeModeLabel = m(
     RUNTIME_MODE_CHOICES.find((choice) => choice.mode === draft.runtimeMode)?.label ??
       draft.runtimeMode,
@@ -1144,6 +1163,30 @@ export function BotEditorForm({
                 onPress={() => navigation.navigate("SettingsScheduledTaskModel")}
                 disabled={saving || dictationPending || environmentUnavailable}
               />
+              {/* An older host drops the fallback without an error, so it is offered only where it is kept. */}
+              {botFeatures.fallbackModel || fallbackSelection !== null ? (
+                <PickerRow
+                  label={gt`Fallback model`}
+                  borderTop
+                  value={fallbackLabel}
+                  onPress={() =>
+                    navigation.navigate("SettingsScheduledTaskModel", { fallback: true })
+                  }
+                  disabled={saving || dictationPending || environmentUnavailable}
+                />
+              ) : null}
+              {fallbackSelection !== null ? (
+                <View className="border-t border-border-subtle p-3">
+                  <BotActionButton
+                    tone="secondary"
+                    label={gt`Clear fallback model`}
+                    disabled={saving || dictationPending || environmentUnavailable}
+                    onPress={() =>
+                      setDraft((current) => ({ ...current, fallbackModelSelection: null }))
+                    }
+                  />
+                </View>
+              ) : null}
               <SelectRow
                 label={m(msg("Approval mode"))}
                 borderTop

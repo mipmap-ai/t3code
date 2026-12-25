@@ -682,7 +682,10 @@ const make = Effect.gen(function* () {
 
   const callerGrant = (
     provenance: CallerProvenance,
-    extra: Pick<BotCallerGrant, "requireEnabled" | "preserveEnabled"> = {},
+    extra: Pick<
+      BotCallerGrant,
+      "requireEnabled" | "preserveEnabled" | "withholdFallbackModel"
+    > = {},
   ): BotCallerGrant => ({
     maxRuntimeMode: provenance.caller.limits.runtimeMode,
     maxInteractionMode: provenance.caller.limits.interactionMode,
@@ -842,6 +845,20 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  /** Agents never start a banned model, so a run they ask for keeps to the primary instead. */
+  const runGrant = Effect.fn("BotManagementService.runGrant")(function* (
+    provenance: CallerProvenance,
+    bot: UltraBot,
+  ) {
+    const banned =
+      bot.fallbackModelSelection != null &&
+      (yield* Effect.isFailure(refuseBanned(bot.fallbackModelSelection)));
+    return callerGrant(provenance, {
+      requireEnabled: true,
+      ...(banned ? { withholdFallbackModel: true } : {}),
+    });
+  });
 
   const buildLocalCandidates = Effect.fn("BotManagementService.buildLocalCandidates")(function* (
     scope: McpInvocationContext.McpInvocationScope,
@@ -1068,6 +1085,7 @@ const make = Effect.gen(function* () {
       instructions: bot.instructions,
       ...(bot.avatarDescription === undefined ? {} : { avatarDescription: bot.avatarDescription }),
       modelSelection: bot.modelSelection,
+      fallbackModelSelection: bot.fallbackModelSelection ?? null,
       runtimeMode: bot.runtimeMode,
       interactionMode: bot.interactionMode,
       threadMode: bot.threadMode,
@@ -1797,6 +1815,9 @@ const make = Effect.gen(function* () {
               undefined,
               input.modelSelection === undefined,
             );
+            if (input.fallbackModelSelection) {
+              yield* validateModelSelection(provenance.caller, input.fallbackModelSelection);
+            }
 
             const requestedRuntime = input.runtimeMode ?? "approval-required";
             const runtimeMode = yield* resolveRuntimeMode(
@@ -1857,6 +1878,9 @@ const make = Effect.gen(function* () {
               enabled: input.enabled ?? true,
               projectId,
               modelSelection,
+              ...(input.fallbackModelSelection
+                ? { fallbackModelSelection: input.fallbackModelSelection }
+                : {}),
               runtimeMode,
               interactionMode,
               threadMode: input.threadMode ?? "new_thread",
@@ -1950,6 +1974,17 @@ const make = Effect.gen(function* () {
             } else if (input.enabled === true) {
               yield* refuseBanned(nextModelSelection);
             }
+            const nextFallback =
+              input.fallbackModelSelection === undefined
+                ? existing.fallbackModelSelection
+                : input.fallbackModelSelection;
+            if (input.fallbackModelSelection) {
+              yield* validateModelSelection(
+                provenance.caller,
+                input.fallbackModelSelection,
+                existing.fallbackModelSelection ?? undefined,
+              );
+            }
 
             const nextRuntimeMode = yield* resolveRuntimeMode(
               provenance.caller.limits.runtimeMode,
@@ -2021,6 +2056,7 @@ const make = Effect.gen(function* () {
               enabled: input.enabled ?? existing.enabled,
               projectId: nextProjectId,
               modelSelection: nextModelSelection,
+              ...(nextFallback ? { fallbackModelSelection: nextFallback } : {}),
               runtimeMode: nextRuntimeMode,
               interactionMode: nextInteractionMode,
               threadMode: input.threadMode ?? existing.threadMode,
@@ -2047,6 +2083,8 @@ const make = Effect.gen(function* () {
             if (input.enabled !== undefined) patchFields.add("enabled");
             if (input.projectId !== undefined) patchFields.add("projectId");
             if (input.modelSelection !== undefined) patchFields.add("modelSelection");
+            if (input.fallbackModelSelection !== undefined)
+              patchFields.add("fallbackModelSelection");
             if (input.runtimeMode !== undefined) patchFields.add("runtimeMode");
             if (input.interactionMode !== undefined) patchFields.add("interactionMode");
             if (input.threadMode !== undefined) patchFields.add("threadMode");
@@ -2215,7 +2253,7 @@ const make = Effect.gen(function* () {
                   id: bot.id,
                   assignment: input.assignment?.trim() ?? "",
                 },
-                { grant: callerGrant(provenance, { requireEnabled: true }) },
+                { grant: yield* runGrant(provenance, bot) },
               )
               .pipe(
                 Effect.mapError((error) =>
@@ -2573,7 +2611,7 @@ const make = Effect.gen(function* () {
       .botCommand(
         { type: "run", id: bot.id, assignment },
         {
-          grant: callerGrant(provenance, { requireEnabled: true }),
+          grant: yield* runGrant(provenance, bot),
           invoker: { threadId: scope.thread.threadId },
           requireMcpExposed: { expectedBotId: bot.id, expectedToolName: input.toolName },
           ...(provenance.caller.caller ? { invokerTitle: provenance.caller.caller.title } : {}),

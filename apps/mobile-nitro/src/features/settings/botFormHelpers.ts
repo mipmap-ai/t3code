@@ -74,6 +74,17 @@ export function botTriggerDraftSignature(trigger: BotTriggerDraft): string {
   ]);
 }
 
+export const modelSignature = (selection: ModelSelection | null | undefined) =>
+  selection
+    ? [
+        selection.instanceId,
+        selection.model,
+        [...(selection.options ?? [])]
+          .sort((a, b) => a.id.localeCompare(b.id))
+          .map((option) => [option.id, option.value]),
+      ]
+    : null;
+
 function normalizedBotSignature(bot: UltraBotWithFeatures): string {
   return JSON.stringify([
     bot.id,
@@ -81,11 +92,8 @@ function normalizedBotSignature(bot: UltraBotWithFeatures): string {
     bot.instructions,
     bot.enabled,
     bot.projectId,
-    bot.modelSelection.instanceId,
-    bot.modelSelection.model,
-    [...(bot.modelSelection.options ?? [])]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map((option) => [option.id, option.value]),
+    modelSignature(bot.modelSelection),
+    modelSignature(bot.fallbackModelSelection),
     bot.runtimeMode,
     bot.interactionMode,
     bot.threadMode,

@@ -4341,6 +4341,61 @@ it.effect(
   },
 );
 
+it.effect("creates, keeps, changes and clears a Bot's fallback model", () => {
+  const { fullLayer, callTool } = createHarness({
+    providers: [
+      { instanceId: PROVIDER_ID, model: DEFAULT_MODEL.model },
+      { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-test" },
+    ].map(({ instanceId, model }) => ({
+      instanceId,
+      driver: ProviderDriverKind.make(instanceId),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready" as const,
+      auth: { status: "authenticated" as const },
+      checkedAt: "2026-12-07T00:00:00.000Z",
+      models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    })),
+  });
+  return Effect.gen(function* () {
+    const manage = (args: Record<string, unknown>) =>
+      callTool<BotManageResult>(makeThreadScope(USER_THREAD_ID), "t3_bots_manage", args);
+    const accept = Effect.fnUntraced(function* (args: Record<string, unknown>) {
+      const result = yield* manage(args);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value;
+    });
+    const fallback = { instanceId: "claudeAgent", model: "claude-test" };
+    const { botId } = yield* accept({
+      action: "create",
+      name: "Watcher",
+      instructions: "Watch.",
+      fallbackModelSelection: fallback,
+    });
+    expect(
+      yield* manage({
+        action: "update",
+        botId,
+        fallbackModelSelection: { ...fallback, model: "made-up" },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "model_unavailable" } });
+    for (const [update, expected] of [
+      [{ name: "Renamed" }, fallback],
+      [{ fallbackModelSelection: null }, null],
+      [{ name: "Again" }, null],
+      [{ fallbackModelSelection: fallback }, fallback],
+    ] as const) {
+      yield* accept({ action: "update", botId, ...update });
+      const { bot } = yield* accept({ action: "inspect", botId });
+      expect(bot?.fallbackModelSelection).toEqual(expected);
+      expect(bot?.modelSelection).toEqual(DEFAULT_MODEL);
+    }
+  }).pipe(Effect.provide(fullLayer));
+});
+
 it.effect("gives a new Bot a 15-minute run limit unless its creator chooses one", () => {
   const { fullLayer, callTool } = createHarness();
   return Effect.gen(function* () {

@@ -2423,6 +2423,7 @@ export const layer = Layer.effect(
             mutationVersion: BOT_MUTATION_VERSION,
             messageRequests: true,
             avatarPrepare: true,
+            fallbackModel: true,
           },
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),

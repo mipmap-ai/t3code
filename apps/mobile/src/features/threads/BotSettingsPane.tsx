@@ -42,6 +42,8 @@ import { useBotSettingsTargetResolution } from "../settings/BotSettingsTargetOpe
 import type { BotSettingsPaneTarget } from "./botSettingsPaneContext";
 import { RUNTIME_MODE_CHOICES } from "./thread-settings-options";
 
+const NO_FALLBACK_ID = "no-fallback-model";
+
 export function BotSettingsPane(props: {
   readonly target: BotSettingsPaneTarget;
   readonly onOpenFullEditor: () => void;
@@ -50,7 +52,7 @@ export function BotSettingsPane(props: {
   const m = useMessages();
   // A stable key so the lookup runs once per Bot, not once per open.
   const [requestKey] = useState(nextBotSettingsRequestId);
-  const { resolution, retry } = useBotSettingsTargetResolution(
+  const { resolution, retry, botFeatures } = useBotSettingsTargetResolution(
     { kind: "target", ...props.target, requestKey },
     false,
   );
@@ -75,6 +77,7 @@ export function BotSettingsPane(props: {
           key={botQuickSettingsKey(ready.environmentId, ready.bot.id)}
           environmentId={ready.environmentId}
           bot={ready.bot}
+          offersFallback={botFeatures.fallbackModel === true}
         />
       ) : notice ? (
         <View className="gap-3 px-5 py-4">
@@ -161,7 +164,11 @@ function ChoiceField(props: {
   );
 }
 
-function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonly bot: UltraBot }) {
+function BotSettingsForm(props: {
+  readonly environmentId: EnvironmentId;
+  readonly bot: UltraBot;
+  readonly offersFallback: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, bot } = props;
@@ -186,7 +193,7 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
   const busy = saving || awaitingSave;
   const edit = <F extends keyof BotQuickSettingsEdits>(
     field: F,
-    value: NonNullable<BotQuickSettingsEdits[F]>,
+    value: Exclude<BotQuickSettingsEdits[F], undefined>,
   ) => {
     setError(null);
     botQuickSettingsStore.edit(key, field, value);
@@ -203,6 +210,14 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
       option.selection.instanceId === draft.modelSelection.instanceId &&
       option.selection.model === draft.modelSelection.model,
   );
+  const fallback = draft.fallbackModelSelection;
+  const fallbackOptions = buildModelOptions(config, fallback, undefined, bot.projectId);
+  const selectedFallback = fallbackOptions.find(
+    (option) =>
+      option.selection.instanceId === fallback?.instanceId &&
+      option.selection.model === fallback.model,
+  );
+  const noFallback = gt({ context: "no fallback model" })`None`;
   const runtimeChoices = RUNTIME_MODE_CHOICES.filter(
     (choice) =>
       managedRuntimeModeDenial(config?.managedPolicy, choice.mode) === undefined ||
@@ -296,6 +311,31 @@ function BotSettingsForm(props: { readonly environmentId: EnvironmentId; readonl
             if (option && option !== selectedModel) edit("modelSelection", option.selection);
           }}
         />
+        {props.offersFallback || fallback !== null ? (
+          <ChoiceField
+            label={gt`Fallback model`}
+            value={selectedFallback?.label ?? fallback?.model ?? noFallback}
+            edited={dirty.includes("fallbackModelSelection")}
+            disabled={busy}
+            actions={[
+              { id: NO_FALLBACK_ID, title: noFallback, state: fallback === null ? "on" : "off" },
+              ...fallbackOptions
+                .filter((option) => !option.isHidden || option === selectedFallback)
+                .map((option): MenuAction => ({
+                  id: option.key,
+                  title: option.label,
+                  subtitle: option.providerLabel,
+                  state: option === selectedFallback ? "on" : "off",
+                })),
+            ]}
+            onSelect={(id) => {
+              if (id === NO_FALLBACK_ID) return edit("fallbackModelSelection", null);
+              const option = fallbackOptions.find((candidate) => candidate.key === id);
+              if (option && option !== selectedFallback)
+                edit("fallbackModelSelection", option.selection);
+            }}
+          />
+        ) : null}
         <ChoiceField
           label={gt`Approval mode`}
           value={runtimeLabel ? m(runtimeLabel.label) : draft.runtimeMode}

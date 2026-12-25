@@ -128,7 +128,8 @@ import {
 export type ScheduledTaskRoutes = {
   SettingsScheduledTaskNew: undefined;
   SettingsScheduledTaskEdit: undefined;
-  SettingsScheduledTaskModel: undefined;
+  /** `fallback` picks the Bot's fallback model instead of its own. */
+  SettingsScheduledTaskModel: { readonly fallback: true } | undefined;
   SettingsScheduledTaskBranch: undefined;
   SettingsScheduledTaskThread: undefined;
 };

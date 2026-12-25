@@ -104,6 +104,7 @@ const state = vi.hoisted(() => ({
     | {
         readonly skills: boolean;
         readonly cloud: boolean;
+        readonly fallbackModel?: boolean;
         readonly configPatchVersion?: number;
         readonly mutationVersion?: number;
         readonly fleetVersion?: number;
@@ -1264,6 +1265,48 @@ describe("BotsSettings", () => {
             instructions: "Check status and alert",
             description: "Legacy old-host metadata",
           }),
+        },
+      }),
+    );
+  });
+
+  it("shows a Bot's saved fallback model and saves Clear as none", async () => {
+    const selection = setupEffortTask();
+    state.botFeatures = { skills: true, cloud: true, fallbackModel: true };
+    state.bots = [
+      {
+        id: "bot-fallback",
+        name: "Ops Bot",
+        description: "",
+        instructions: "Check service status",
+        projectId,
+        modelSelection: selection,
+        fallbackModelSelection: { ...selection, model: "saved-fallback" },
+        enabled: true,
+        threadMode: "continue",
+        scheduling: "self",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        limitMinutes: 15,
+      },
+    ];
+    await using screen = await render(<BotsSettings view="bot" logicalBotId="bot-fallback" />, {
+      router: "/settings/bots",
+    });
+    await screen.getByRole("button", { name: "Configure", exact: true }).click();
+    await page.getByRole("button", { name: /^Run settings/ }).click();
+    const fallback = page.getByRole("button", { name: "Fallback model", exact: true });
+    await vi.waitFor(() => expect(fallback.element().textContent).toContain("saved-fallback"));
+    await page.getByRole("button", { name: "Clear fallback model" }).click();
+    await vi.waitFor(() => expect(fallback.element().textContent).toBe("None"));
+    await page.getByRole("button", { name: "Save Bot" }).click();
+    await vi.waitFor(() =>
+      expect(state.bot).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+        environmentId,
+        input: {
+          type: "save",
+          create: false,
+          bot: expect.objectContaining({ id: "bot-fallback", fallbackModelSelection: null }),
         },
       }),
     );

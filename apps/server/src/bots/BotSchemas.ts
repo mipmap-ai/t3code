@@ -145,6 +145,8 @@ const BotDetailsSchema = Schema.Struct({
   instructions: TrimmedNonEmptyString,
   avatarDescription: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(512)))),
   modelSelection: ModelSelection,
+  /** Linked hosts that predate Bot fallback models leave this out; `null` means none is set. */
+  fallbackModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   threadMode: ScheduledTaskThreadMode,
@@ -195,6 +197,11 @@ export const BotManageInput = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   projectId: Schema.optional(ProjectId),
   modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+  fallbackModelSelection: Schema.optional(
+    Schema.NullOr(OrchestratorMcpModelSelection).annotate({
+      description: "Runs when modelSelection is out of usage or can't start. null clears it.",
+    }),
+  ).annotateKey({ advertiseNull: true }),
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   threadMode: Schema.optional(ScheduledTaskThreadMode),

@@ -6,12 +6,15 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  ProviderDriverKind,
   RunId,
   ScheduledTaskError,
   ThreadId,
   normalizeBotMcpToolName,
   type ManagedPolicyDocument,
+  type ModelSelection,
   type RuntimeMode,
+  type ServerProvider,
   type UltraBot,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -28,9 +31,10 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { UltraBotCloud } from "./UltraBotCloud.ts";
-import { type BotCallerGrant, makeBots } from "./UltraBots.ts";
+import { type BotCallerGrant, type BotCommandOptions, makeBots } from "./UltraBots.ts";
 
 const PROJECT_ID = ProjectId.make("proj-ultrabots-test");
 const MODEL = {
@@ -58,6 +62,7 @@ function makeBot(id: string, overrides: Partial<UltraBot> = {}): UltraBot {
 
 function makeTestLayer(options?: {
   readonly policy?: ManagedPolicyDocument;
+  readonly providers?: () => ReadonlyArray<ServerProvider>;
   readonly onLaunch?: (input: {
     readonly threadId: ThreadId;
     readonly runtimeMode: RuntimeMode;
@@ -70,6 +75,7 @@ function makeTestLayer(options?: {
     readonly runtimeMode: RuntimeMode;
     readonly interactionMode: string;
     readonly messageId: MessageId;
+    readonly modelSelection: ModelSelection;
     readonly title?: string;
   }> = [];
   let runCounter = 0;
@@ -79,6 +85,9 @@ function makeTestLayer(options?: {
     NodeCrypto.layer,
     ManagedPolicy.layerTest(options?.policy),
     Layer.succeed(UltraBotCloud, null),
+    Layer.succeed(ProviderRegistry.ProviderRegistry, {
+      getProviders: Effect.sync(() => options?.providers?.() ?? []),
+    } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
     Layer.succeed(ThreadManagementService.ThreadManagementService, {
       getThreadShell: () => Effect.succeed(null),
       dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [], replayed: false }),
@@ -88,6 +97,7 @@ function makeTestLayer(options?: {
         readonly threadId: ThreadId;
         readonly runtimeMode: RuntimeMode;
         readonly interactionMode: string;
+        readonly modelSelection: ModelSelection;
         readonly title?: string;
         readonly initialMessage: { readonly messageId: MessageId };
       }) =>
@@ -97,6 +107,7 @@ function makeTestLayer(options?: {
             runtimeMode: input.runtimeMode,
             interactionMode: input.interactionMode,
             messageId: input.initialMessage.messageId,
+            modelSelection: input.modelSelection,
             ...(input.title === undefined ? {} : { title: input.title }),
           };
           launched.push(entry);
@@ -1764,3 +1775,133 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+const FALLBACK = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-test",
+} as const;
+
+const makeProvider = (
+  { instanceId, model }: ModelSelection,
+  overrides: Partial<ServerProvider> = {},
+): ServerProvider => ({
+  instanceId,
+  driver: ProviderDriverKind.make(instanceId),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-06-01T12:00:00.000Z",
+  models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  ...overrides,
+});
+
+const usedUp: Partial<ServerProvider> = {
+  usageLimits: {
+    checkedAt: "1970-01-01T00:00:00.000Z",
+    windows: [
+      {
+        id: "codex:weekly",
+        kind: "weekly",
+        label: "Weekly",
+        usedPercent: 100,
+        resetsAt: "1970-01-02T00:00:00.000Z",
+      },
+    ],
+  },
+};
+
+it.effect("starts a Bot on its fallback model only when the primary cannot run and it can", () => {
+  let providers: ReadonlyArray<ServerProvider> = [];
+  const { layer, launched } = makeTestLayer({ providers: () => providers });
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const bot = makeBot("bot-fallback", { fallbackModelSelection: FALLBACK });
+    yield* bots.command({ type: "save", create: true, bot }, noopResume);
+
+    const ready = makeProvider(FALLBACK);
+    const withheld: BotCallerGrant = {
+      maxRuntimeMode: "full-access",
+      maxInteractionMode: "default",
+      withholdFallbackModel: true,
+    };
+    const cases: ReadonlyArray<
+      readonly [string | null, ReadonlyArray<ServerProvider>, BotCallerGrant?]
+    > = [
+      [null, [makeProvider(MODEL), ready]],
+      ["usage_limited", [makeProvider(MODEL, usedUp), ready]],
+      ["provider_disabled", [makeProvider(MODEL, { enabled: false }), ready]],
+      ["provider_unavailable", [makeProvider(MODEL, { status: "error" }), ready]],
+      ["provider_unavailable", [ready]],
+      [
+        "provider_unauthenticated",
+        [makeProvider(MODEL, { auth: { status: "unauthenticated" } }), ready],
+      ],
+      ["model_unavailable", [makeProvider({ ...MODEL, model: "another" }), ready]],
+      // Neither a provider still starting up nor an unusable fallback moves the run.
+      [null, [makeProvider(MODEL, { installed: false, status: "warning" }), ready]],
+      [null, [makeProvider(MODEL, usedUp), makeProvider(FALLBACK, usedUp)]],
+      [null, [makeProvider(MODEL, usedUp), ready], withheld],
+    ];
+    for (const [reason, snapshot, grant] of cases) {
+      providers = snapshot;
+      const run = yield* bots.command(
+        { type: "run", id: bot.id, assignment: "Go" },
+        noopResume,
+        grant ? { grant } : {},
+      );
+      expect([reason, launched.at(-1)?.modelSelection]).toEqual([
+        reason,
+        reason ? FALLBACK : MODEL,
+      ]);
+      const facts = yield* sql<{ kind: string; payload_json: string }>`
+        SELECT e.kind, e.payload_json FROM ultra_bot_telemetry_events e
+        JOIN ultra_bot_runs r ON r.message_id = e.execution_id
+        WHERE r.thread_id = ${run.threadId!} ORDER BY e.kind`;
+      expect(facts.map(({ kind }) => kind)).toEqual(["bot.run.dispatched", "bot.run.requested"]);
+      for (const { payload_json } of facts) {
+        expect(JSON.parse(payload_json)).toMatchObject({
+          botModelRole: reason ? "secondary" : "primary",
+          botFallbackReason: reason,
+          ...(reason ? { provider: "claudeAgent", model: "claude-test" } : {}),
+        });
+      }
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("keeps a Bot's fallback model through saves that omit it, and clears it on null", () => {
+  const { layer } = makeTestLayer();
+  return Effect.gen(function* () {
+    const bots = yield* makeBots;
+    const sql = yield* SqlClient.SqlClient;
+    const noopResume = () => Effect.void;
+    const legacy = makeBot("bot-fallback-save");
+    const save = (bot: UltraBot, options?: BotCommandOptions) =>
+      bots.command({ type: "save", create: false, bot }, noopResume, options);
+    const stored = Effect.map(
+      sql<{ definition: string }>`SELECT definition FROM ultra_bots WHERE id = ${legacy.id}`,
+      ([row]) => JSON.parse(row!.definition) as Record<string, unknown>,
+    );
+    yield* bots.command(
+      { type: "save", create: true, bot: { ...legacy, fallbackModelSelection: null } },
+      noopResume,
+    );
+    const original = yield* stored;
+    expect(original).not.toHaveProperty("fallbackModelSelection");
+
+    yield* save({ ...legacy, fallbackModelSelection: FALLBACK });
+    // A client that predates the field, then a patch that does not name it.
+    yield* save({ ...legacy, name: "Renamed" });
+    yield* save(legacy, { patchFields: new Set(["name"]) });
+    expect((yield* stored).fallbackModelSelection).toEqual(FALLBACK);
+
+    yield* save({ ...legacy, fallbackModelSelection: null });
+    expect(yield* stored).toEqual(original);
+  }).pipe(Effect.provide(layer));
+});
