@@ -23,6 +23,9 @@ export const ROUTE_HEALTH_FILE_NAME = "route-health.json";
 /** The server reads accounts every 5 minutes by default, so a reading outlives two missed ones. */
 const SERVER_QUOTA_TTL_MS = 15 * 60_000;
 
+/** A trip reported without an end still ends, so an outage nobody clears does not block a route for good. */
+const OPEN_ENDED_TRIP_TTL_MS = 6 * 3_600_000;
+
 export type StoredHealth =
   | {
       readonly state: "measured";
@@ -115,8 +118,8 @@ export function effectiveHealth(
     ) {
       return UNKNOWN_HEALTH;
     }
-    const until = parseTime(stored.until);
-    if (stored.errorClass !== "served_model_uncataloged" && until !== null && until <= now) {
+    const until = parseTime(stored.until) ?? stored.reportedAt + OPEN_ENDED_TRIP_TTL_MS;
+    if (stored.errorClass !== "served_model_uncataloged" && until <= now) {
       return UNKNOWN_HEALTH;
     }
     return {
@@ -234,8 +237,9 @@ export interface RouteHealthStore {
   ) => { readonly key: string; readonly canonicalModel: string };
   readonly get: (key: HealthKey) => StoredHealth | undefined;
   readonly effective: (key: HealthKey, now: number) => ModelRoutingEffectiveHealth;
-  readonly clearTrip: (key: HealthKey) => boolean;
-  /** Trips and exhaustion in force. Exhaustion with no known reset is left out: nobody could clear it. */
+  /** Forgets a trip or exhaustion in force. */
+  readonly clearHold: (key: HealthKey, now: number) => boolean;
+  /** Trips and exhaustion in force. Exhaustion with no known reset is left out: it could be over already. */
   readonly holds: (now: number) => SavedHolds;
   readonly restore: (holds: SavedHolds) => void;
   readonly setCatalog: (catalog: CanonicalCatalog) => void;
@@ -284,14 +288,9 @@ export function makeRouteHealthStore(initialCatalog: CanonicalCatalog): RouteHea
     },
     get: (key) => entries.get(healthKeyString(key)),
     effective: (key, now) => effectiveHealth(entries.get(healthKeyString(key)), now, catalog),
-    clearTrip: (key) => {
+    clearHold: (key, now) => {
       const k = healthKeyString(key);
-      const existing = entries.get(k);
-      if (existing?.state === "tripped") {
-        entries.delete(k);
-        return true;
-      }
-      return false;
+      return !effectiveHealth(entries.get(k), now, catalog).usable && entries.delete(k);
     },
     holds: (now) =>
       [...entries].flatMap(([key, stored]): SavedHolds => {

@@ -23,6 +23,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadShell,
   type ScheduledTask,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
@@ -52,6 +53,7 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
@@ -115,6 +117,7 @@ const client = McpSchema.McpServerClient.of({
 interface CoreSupportOptions {
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly prefix?: string;
+  readonly providers?: ReadonlyArray<ServerProvider>;
   readonly seedThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
   readonly wrapThreads?: (
     real: ThreadManagement.ThreadManagementService["Service"],
@@ -171,6 +174,9 @@ const seedThreadsLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
 const layerCoreSupport = (options: CoreSupportOptions = {}) => {
   const layerBase = McpToolkitSupport.makeMcpTestBaseLayer({
     ...(options.adapterRegistry ? { adapterRegistry: options.adapterRegistry } : {}),
+    ...(options.providers
+      ? { providerRegistry: ProviderRegistryMock.layer(options.providers) }
+      : {}),
     prefix: options.prefix ?? "t3-mcp-core-",
     name: "mcp-core",
     environmentDescriptor: {
@@ -828,7 +834,11 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
   const picks: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const configure = (access: "approval-required" | "full-access", mode: string) =>
+    const configure = (
+      access: "approval-required" | "full-access",
+      mode: string,
+      model = "retired-model",
+    ) =>
       server
         .callTool({
           name: "t3_thread_configure",
@@ -836,7 +846,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
             threadId: agentThreadId,
             modelSelection: {
               instanceId: "acp-agent",
-              model: "default",
+              model,
               options: [{ id: "_t3/session-mode", value: mode }],
             },
           },
@@ -855,9 +865,31 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
     expect((yield* configure("approval-required", "ask")).isError).toBe(false);
     expect((yield* configure("full-access", "yolo")).isError).toBe(false);
     expect(picks).toHaveLength(2);
+
+    // The model the thread already has stays allowed, listed or not; another has to be one that is offered.
+    expect(declaredFailure(yield* configure("full-access", "ask", "made-up"))).toMatchObject({
+      code: "model_unavailable",
+    });
+    expect(picks).toHaveLength(2);
+    expect((yield* configure("full-access", "ask", "listed-model")).isError).toBe(false);
   }).pipe(
     Effect.provide(
       layerThreadServer({
+        providers: [
+          {
+            instanceId: ProviderInstanceId.make("acp-agent"),
+            driver: ProviderDriverKind.make("acpRegistry"),
+            enabled: true,
+            installed: true,
+            version: null,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-07T00:00:00.000Z",
+            models: [{ slug: "listed-model", name: "Listed", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          },
+        ],
         seedThreads: [
           {
             ...McpToolAccessTestkit.liveThreadShell(agentThreadId, {
@@ -869,7 +901,7 @@ it.effect("only a full-access client may change a thread's own agent mode", () =
             providerInstanceId: ProviderInstanceId.make("acp-agent"),
             modelSelection: {
               instanceId: ProviderInstanceId.make("acp-agent"),
-              model: "default",
+              model: "retired-model",
               options: [{ id: "_t3/session-mode", value: "ask" }],
             },
           },

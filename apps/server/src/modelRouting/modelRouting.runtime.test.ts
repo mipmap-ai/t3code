@@ -60,6 +60,7 @@ import {
   type SolverCandidate,
   type StoredHealth,
 } from "./index.ts";
+import * as ModelRoutingInMemory from "../../testkit/ModelRoutingInMemory.ts";
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 import { harnessProfileVersionFor } from "./harnessProfiles.ts";
 import { offeredModelsFromProviders, routeCandidatesFromProviders } from "./service.ts";
@@ -1190,6 +1191,32 @@ describe("solver", () => {
       ]);
     }
   });
+
+  it("bounds how much one request can ask for and get back", () => {
+    const routes = Array.from({ length: 8 }, (_, index) =>
+      candidate(`codex-${index}`, "gpt-6.1-sol", "openai"),
+    );
+    const slots = Array.from({ length: 101 }, (_, index) => slot(`s${index}`));
+    const sameFamily = Array.from({ length: 501 }, () => ({
+      kind: "same_family" as const,
+      slots: ["s0", "s1"] as const,
+    }));
+    const resolve = (slotCount: number, constraintCount: number) =>
+      solve(
+        { slots: slots.slice(0, slotCount), constraints: sameFamily.slice(0, constraintCount) },
+        { candidates: routes, evals },
+      );
+
+    const most = resolve(100, 500);
+    expect(most.status === "ok" && most.assignments.map(({ backups }) => backups?.length)).toEqual(
+      slots.slice(0, 100).map(() => 5),
+    );
+    const refused = {
+      status: "invalid",
+      errors: ["At most 100 slots and 500 constraints can be resolved at a time."],
+    };
+    expect([resolve(101, 0), resolve(2, 501)]).toMatchObject([refused, refused]);
+  });
 });
 
 const prng = (seed: number) => {
@@ -1753,7 +1780,15 @@ describe("service", () => {
         remainingPercent,
         resetsAt,
       });
-      const pools = ["tripped", "exhausted", "no-reset", "measured", "expired"];
+      const pools = [
+        "tripped",
+        "open-ended",
+        "exhausted",
+        "weekly",
+        "no-reset",
+        "measured",
+        "expired",
+      ];
       /** Whether each pool is admitted, or every reason it is not. */
       const admissions = restarted((routing) =>
         Effect.gen(function* () {
@@ -1789,6 +1824,17 @@ describe("service", () => {
             window5h: window(1, iso(T0 + 3_600_000)),
             windowWeekly: window(80),
           });
+          yield* report("open-ended", {
+            state: "tripped",
+            errorClass: "provider_error",
+            until: null,
+            reason: "503",
+          });
+          yield* report("weekly", {
+            state: "measured",
+            window5h: window(80),
+            windowWeekly: window(1, iso(T0 + 120 * 3_600_000)),
+          });
           yield* report("no-reset", {
             state: "measured",
             window5h: window(1),
@@ -1810,10 +1856,15 @@ describe("service", () => {
 
       yield* TestClock.setTime(T0 + 120_000);
       const exhausted = ["Route health is exhausted."];
+      const openEnded = [
+        "Route health is tripped: provider_error, reported before the server restarted.",
+      ];
       expect(yield* admissions).toEqual({
         ...everyPool,
         tripped: ["Route health is tripped: auth_failed, reported before the server restarted."],
+        "open-ended": openEnded,
         exhausted,
+        weekly: exhausted,
       });
       const saved = yield* fs.readFileString(path.join(dir, "route-health.json"));
       expect(saved).not.toContain("sk-ant-secret");
@@ -1821,13 +1872,28 @@ describe("service", () => {
         path.join(dir, "route-health.json"),
         saved.replace(iso(T0 + 7_200_000), "soon"),
       );
-      expect(yield* admissions).toEqual({ ...everyPool, exhausted });
+      expect(yield* admissions).toEqual({
+        ...everyPool,
+        "open-ended": openEnded,
+        exhausted,
+        weekly: exhausted,
+      });
       yield* fs.writeFileString(path.join(dir, "route-health.json"), saved);
 
       yield* TestClock.setTime(T0 + 3_600_001);
-      yield* restarted((routing) =>
-        routing.clearRouteTrip({ ...route("tripped"), canonicalModel: "claude-opus-5-5" }),
-      );
+      const clear = (pool: string) =>
+        restarted((routing) =>
+          routing.clearRouteTrip({ ...route(pool), canonicalModel: "claude-opus-5-5" }),
+        );
+      expect([yield* clear("tripped"), yield* clear("weekly"), yield* clear("exhausted")]).toEqual([
+        { cleared: true },
+        { cleared: true },
+        { cleared: false },
+      ]);
+      expect(yield* admissions).toEqual({ ...everyPool, "open-ended": openEnded });
+
+      // An outage reported without an end lasts six hours, unless it is reported again.
+      yield* TestClock.setTime(T0 + 6 * 3_600_000);
       expect(yield* admissions).toEqual(everyPool);
 
       yield* fs.writeFileString(path.join(dir, "route-health.json"), "{ not json");
@@ -1946,6 +2012,19 @@ describe("service", () => {
           const reread = [100, iso(T0 + 3_600_000), T0 + 180_000] as const;
           providers[0] = provider("claudeAgent", "claude-opus-5-5", ...reread);
           expect((yield* tiers)[0]).toEqual(["exhausted", 0, iso(T0 + 3_600_000)]);
+
+          // An account an agent found used up is open again once the server reads that it has room.
+          yield* report("claudeAgent", "claude-opus-5-5", {
+            state: "measured",
+            window5h: { remainingPercent: 1, resetsAt: iso(T0 + 3_600_000) },
+            windowWeekly: roomy,
+          });
+          const refilled = [40, iso(T0 + 3_600_000)] as const;
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 120_000);
+          expect((yield* tiers)[0]).toEqual(["exhausted", 1, iso(T0 + 3_600_000)]);
+          yield* TestClock.setTime(T0 + 240_000);
+          providers[0] = provider("claudeAgent", "claude-opus-5-5", ...refilled, T0 + 240_000);
+          expect((yield* tiers)[0]).toEqual(["healthy", 60, null]);
 
           // The reset has passed and the reading is old, so neither account is known any more.
           yield* TestClock.setTime(T0 + 3_600_001);
@@ -2600,6 +2679,53 @@ describe("provider filtering for discovery and routes", () => {
     isCustom: false,
     capabilities: null,
   });
+
+  it.effect("holds a ban however the model or the ban is spelled", () =>
+    Effect.gen(function* () {
+      const routing = yield* ModelRoutingService;
+      const refused = (model: string, instanceId = "claude") =>
+        Effect.map(
+          routing.banRefusal({ instanceId: ProviderInstanceId.make(instanceId), model }),
+          (refusal) => refusal !== null,
+        );
+      const opus = [
+        "opus",
+        "claude-opus-5.5",
+        "claude-opus-5-5[1m]",
+        "claude-5.5-opus-high-thinking",
+        "openrouter/anthropic/claude-opus-5.5",
+        "google-vertex-anthropic/claude-opus-5-5@20260921",
+        "amazon-bedrock/us.anthropic.claude-opus-5-5-20260921-v1:0",
+      ];
+      const others = ["claude-opus-4-5", "claude-5-opus", "claude-sonnet-5", "gpt-5.1-codex"];
+      for (const canonicalModel of ["claude-opus-5-5", ...opus]) {
+        yield* routing.addBan({ canonicalModel, reason: "too slow" });
+        for (const model of opus) expect([model, yield* refused(model)]).toEqual([model, true]);
+        for (const model of others) expect([model, yield* refused(model)]).toEqual([model, false]);
+        yield* routing.removeBan({ canonicalModel });
+        expect(yield* refused("claude-opus-5-5")).toBe(false);
+      }
+
+      // Nobody lists this instance, so its driver is unknown and a ban on one driver counts too.
+      yield* routing.addBan({
+        canonicalModel: "gpt-5.1-codex-max",
+        driverKind: "codex",
+        reason: "too slow",
+      });
+      expect(yield* refused("gpt-5.1-codex-max", "removed")).toBe(true);
+      expect(yield* refused("gpt-5.1-codex", "removed")).toBe(false);
+    }).pipe(
+      Effect.provide(
+        ModelRoutingInMemory.layer([
+          makeProvider({
+            instanceId: "claude",
+            driver: "claudeAgent",
+            models: [{ ...modelEntry("claude-opus-5-5"), aliases: ["opus"] }],
+          }),
+        ]),
+      ),
+    ),
+  );
 
   it("excludes disabled, uninstalled, unavailable, error, and unauthenticated providers", () => {
     const providers: ReadonlyArray<ServerProvider> = [

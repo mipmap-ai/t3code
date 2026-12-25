@@ -257,6 +257,35 @@ export function createCanonicalCatalog(
 }
 
 /**
+ * What stays the same however a vendor writes a model: `claude-5.5-opus` on Cursor and
+ * `us.anthropic.claude-opus-5-5-20260921-v1:0` on Bedrock are both Opus 5.5. Words may move, numbers may not.
+ */
+function spelling(name: string): string {
+  const parts = name
+    .toLowerCase()
+    .replace(/^(?:[a-z-]+\.)+/, "")
+    .replace(/-v\d+(?::\d+)?$/, "")
+    .replace(/[@-](?:\d{8}|\d{4}-\d{2}-\d{2}|latest|default)$/, "")
+    .split(/[-._]/);
+  const isNumber = (part: string) => /^\d+$/.test(part);
+  const words = parts.filter((part) => !isNumber(part) && part !== "claude");
+  return [...words.sort(), ...parts.filter(isNumber)].join("-");
+}
+
+/** Codex Max is a model of its own, not Codex at its highest level. */
+const THINKING_LEVEL =
+  /(?:-(?:none|minimal|low|medium|high|xhigh|(?<!codex-)max|thinking))+(?:-fast)?$/i;
+
+function respelled(catalog: CanonicalCatalog, name: string): string | undefined {
+  for (const candidate of [name, name.replace(THINKING_LEVEL, "")]) {
+    const wanted = spelling(candidate);
+    const entry = catalog.entries.find(({ canonicalModel }) => spelling(canonicalModel) === wanted);
+    if (entry) return entry.canonicalModel;
+  }
+  return undefined;
+}
+
+/**
  * The canonical names of the model a provider runs for `name`, which may be its slug, an alias or a dated
  * snapshot, with or without a vendor prefix, a `[1m]` context suffix or a hub's `(high)` thinking level.
  * More than one when the catalog lists Antigravity's older ids, which end in a level, beside the model.
@@ -279,7 +308,12 @@ export function canonicalModelsNamed(
   const slug = advertised?.slug ?? normalizeModelSlug(name, provider?.driver) ?? name;
   const model = withoutSuffix(slug);
   const unprefixed = model.slice(model.lastIndexOf("/") + 1);
-  const found = canonical(slug) ?? canonical(model) ?? canonical(unprefixed) ?? unprefixed;
+  const found =
+    canonical(slug) ??
+    canonical(model) ??
+    canonical(unprefixed) ??
+    respelled(catalog, unprefixed) ??
+    unprefixed;
   return provider?.driver === "antigravity"
     ? [...new Set([found, found.replace(/-(?:low|medium|high)$/, "")])]
     : [found];

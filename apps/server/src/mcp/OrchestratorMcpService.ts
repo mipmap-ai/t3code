@@ -625,6 +625,35 @@ export const requireAdvertisedModel = (provider: ServerProvider, model: string) 
   );
 };
 
+/**
+ * `requireAdvertisedModel` for work that exists already. The model it holds stays allowed, as does one that
+ * only some folder's own provider config adds, since these callers do not know which folder it will run in.
+ */
+export const requireSelectableModel = (
+  provider: ServerProvider | undefined,
+  { model, options }: ModelSelection,
+  held: ModelSelection | undefined,
+) => {
+  if (
+    provider === undefined ||
+    provider.models.length === 0 ||
+    (held?.instanceId === provider.instanceId && held.model === model)
+  ) {
+    return Effect.void;
+  }
+  const everywhere = {
+    ...provider,
+    models: [
+      ...provider.models,
+      ...(provider.workspaceSnapshots ?? []).flatMap((snapshot) => snapshot.models ?? []),
+    ],
+  };
+  return antigravitySuffixedModel(everywhere, model) !== undefined ||
+    modelCatalogSwitchedByOptions(everywhere, model, options) !== undefined
+    ? Effect.void
+    : requireAdvertisedModel(everywhere, model);
+};
+
 function providerConstraints(
   provider: ServerProvider | undefined,
   supportsOrchestrationV2: boolean,

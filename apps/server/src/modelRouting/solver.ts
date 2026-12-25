@@ -50,8 +50,12 @@ const WEIGHTS = { heavy: 3, normal: 2, conditional: 1 } as const;
 /**
  * Search steps one `solve` may take over all its passes. It runs on the event loop, where this many take 20
  * to 65 ms on an M4 Pro. Charge whatever repeats, such as comparing list entries, or this bounds nothing.
+ * Listing each slot's routes and backups is not charged, so the caps below bound that.
  */
 const MAX_SEARCH_STEPS = 1_500_000;
+const MAX_SLOTS = 100;
+const MAX_CONSTRAINTS = 500;
+const MAX_BACKUPS = 5;
 
 export const optionsHashOf = (options: ModelRoutingCandidateRef["options"]): Sha256Hex =>
   sha256Hex(canonicalJson(options));
@@ -86,6 +90,11 @@ function validateSlots(
   constraints: ReadonlyArray<ModelRoutingConstraint>,
   evals: ReadonlyArray<ModelRoutingEvalDefinition>,
 ): ReadonlyArray<string> {
+  if (slots.length > MAX_SLOTS || constraints.length > MAX_CONSTRAINTS) {
+    return [
+      `At most ${MAX_SLOTS} slots and ${MAX_CONSTRAINTS} constraints can be resolved at a time.`,
+    ];
+  }
   const errors: Array<string> = [];
   const names = new Set<string>();
   for (const slot of slots) {
@@ -809,7 +818,7 @@ function rankBackupsForSlot(
   }));
 
   const ordered: Array<ModelRoutingBackupCandidate> = [];
-  while (pool.length > 0) {
+  while (pool.length > 0 && ordered.length < MAX_BACKUPS) {
     const minDegraded = Math.min(...pool.map((item) => item.degraded));
     const tierItems = pool.filter((item) => item.degraded === minDegraded);
     const maxScore = Math.max(...tierItems.map((item) => item.score));

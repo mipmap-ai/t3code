@@ -45,6 +45,7 @@ import {
   type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
 import { modelQuota, type ModelQuota } from "@t3tools/shared/usageLimits";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -502,12 +503,25 @@ const make = Effect.gen(function* () {
     now: number,
   ): ModelRoutingEffectiveHealth => {
     const reported = health.effective(route, now);
-    if (reported.tier !== "unknown" || quota === undefined) return reported;
+    if (quota === undefined) return reported;
     const last = health.get(route);
-    // A report that has gone stale is still newer than a reading taken before it.
-    return last?.state === "measured" && last.measuredAt > Date.parse(quota.checkedAt)
-      ? reported
-      : quotaHealth(quota, now, catalog);
+    const readAt = Date.parse(quota.checkedAt);
+    if (reported.tier === "unknown") {
+      // A report that has gone stale is still newer than a reading taken before it.
+      return last?.state === "measured" && last.measuredAt > readAt
+        ? reported
+        : quotaHealth(quota, now, catalog);
+    }
+    const usedUpAt =
+      last?.state === "measured" && reported.tier === "exhausted"
+        ? last.measuredAt
+        : last?.state === "tripped" && last.errorClass === "quota_exhausted"
+          ? last.reportedAt
+          : undefined;
+    if (usedUpAt === undefined || readAt <= usedUpAt) return reported;
+    // The account has been read since it was reported used up, and has room again.
+    const read = quotaHealth(quota, now, catalog);
+    return read.usable && read.tier !== "unknown" ? read : reported;
   };
 
   const loadPricing = Effect.gen(function* () {
@@ -569,11 +583,35 @@ const make = Effect.gen(function* () {
     const providers = yield* source.providers;
     const provider = providers.find((candidate) => candidate.instanceId === instanceId);
     const catalog = catalogFor(snapshot, yield* source.modelManifest);
-    // A ban keeps the name it was given, which need not be a canonical one.
-    const ban = [model, ...canonicalModelsNamed(catalog, provider, model)]
-      .map((canonicalModel) => findBan(snapshot, provider?.driver, canonicalModel))
-      .find((found) => found !== undefined);
+    // What an instance nobody lists would run is unknown, so any reading of the name counts against it.
+    const names = (provider === undefined ? [undefined, ...providers] : [provider]).flatMap(
+      (candidate) => canonicalModelsNamed(catalog, candidate, model),
+    );
+    // A ban on a model outside the catalog keeps the name it was given.
+    const ban = snapshot.overrides.bans.find(
+      ({ canonicalModel, driverKind }) =>
+        [model, ...names].includes(canonicalModel) &&
+        (driverKind === undefined || provider === undefined || driverKind === provider.driver),
+    );
     return ban === undefined ? null : describeBan(ban);
+  });
+
+  /** The catalog's name for a model to ban, which may be given as an alias; else the name as given. */
+  const bannedName = Effect.fn("ModelRoutingService.bannedName")(function* (
+    name: string,
+    driverKind: string | undefined,
+  ) {
+    const { catalog } = yield* context;
+    const known = new Set(catalog.entries.map((entry) => entry.canonicalModel));
+    if (known.has(name)) return name;
+    const providers = (yield* source.providers).filter(
+      ({ driver }) => driverKind === undefined || driver === driverKind,
+    );
+    return (
+      [undefined, ...providers]
+        .flatMap((provider) => canonicalModelsNamed(catalog, provider, name))
+        .find((canonicalModel) => known.has(canonicalModel)) ?? name
+    );
   });
 
   const captureRun = Effect.fn("ModelRoutingService.captureRun")(function* (
@@ -1339,7 +1377,7 @@ const make = Effect.gen(function* () {
     const since = DateTime.formatIso(yield* DateTime.now);
     yield* ledger
       .setBan({
-        canonicalModel: input.canonicalModel,
+        canonicalModel: yield* bannedName(input.canonicalModel, input.driverKind),
         ...(input.driverKind !== undefined ? { driverKind: input.driverKind } : {}),
         reason: input.reason,
         since,
@@ -1351,8 +1389,16 @@ const make = Effect.gen(function* () {
   const removeBan = Effect.fn("ModelRoutingService.removeBan")(function* (
     input: ModelRoutingUnbanRequest,
   ): Effect.fn.Return<{ readonly ok: true }, string> {
+    const snapshot = yield* ledger.getActiveSnapshot;
+    const asGiven = snapshot?.overrides.bans.some(
+      ({ canonicalModel, driverKind }) =>
+        canonicalModel === input.canonicalModel && driverKind === input.driverKind,
+    );
+    const canonicalModel = asGiven
+      ? input.canonicalModel
+      : yield* bannedName(input.canonicalModel, input.driverKind);
     yield* ledger
-      .removeBan(input.canonicalModel, input.driverKind)
+      .removeBan(canonicalModel, input.driverKind)
       .pipe(Effect.mapError((error) => error.message));
     return { ok: true as const };
   });
@@ -1438,12 +1484,15 @@ const make = Effect.gen(function* () {
   const clearRouteTrip = Effect.fn("ModelRoutingService.clearRouteTrip")(function* (
     input: ModelRoutingClearTripRequest,
   ) {
-    const cleared = health.clearTrip({
-      environmentId: input.environmentId,
-      providerInstanceId: input.providerInstanceId,
-      canonicalModel: input.canonicalModel,
-      accountPoolId: input.accountPoolId,
-    });
+    const cleared = health.clearHold(
+      {
+        environmentId: input.environmentId,
+        providerInstanceId: input.providerInstanceId,
+        canonicalModel: input.canonicalModel,
+        accountPoolId: input.accountPoolId,
+      },
+      yield* Clock.currentTimeMillis,
+    );
     yield* saveHolds;
     return { cleared };
   });
@@ -1741,8 +1790,14 @@ export function routeCandidatesFromProviders(
 ): ReadonlyArray<RouteCandidate> {
   return providers.filter(isActiveRoutingProvider).flatMap((provider) => {
     const profile = lookupHarnessProfile(harnessProfileVersionFor(provider.driver));
+    // A running session moves the displayed time forward without the limits having been read.
+    const readAt = usageProbeTime(provider);
+    const read =
+      provider.usageLimits === undefined || readAt === undefined
+        ? provider
+        : { ...provider, usageLimits: { ...provider.usageLimits, checkedAt: readAt } };
     return provider.models.map((model) => {
-      const quota = modelQuota(provider, usage.sources, model.slug, usage.now);
+      const quota = modelQuota(read, usage.sources, model.slug, usage.now);
       return {
         environmentId,
         providerInstanceId: provider.instanceId,

@@ -58,6 +58,7 @@ import {
   runtimeModeRank,
 } from "../mcp/delegatedTaskModes.ts";
 import { bannedModelRefusal } from "../mcp/bannedModels.ts";
+import { requireSelectableModel } from "../mcp/OrchestratorMcpService.ts";
 import { assertNotLinked, fencingLinkOrigin } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -826,6 +827,7 @@ const make = Effect.gen(function* () {
       const provider = providerList.find(
         (candidate) => candidate.instanceId === requested.instanceId,
       );
+      yield* requireSelectableModel(provider, requested, held);
       yield* refuseAgentModePick({
         callerRuntimeMode: caller.limits.runtimeMode,
         picked: requested.options,
