@@ -50,6 +50,7 @@ import {
   payload,
   type PushBody,
   resetPayload,
+  resolveBotAlert,
   shouldNotifyBot,
   UltraPush,
 } from "./UltraPush.ts";
@@ -289,6 +290,56 @@ describe("Ultra push", () => {
       );
     }
   });
+  it.effect("distinguishes thread and Bot lookup failures before sending an alert", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { threadId } = notice;
+      const running = Effect.succeed({
+        ...context,
+        activeRunId: RunId.make("run"),
+        archivedAt: null,
+        deletedAt: null,
+      });
+      assert.include(yield* resolveBotAlert(sql, threadId, Effect.fail("offline")), {
+        delivered: false,
+        errorCode: "thread_lookup_error",
+      });
+      yield* sql`INSERT INTO ultra_bots(id, definition) VALUES ('bot', '{"notifications":"off"}')`;
+      yield* sql`INSERT INTO ultra_bot_runs(message_id, bot_id, thread_id, run_id, assignment, requested_at, mode)
+        VALUES ('msg', 'bot', ${threadId}, 'run', '', '2026-12-20', 'new_thread')`;
+      assert.include(yield* resolveBotAlert(sql, threadId, running), {
+        delivered: false,
+        errorCode: "bot_notifications_off",
+      });
+      yield* sql`UPDATE ultra_bots SET definition='{"notifications":42}'`;
+      assert.include(yield* resolveBotAlert(sql, threadId, running), {
+        delivered: false,
+        errorCode: "bot_lookup_error",
+      });
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+
+  it.effect("reports a missing or replaced device during an explicit Bot alert", () =>
+    Effect.gen(function* () {
+      const { create, sent } = yield* fixture;
+      const registry = yield* create;
+      for (const change of [registry.unregister(sessionId), registry.register(sessionId, second)]) {
+        yield* registry.register(sessionId, first);
+        const result = yield* registry.deliverBot(
+          { ...notice, kind: "failed" },
+          change.pipe(Effect.as(context)),
+          noPreview,
+        );
+        assert.include(result, { delivered: false, errorCode: "device_changed" });
+      }
+      assert.deepEqual(sent, []);
+      assert.deepEqual(
+        yield* registry.deliverBot({ ...notice, kind: "failed" }, current, noPreview),
+        { delivered: true },
+      );
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+  );
+
   it.effect("reports why no phone accepted an explicit Bot alert", () =>
     Effect.gen(function* () {
       const { create, statuses, revoked } = yield* fixture;

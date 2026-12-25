@@ -142,16 +142,21 @@ it.effect("records a restarted Bot run once, when its continuation chain settles
       payload: { outcome: "failed", answeringRunId: "run-a1" },
     });
     yield* telemetry.sweepTerminalRuns();
+    yield* request("message:missing", "thread:missing", "");
+    yield* TestClock.adjust("24 hours");
+    yield* telemetry.sweepTerminalRuns();
+    yield* telemetry.sweepTerminalRuns();
     expect(
       yield* sql`SELECT execution_id, json_extract(payload_json, '$.outcome') AS outcome,
       json_extract(payload_json, '$.threadId') AS thread_id FROM ultra_bot_telemetry_events
       WHERE kind = 'bot.run.failed' ORDER BY execution_id`,
     ).toEqual([
       { execution_id: "message:abandoned", outcome: "failed", thread_id: "thread:abandoned" },
+      { execution_id: "message:missing", outcome: "never_started", thread_id: "thread:missing" },
       { execution_id: "message:timed-out", outcome: "timed_out", thread_id: "thread:timed-out" },
     ]);
     expect(failures).toEqual(
-      ["timed_out", "failed"].map((outcome) => ({
+      ["timed_out", "failed", "never_started"].map((outcome) => ({
         event: "bot.run.failed",
         properties: {
           outcome,

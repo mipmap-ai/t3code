@@ -127,14 +127,29 @@ export const readBotAttribution = Effect.fn("BotTelemetry.readBotAttribution")(f
     "threadId" in target
       ? sql`b.thread_id = ${target.threadId}`
       : sql`b.message_id IN (
-        WITH RECURSIVE chain(message_id, parent, depth) AS (
-          SELECT json_extract(payload_json, '$.userMessageId'), json_extract(payload_json, '$.restartContinuationOfRunId'), 0
+        WITH RECURSIVE chain(thread_id, ordinal, message_id, parent, depth) AS (
+          SELECT thread_id, ordinal, json_extract(payload_json, '$.userMessageId'), json_extract(payload_json, '$.restartContinuationOfRunId'), 0
           FROM orchestration_v2_projection_runs WHERE run_id = ${target.runId}
           UNION ALL
-          SELECT json_extract(r.payload_json, '$.userMessageId'), json_extract(r.payload_json, '$.restartContinuationOfRunId'), chain.depth + 1
+          SELECT r.thread_id, r.ordinal, json_extract(r.payload_json, '$.userMessageId'), json_extract(r.payload_json, '$.restartContinuationOfRunId'), chain.depth + 1
           FROM chain JOIN orchestration_v2_projection_runs r ON r.run_id = chain.parent
           WHERE chain.depth < ${MAX_CONTINUATION_CHAIN}
-        ) SELECT message_id FROM chain
+        )
+        SELECT message_id FROM chain
+        UNION ALL
+        -- A watch sends its own message. Attribute it to the preceding Bot request, even
+        -- when a later trigger has since reused this thread.
+        SELECT (
+          SELECT prior.message_id FROM orchestration_v2_projection_runs r
+          JOIN ultra_bot_runs prior ON prior.message_id = json_extract(r.payload_json, '$.userMessageId')
+            AND prior.thread_id = r.thread_id
+          WHERE r.thread_id = chain.thread_id AND r.ordinal < chain.ordinal
+          ORDER BY r.ordinal DESC LIMIT 1
+        )
+        FROM chain JOIN orchestration_v2_projection_messages m
+          ON m.message_id = chain.message_id AND m.thread_id = chain.thread_id
+        WHERE json_extract(m.payload_json, '$.notification.source.kind') = 'monitor'
+          AND json_type(m.payload_json, '$.notification.source.pullRequest') = 'object'
       )`;
   const [row] = yield* sql<BotAttribution>`
     SELECT b.bot_id AS botId, b.task_id AS triggerId,
@@ -306,7 +321,7 @@ export const makeBotTelemetry = Effect.gen(function* () {
     for (const row of rows) {
       const outcome = outcomeOf(row.status, row.timed_out === 1) ?? "never_started";
       const occurredAt = row.completed_at ?? row.requested_at;
-      const failed = outcome === "failed" || outcome === "timed_out";
+      const failed = outcome === "failed" || outcome === "timed_out" || outcome === "never_started";
       const claimed = yield* sql.withTransaction(
         Effect.gen(function* () {
           const updated =

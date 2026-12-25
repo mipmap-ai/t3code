@@ -175,8 +175,33 @@ describe("provider usage reporting", () => {
         });
         yield* analytics.runSettled(settled("run-b"));
 
+        yield* sql`INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,ordinal,provider,status,requested_at,payload_json)
+          VALUES ('wake','t',2,'codex','completed','2026-12-20','{"userMessageId":"monitor"}'),
+                 ('follow-up','t',3,'codex','completed','2026-12-20','{"userMessageId":"user"}'),
+                 ('later','t',4,'codex','completed','2026-12-21','{"userMessageId":"new"}')`;
+        yield* sql`INSERT INTO orchestration_v2_projection_messages(message_id,thread_id,run_id,role,streaming,created_at,updated_at,payload_json)
+          VALUES ('monitor','t','wake','user',0,'2026-12-20','2026-12-20','{"notification":{"source":{"kind":"monitor","pullRequest":{}}}}'),
+                 ('user','t','follow-up','user',0,'2026-12-20','2026-12-20','{}')`;
+        yield* sql`INSERT INTO ultra_bot_runs(message_id,bot_id,thread_id,run_id,assignment,task_id,requested_at,mode)
+          VALUES ('new','private-bot','t','later','','later-trigger','2026-12-21','continue')`;
+        for (const id of ["wake", "follow-up"]) {
+          yield* analytics.turnCompleted({
+            driver: "codex",
+            context: context(id, "initial"),
+            providerTurn: turn(id, complete(10, 1)),
+          });
+        }
+        expect(recorded.at(-2)).toEqual([
+          "provider.turn.completed",
+          expect.objectContaining({
+            botId: hashTelemetryId("private-bot"),
+            triggerId: hashTelemetryId("private-trigger"),
+            triggerType: "interval",
+          }),
+        ]);
+        expect(recorded.at(-1)?.[1]).not.toHaveProperty("botId");
         const requests = recorded.filter(([event]) => event === "provider.request.completed");
-        expect(recorded.filter(([event]) => event === "provider.turn.completed")).toHaveLength(5);
+        expect(recorded.filter(([event]) => event === "provider.turn.completed")).toHaveLength(7);
         expect(recorded[0]?.[1]).toMatchObject({
           botId: hashTelemetryId("private-bot"),
           triggerId: hashTelemetryId("private-trigger"),

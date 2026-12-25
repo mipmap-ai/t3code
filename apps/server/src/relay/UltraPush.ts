@@ -14,10 +14,11 @@ import {
   AuthOrchestrationReadScope,
   AuthSessionId,
   type EnvironmentId,
-  type UltraBotNotificationPolicy,
+  UltraBotNotificationPolicy,
   type UltraQuestionLookup,
   type UltraQuestionContext,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ThreadShell,
   ThreadId,
   TrimmedNonEmptyString,
   type ProjectId,
@@ -614,6 +615,7 @@ export type PushBody =
 const deliveryFailures = {
   no_device: "No paired push device. Enable push notifications in the mobile app on this host.",
   notifications_off: "Enable this alert type in the paired device's notification preferences.",
+  device_changed: "The device registration changed during delivery. Retry the alert.",
   device_expired:
     "The push registration expired or lost access. Reconnect the mobile app and enable push again.",
   relay_denied:
@@ -622,6 +624,8 @@ const deliveryFailures = {
     "The push relay rejected the alert or did not respond. Check relay availability and host configuration.",
   device_check_failed:
     "Could not verify push registration. Check the paired device's session and permissions.",
+  thread_lookup_error: "Could not check the running thread. Retry the alert.",
+  bot_lookup_error: "Could not read the Bot's notification policy. Retry the alert.",
   thread_inactive: "The thread is no longer active. Send the alert from a running thread.",
   push_unconfigured: "Configure Ultra push on this host before sending alerts.",
   bot_notifications_off: "Enable notifications in this Bot's settings before sending alerts.",
@@ -633,6 +637,49 @@ const failedDelivery = (errorCode: keyof typeof deliveryFailures) => ({
   delivered: false,
   errorCode,
   reason: deliveryFailures[errorCode],
+});
+
+const decodePushBot = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      name: Schema.optional(Schema.String),
+      notifications: Schema.optional(UltraBotNotificationPolicy),
+    }),
+  ),
+);
+
+const readPushBot = Effect.fn("UltraPush.readPushBot")(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) {
+  const [row] = yield* sql<{ id: string; definition: string }>`
+    SELECT b.id, b.definition FROM ultra_bot_runs r JOIN ultra_bots b ON b.id = r.bot_id
+    WHERE r.thread_id = ${threadId} ORDER BY r.requested_at DESC LIMIT 1`;
+  if (!row) return null;
+  const bot = yield* decodePushBot(row.definition);
+  return { id: row.id, name: bot.name?.trim(), notifications: bot.notifications };
+});
+
+export const resolveBotAlert = Effect.fn("UltraPush.resolveBotAlert")(function* <E>(
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  current: Effect.Effect<
+    Pick<
+      OrchestrationV2ThreadShell,
+      "activeRunId" | "archivedAt" | "deletedAt" | "projectId" | "title"
+    > | null,
+    E
+  >,
+) {
+  const shell = yield* Effect.result(current);
+  if (shell._tag === "Failure") return failedDelivery("thread_lookup_error");
+  const thread = shell.success;
+  if (!thread?.activeRunId || thread.archivedAt !== null || thread.deletedAt !== null)
+    return failedDelivery("thread_inactive");
+  const bot = yield* Effect.result(readPushBot(sql, threadId));
+  if (bot._tag === "Failure") return failedDelivery("bot_lookup_error");
+  if (bot.success?.notifications === "off") return failedDelivery("bot_notifications_off");
+  return { thread, runId: thread.activeRunId, owner: bot.success };
 });
 
 export const makeRegistry = Effect.fnUntraced(function* <E, F>(
@@ -713,7 +760,8 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
                     d.token === device.token &&
                     d.platform === device.platform,
                 );
-                if (!latest?.preferences[key] || latest.rich !== device.rich) return;
+                if (!latest || latest.rich !== device.rich) return "device_changed" as const;
+                if (!latest.preferences[key]) return;
                 const push = (device: Registration) =>
                   payload(notice, device, context, preview).pipe(
                     Effect.flatMap(send),
@@ -749,7 +797,11 @@ export const makeRegistry = Effect.fnUntraced(function* <E, F>(
     deliverEach(...args).pipe(
       Effect.map((results) =>
         results.every(
-          (result) => result === undefined || result === "sent" || result === "device_expired",
+          (result) =>
+            result === undefined ||
+            result === "sent" ||
+            result === "device_expired" ||
+            result === "device_changed",
         ),
       ),
     );
@@ -975,40 +1027,6 @@ export const layer = Layer.effect(
       },
       Effect.orElseSucceed(() => false),
     );
-    const botForThread = (threadId: ThreadId) =>
-      sql<{
-        readonly id: string;
-        readonly definition: string;
-      }>`SELECT b.id, b.definition FROM ultra_bot_runs r JOIN ultra_bots b ON b.id = r.bot_id WHERE r.thread_id = ${threadId} ORDER BY r.requested_at DESC LIMIT 1`.pipe(
-        Effect.map((rows) => {
-          const row = rows[0];
-          if (!row) return null;
-          try {
-            const parsed = JSON.parse(row.definition) as {
-              readonly name?: unknown;
-              readonly notifications?: unknown;
-            };
-            const name =
-              typeof parsed.name === "string" && parsed.name.trim()
-                ? parsed.name.trim()
-                : undefined;
-            const notifications: UltraBotNotificationPolicy | undefined =
-              parsed.notifications === "attention" ||
-              parsed.notifications === "all" ||
-              parsed.notifications === "off"
-                ? parsed.notifications
-                : undefined;
-            return {
-              id: row.id,
-              ...(name ? { name } : {}),
-              ...(notifications ? { notifications } : {}),
-            };
-          } catch {
-            return { id: row.id };
-          }
-        }),
-        Effect.orElseSucceed(() => null),
-      );
     const botAction = Effect.fn("UltraPush.botAction")(
       function* (
         input: typeof BotPushAction.Type,
@@ -1016,7 +1034,7 @@ export const layer = Layer.effect(
       ) {
         const thread = yield* threads.getThreadShell(input.threadId);
         if (!thread || thread.archivedAt !== null || thread.deletedAt !== null) return false;
-        const owner = yield* botForThread(input.threadId);
+        const owner = yield* readPushBot(sql, input.threadId);
         if (!owner || owner.id !== input.botId) return false;
         if (input.action === "investigate") {
           if (thread.activeRunId) return false;
@@ -1066,23 +1084,13 @@ export const layer = Layer.effect(
         if (config === null) {
           return failedDelivery("push_unconfigured");
         }
-        const thread = yield* threads.getThreadShell(threadId);
-        if (
-          !thread ||
-          !thread.activeRunId ||
-          thread.archivedAt !== null ||
-          thread.deletedAt !== null
-        ) {
-          return failedDelivery("thread_inactive");
-        }
-        const owner = yield* botForThread(threadId);
-        if (owner?.notifications === "off") {
-          return failedDelivery("bot_notifications_off");
-        }
+        const target = yield* resolveBotAlert(sql, threadId, threads.getThreadShell(threadId));
+        if ("errorCode" in target) return target;
+        const { thread, runId, owner } = target;
         const now = yield* Clock.currentTimeMillis;
         const kind: Notification["kind"] = input.severity === "failure" ? "failed" : "completed";
         const sourceId = yield* hash(
-          `bot-notify:${threadId}:${thread.activeRunId}:${String(now)}:${input.message}`,
+          `bot-notify:${threadId}:${runId}:${String(now)}:${input.message}`,
         );
         const notice: Notification = {
           kind,
@@ -1092,7 +1100,7 @@ export const layer = Layer.effect(
           at: now,
           attention: input.severity !== "info",
           customDetail: input.message,
-          botRun: thread.activeRunId,
+          botRun: runId,
           ...(owner ? { botId: owner.id, ...(owner.name ? { botName: owner.name } : {}) } : {}),
         };
         yield* trackAlert(notice);
@@ -1369,7 +1377,7 @@ export const layer = Layer.effect(
                   });
                   return;
                 }
-                const bot = yield* botForThread(notice.threadId);
+                const bot = yield* readPushBot(sql, notice.threadId);
                 if (bot) {
                   if (!shouldNotifyBot(bot.notifications, notice.kind)) return;
                   yield* send({
